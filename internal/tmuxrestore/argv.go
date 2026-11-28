@@ -196,8 +196,9 @@ func codexSubcommand(args []string) string {
 // BuildLaunch returns the command that resumes rec's conversation. It
 // replays only recognized settings from the recorded arguments, then adds
 // the agent's resume arguments. configured is kwt's configured command for
-// the agent, used when no arguments were recorded. A Codex turn's model and
-// effort replace the launch's, since the person may have changed them since.
+// the agent, used when no arguments were recorded. The turn's model, and a
+// Codex turn's effort, replace the launch's, since the person may have
+// changed them since.
 func BuildLaunch(rec Record, configured string, turn Turn) LaunchArgs {
 	argv := rec.Argv
 	var result LaunchArgs
@@ -245,8 +246,11 @@ func BuildLaunch(rec Record, configured string, turn Turn) LaunchArgs {
 		}
 	}
 
-	if rec.Agent == "codex" {
+	switch rec.Agent {
+	case "codex":
 		groups = applyCodexTurn(groups, turn)
+	case "claude":
+		groups = applyClaudeTurn(groups, turn)
 	}
 
 	result.Argv = head
@@ -275,6 +279,16 @@ func applyCodexTurn(groups []flagGroup, turn Turn) []flagGroup {
 		})
 	}
 	return groups
+}
+
+// applyClaudeTurn replaces the launch's model with the one the conversation
+// last used.
+func applyClaudeTurn(groups []flagGroup, turn Turn) []flagGroup {
+	if turn.Model == "" {
+		return groups
+	}
+	groups = slices.DeleteFunc(groups, func(g flagGroup) bool { return g.name == "--model" })
+	return append(groups, flagGroup{name: "--model", tokens: []string{"--model", turn.Model}})
 }
 
 // configKey returns the key a Codex -c override sets, given as

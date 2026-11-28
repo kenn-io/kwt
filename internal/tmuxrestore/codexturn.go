@@ -9,9 +9,10 @@ import (
 	"strings"
 )
 
-// Turn is what a Codex rollout says about its latest turn: the model and
-// reasoning effort it used, which the person can change mid-conversation,
-// and whether it was still running when the rollout stops.
+// Turn is what an agent's conversation log says about its latest turn: the
+// model and reasoning effort it used, which the person can change
+// mid-conversation, and, for Codex, whether it was still running when the
+// log stops.
 type Turn struct {
 	Model  string
 	Effort string
@@ -21,10 +22,11 @@ type Turn struct {
 }
 
 const (
-	// rolloutChunk is how much of a rollout CodexTurn reads at a time.
+	// rolloutChunk is how much of a log readBackward reads at a time.
 	rolloutChunk = 1 << 20
-	// turnLineLimit bounds a line CodexTurn will parse. A turn context is a
-	// few KB; longer lines hold output and are skipped unread.
+	// turnLineLimit bounds a line readBackward will pass on. A turn context
+	// or reply header is a few KB; longer lines hold output and are skipped
+	// unread.
 	turnLineLimit = 1 << 20
 )
 
@@ -38,25 +40,9 @@ var turnMarkers = [][]byte{
 // CodexTurn reads a Codex rollout from its end for the latest turn. The
 // last turn context holds the settings the person was using, and the turn
 // is unfinished when no completion follows its start. Rollouts grow to
-// gigabytes, so it reads backward and stops once it knows both. A
-// compressed or unreadable rollout yields an empty Turn.
+// gigabytes, so it stops once it knows both. A compressed or unreadable
+// rollout yields an empty Turn.
 func CodexTurn(path string) Turn {
-	if !strings.HasSuffix(path, ".jsonl") {
-		return Turn{}
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return Turn{}
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return Turn{}
-	}
-	// partial holds the start of the line that ends where the bytes read so
-	// far begin; its own start is still before pos.
-	var partial []byte
-	overlong := false
 	var turn Turn
 	decided := false
 	// read applies one line and reports whether the turn is known.
@@ -77,12 +63,40 @@ func CodexTurn(path string) Turn {
 		}
 		return decided && turn.Model != ""
 	}
+	if !readBackward(path, read) {
+		return Turn{}
+	}
+	return turn
+}
+
+// readBackward calls visit with each line of the JSON Lines file at path,
+// last line first, until visit returns true. Agent logs grow to gigabytes,
+// so it reads the file in chunks from the end, and skips a line longer than
+// turnLineLimit unread. It reports false when the file could not be read; a
+// compressed log is not read at all.
+func readBackward(path string, visit func(line []byte) bool) bool {
+	if !strings.HasSuffix(path, ".jsonl") {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	// partial holds the start of the line that ends where the bytes read so
+	// far begin; its own start is still before pos.
+	var partial []byte
+	overlong := false
 	for pos := info.Size(); pos > 0; {
 		n := min(int64(rolloutChunk), pos)
 		pos -= n
 		data := make([]byte, n, int(n)+len(partial))
 		if _, err := f.ReadAt(data, pos); err != nil && err != io.EOF {
-			return Turn{}
+			return false
 		}
 		data = append(data, partial...)
 		end := len(data)
@@ -91,8 +105,8 @@ func CodexTurn(path string) Turn {
 			if nl < 0 {
 				break
 			}
-			if !overlong && read(data[nl+1:end]) {
-				return turn
+			if !overlong && visit(data[nl+1:end]) {
+				return true
 			}
 			overlong = false
 			end = nl
@@ -103,9 +117,9 @@ func CodexTurn(path string) Turn {
 		}
 	}
 	if !overlong {
-		read(partial)
+		visit(partial)
 	}
-	return turn
+	return true
 }
 
 // parseTurnLine returns which turn marker a rollout line is, if any, with a

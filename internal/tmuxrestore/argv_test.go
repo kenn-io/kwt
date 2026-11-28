@@ -239,6 +239,45 @@ func TestBuildLaunchCodexUsesTheLatestTurn(t *testing.T) {
 		})
 	}
 
-	claude := BuildLaunch(Record{Agent: "claude", ConversationID: "c-1", Argv: []string{"claude", "--model", "opus"}}, "claude", turn)
-	assert.Equal(t, []string{"claude", "--model", "opus", "--resume", "c-1"}, claude.Argv, "only Codex reports its turns")
+}
+
+func TestBuildLaunchClaudeUsesTheLatestReplyModel(t *testing.T) {
+	cases := []struct {
+		name string
+		argv []string
+		turn Turn
+		want []string
+	}{
+		{
+			name: "launch model replaced",
+			argv: []string{"claude", "--model", "claude-a", "--verbose"},
+			turn: Turn{Model: "claude-b"},
+			want: []string{"claude", "--verbose", "--model", "claude-b", "--resume", "c-1"},
+		},
+		{
+			name: "inline spelling replaced",
+			argv: []string{"claude", "--model=claude-a"},
+			turn: Turn{Model: "claude-b"},
+			want: []string{"claude", "--model", "claude-b", "--resume", "c-1"},
+		},
+		{
+			// /model also saves the choice as the default for new
+			// sessions, so the default may be another session's model.
+			name: "model added to a launch without one",
+			argv: []string{"claude"},
+			turn: Turn{Model: "claude-b"},
+			want: []string{"claude", "--model", "claude-b", "--resume", "c-1"},
+		},
+		{
+			name: "launch kept when no reply names a model",
+			argv: []string{"claude", "--model", "claude-a"},
+			want: []string{"claude", "--model", "claude-a", "--resume", "c-1"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := BuildLaunch(Record{Agent: "claude", ConversationID: "c-1", Argv: tc.argv}, "claude", tc.turn)
+			assert.Equal(t, tc.want, got.Argv)
+		})
+	}
 }

@@ -9,14 +9,21 @@ const ContinuePrompt = "The machine restarted while you were working, which stop
 	"Processes you started and files in temporary directories may be gone. " +
 	"Check the state of your work, then continue the task."
 
-// latestTurn finds rec's conversation and reads its latest turn. Only Codex
-// writes turns kwt can read; other agents get an empty Turn.
+// latestTurn finds rec's conversation and reads its latest turn from the
+// Codex rollout or Claude Code transcript. Other agents get an empty Turn.
 func latestTurn(rec Record, home string, getenv func(string) string) (Presence, Turn) {
 	presence, path := FindConversation(rec, home, getenv)
-	if rec.Agent != "codex" || presence != PresenceFound {
+	if presence != PresenceFound {
 		return presence, Turn{}
 	}
-	return presence, CodexTurn(path)
+	switch rec.Agent {
+	case "codex":
+		return presence, CodexTurn(path)
+	case "claude":
+		return presence, ClaudeTurn(path)
+	default:
+		return presence, Turn{}
+	}
 }
 
 // cutShort reports whether the pane's agent was in the middle of a turn when
