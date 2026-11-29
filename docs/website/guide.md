@@ -21,9 +21,10 @@ See [Quickstart](https://kwt.sh/docs/get-started/quickstart/),
 
 `n` in the dashboard, or `kwt add -b <branch>`, creates a branch, its worktree,
 and its tmux workspace. `b`, or `kwt add --from <ref> <branch>`, checks out a
-branch that already exists. Those worktrees start inert. kwt runs no hooks,
-setup commands, or file copies and starts no workspace until you review the
-worktree with `kwt changes` and open it with `kwt open`.
+branch that already exists. Those worktrees start inert. kwt runs no hooks or
+file copies and starts no workspace until you review the worktree with
+`kwt changes` and open it with `kwt open`. Setup commands run only for a
+repository that opts in with `setup_unreviewed_checkouts`.
 
 See [Create or import a worktree](https://kwt.sh/docs/workflows/worktree-maintenance/#create-or-import-a-worktree)
 and [Configuration](https://kwt.sh/docs/reference/configuration/).

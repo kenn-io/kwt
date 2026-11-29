@@ -45,8 +45,9 @@ kwt add --from origin/fix/flaky-status fix/flaky-status
 ```
 
 Inspect contributor-controlled files before opening that workspace. kwt does
-not run configured setup, copy files, or start tmux during existing-branch
-creation.
+not copy files or start tmux during existing-branch creation, and runs
+configured setup commands only when the repository sets
+`setup_unreviewed_checkouts = true`.
 
 ## Run and inspect work
 

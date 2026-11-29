@@ -415,9 +415,12 @@ left untouched. When the source branch is reachable, plain `git push` updates
 exactly the PR's original head branch. If Kit cannot establish that exact fork
 tracking, or KWT cannot validate it, import fails and rolls back the worktree
 instead of leaving a checkout whose plain push could fall back to the base
-repository. Unlike `kwt add -b`, PR import does not apply `copy_files`
-or `setup_commands`; run any desired project setup explicitly after reviewing
-the imported files.
+repository. Unlike `kwt add -b`, PR import does not apply `copy_files`.
+It runs `setup_commands` only when the repository sets
+`setup_unreviewed_checkouts = true`, and only for a newly created import, after
+the head is fetched and validated and provenance is saved. Setup output goes to
+stderr; the JSON result is unchanged. Otherwise run any desired project setup
+explicitly after reviewing the imported files.
 When Kit creates a fork remote, it preserves the project's working push
 authentication transport, including SSH host aliases and explicit ports. KWT
 then verifies the effective push destination and rejects broader push behavior
@@ -427,7 +430,8 @@ can attach to; it does not launch or manipulate tmux panes.
 Cross-project imports load the selected project's already trusted `.kwt.toml`
 in isolation. They never load configuration from the caller's working
 directory and never prompt or auto-trust in this automation path. Repository
-`copy_files` and `setup_commands` are deliberately ignored for PR imports. A
+`copy_files` are deliberately ignored for PR imports, and `setup_commands` run
+only under the target repository's `setup_unreviewed_checkouts` opt-in. A
 target repository's `.kwt.toml` must be a
 regular file, not a symlink, so trust granted to another path cannot be reused.
 The registered project path must resolve to that repository's main Git root;

@@ -107,7 +107,13 @@ var prImportCmd = &cobra.Command{
 	Use:   "import <pull-request>",
 	Short: "Import a pull request as a configured kwt workspace",
 	Long: "Pull-request import requires Git 2.42.0 or newer on macOS and Linux, " +
-		"or Git for Windows 2.53.0.windows.3 or newer.",
+		"or Git for Windows 2.53.0.windows.3 or newer.\n\n" +
+		"The imported worktree is unreviewed: kwt never applies copy_files and " +
+		"starts no workspace unless --start-session is given. A newly created " +
+		"import runs the target repository's setup_commands only when its " +
+		"setting has setup_unreviewed_checkouts = true; those commands may run " +
+		"programs from the contributor's files. Setup output goes to stderr, " +
+		"and a repeated import of the same pull request does not run setup again.",
 	Args: prExactArgs(1),
 	RunE: withGracefulSignals(runPRImport),
 }

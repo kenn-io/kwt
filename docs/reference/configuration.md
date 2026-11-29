@@ -174,12 +174,56 @@ repository-local glob selectors remain repository selectors rather than being
 resolved as paths beneath that repository.
 
 Existing local and remote branches and PR imports skip `copy_files` and
-`setup_commands`, including when you later open or attach to the workspace.
-Run any desired project bootstrap explicitly after reviewing the checkout.
+`setup_commands` by default, including when you later open or attach to the
+workspace. Run any desired project bootstrap explicitly after reviewing the
+checkout.
 
 Remote-only multi-machine sync skips repository setup (`copy_files` and
 `setup_commands`) because the branch name is reported by another host. Run any
 project bootstrap command manually after syncing if that branch needs it.
+
+### Setup for existing branches and PR imports
+
+Set `setup_unreviewed_checkouts = true` on a repository setting to also run its
+`setup_commands` when kwt creates a worktree with `kwt add <branch>`,
+`kwt add --from <ref> <branch>`, the dashboard's `b` picker, or a new
+`kwt pr import`:
+
+```toml
+[[repository_settings]]
+repository = "~/code/myapp"
+setup_unreviewed_checkouts = true
+setup_commands = [
+  "git fetch",
+  'printf "branch=%s\npath=%s\n" "{{.Branch}}" "{{.Path}}" > .worktree-info',
+]
+```
+
+Those checkouts contain files you have not reviewed, and setup commands may
+deliberately run programs from them: `npm install`, `make`, or a project script
+executes whatever the branch or pull request supplies. Set the key only for a
+repository whose branches and pull requests you would run that way. Existing
+configurations are unchanged; without the key these paths still run nothing.
+
+The key enables only `setup_commands`. On these paths kwt never applies
+`copy_files` and keeps the unreviewed marker. The key itself launches no tmux
+workspace or layout: an existing-branch worktree waits until you open it, and a
+PR import starts its protected session only when you pass
+`kwt pr import --start-session`. Setup runs once, after the checkout exists;
+a repeated import of the same pull request, or a later `kwt open`, does not run
+it again.
+
+On these paths template fields such as `{{.Branch}}` and `{{.Path}}` become
+references to shell variables that hold the actual values, so branch names and paths stay data and
+cannot become shell syntax. Write them inside double quotes, as in the example.
+Inside single quotes the reference stays literal and is not expanded, and
+template conditionals see the reference rather than the value; test the value
+in the shell command instead. This covers template values only: kwt does not
+inspect or reject the rest of your command text. If a command's template is
+malformed, kwt warns and skips that command. A failing command also warns;
+the remaining commands still run and the worktree is kept. kwt-managed
+credentials are removed from the setup environment. `kwt add -b` keeps its
+existing template rendering.
 
 ## Multi-machine sync config
 

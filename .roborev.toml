@@ -58,7 +58,8 @@ Threat model for existing-branch worktrees:
   configured destination.
   Automated materialization disables repository hooks, checkout filters, and
   recursive submodule updates, strips KWT-managed credentials, and skips
-  `copy_files`, `setup_commands`, layouts, and pane commands.
+  `copy_files`, layouts, and pane commands. It skips `setup_commands` unless
+  the repository's trusted setting sets `setup_unreviewed_checkouts = true`.
 - After creation, the worktree appears in normal status and fleet output.
   Explicit `kwt open` or dashboard Enter acknowledges it and opts into trusted
   layout/pane commands. Do not require status placeholders, hidden rows, or
@@ -77,7 +78,9 @@ Threat model for pull-request discovery and import:
   when Kit cannot establish fork tracking, KWT must reject and roll back the
   import rather than relying on `push.default` to override explicit refspecs.
 - Import is an explicit mutation initiated by the local user, but PR imports
-  do not run repository `copy_files` or `setup_commands`. Git remote handling,
+  do not run repository `copy_files`, and run `setup_commands` only after a
+  newly created import when the target repository's trusted setting sets
+  `setup_unreviewed_checkouts = true`. Git remote handling,
   fetch, isolated checkout, push routing, and ownership-aware rollback are one
   operation delegated to `go.kenn.io/kit/git/managed`; do not require a second
   KWT-local implementation of those mechanics. Review the KWT adapter for

@@ -62,8 +62,9 @@ kwt remove -b fix/flaky-status
 ## Checkouts of existing branches start inert
 
 When kwt checks out an existing local or remote branch, or imports a pull
-request, it runs no repository hooks, setup commands, or file copies, and
-starts no tmux session or agent. You review the checkout with `kwt changes`.
+request, it runs no repository hooks or file copies, and starts no tmux session
+or agent. It runs setup commands only for a repository that opts in with
+`setup_unreviewed_checkouts`. You review the checkout with `kwt changes`.
 Only an explicit `kwt open` starts the workspace.
 
 - `kwt pr import` creates an inert checkout that keeps the contributor

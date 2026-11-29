@@ -39,7 +39,7 @@ hub supplied a head commit, kwt verifies that the new worktree matches it and
 removes the checkout if it does not. Dirty files are never copied.
 
 Remote-only sync skips repository setup, including `copy_files` and
-`setup_commands`. Review the checkout before pressing `enter` to start its
+`setup_commands`, even when the repository sets `setup_unreviewed_checkouts`. Review the checkout before pressing `enter` to start its
 workspace. Detached-head observations are shown for awareness but cannot be
 synced by the current protocol.
 
