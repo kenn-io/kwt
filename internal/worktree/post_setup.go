@@ -86,19 +86,19 @@ func findRepoSetting(settings []models.RepositorySetting, repoRoot string) *mode
 	return nil
 }
 
-// RunUnreviewedSetup runs opted-in commands without copying files.
-func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
+// RunUnreviewedSetup runs opted-in commands without copying files and reports whether setup was eligible.
+func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) bool {
 	if m.config == nil || len(m.config.RepositorySettings) == 0 {
-		return
+		return false
 	}
 	root, err := m.git.GetMainRepositoryPath()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[kwt] warning: failed to get repository path: %v\n", err)
-		return
+		return false
 	}
 	setting := findRepoSetting(m.config.RepositorySettings, root)
 	if setting == nil || !setting.SetupUnreviewedCheckouts || len(setting.SetupCommands) == 0 {
-		return
+		return false
 	}
 	data := buildSetupTemplateData(m.git, branch, path)
 	env := credentials.StripEnvironment(os.Environ(), credentials.ProtectedNames(m.config))
@@ -112,6 +112,7 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 		commands = append(commands, result.Rendered)
 	}
 	runSetup(ctx, executor, path, commands)
+	return len(commands) > 0
 }
 
 type safeSetupExecutor struct{ env []string }

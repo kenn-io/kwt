@@ -289,8 +289,19 @@ func runPRImport(cmd *cobra.Command, args []string) error {
 		if importErr != nil {
 			return importErr
 		}
-		if result.Status == pullrequest.ImportCreated {
-			worktree.New(gitadapter.NewWithContext(cmd.Context(), project.Path), cfg).RunUnreviewedSetup(cmd.Context(), result.Workspace.Branch, result.Workspace.Path)
+		if result.Status == pullrequest.ImportCreated && worktree.New(gitadapter.NewWithContext(cmd.Context(), project.Path), cfg).RunUnreviewedSetup(cmd.Context(), result.Workspace.Branch, result.Workspace.Path) {
+			verified, verifyErr := importedWorkspaceProvenance(cmd.Context(), result.Workspace.Path)
+			if verifyErr == nil && (verified.record.PullRequestID != result.PullRequest.ID ||
+				!samePRProjectClone(verified.record, result.Project) ||
+				verified.record.Workspace.ID != result.Workspace.ID ||
+				verified.record.Workspace.Branch != result.Workspace.Branch ||
+				verified.record.Workspace.Generation != result.Workspace.Generation) {
+				verifyErr = errImportedPRWorkspaceChanged
+			}
+			if verifyErr != nil {
+				return pullrequest.NewError(pullrequest.CodeWorkspaceCreation,
+					fmt.Sprintf("could not confirm the imported checkout recorded at %s on branch %s after setup; restore the checkout and branch at that path before retrying import", result.Workspace.Path, result.Workspace.Branch), false, verifyErr)
+			}
 		}
 		result.PullRequest.Workspace = &result.Workspace
 		if !prStartSession {
