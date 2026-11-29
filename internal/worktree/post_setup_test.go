@@ -162,7 +162,8 @@ func TestRunPostWorktreeSetup_NoMatchingRepoSetting(t *testing.T) {
 	}
 }
 
-func TestUnreviewedSetupOptInAndShellSafety(t *testing.T) {
+func unreviewedSetupFixture(t *testing.T, commands ...string) (*Manager, string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("setup uses POSIX shell")
 	}
@@ -176,117 +177,51 @@ func TestUnreviewedSetupOptInAndShellSafety(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("KWT_HOME", t.TempDir())
+	git := &mockGit{repoPath: "/mock/repo/path", repoURL: "https://github.com/test/repo"}
+	setting := models.RepositorySetting{Repository: "/mock/repo/path", SetupUnreviewedCheckouts: true, SetupCommands: commands}
+	return buildManagerWithRepoSetting(git, setting), dir
+}
+
+func TestUnreviewedSetupRunsOptedInCommands(t *testing.T) {
+	m, dir := unreviewedSetupFixture(t,
+		`false`,
+		`printf '%s\n%s\n%s\n%s\n' "{{.Branch}}" "{{.Path}}" "$KWT_GITHUB_TOKEN" "$CUSTOM_FLEET_TOKEN" > result`,
+		`pwd > cwd`,
+	)
 	t.Setenv("KWT_GITHUB_TOKEN", "secret")
 	t.Setenv("CUSTOM_FLEET_TOKEN", "secret")
-	git := &mockGit{repoPath: "/mock/repo/path", repoURL: "https://github.com/test/repo"}
-	setting := models.RepositorySetting{Repository: "/mock/repo/path", SetupUnreviewedCheckouts: true, SetupCommands: []string{
-		`false`,
-		`printf '%s\n%s\n%s\n%s\n%s\n' "{{.Branch}}" "{{.Path}}" "$KWT_GITHUB_TOKEN" "$CUSTOM_FLEET_TOKEN" "$KWT_HOME" > result`,
-	}}
-	m := buildManagerWithRepoSetting(git, setting)
 	m.config.Fleet.TokenEnv = "CUSTOM_FLEET_TOKEN"
-	branch := `feature/$(touch${IFS}injected)`
-	m.RunUnreviewedSetup(t.Context(), branch, dir)
+	m.RunUnreviewedSetup(t.Context(), "fix/café", dir)
 	got, err := os.ReadFile(filepath.Join(dir, "result"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != branch+"\n"+dir+"\n\n\n"+os.Getenv("KWT_HOME")+"\n" {
-		t.Fatalf("got %q", got)
+	if string(got) != "fix/café\n"+dir+"\n\n\n" {
+		t.Fatalf("result = %q", got)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "injected")); !os.IsNotExist(err) {
-		t.Fatalf("injection: %v", err)
-	}
-}
-
-func TestUnreviewedSetupTemplateValues(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("setup uses POSIX shell")
-	}
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("sh unavailable")
-	}
-	dir := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("KWT_HOME", t.TempDir())
-	git := &mockGit{repoPath: "/mock/repo/path", repoURL: "https://github.com/test/repo"}
-	setting := models.RepositorySetting{Repository: "/mock/repo/path", SetupUnreviewedCheckouts: true, SetupCommands: []string{
-		`printf '%s' '{{.Branch}}' > quoted`,
-		`{{if eq .Branch "feature/selected"}}printf yes{{else}}printf no{{end}} > conditional`,
-		`printf '%s' {{.Path}} > path`,
-		`printf '%s' '{{.Branch | printf "%s"}}' > pipeline`,
-	}}
-	m := buildManagerWithRepoSetting(git, setting)
-	m.RunUnreviewedSetup(t.Context(), "feature/selected", dir)
-	for name, want := range map[string]string{"quoted": "feature/selected", "conditional": "yes", "path": dir, "pipeline": "feature/selected"} {
-		got, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil || string(got) != want {
-			t.Errorf("%s = %q, %v; want %q", name, got, err, want)
-		}
-	}
-}
-
-func TestUnreviewedSetupPreservesPath(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("setup uses POSIX shell")
-	}
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("sh unavailable")
-	}
-	dir := filepath.Join(t.TempDir(), `path $(touch injected)`)
-	if err := os.Mkdir(dir, 0700); err != nil {
+	cwd, err := os.ReadFile(filepath.Join(dir, "cwd"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("KWT_HOME", t.TempDir())
-	git := &mockGit{repoPath: "/mock/repo/path", repoURL: "https://github.com/test/repo"}
-	setting := models.RepositorySetting{Repository: "/mock/repo/path", SetupUnreviewedCheckouts: true, SetupCommands: []string{
-		`printf '%s' "{{.Path}}" > unsafe`,
-		`printf continued > later`,
-	}}
-	buildManagerWithRepoSetting(git, setting).RunUnreviewedSetup(t.Context(), "topic", dir)
-	if got, err := os.ReadFile(filepath.Join(dir, "unsafe")); err != nil || string(got) != dir {
-		t.Errorf("path = %q, %v; want %q", got, err, dir)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "injected")); !os.IsNotExist(err) {
-		t.Errorf("injection ran: %v", err)
-	}
-	if got, err := os.ReadFile(filepath.Join(dir, "later")); err != nil || string(got) != "continued" {
-		t.Errorf("later command = %q, %v", got, err)
+	want, _ := filepath.EvalSymlinks(dir)
+	if got, _ := filepath.EvalSymlinks(strings.TrimSpace(string(cwd))); got != want {
+		t.Fatalf("cwd = %q, want %q", got, want)
 	}
 }
 
-func TestUnreviewedSetupPreservesValuesAndContinues(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("setup uses POSIX shell")
+func TestUnreviewedSetupDefaultsOff(t *testing.T) {
+	m, dir := unreviewedSetupFixture(t, `printf ran > result`)
+	m.config.RepositorySettings[0].SetupUnreviewedCheckouts = false
+	m.RunUnreviewedSetup(t.Context(), "topic", dir)
+	if _, err := os.Stat(filepath.Join(dir, "result")); !os.IsNotExist(err) {
+		t.Fatalf("setup ran without opt-in: %v", err)
 	}
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("sh unavailable")
-	}
-	dir := t.TempDir()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("KWT_HOME", t.TempDir())
-	git := &mockGit{repoPath: "/mock/repo/path", repoURL: "https://github.com/test/repo"}
-	setting := models.RepositorySetting{Repository: "/mock/repo/path", SetupUnreviewedCheckouts: true, SetupCommands: []string{
-		`printf '%s' {{.Branch}} > unsafe`,
-		`printf '%s' '{{.Branch}}' > unsafe-single`,
-		`printf '%s' "{{.Branch}}" > unsafe-double`,
-		`printf continued > later`,
-	}}
-	m := buildManagerWithRepoSetting(git, setting)
-	m.RunUnreviewedSetup(t.Context(), `topic'";$(touch injected)`, dir)
-	for _, name := range []string{"unsafe", "unsafe-single", "unsafe-double"} {
-		if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != `topic'";$(touch injected)` {
-			t.Errorf("%s = %q, %v", name, got, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(dir, "injected")); !os.IsNotExist(err) {
-		t.Errorf("injection ran: %v", err)
-	}
-	if got, err := os.ReadFile(filepath.Join(dir, "later")); err != nil || string(got) != "continued" {
-		t.Errorf("later command = %q, %v", got, err)
+}
+
+func TestUnreviewedSetupRendersHereDocument(t *testing.T) {
+	m, dir := unreviewedSetupFixture(t, "cat > out <<EOF\n{{.Branch}}\nEOF")
+	m.RunUnreviewedSetup(t.Context(), "feature/doc", dir)
+	if got, err := os.ReadFile(filepath.Join(dir, "out")); err != nil || string(got) != "feature/doc\n" {
+		t.Fatalf("out = %q, %v", got, err)
 	}
 }

@@ -103,16 +103,7 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) b
 	data := buildSetupTemplateData(m.git, branch, path)
 	env := credentials.StripEnvironment(os.Environ(), credentials.ProtectedNames(m.config))
 	executor := &safeSetupExecutor{env: env}
-	var commands []string
-	for _, result := range template.RenderShellCommands(setting.SetupCommands, data) {
-		if result.Err != nil {
-			fmt.Fprintf(os.Stderr, "[kwt] setup command template error: %v\n", result.Err)
-			continue
-		}
-		commands = append(commands, result.Rendered)
-	}
-	runSetup(ctx, executor, path, commands)
-	return len(commands) > 0
+	return len(runRenderedSetup(ctx, executor, path, setting.SetupCommands, data)) > 0
 }
 
 type safeSetupExecutor struct{ env []string }
