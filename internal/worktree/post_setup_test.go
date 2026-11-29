@@ -225,3 +225,17 @@ func TestUnreviewedSetupRendersHereDocument(t *testing.T) {
 		t.Fatalf("out = %q, %v", got, err)
 	}
 }
+
+func TestUnreviewedSetupSkipsUnsafeBranch(t *testing.T) {
+	for _, branch := range []string{"x$(touch injected)", "o'b", "a;b", "-x"} {
+		t.Run(branch, func(t *testing.T) {
+			m, dir := unreviewedSetupFixture(t, `printf ran > ran`, `sh -c 'echo {{.Branch}}' > echoed`)
+			m.RunUnreviewedSetup(t.Context(), branch, dir)
+			for _, name := range []string{"ran", "echoed", "injected"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+					t.Errorf("%s exists: %v", name, err)
+				}
+			}
+		})
+	}
+}

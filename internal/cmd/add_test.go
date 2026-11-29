@@ -769,9 +769,15 @@ func TestAddUnreviewedRepositorySetup(t *testing.T) {
 		t.Skip("setup uses POSIX shell")
 	}
 	for _, tc := range []struct {
-		name            string
-		remote, enabled bool
-	}{{"local-enabled", false, true}, {"local-default", false, false}, {"remote-enabled", true, true}, {"remote-default", true, false}} {
+		name, branch          string
+		remote, enabled, runs bool
+	}{
+		{"local-enabled", "feature/literal", false, true, true},
+		{"local-default", "feature/literal", false, false, false},
+		{"remote-enabled", "feature/literal", true, true, true},
+		{"remote-default", "feature/literal", true, false, false},
+		{"remote-unsafe-branch", "feature/x$(touch${IFS}injected)", true, true, false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetFleetCommandDeps(t)
 			resetAddCommandFlags(t)
@@ -780,27 +786,28 @@ func TestAddUnreviewedRepositorySetup(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			t.Chdir(repo)
 			require.NoError(t, os.WriteFile(filepath.Join(repo, "copy-me"), []byte("private"), 0600))
-			runTUITestGit(t, repo, "branch", "feature/literal")
+			runTUITestGit(t, repo, "branch", tc.branch)
 			if tc.remote {
 				remote := filepath.Join(t.TempDir(), "origin.git")
 				runTUITestGit(t, filepath.Dir(remote), "init", "--bare", "-b", "main", remote)
 				runTUITestGit(t, repo, "remote", "add", "origin", remote)
-				runTUITestGit(t, repo, "push", "origin", "feature/literal")
-				runTUITestGit(t, repo, "branch", "-D", "feature/literal")
-				addFrom = "origin/feature/literal"
+				runTUITestGit(t, repo, "push", "origin", tc.branch)
+				runTUITestGit(t, repo, "branch", "-D", tc.branch)
+				addFrom = "origin/" + tc.branch
 			}
 			viper.Set("repository_settings", []models.RepositorySetting{{Repository: repo, SetupUnreviewedCheckouts: tc.enabled, CopyFiles: []string{"copy-me"}, SetupCommands: []string{`printf '%s\n%s\n' "{{.Branch}}" "{{.Path}}" > setup-result`, `pwd > setup-pwd`}}})
 			path := filepath.Join(t.TempDir(), "worktree space")
 			cmd, _, _ := fleetTestCommand()
-			require.NoError(t, runAdd(cmd, []string{"feature/literal", path}))
+			require.NoError(t, runAdd(cmd, []string{tc.branch, path}))
 			assert.NoFileExists(t, filepath.Join(path, "copy-me"))
-			if !tc.enabled {
+			assert.NoFileExists(t, filepath.Join(path, "injected"))
+			if !tc.runs {
 				assert.NoFileExists(t, filepath.Join(path, "setup-result"))
 				return
 			}
 			got, err := os.ReadFile(filepath.Join(path, "setup-result"))
 			require.NoError(t, err)
-			assert.Equal(t, "feature/literal\n"+path+"\n", string(got))
+			assert.Equal(t, tc.branch+"\n"+path+"\n", string(got))
 			pwd, err := os.ReadFile(filepath.Join(path, "setup-pwd"))
 			require.NoError(t, err)
 			actual, err := filepath.EvalSymlinks(strings.TrimSpace(string(pwd)))

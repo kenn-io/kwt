@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
+	"unicode"
 
 	"go.kenn.io/kwt/internal/command"
 	"go.kenn.io/kwt/internal/credentials"
@@ -100,10 +102,25 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 	if setting == nil || !setting.SetupUnreviewedCheckouts || len(setting.SetupCommands) == 0 {
 		return
 	}
+	if !shellSafeBranch(branch) {
+		fmt.Fprintln(os.Stderr, "[kwt] setup skipped: branch name contains characters unsafe for shell commands")
+		return
+	}
 	data := buildSetupTemplateData(m.git, branch, path)
 	env := credentials.StripEnvironment(os.Environ(), credentials.ProtectedNames(m.config))
 	executor := &safeSetupExecutor{env: env}
 	runRenderedSetup(ctx, executor, path, setting.SetupCommands, data)
+}
+
+// shellSafeBranch reports whether a branch name is plain data in any shell
+// context, so rendering it into trusted setup commands cannot inject code.
+func shellSafeBranch(branch string) bool {
+	for i, r := range branch {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && (i == 0 || !strings.ContainsRune("._-/+=@,%#", r)) {
+			return false
+		}
+	}
+	return branch != ""
 }
 
 type safeSetupExecutor struct{ env []string }
