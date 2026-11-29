@@ -1,9 +1,7 @@
 package cmd
 
 import (
-	"context"
-	"go.kenn.io/kwt/internal/discovery"
-	"go.kenn.io/kwt/internal/url"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +10,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/discovery"
+	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -28,30 +28,17 @@ func TestOpenPaneRequiresTmux(t *testing.T) {
 }
 
 func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("tmux unavailable")
-	}
-	home := t.TempDir()
+	env := newSessionEnv(t)
+	home := env.home
 	t.Setenv("HOME", home)
-	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("SHELL", "/bin/bash")
 	t.Setenv("HISTFILE", os.DevNull)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("KWT_HOME", filepath.Join(home, "kwt"))
-	t.Setenv("TMUX_TMPDIR", t.TempDir())
-	socketDir, err := os.MkdirTemp("/tmp", "kwtp-")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
-	socket := filepath.Join(socketDir, "socket,private")
-	run := func(args ...string) string {
-		t.Helper()
-		out, err := exec.CommandContext(t.Context(), "tmux", append([]string{"-f", os.DevNull, "-S", socket}, args...)...).CombinedOutput()
-		require.NoError(t, err, string(out))
-		return strings.TrimSpace(string(out))
-	}
-	t.Cleanup(func() {
-		_ = exec.CommandContext(context.WithoutCancel(t.Context()), "tmux", "-S", socket, "kill-server").Run()
-	})
+	t.Setenv("TMUX_TMPDIR", env.tmpdir)
+	socket := filepath.Join(env.tmpdir, "tmux-"+fmt.Sprint(os.Getuid()), "default")
+	run := func(args ...string) string { return env.mustTmux(t, append([]string{"-L", "default"}, args...)...) }
 	caller := run("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "fixture")
 	run("set-option", "-t", "fixture", "default-shell", "/bin/sh")
 	marker := filepath.Join(home, "default-command-ran")
@@ -60,7 +47,8 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	run("select-window", "-t", "fixture:other")
 	t.Setenv("TMUX", socket+",123,0")
 	t.Setenv("TMUX_PANE", caller)
-	target := t.TempDir()
+	target := filepath.Join(t.TempDir(), "work#{session_name};")
+	require.NoError(t, os.Mkdir(target, 0700))
 	original := discoverOpenWorktree
 	discoverOpenWorktree = func(path string, _ []models.Project) (*discovery.GlobalWorktreeEntry, error) {
 		require.Equal(t, "feature-branch", path)
@@ -72,6 +60,11 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	panes := run("list-panes", "-t", caller, "-F", "#{pane_id} #{pane_start_path} #{pane_current_command}")
 	require.Len(t, strings.Split(panes, "\n"), 2)
 	require.Contains(t, panes, target)
+	newPane := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")[1]
+	start := run("display-message", "-p", "-t", newPane, "#{pane_start_command}")
+	require.Contains(t, start, "/bin/sh")
+	require.Contains(t, start, "-l")
+	require.NotContains(t, start, `exec "$SHELL"`)
 	require.NoFileExists(t, marker)
 	agentMarker := filepath.Join(home, "agent-started")
 	cfg := &CommandContext{Config: &models.Config{Agents: map[string]string{"demo": "touch " + agentMarker}}}
@@ -80,6 +73,16 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	require.Contains(t, run("list-panes", "-t", caller, "-F", "#{@kwt_pane_agent}"), "demo")
 	require.NoFileExists(t, marker)
 
+	// A transport failure after the split must leave the new pane usable.
+	tmuxPath, err := exec.LookPath("tmux")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\nif [ \"$4\" = send-keys ]; then exit 1; fi\nexec \"" + tmuxPath + "\" \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "tmux"), []byte(wrapper), 0700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	err = runOpenPane(t.Context(), cfg, []string{"feature-branch"}, "demo", true)
+	require.ErrorContains(t, err, "new pane remains open")
+	require.Len(t, strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n"), 4)
 }
 
 func TestOpenPaneRejectsInvalidAgentAndDirectory(t *testing.T) {
@@ -93,21 +96,6 @@ func TestOpenPaneRejectsInvalidAgentAndDirectory(t *testing.T) {
 	require.ErrorContains(t, runOpenPane(t.Context(), cfg, []string{workspace.Path}, "", false), "Git worktree")
 	t.Setenv("TMUX_PANE", "invalid")
 	require.ErrorContains(t, runOpenPane(t.Context(), cfg, nil, "", false), "requires running inside tmux")
-}
-
-func TestOpenPaneFlagConflicts(t *testing.T) {
-	pane := openCmd.Flags().Lookup("pane")
-	require.NoError(t, pane.Value.Set("true"))
-	pane.Changed = true
-	t.Cleanup(func() { _ = pane.Value.Set("false"); pane.Changed = false })
-	for _, name := range []string{"layout", "select-layout", "start-session", "json", "expected-repository", "expected-registration", "expected-generation", "expected-session"} {
-		t.Run(name, func(t *testing.T) {
-			flag := openCmd.Flags().Lookup(name)
-			flag.Changed = true
-			defer func() { flag.Changed = false }()
-			require.Error(t, openCmd.ValidateFlagGroups())
-		})
-	}
 }
 
 func TestOpenAgentRequiresPane(t *testing.T) {

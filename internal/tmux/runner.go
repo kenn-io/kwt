@@ -384,6 +384,15 @@ func (r *WorkspaceRunner) AttachProtected(
 	return r.tmux.AttachSessionWithoutEnvironment(ctx, session)
 }
 
+// LiteralDirectory protects a start directory from tmux format and command parsing.
+func LiteralDirectory(dir string) string {
+	dir = strings.ReplaceAll(dir, "#", "##")
+	if strings.HasSuffix(dir, ";") {
+		dir += "/."
+	}
+	return dir
+}
+
 // ValidateStartDirectory rejects paths tmux would interpret as format syntax
 // when they are passed as pane and window start directories.
 func ValidateStartDirectory(worktreeDir string) error {

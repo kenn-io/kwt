@@ -19,10 +19,16 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 	}
 	var agentCommand string
 	if agentSet {
-		var err error
-		agentCommand, err = tmux.ResolveAgentCommand(command.Config.Agents, agent)
-		if err != nil {
-			return err
+		if strings.TrimSpace(agent) == "" {
+			return fmt.Errorf("empty agent name")
+		}
+		var ok bool
+		agentCommand, ok = command.Config.Agents[agent]
+		if !ok {
+			return fmt.Errorf("unknown agent %q", agent)
+		}
+		if strings.TrimSpace(agentCommand) == "" {
+			return fmt.Errorf("agent %q has empty command", agent)
 		}
 	}
 	if len(args) == 1 {
@@ -43,22 +49,26 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 	if err := rejectProtectedWorkspaceOpen(ctx, entry.Path, entry.Generation); err != nil {
 		return err
 	}
-	if err := tmux.ValidateStartDirectory(entry.Path); err != nil {
-		return err
-	}
 	if err := acknowledgeRemoteSourcePath(entry.Path); err != nil {
 		return err
 	}
 	runner := tmuxrestore.Tmux{Socket: socket, StripNames: credentials.ProtectedNames(command.Config)}
-	out, err := runner.Run(ctx, "split-window", "-P", "-F", "#{pane_id}", "-t", pane, "-c", entry.Path, `exec "$SHELL" -i`)
+	shell, err := runner.Run(ctx, "display-message", "-p", "-t", pane, "#{default-shell}")
+	if err != nil {
+		return fmt.Errorf("resolve tmux default shell: %w", err)
+	}
+	out, err := runner.Run(ctx, "split-window", "-P", "-F", "#{pane_id}", "-t", pane, "-c", tmux.LiteralDirectory(entry.Path), strings.TrimSpace(shell), "-l")
 	if err != nil {
 		return err
 	}
 	if agentSet {
 		for _, args := range tmux.BuildPaneCommandSequence([]string{strings.TrimSpace(out)}, []string{agentCommand}, []string{agent}) {
+			if args[0] == "select-pane" {
+				continue
+			}
 			_, err := runner.Run(ctx, args...)
 			if err != nil && args[0] != "set-option" {
-				return err
+				return fmt.Errorf("deliver agent command; new pane remains open: %w", err)
 			}
 		}
 	}

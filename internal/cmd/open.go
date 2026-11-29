@@ -64,7 +64,7 @@ directory and attach to its tmux workspace, creating the workspace with the
 resolved layout if it does not yet exist. A pattern filters the worktree list.
 An exact worktree path or registered directory workspace path resolves directly.
 Add --start-session to create or repair the workspace without attaching.
-Use --pane inside tmux to open a worktree in a new pane.`,
+Add --pane inside tmux to split the current pane and open a shell in the worktree.`,
 	Example: `  # Pick a worktree and open its workspace
   kwt open
 
@@ -77,7 +77,7 @@ Use --pane inside tmux to open a worktree in a new pane.`,
   # Open a registered directory workspace
   kwt open /path/to/directory-workspace
 
-  # Open a branch in a new pane, optionally running a configured agent
+  # Split the current tmux pane into a worktree and run a configured agent there
   kwt open mybranch --pane --agent codex
 
   # Force a specific layout

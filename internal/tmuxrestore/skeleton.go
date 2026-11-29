@@ -54,10 +54,6 @@ type BuiltWindow struct {
 	LayoutDiffers bool
 }
 
-// literalDir escapes dir for tmux, which expands formats such as #(command)
-// in start directories.
-func literalDir(dir string) string { return strings.ReplaceAll(dir, "#", "##") }
-
 // resolveDir returns dir, or home with false when dir no longer exists.
 func resolveDir(dir, home string) (string, bool) {
 	if dir != "" {
@@ -79,7 +75,7 @@ func (b Builder) CreateSession(ctx context.Context, s Session, first Window) (Cr
 		paneDir, paneOK = resolveDir(first.Panes[0].Dir, b.Home)
 	}
 	args := []string{"new-session", "-d", "-P", "-F",
-		"#{session_id}\t#{window_id}\t#{window_index}\t#{pane_id}", "-s", s.Name, "-c", literalDir(path)}
+		"#{session_id}\t#{window_id}\t#{window_index}\t#{pane_id}", "-s", s.Name, "-c", kwttmux.LiteralDirectory(path)}
 	if !first.AutoRename && first.Name != "" {
 		args = append(args, "-n", first.Name)
 	}
@@ -132,7 +128,7 @@ func (b Builder) CreateSession(ctx context.Context, s Session, first Window) (Cr
 	if err != nil {
 		return created, err
 	}
-	respawn := append([]string{"respawn-pane", "-k", "-c", literalDir(paneDir), "-t", created.PaneID}, shell...)
+	respawn := append([]string{"respawn-pane", "-k", "-c", kwttmux.LiteralDirectory(paneDir), "-t", created.PaneID}, shell...)
 	if _, err := b.Tmux.Run(ctx, respawn...); err != nil {
 		return created, fmt.Errorf("start first pane of %q: %w", s.Name, err)
 	}
@@ -205,7 +201,7 @@ func (b Builder) Adopt(ctx context.Context, paneID string, first Window) (Create
 	if ok && dir != f[3] {
 		// Respawning without a command reruns kwt's login shell in the
 		// saved directory.
-		if _, err := b.Tmux.Run(ctx, "respawn-pane", "-k", "-c", literalDir(dir), "-t", paneID); err != nil {
+		if _, err := b.Tmux.Run(ctx, "respawn-pane", "-k", "-c", kwttmux.LiteralDirectory(dir), "-t", paneID); err != nil {
 			return created, fmt.Errorf("move first pane: %w", err)
 		}
 	}
@@ -232,7 +228,7 @@ func (b Builder) BuildWindow(ctx context.Context, sessionID string, index int, w
 		dir, ok = resolveDir(w.Panes[0].Dir, b.Home)
 	}
 	args := []string{"new-window", "-d", "-P", "-F", "#{window_id}\t#{pane_id}",
-		"-t", fmt.Sprintf("%s:%d", sessionID, index), "-c", literalDir(dir)}
+		"-t", fmt.Sprintf("%s:%d", sessionID, index), "-c", kwttmux.LiteralDirectory(dir)}
 	if !w.AutoRename && w.Name != "" {
 		args = append(args, "-n", w.Name)
 	}
@@ -276,7 +272,7 @@ func (b Builder) fill(ctx context.Context, windowID string, first BuiltPane, w W
 	newest := first.ID
 	for _, pane := range w.Panes[1:] {
 		dir, ok := resolveDir(pane.Dir, b.Home)
-		split := append([]string{"split-window", "-d", "-P", "-F", "#{pane_id}", "-c", literalDir(dir), "-t", newest}, shell...)
+		split := append([]string{"split-window", "-d", "-P", "-F", "#{pane_id}", "-c", kwttmux.LiteralDirectory(dir), "-t", newest}, shell...)
 		out, err := b.Tmux.Run(ctx, append(split, ";", "select-layout", "-t", windowID, "even-vertical")...)
 		if err != nil {
 			return built, fmt.Errorf("split pane %d: %w", pane.Index, err)

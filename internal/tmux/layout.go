@@ -185,26 +185,14 @@ func validatePaneCommand(layoutName string, pane string, agents map[string]strin
 	if agent == "" {
 		return fmt.Errorf("layout %q has empty agent reference", layoutName)
 	}
-	_, err := ResolveAgentCommand(agents, agent)
-	if err != nil {
-		return fmt.Errorf("layout %q references %w", layoutName, err)
-	}
-	return nil
-}
-
-// ResolveAgentCommand resolves a configured agent to its nonempty command.
-func ResolveAgentCommand(agents map[string]string, name string) (string, error) {
-	if strings.TrimSpace(name) == "" {
-		return "", fmt.Errorf("empty agent name")
-	}
-	command, ok := agents[name]
+	command, ok := agents[agent]
 	if !ok {
-		return "", fmt.Errorf("unknown agent %q", name)
+		return fmt.Errorf("layout %q references unknown agent %q", layoutName, agent)
 	}
 	if strings.TrimSpace(command) == "" {
-		return "", fmt.Errorf("agent %q has empty command", name)
+		return fmt.Errorf("layout %q references agent %q with empty command", layoutName, agent)
 	}
-	return command, nil
+	return nil
 }
 
 // ResolvePaneCommands replaces agent:<name> pane references with the literal
@@ -223,12 +211,12 @@ func ResolvePaneCommands(layout models.Layout, agents map[string]string) (models
 			resolved.Agents = make([]string, len(resolved.Panes))
 		}
 		resolved.Agents[i] = agent
-		command, err := ResolveAgentCommand(agents, agent)
-		if err != nil {
-			if agent == "" {
-				return models.Layout{}, fmt.Errorf("layout %q references unknown agent %q", layout.Name, agent)
-			}
-			return models.Layout{}, fmt.Errorf("layout %q references %w", layout.Name, err)
+		command, ok := agents[agent]
+		if !ok {
+			return models.Layout{}, fmt.Errorf("layout %q references unknown agent %q", layout.Name, agent)
+		}
+		if strings.TrimSpace(command) == "" {
+			return models.Layout{}, fmt.Errorf("layout %q references agent %q with empty command", layout.Name, agent)
 		}
 		resolved.Panes[i] = command
 	}
