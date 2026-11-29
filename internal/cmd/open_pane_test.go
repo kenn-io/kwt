@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/tmuxrestore"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -129,6 +132,55 @@ func TestOpenPaneLoginProfile(t *testing.T) {
 	run("set-environment", "-u", "-t", "fixture", "ZDOTDIR")
 }
 
+func TestOpenPaneTcshLoginAgent(t *testing.T) {
+	tcsh, err := exec.LookPath("tcsh")
+	if err != nil {
+		t.Skip("tcsh unavailable")
+	}
+	tmux, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Skip("tmux unavailable")
+	}
+	binary := buildDaemonTestBinary(t, daemonTestBuild{Name: "kwt"})
+	home := t.TempDir()
+	env := newSessionEnv(t)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("KWT_HOME", env.home)
+	t.Setenv("TMUX_TMPDIR", env.tmpdir)
+	t.Setenv("TMUX", "")
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"} {
+		t.Setenv(name, "")
+	}
+	// The server starts without the login-only agent directory in its PATH.
+	t.Setenv("PATH", "/usr/bin:/bin:"+filepath.Dir(tmux))
+	bin := filepath.Join(home, "login-bin")
+	require.NoError(t, os.Mkdir(bin, 0700))
+	marker := filepath.Join(home, "agent-started")
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".login"), []byte("setenv PATH "+bin+":$PATH\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "kwt-synthetic-tcsh-agent"), []byte("#!/bin/sh\nprintf started > "+marker+"\n"), 0700))
+	// Verify the fixture independently using tcsh's login-shell argv[0].
+	login := exec.CommandContext(t.Context(), tcsh, "-i", "-c", "kwt-synthetic-tcsh-agent")
+	login.Args[0] = "-" + filepath.Base(tcsh)
+	login.Env = env.environ()
+	output, err := login.CombinedOutput()
+	require.NoError(t, err, string(output))
+	require.FileExists(t, marker)
+	require.NoError(t, os.Remove(marker))
+	target := newTUITestRepoAt(t, filepath.Join(t.TempDir(), "worktree"))
+	config := fmt.Sprintf("[agents]\ndemo = 'kwt-synthetic-tcsh-agent'\n\n[[projects]]\nrepository = 'github.com/acme/widget'\nname = 'widget'\npath = %q\n", target)
+	require.NoError(t, os.WriteFile(filepath.Join(env.home, "config.toml"), []byte(config), 0600))
+	caller := env.mustTmux(t, "-L", "default", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "fixture", "exec /bin/sh")
+	env.mustTmux(t, "-L", "default", "set-option", "-t", "fixture", "default-shell", tcsh)
+	socket := filepath.Join(env.tmpdir, "tmux-"+fmt.Sprint(os.Getuid()), "default")
+	cmd := exec.CommandContext(t.Context(), binary, "open", target, "--pane", "--agent", "demo")
+	cmd.Env = env.environ("TMUX="+socket+",123,0", "TMUX_PANE="+caller)
+	output, err = cmd.CombinedOutput()
+	require.NoError(t, err, string(output))
+	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 5*time.Second, 50*time.Millisecond, "agent from tcsh .login PATH did not start")
+}
+
 func TestOpenPaneMultilineEnvironment(t *testing.T) {
 	f := newPaneFixture(t)
 	run, caller := f.run, f.caller
@@ -203,10 +255,44 @@ func TestOpenPaneFlagsReachAgent(t *testing.T) {
 
 func TestPaneAgentShellKeepsRejectedLoginCombinationOff(t *testing.T) {
 	for _, shell := range []string{"/bin/bash", "/opt/homebrew/bin/zsh", "/bin/ksh"} {
-		require.Equal(t, []string{shell, "-l", "-i", "-c", "agent"}, paneAgentShell(shell, "agent"))
+		got, err := paneAgentShell(shell, "agent")
+		require.NoError(t, err)
+		require.Equal(t, []string{shell, "-l", "-i", "-c", "agent"}, got)
 	}
-	for _, shell := range []string{"/bin/csh", "/bin/tcsh", "/bin/sh", "/tmp/custom-shell"} {
-		require.Equal(t, []string{shell, "-i", "-c", "agent"}, paneAgentShell(shell, "agent"))
+	for _, shell := range []string{"/bin/sh", "/tmp/custom-shell"} {
+		got, err := paneAgentShell(shell, "agent")
+		require.NoError(t, err)
+		require.Equal(t, []string{shell, "-i", "-c", "agent"}, got)
+	}
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	for _, shell := range []string{"/bin/csh", "/bin/tcsh"} {
+		got, err := paneAgentShell(shell, "agent;")
+		require.NoError(t, err)
+		require.Equal(t, []string{executable, "session", "pane-shell", shell, "-i", "-c", "agent;"}, got)
+		// The split-error redaction still recognizes the vector's tail.
+		err = &tmuxrestore.CommandError{Args: append([]string{"split-window"}, got...), Err: errors.New("failed")}
+		require.NotContains(t, err.Error(), "agent;")
+	}
+}
+
+func TestPaneShellTargetAcceptsOnlyLoginShellHandoff(t *testing.T) {
+	target, err := paneShellTarget([]string{"/usr/bin/tcsh", "-i", "-c", "agent --flag; x"})
+	require.NoError(t, err)
+	require.Equal(t, tmuxrestore.ExecTarget{Path: "/usr/bin/tcsh", Argv: []string{"-tcsh", "-i", "-c", "agent --flag; x"}}, target)
+	for _, args := range [][]string{
+		nil,
+		{"/bin/tcsh", "-i", "-c"},
+		{"/bin/tcsh", "-c", "-i", "agent"},
+		{"/bin/tcsh", "-i", "-c", ""},
+		{"/bin/tcsh", "-i", "-c", "agent", "extra"},
+		{"tcsh", "-i", "-c", "agent"},
+		{"/bin/sh", "-i", "-c", "agent"},
+		{"/bin/zsh", "-i", "-c", "agent"},
+	} {
+		_, err := paneShellTarget(args)
+		require.Error(t, err, args)
+		require.NotContains(t, err.Error(), "agent")
 	}
 }
 

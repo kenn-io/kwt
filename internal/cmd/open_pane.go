@@ -2,11 +2,13 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/tmuxrestore"
@@ -56,9 +58,9 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 	runner := tmuxrestore.Tmux{Socket: socket, StripNames: names}
 	return runGuardedWorktreeOperation(ctx, entry.Path, func(mainPath string, _ []models.Project) error {
 		return withCurrentWorktreeIdentity(ctx, mainPath, entry.Path, entry.Generation, func() error {
-			shell, err := (tmuxrestore.Builder{Tmux: runner}).Shell(ctx, pane)
+			shell, err := paneShell(ctx, runner, pane, agentCommand, agentSet)
 			if err != nil {
-				return fmt.Errorf("read invoking tmux pane %s: %w", pane, err)
+				return err
 			}
 			strip, err := (tmuxrestore.Builder{Tmux: runner}).PaneMaskedNames(ctx, pane)
 			if err != nil {
@@ -67,9 +69,6 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 			launch := []string{"/usr/bin/env"}
 			for _, name := range strip {
 				launch = append(launch, "-u", tmux.LiteralArg(name))
-			}
-			if agentSet {
-				shell = paneAgentShell(shell[0], agentCommand)
 			}
 			for _, arg := range shell {
 				launch = append(launch, tmux.LiteralArg(arg))
@@ -88,14 +87,67 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 	})
 }
 
+// paneShell is the invoking pane's shell, running the agent command when one
+// is set.
+func paneShell(ctx context.Context, runner tmuxrestore.Tmux, pane, agentCommand string, agentSet bool) ([]string, error) {
+	shell, err := (tmuxrestore.Builder{Tmux: runner}).Shell(ctx, pane)
+	if err != nil {
+		return nil, fmt.Errorf("read invoking tmux pane %s: %w", pane, err)
+	}
+	if !agentSet {
+		return shell, nil
+	}
+	return paneAgentShell(shell[0], agentCommand)
+}
+
 // paneAgentShell runs the agent as one opaque argv command so the shell's own
 // startup reads keep the terminal. Shells known to accept -l -i -c also read
-// their login profile, as layout agents do. Others, such as csh and tcsh, reject
-// that combination, so they keep -i -c.
-func paneAgentShell(shell, agentCommand string) []string {
+// their login profile, as layout agents do. Others keep -i -c. csh and tcsh
+// reject -l with -c and read their login files only as a login shell, so kwt
+// hands off to them with a leading "-" in argv[0].
+func paneAgentShell(shell, agentCommand string) ([]string, error) {
 	switch filepath.Base(shell) {
 	case "bash", "zsh", "ksh":
-		return []string{shell, "-l", "-i", "-c", agentCommand}
+		return []string{shell, "-l", "-i", "-c", agentCommand}, nil
+	case "csh", "tcsh":
+		executable, err := os.Executable()
+		if err != nil || !filepath.IsAbs(executable) {
+			return nil, errors.New("locate the kwt executable for the pane's login shell")
+		}
+		return []string{executable, "session", "pane-shell", shell, "-i", "-c", agentCommand}, nil
 	}
-	return []string{shell, "-i", "-c", agentCommand}
+	return []string{shell, "-i", "-c", agentCommand}, nil
+}
+
+// sessionPaneShellCmd turns a pane's process into a csh or tcsh login shell
+// running one command. It keeps no state and reads no configuration, so the
+// command stays out of kwt's own output.
+var sessionPaneShellCmd = &cobra.Command{
+	Use:                "pane-shell <shell> -i -c <command>",
+	Short:              "Start a pane's csh or tcsh login shell",
+	Long:               `kwt open --pane --agent starts this inside a new pane. It is not run by people.`,
+	Hidden:             true,
+	DisableFlagParsing: true,
+	RunE: func(_ *cobra.Command, args []string) error {
+		target, err := paneShellTarget(args)
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("start %s: %w", target.Path, tmuxrestore.Exec(target))
+	},
+}
+
+func init() { sessionCmd.AddCommand(sessionPaneShellCmd) }
+
+// paneShellTarget accepts only an absolute csh or tcsh path followed by -i -c
+// and one command, so the entrypoint cannot run other programs.
+func paneShellTarget(args []string) (tmuxrestore.ExecTarget, error) {
+	if len(args) != 4 || args[1] != "-i" || args[2] != "-c" || args[3] == "" || !filepath.IsAbs(args[0]) {
+		return tmuxrestore.ExecTarget{}, errors.New("pane-shell takes an absolute csh or tcsh path, -i, -c, and a command")
+	}
+	base := filepath.Base(args[0])
+	if base != "csh" && base != "tcsh" {
+		return tmuxrestore.ExecTarget{}, errors.New("pane-shell starts only csh or tcsh")
+	}
+	return tmuxrestore.ExecTarget{Path: args[0], Argv: []string{"-" + base, "-i", "-c", args[3]}}, nil
 }
