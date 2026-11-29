@@ -427,15 +427,15 @@ Kwt deliberately removes `TMUX_TMPDIR` for the canonical server, so clients
 that attach independently, including remote clients, must do the same.
 
 Inside tmux 2.1 or newer, `kwt open <worktree> --pane` splits the invoking
-pane and starts a login shell in the Git worktree. tmux selects the new pane.
-Add `--agent <name>` to start a configured agent in the caller's interactive
-shell; `--agent` requires `--pane`. Pane lifetime follows tmux settings when
-the agent exits. Pane mode is placement only: it neither creates or repairs a
-workspace session nor applies a layout. It cannot be combined with `--layout`,
-`--select-layout`, `--start-session`, `--json`, or any `--expected-*` flag. It
-does not open registered directory workspaces; protected pull-request
-workspaces still require `kwt pr attach`. Credential variables are removed from
-the new pane's environment without changing the caller's tmux environment.
+pane and starts a login shell in the Git worktree; tmux selects the new pane.
+`--agent <name>` requires `--pane` and starts the pane's shell with that
+configured agent as its command. The pane closes when the agent exits unless
+tmux's `remain-on-exit` is set. Pane mode creates or repairs no workspace
+session and applies no layout, so it rejects `--layout`, `--select-layout`,
+`--start-session`, `--json`, and `--expected-*`. It opens Git worktrees only;
+protected pull-request workspaces still require `kwt pr attach`. Credential and
+VS Code launcher variables are removed from the new pane without changing the
+caller's tmux environment.
 
 An exact worktree-root path is resolved directly from Git before pattern
 matching, including registered primary checkouts and linked worktrees outside

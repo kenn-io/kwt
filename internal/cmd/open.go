@@ -77,7 +77,7 @@ Add --pane inside tmux to split the current pane and open a shell in the worktre
   # Open a registered directory workspace
   kwt open /path/to/directory-workspace
 
-  # Split the current tmux pane into a worktree and run a configured agent there
+  # Open a worktree in a new tmux pane running a configured agent
   kwt open mybranch --pane --agent codex
 
   # Force a specific layout

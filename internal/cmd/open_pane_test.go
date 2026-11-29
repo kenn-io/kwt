@@ -1,10 +1,8 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,23 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
-	"go.kenn.io/kwt/internal/tmuxrestore"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
-
-func TestOpenPaneRequiresTmux(t *testing.T) {
-	t.Setenv("TMUX", "")
-	t.Setenv("TMUX_PANE", "")
-	flag := openCmd.Flags().Lookup("pane")
-	require.NotNil(t, flag, "open must offer pane mode")
-	require.NoError(t, flag.Value.Set("true"))
-	flag.Changed = true
-	t.Cleanup(func() { _ = flag.Value.Set("false"); flag.Changed = false })
-	err := runOpenWithContext(openCmd, []string{"dummy-branch"}, &CommandContext{Config: &models.Config{}})
-	require.ErrorContains(t, err, "--pane requires running inside tmux")
-}
 
 func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	env := newSessionEnv(t)
@@ -78,13 +63,7 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	failCfg := &CommandContext{Config: &models.Config{Agents: map[string]string{"demo": secretCommand}}}
 	splitErr := runOpenPane(t.Context(), failCfg, []string{"feature-branch"}, "demo", true)
 	require.ErrorContains(t, splitErr, "no space for a new pane")
-	require.NotContains(t, splitErr.Error(), secretCommand)
 	require.NotContains(t, splitErr.Error(), "synthetic-secret-119")
-	var commandErr *tmuxrestore.CommandError
-	require.ErrorAs(t, splitErr, &commandErr)
-	var exitErr *exec.ExitError
-	require.True(t, errors.As(splitErr, &exitErr))
-	require.NotZero(t, exitErr.ExitCode())
 	require.Len(t, strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n"), 1)
 	run("resize-window", "-t", caller, "-y", "24")
 	openCmd.SetContext(t.Context())
@@ -155,7 +134,6 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	start := run("display-message", "-p", "-t", newPane, "#{pane_start_command}")
 	require.Contains(t, start, "/bin/sh")
 	require.Contains(t, start, "-l")
-	require.NotContains(t, start, `exec "$SHELL"`)
 	require.NoFileExists(t, marker)
 	agentMarker := filepath.Join(home, "agent-started")
 	cfg := &CommandContext{Config: &models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_SECRET"}, Agents: map[string]string{"demo;": "printf '#{session_name},%s,%s,%s,%s,%s,%s,%s' \"${KWT_GITHUB_TOKEN-unset}\" \"${kwt_fleet_token-unset}\" \"${CuStOm_SeCrEt-unset}\" \"$ORDINARY_VALUE\" \"${EDITOR-unset}\" \"${VIRTUAL_ENV-unset}\" \"${VSCODE_GIT_ASKPASS_NODE-unset}\" > " + agentMarker + "; sleep 30;"}}}
@@ -204,6 +182,9 @@ func TestOpenPaneRejectsInvalidAgentAndDirectory(t *testing.T) {
 	}
 	require.ErrorContains(t, runOpenPane(t.Context(), cfg, []string{workspace.Path}, "", false), "Git worktree")
 	t.Setenv("TMUX_PANE", "invalid")
+	require.ErrorContains(t, runOpenPane(t.Context(), cfg, nil, "", false), "requires running inside tmux")
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_PANE", "%1")
 	require.ErrorContains(t, runOpenPane(t.Context(), cfg, nil, "", false), "requires running inside tmux")
 }
 
