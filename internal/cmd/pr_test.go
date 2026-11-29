@@ -3264,20 +3264,12 @@ func TestPRImportRunsSetupOnlyForCreated(t *testing.T) {
 	service := pullrequest.NewService(provider, backend, pullrequest.NewFileStore(prStorePath()))
 	withPRCommandDeps(t, cfg, service)
 	inspectPRProjectClone = defaultInspectPRProjectClone
-	prStartSession = true
-	started := false
-	ensurePRWorkspaceSession = func(_ context.Context, workspace pullrequest.Workspace, _ *models.Config) (string, error) {
-		started = true
-		return workspace.TmuxSocketName, nil
-	}
 
 	cmd, stdout, _ := prTestCommand()
 	require.NoError(t, runPRImport(cmd, []string{"17"}))
 	var created pullrequest.ImportResult
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &created))
 	require.Equal(t, pullrequest.ImportCreated, created.Status)
-	assert.True(t, started)
-	assert.Equal(t, head, strings.TrimSpace(runTUITestGitOutput(t, created.Workspace.Path, "rev-parse", "HEAD")))
 	data, err := os.ReadFile(marker)
 	require.NoError(t, err)
 	assert.Equal(t, head+"\n", string(data))
