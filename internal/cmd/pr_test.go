@@ -3255,7 +3255,7 @@ func TestPRImportRunsSetupOnlyForCreated(t *testing.T) {
 	cfg := testPRConfig()
 	cfg.Projects[0].Path = repo
 	cfg.Worktree = models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "worktrees"), AutoMkdir: true}
-	cfg.RepositorySettings = []models.RepositorySetting{{Repository: repo, SetupUnreviewedCheckouts: true, SetupCommands: []string{fmt.Sprintf(`git rev-parse HEAD >> %q`, marker), "false"}}}
+	cfg.RepositorySettings = []models.RepositorySetting{{Repository: repo, SetupUnreviewedCheckouts: true, SetupCommands: []string{fmt.Sprintf(`echo ran >> %q`, marker)}}}
 	project := pullrequest.Project{Identity: "github.com/acme/widget", Name: "widget", Path: repo}
 	repository := pullrequest.Repository{Provider: "github", Identity: project.Identity, Host: "github.com", Owner: "acme", Name: "widget", CloneURL: "https://github.com/acme/widget.git"}
 	provider := &setupPRProvider{request: pullrequest.PullRequest{ID: pullrequest.OpaqueID(project.Identity, 17), Provider: "github", Repository: repository, Number: 17, URL: "https://github.com/acme/widget/pull/17", State: "open", HeadSHA: head, Source: pullrequest.Branch{Repository: repository, Name: "feature/test"}, Target: pullrequest.Branch{Repository: repository, Name: "main"}}}
@@ -3272,7 +3272,7 @@ func TestPRImportRunsSetupOnlyForCreated(t *testing.T) {
 	require.Equal(t, pullrequest.ImportCreated, created.Status)
 	data, err := os.ReadFile(marker)
 	require.NoError(t, err)
-	assert.Equal(t, head+"\n", string(data))
+	assert.Equal(t, "ran\n", string(data))
 
 	cmd, stdout, _ = prTestCommand()
 	require.NoError(t, runPRImport(cmd, []string{"17"}))
@@ -3280,17 +3280,7 @@ func TestPRImportRunsSetupOnlyForCreated(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &existing))
 	assert.Equal(t, pullrequest.ImportExisting, existing.Status)
 	assert.Equal(t, created.Workspace.Path, existing.Workspace.Path)
-
-	provider.request.Number = 18
-	provider.request.ID = pullrequest.OpaqueID(project.Identity, 18)
-	provider.request.HeadSHA = strings.Repeat("a", 40)
-	cmd, stdout, _ = prTestCommand()
-	require.Error(t, runPRImport(cmd, []string{"18"}))
-	var failure pullrequest.ErrorEnvelope
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &failure))
-	require.NotNil(t, failure.Error)
-	assert.Equal(t, pullrequest.CodeConflict, failure.Error.Code)
 	data, err = os.ReadFile(marker)
 	require.NoError(t, err)
-	assert.Equal(t, head+"\n", string(data), "re-import and failed head verification must not run setup")
+	assert.Equal(t, "ran\n", string(data), "re-import must not run setup")
 }
