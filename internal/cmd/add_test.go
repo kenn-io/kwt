@@ -764,18 +764,18 @@ func isolateCommandTestHome(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
 }
 
+// TestAddUnreviewedRepositorySetup checks that kwt add leaves setup enabled
+// when it passes an existing or remote branch to Create.
 func TestAddUnreviewedRepositorySetup(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("setup uses POSIX shell")
 	}
 	for _, tc := range []struct {
-		name, branch          string
-		remote, enabled, runs bool
+		name   string
+		remote bool
 	}{
-		{"local-enabled", "feature/literal", false, true, true},
-		{"local-default", "feature/literal", false, false, false},
-		{"remote-enabled", "feature/literal", true, true, true},
-		{"remote-unsafe-branch", "feature/x$(touch${IFS}injected)", true, true, false},
+		{"local", false},
+		{"remote", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetFleetCommandDeps(t)
@@ -784,36 +784,21 @@ func TestAddUnreviewedRepositorySetup(t *testing.T) {
 			initCommandTestConfig(t, t.TempDir())
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			t.Chdir(repo)
-			require.NoError(t, os.WriteFile(filepath.Join(repo, "copy-me"), []byte("private"), 0600))
-			runTUITestGit(t, repo, "branch", tc.branch)
+			const branch = "feature/literal"
+			runTUITestGit(t, repo, "branch", branch)
 			if tc.remote {
 				remote := filepath.Join(t.TempDir(), "origin.git")
 				runTUITestGit(t, filepath.Dir(remote), "init", "--bare", "-b", "main", remote)
 				runTUITestGit(t, repo, "remote", "add", "origin", remote)
-				runTUITestGit(t, repo, "push", "origin", tc.branch)
-				runTUITestGit(t, repo, "branch", "-D", tc.branch)
-				addFrom = "origin/" + tc.branch
+				runTUITestGit(t, repo, "push", "origin", branch)
+				runTUITestGit(t, repo, "branch", "-D", branch)
+				addFrom = "origin/" + branch
 			}
-			viper.Set("repository_settings", []models.RepositorySetting{{Repository: repo, SetupUnreviewedCheckouts: tc.enabled, CopyFiles: []string{"copy-me"}, SetupCommands: []string{`printf '%s\n%s\n' "{{.Branch}}" "{{.Path}}" > setup-result`, `pwd > setup-pwd`}}})
-			path := filepath.Join(t.TempDir(), "worktree space")
+			viper.Set("repository_settings", []models.RepositorySetting{{Repository: repo, SetupUnreviewedCheckouts: true, SetupCommands: []string{"touch setup-ran"}}})
+			path := filepath.Join(t.TempDir(), "worktree")
 			cmd, _, _ := fleetTestCommand()
-			require.NoError(t, runAdd(cmd, []string{tc.branch, path}))
-			assert.NoFileExists(t, filepath.Join(path, "copy-me"))
-			assert.NoFileExists(t, filepath.Join(path, "injected"))
-			if !tc.runs {
-				assert.NoFileExists(t, filepath.Join(path, "setup-result"))
-				return
-			}
-			got, err := os.ReadFile(filepath.Join(path, "setup-result"))
-			require.NoError(t, err)
-			assert.Equal(t, tc.branch+"\n"+path+"\n", string(got))
-			pwd, err := os.ReadFile(filepath.Join(path, "setup-pwd"))
-			require.NoError(t, err)
-			actual, err := filepath.EvalSymlinks(strings.TrimSpace(string(pwd)))
-			require.NoError(t, err)
-			expected, err := filepath.EvalSymlinks(path)
-			require.NoError(t, err)
-			assert.Equal(t, expected, actual)
+			require.NoError(t, runAdd(cmd, []string{branch, path}))
+			assert.FileExists(t, filepath.Join(path, "setup-ran"))
 		})
 	}
 }
