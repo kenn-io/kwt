@@ -57,6 +57,8 @@ func ensureFixtureTemplate(t *testing.T) string {
 	dir, err := os.MkdirTemp("", "kwt-worktree-template-")
 	require.NoError(t, err)
 	git(t, dir, "init", "-b", "main")
+	// Keep background maintenance from changing files while tests copy this repository.
+	git(t, dir, "config", "maintenance.auto", "false")
 	git(t, dir, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "--allow-empty", "-m", "initial")
 	fixtureTemplateDir = dir
 	return dir
