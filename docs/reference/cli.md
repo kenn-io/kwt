@@ -878,8 +878,9 @@ for a kwt worktree session, and `state` (`pending`, `creating`, or
 - **Conversations:** a pane that ran Claude Code, Codex, or `agy` resumes that
   conversation with the launch settings kwt recognized, such as the model and
   permission mode. A Codex conversation resumes with the model and reasoning
-  effort its last turn used, as recorded in its rollout file, so a `/model`
-  change after launch is kept. The report names any flags it dropped, never
+  effort its last turn used, as recorded in its rollout file, and a Claude
+  Code conversation with the model of its last reply, as recorded in its
+  transcript. So a `/model` change after launch is kept. The report names any flags it dropped, never
   their values.
   The agent starts as the program configured in `[agents]`, or by name from
   the pane's `PATH`, so an agent update between save and restore does not
@@ -971,8 +972,10 @@ Known limits:
   conversation, and
   a slow shutdown can drop a live one.
 - kwt replays the Claude permission mode the last hook saw. A mode change
-  after that is lost. A Claude Code `/model` change is also lost: Claude
-  resumes with its launch model.
+  after that is lost.
+- A Claude Code `/model` change made after the last reply is lost, and so is
+  a context-window choice such as `[1m]`, which the transcript does not
+  record.
 - A Codex `/model` change made after the last turn started is lost, as is
   any change in a compressed rollout file.
 - `--continue` reads Claude Code's state from its hooks, so a Claude Code
