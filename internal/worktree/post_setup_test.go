@@ -161,7 +161,7 @@ func TestRunPostWorktreeSetup_NoMatchingRepoSetting(t *testing.T) {
 }
 
 func TestUnreviewedSetupOptInAndShellSafety(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "path space $(touch injected)")
+	dir := filepath.Join(t.TempDir(), "path space")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestUnreviewedSetupOptInAndShellSafety(t *testing.T) {
 	}}
 	m := buildManagerWithRepoSetting(git, setting)
 	m.config.Fleet.TokenEnv = "CUSTOM_FLEET_TOKEN"
-	branch := `topic$(touch injected)"\x`
+	branch := `topic/selected`
 	m.RunUnreviewedSetup(t.Context(), branch, dir)
 	got, err := os.ReadFile(filepath.Join(dir, "result"))
 	if err != nil {
@@ -188,5 +188,79 @@ func TestUnreviewedSetupOptInAndShellSafety(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "injected")); !os.IsNotExist(err) {
 		t.Fatalf("injection: %v", err)
+	}
+}
+
+func TestUnreviewedSetupTemplateValues(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("KWT_HOME", t.TempDir())
+	git := &mockGit{repoPath: "/mock/repo/path", repoURL: "https://github.com/test/repo"}
+	setting := models.RepositorySetting{Repository: "/mock/repo/path", SetupUnreviewedCheckouts: true, SetupCommands: []string{
+		`printf '%s' '{{.Branch}}' > quoted`,
+		`{{if eq .Branch "feature/selected"}}printf yes{{else}}printf no{{end}} > conditional`,
+		`printf '%s' {{.Path}} > path`,
+		`printf '%s' '{{.Branch | printf "%s"}}' > pipeline`,
+	}}
+	m := buildManagerWithRepoSetting(git, setting)
+	m.RunUnreviewedSetup(t.Context(), "feature/selected", dir)
+	for name, want := range map[string]string{"quoted": "feature/selected", "conditional": "yes", "path": dir, "pipeline": "feature/selected"} {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(got) != want {
+			t.Errorf("%s = %q, %v; want %q", name, got, err, want)
+		}
+	}
+}
+
+func TestUnreviewedSetupSkipsUnsafePath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), `path $(touch injected)`)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("KWT_HOME", t.TempDir())
+	git := &mockGit{repoPath: "/mock/repo/path", repoURL: "https://github.com/test/repo"}
+	setting := models.RepositorySetting{Repository: "/mock/repo/path", SetupUnreviewedCheckouts: true, SetupCommands: []string{
+		`printf '%s' "{{.Path}}" > unsafe`,
+		`printf continued > later`,
+	}}
+	buildManagerWithRepoSetting(git, setting).RunUnreviewedSetup(t.Context(), "topic", dir)
+	if _, err := os.Stat(filepath.Join(dir, "unsafe")); !os.IsNotExist(err) {
+		t.Errorf("unsafe command ran: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "injected")); !os.IsNotExist(err) {
+		t.Errorf("injection ran: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "later")); err != nil || string(got) != "continued" {
+		t.Errorf("later command = %q, %v", got, err)
+	}
+}
+
+func TestUnreviewedSetupSkipsUnsafeRenderAndContinues(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("KWT_HOME", t.TempDir())
+	git := &mockGit{repoPath: "/mock/repo/path", repoURL: "https://github.com/test/repo"}
+	setting := models.RepositorySetting{Repository: "/mock/repo/path", SetupUnreviewedCheckouts: true, SetupCommands: []string{
+		`printf '%s' {{.Branch}} > unsafe`,
+		`printf '%s' '{{.Branch}}' > unsafe-single`,
+		`printf '%s' "{{.Branch}}" > unsafe-double`,
+		`printf continued > later`,
+	}}
+	m := buildManagerWithRepoSetting(git, setting)
+	m.RunUnreviewedSetup(t.Context(), `topic'";$(touch injected)`, dir)
+	for _, name := range []string{"unsafe", "unsafe-single", "unsafe-double"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s command ran: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "injected")); !os.IsNotExist(err) {
+		t.Errorf("injection ran: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "later")); err != nil || string(got) != "continued" {
+		t.Errorf("later command = %q, %v", got, err)
 	}
 }

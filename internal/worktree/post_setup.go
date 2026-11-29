@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
+
+	"github.com/google/safetext/shtemplate"
 
 	"go.kenn.io/kwt/internal/command"
 	"go.kenn.io/kwt/internal/credentials"
@@ -101,12 +104,22 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 		return
 	}
 	data := buildSetupTemplateData(m.git, branch, path)
-	refs := &template.TemplateData{Host: "${KWT_SETUP_HOST}", Owner: "${KWT_SETUP_OWNER}", Repository: "${KWT_SETUP_REPOSITORY}", FullPath: "${KWT_SETUP_FULL_PATH}", Branch: "${KWT_SETUP_BRANCH}", Hash: "${KWT_SETUP_HASH}", Path: "${KWT_SETUP_PATH}"}
-
 	env := credentials.SafeEnvironment(os.Environ(), m.config.Fleet.TokenEnv)
-	env = append(env, "KWT_SETUP_HOST="+data.Host, "KWT_SETUP_OWNER="+data.Owner, "KWT_SETUP_REPOSITORY="+data.Repository, "KWT_SETUP_FULL_PATH="+data.FullPath, "KWT_SETUP_BRANCH="+data.Branch, "KWT_SETUP_HASH="+data.Hash, "KWT_SETUP_PATH="+data.Path)
 	executor := &safeSetupExecutor{env: env}
-	runRenderedSetup(ctx, executor, path, setting.SetupCommands, refs)
+	var commands []string
+	for _, source := range setting.SetupCommands {
+		tmpl, err := shtemplate.New("setup_command").Option("missingkey=error").Parse(source)
+		var rendered strings.Builder
+		if err == nil {
+			err = tmpl.Execute(&rendered, data)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[kwt] warning: skipping setup command %q: unsafe or invalid shell template: %v; quote template values or revise the command\n", source, err)
+			continue
+		}
+		commands = append(commands, rendered.String())
+	}
+	runSetup(ctx, executor, path, commands)
 }
 
 type safeSetupExecutor struct{ env []string }
@@ -124,7 +137,11 @@ func runRenderedSetup(ctx context.Context, executor Executor, path string, comma
 		}
 		toRun = append(toRun, rc.Rendered)
 	}
-	results := RunSetupCommands(ctx, executor, path, toRun)
+	return runSetup(ctx, executor, path, toRun)
+}
+
+func runSetup(ctx context.Context, executor Executor, path string, commands []string) []SetupResult {
+	results := RunSetupCommands(ctx, executor, path, commands)
 	for _, r := range results {
 		if r.Output != "" {
 			fmt.Fprintf(os.Stderr, "[kwt] setup command output: %s\n", r.Output)
