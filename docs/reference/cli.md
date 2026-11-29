@@ -412,8 +412,6 @@ acknowledgement that opts in to its layout and pane commands.
 
 ## `kwt open`
 
-The caller's `.kwt.toml` is not merged for `open`.
-
 With no argument, `kwt open` fuzzy-picks a worktree. A pattern narrows the
 cross-project list and opens the sole match directly. An exact registered
 directory workspace path resolves before Git worktree discovery. Kwt creates
@@ -435,7 +433,9 @@ mode is placement only: it neither creates or repairs a workspace session nor
 applies a layout. It cannot be combined with `--layout`, `--select-layout`,
 `--start-session`, `--json`, or any `--expected-*` flag. It does not open
 registered directory workspaces; protected pull-request workspaces still
-require `kwt pr attach`.
+require `kwt pr attach`. Credential variables are removed from the new pane's
+environment without changing the caller's tmux environment. If agent command
+delivery fails after the split, the shell pane remains open.
 
 An exact worktree-root path is resolved directly from Git before pattern
 matching, including registered primary checkouts and linked worktrees outside

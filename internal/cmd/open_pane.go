@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/tmuxrestore"
+	"go.kenn.io/kwt/pkg/models"
 )
 
 func runOpenPane(ctx context.Context, command *CommandContext, args []string, agent string, agentSet bool) error {
@@ -19,17 +20,15 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 	}
 	var agentCommand string
 	if agentSet {
-		if strings.TrimSpace(agent) == "" {
+		agent = strings.TrimSpace(agent)
+		if agent == "" {
 			return fmt.Errorf("empty agent name")
 		}
-		var ok bool
-		agentCommand, ok = command.Config.Agents[agent]
-		if !ok {
-			return fmt.Errorf("unknown agent %q", agent)
+		layout, err := tmux.ResolvePaneCommands(models.Layout{Name: "--agent", Panes: []string{"agent:" + agent}}, command.Config.Agents)
+		if err != nil {
+			return fmt.Errorf("--agent: %s", strings.TrimPrefix(err.Error(), `layout "--agent" references `))
 		}
-		if strings.TrimSpace(agentCommand) == "" {
-			return fmt.Errorf("agent %q has empty command", agent)
-		}
+		agentCommand = layout.Panes[0]
 	}
 	if len(args) == 1 {
 		if _, ok := findRegisteredDirectoryWorkspace(command.Config.Workspaces, args[0]); ok {
@@ -52,25 +51,41 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 	if err := acknowledgeRemoteSourcePath(entry.Path); err != nil {
 		return err
 	}
-	runner := tmuxrestore.Tmux{Socket: socket, StripNames: credentials.ProtectedNames(command.Config)}
-	shell, err := runner.Run(ctx, "display-message", "-p", "-t", pane, "#{default-shell}")
-	if err != nil {
-		return fmt.Errorf("resolve tmux default shell: %w", err)
-	}
-	out, err := runner.Run(ctx, "split-window", "-P", "-F", "#{pane_id}", "-t", pane, "-c", tmux.LiteralDirectory(entry.Path), strings.TrimSpace(shell), "-l")
-	if err != nil {
-		return err
-	}
-	if agentSet {
-		for _, args := range tmux.BuildPaneCommandSequence([]string{strings.TrimSpace(out)}, []string{agentCommand}, []string{agent}) {
-			if args[0] == "select-pane" {
-				continue
+	names := credentials.ProtectedNames(command.Config)
+	runner := tmuxrestore.Tmux{Socket: socket, StripNames: names}
+	return runGuardedWorktreeOperation(ctx, entry.Path, func(mainPath string, _ []models.Project) error {
+		return withCurrentWorktreeIdentity(ctx, mainPath, entry.Path, entry.Generation, func() error {
+			shell, err := (tmuxrestore.Builder{Tmux: runner}).Shell(ctx, pane)
+			if err != nil {
+				return err
 			}
-			_, err := runner.Run(ctx, args...)
-			if err != nil && args[0] != "set-option" {
-				return fmt.Errorf("deliver agent command; new pane remains open: %w", err)
+			var observed []string
+			for _, args := range [][]string{{"show-environment", "-g"}, {"show-environment", "-t", pane}} {
+				out, err := runner.Run(ctx, args...)
+				if err != nil {
+					return fmt.Errorf("read tmux environment: %w", err)
+				}
+				observed = append(observed, tmux.ParseServerEnvNames(out)...)
 			}
-		}
-	}
-	return nil
+			strip := tmux.MergeStripNames(tmux.CanonicalStripExactNames(), names, tmux.CanonicalStripNames(observed), tmux.MatchingProtectedNames(observed, names))
+			launch := []string{"/usr/bin/env"}
+			for _, name := range strip {
+				launch = append(launch, "-u", name)
+			}
+			launch = append(launch, shell...)
+			args := []string{"split-window", "-P", "-F", "#{pane_id}", "-t", pane, "-c", tmux.LiteralDirectory(entry.Path)}
+			out, err := runner.Run(ctx, append(args, launch...)...)
+			if err != nil {
+				return err
+			}
+			if agentSet {
+				for _, args := range tmux.BuildPaneCommandSequence([]string{strings.TrimSpace(out)}, []string{agentCommand}, nil) {
+					if _, err := runner.Run(ctx, args...); err != nil {
+						return fmt.Errorf("deliver agent command; new pane remains open: %w", err)
+					}
+				}
+			}
+			return nil
+		})
+	})
 }

@@ -595,6 +595,12 @@ func matchingProtectedNames(names, protectedNames []string) []string {
 	return matched
 }
 
+// MatchingProtectedNames selects environment names using the same case-insensitive
+// credential policy as workspace session bootstrap.
+func MatchingProtectedNames(names, protectedNames []string) []string {
+	return matchingProtectedNames(names, protectedNames)
+}
+
 // create spawns the first pane as an inert placeholder (it spawns before the
 // session exists to carry remove-markers, and a login shell there would run
 // profile scripts under the dirty environment and then again after respawn;

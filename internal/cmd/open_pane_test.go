@@ -11,8 +11,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/discovery"
+	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 func TestOpenPaneRequiresTmux(t *testing.T) {
@@ -36,6 +38,9 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("KWT_HOME", filepath.Join(home, "kwt"))
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"} {
+		t.Setenv(name, "")
+	}
 	t.Setenv("TMUX_TMPDIR", env.tmpdir)
 	socket := filepath.Join(env.tmpdir, "tmux-"+fmt.Sprint(os.Getuid()), "default")
 	run := func(args ...string) string { return env.mustTmux(t, append([]string{"-L", "default"}, args...)...) }
@@ -48,13 +53,23 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	t.Setenv("TMUX", socket+",123,0")
 	t.Setenv("TMUX_PANE", caller)
 	target := filepath.Join(t.TempDir(), "work#{session_name};")
-	require.NoError(t, os.Mkdir(target, 0700))
+	newTUITestRepoAt(t, target)
+	generation, err := openSharedWorktrees(t, git.New(target)).EnsureIdentity(t.Context(), target, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	selectedGeneration := "fedcba9876543210fedcba9876543210"
 	original := discoverOpenWorktree
 	discoverOpenWorktree = func(path string, _ []models.Project) (*discovery.GlobalWorktreeEntry, error) {
 		require.Equal(t, "feature-branch", path)
-		return &discovery.GlobalWorktreeEntry{Path: target, RepositoryInfo: &url.RepositoryInfo{}}, nil
+		return &discovery.GlobalWorktreeEntry{Path: target, Generation: selectedGeneration, RepositoryInfo: &url.RepositoryInfo{}}, nil
 	}
 	t.Cleanup(func() { discoverOpenWorktree = original })
+	require.Error(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false))
+	require.Len(t, strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n"), 1)
+	selectedGeneration = generation
+	run("set-environment", "-g", "KWT_GITHUB_TOKEN", "synthetic-global")
+	run("set-environment", "-t", "fixture", "kwt_fleet_token", "synthetic-session")
+	run("set-environment", "-t", "fixture", "CuStOm_SeCrEt", "synthetic-custom")
+	run("set-environment", "-t", "fixture", "ORDINARY_VALUE", "preserved")
 	require.NoError(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false))
 	require.Equal(t, "other", run("display-message", "-p", "-t", "fixture", "#{window_name}"))
 	panes := run("list-panes", "-t", caller, "-F", "#{pane_id} #{pane_start_path} #{pane_current_command}")
@@ -67,10 +82,16 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	require.NotContains(t, start, `exec "$SHELL"`)
 	require.NoFileExists(t, marker)
 	agentMarker := filepath.Join(home, "agent-started")
-	cfg := &CommandContext{Config: &models.Config{Agents: map[string]string{"demo": "touch " + agentMarker}}}
-	require.NoError(t, runOpenPane(t.Context(), cfg, []string{"feature-branch"}, "demo", true))
-	require.Eventually(t, func() bool { _, err := os.Stat(agentMarker); return err == nil }, 5*time.Second, 50*time.Millisecond)
-	require.Contains(t, run("list-panes", "-t", caller, "-F", "#{@kwt_pane_agent}"), "demo")
+	cfg := &CommandContext{Config: &models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_SECRET"}, Agents: map[string]string{"demo": "printf '%s,%s,%s,%s' \"${KWT_GITHUB_TOKEN-unset}\" \"${kwt_fleet_token-unset}\" \"${CuStOm_SeCrEt-unset}\" \"$ORDINARY_VALUE\" > " + agentMarker}}}
+	require.NoError(t, runOpenPane(t.Context(), cfg, []string{"feature-branch"}, " demo", true))
+	require.Eventually(t, func() bool {
+		contents, err := os.ReadFile(agentMarker)
+		return err == nil && string(contents) == "unset,unset,unset,preserved"
+	}, 5*time.Second, 50*time.Millisecond)
+	require.NotContains(t, run("list-panes", "-t", caller, "-F", "#{@kwt_pane_agent}"), "demo")
+	require.Contains(t, run("show-environment", "-g", "KWT_GITHUB_TOKEN"), "synthetic-global")
+	require.Contains(t, run("show-environment", "-t", "fixture", "kwt_fleet_token"), "synthetic-session")
+	require.Contains(t, run("show-environment", "-t", "fixture", "CuStOm_SeCrEt"), "synthetic-custom")
 	require.NoFileExists(t, marker)
 
 	// A transport failure after the split must leave the new pane usable.
@@ -83,6 +104,7 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	err = runOpenPane(t.Context(), cfg, []string{"feature-branch"}, "demo", true)
 	require.ErrorContains(t, err, "new pane remains open")
 	require.Len(t, strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n"), 4)
+	require.NotContains(t, run("list-panes", "-t", caller, "-F", "#{@kwt_pane_agent}"), "demo")
 }
 
 func TestOpenPaneRejectsInvalidAgentAndDirectory(t *testing.T) {

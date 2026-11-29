@@ -124,7 +124,7 @@ func (b Builder) CreateSession(ctx context.Context, s Session, first Window) (Cr
 	}
 	// The session directory is where later windows open; the first pane
 	// starts its shell in its own saved directory.
-	shell, err := b.shell(ctx, created.PaneID)
+	shell, err := b.Shell(ctx, created.PaneID)
 	if err != nil {
 		return created, err
 	}
@@ -154,11 +154,11 @@ func (b Builder) maskedNames(ctx context.Context) []string {
 	return slices.Compact(names)
 }
 
-// shell returns the command restored panes start with: tmux's default shell
+// Shell returns the command restored panes start with: tmux's default shell
 // for target, as a login shell. tmux would run default-command instead, and
 // that may start a program before the layout is ready or one that receives
 // the launch restore types for a shell.
-func (b Builder) shell(ctx context.Context, target string) ([]string, error) {
+func (b Builder) Shell(ctx context.Context, target string) ([]string, error) {
 	out, err := b.Tmux.Run(ctx, "display-message", "-p", "-t", target, "#{default-shell}")
 	if err != nil {
 		return nil, fmt.Errorf("read default shell: %w", err)
@@ -232,7 +232,7 @@ func (b Builder) BuildWindow(ctx context.Context, sessionID string, index int, w
 	if !w.AutoRename && w.Name != "" {
 		args = append(args, "-n", w.Name)
 	}
-	shell, err := b.shell(ctx, sessionID)
+	shell, err := b.Shell(ctx, sessionID)
 	if err != nil {
 		return BuiltWindow{}, err
 	}
@@ -265,7 +265,7 @@ func (b Builder) fill(ctx context.Context, windowID string, first BuiltPane, w W
 		"-x", fmt.Sprint(max(w.Width, room)), "-y", fmt.Sprint(max(w.Height, room))); err != nil {
 		return built, fmt.Errorf("size window: %w", err)
 	}
-	shell, err := b.shell(ctx, windowID)
+	shell, err := b.Shell(ctx, windowID)
 	if err != nil {
 		return built, err
 	}
