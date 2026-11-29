@@ -59,42 +59,28 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 			if err != nil {
 				return fmt.Errorf("read invoking tmux pane %s: %w", pane, err)
 			}
-			var observed []string
-			for _, args := range [][]string{{"show-environment", "-g"}, {"show-environment", "-t", pane}} {
-				out, err := runner.Run(ctx, args...)
-				if err != nil {
-					if len(args) > 1 && args[1] == "-t" {
-						return fmt.Errorf("read tmux environment for invoking tmux pane %s: %w", pane, err)
-					}
-					return fmt.Errorf("read tmux environment: %w", err)
-				}
-				observed = append(observed, tmux.ParseServerEnvNames(out)...)
+			strip, err := (tmuxrestore.Builder{Tmux: runner}).MaskedNames(ctx, pane)
+			if err != nil {
+				return err
 			}
-			strip := tmux.MergeStripNames(tmux.CanonicalStripExactNames(), names, tmux.ObservedStripNames(observed, names))
 			launch := []string{"/usr/bin/env"}
 			for _, name := range strip {
-				if strings.HasSuffix(name, ";") {
-					return fmt.Errorf("unsafe tmux environment name %q", name)
-				}
-				launch = append(launch, "-u", name)
+				launch = append(launch, "-u", tmux.LiteralArg(name))
 			}
-			launch = append(launch, shell...)
+			if agentSet {
+				shell = []string{shell[0], "-i", "-c", agentCommand}
+			}
+			for _, arg := range shell {
+				launch = append(launch, tmux.LiteralArg(arg))
+			}
 			args := []string{"split-window", "-P", "-F", "#{pane_id}", "-t", pane, "-c", tmux.LiteralDirectory(entry.Path)}
 			out, err := runner.Run(ctx, append(args, launch...)...)
 			if err != nil {
 				return err
 			}
 			if agentSet {
-				newPane := strings.TrimSpace(out)
-				sequence := tmux.BuildPaneCommandSequence([]string{newPane}, []string{agentCommand}, nil)
-				// split-window already selected the new pane.
-				for _, args := range sequence[:len(sequence)-1] {
-					if _, err := runner.Run(ctx, args...); err != nil {
-						return fmt.Errorf("deliver agent command; new pane remains open: %w", err)
-					}
-				}
-				// Pane options are unavailable in tmux 2.1; delivery still succeeded.
-				_, _ = runner.Run(ctx, "set-option", "-p", "-t", newPane, tmux.PaneAgentOption, agent)
+				// Pane options are unavailable in older tmux versions.
+				_, _ = runner.Run(ctx, "set-option", "-p", "-t", strings.TrimSpace(out), tmux.PaneAgentOption, tmux.LiteralArg(agent))
 			}
 			return nil
 		})

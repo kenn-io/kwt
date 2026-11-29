@@ -384,6 +384,14 @@ func (r *WorkspaceRunner) AttachProtected(
 	return r.tmux.AttachSessionWithoutEnvironment(ctx, session)
 }
 
+// LiteralArg protects data ending in a semicolon from tmux's command parser.
+func LiteralArg(arg string) string {
+	if strings.HasSuffix(arg, ";") {
+		return strings.TrimSuffix(arg, ";") + `\;`
+	}
+	return arg
+}
+
 // LiteralDirectory protects a start directory from tmux format and command parsing.
 func LiteralDirectory(dir string) string {
 	dir = strings.ReplaceAll(dir, "#", "##")

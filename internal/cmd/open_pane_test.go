@@ -3,7 +3,6 @@ package cmd
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -81,9 +80,28 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 		_ = agentFlag.Value.Set("")
 		agentFlag.Changed = false
 	})
+	// The shell startup read must consume the user's answer, not the agent command.
+	ready := filepath.Join(home, "startup-ready")
+	started := filepath.Join(home, "startup-agent")
+	answerFile := filepath.Join(home, "startup-answer")
+	wrapperShell := filepath.Join(home, "startup-shell")
+	require.NoError(t, os.WriteFile(wrapperShell, []byte("#!/bin/sh\nprintf ready > "+ready+"\nread -r answer\nprintf %s \"$answer\" > "+answerFile+"\nexec /bin/sh \"$@\"\n"), 0700))
+	run("set-option", "-t", "fixture", "default-shell", wrapperShell)
+	startupCfg := &CommandContext{Config: &models.Config{Agents: map[string]string{"demo": "printf started > " + started + "; sleep 30;"}}}
+	require.NoError(t, runOpenPane(t.Context(), startupCfg, []string{"feature-branch"}, "demo", true))
+	require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 5*time.Second, 50*time.Millisecond)
+	startupPane := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")[1]
+	run("send-keys", "-t", startupPane, "answer", "Enter")
+	require.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil }, 3*time.Second, 50*time.Millisecond)
+	answer, err := os.ReadFile(answerFile)
+	require.NoError(t, err)
+	require.Equal(t, "answer", string(answer))
+	run("kill-pane", "-t", startupPane)
+	run("set-option", "-t", "fixture", "default-shell", "/bin/sh")
 	// A multiline value can look like a name to show-environment's text parser.
 	run("set-environment", "-g", "DUMMY_MULTILINE", "value\nVSCODE_FAKE;=value")
-	require.ErrorContains(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false), "unsafe tmux environment name")
+	require.NoError(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false))
+	run("kill-pane", "-t", strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")[1])
 	run("set-environment", "-gu", "DUMMY_MULTILINE")
 	run("set-environment", "-g", "KWT_GITHUB_TOKEN", "synthetic-global")
 	run("set-environment", "-t", "fixture", "kwt_fleet_token", "synthetic-session")
@@ -101,14 +119,14 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	require.NotContains(t, start, `exec "$SHELL"`)
 	require.NoFileExists(t, marker)
 	agentMarker := filepath.Join(home, "agent-started")
-	cfg := &CommandContext{Config: &models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_SECRET"}, Agents: map[string]string{"demo": "printf '%s,%s,%s,%s' \"${KWT_GITHUB_TOKEN-unset}\" \"${kwt_fleet_token-unset}\" \"${CuStOm_SeCrEt-unset}\" \"$ORDINARY_VALUE\" > " + agentMarker}}}
-	require.NoError(t, agentFlag.Value.Set(" demo"))
+	cfg := &CommandContext{Config: &models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_SECRET"}, Agents: map[string]string{"demo;": "printf '#{session_name},%s,%s,%s,%s' \"${KWT_GITHUB_TOKEN-unset}\" \"${kwt_fleet_token-unset}\" \"${CuStOm_SeCrEt-unset}\" \"$ORDINARY_VALUE\" > " + agentMarker + "; sleep 30;"}}}
+	require.NoError(t, agentFlag.Value.Set(" demo;"))
 	agentFlag.Changed = true
 	beforeAgent := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")
 	require.NoError(t, runOpenWithContext(openCmd, []string{"feature-branch"}, cfg))
 	require.Eventually(t, func() bool {
 		contents, err := os.ReadFile(agentMarker)
-		return err == nil && string(contents) == "unset,unset,unset,preserved"
+		return err == nil && string(contents) == "#{session_name},unset,unset,unset,preserved"
 	}, 5*time.Second, 50*time.Millisecond)
 	agentPanes := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")
 	var agentPane string
@@ -118,40 +136,11 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, agentPane)
-	require.Equal(t, "demo", run("display-message", "-p", "-t", agentPane, "#{@kwt_pane_agent}"))
+	require.Equal(t, "demo;", run("display-message", "-p", "-t", agentPane, "#{@kwt_pane_agent}"))
 	require.Contains(t, run("show-environment", "-g", "KWT_GITHUB_TOKEN"), "synthetic-global")
 	require.Contains(t, run("show-environment", "-t", "fixture", "kwt_fleet_token"), "synthetic-session")
 	require.Contains(t, run("show-environment", "-t", "fixture", "CuStOm_SeCrEt"), "synthetic-custom")
 	require.NoFileExists(t, marker)
-
-	// Delivery succeeds when pane options are unavailable and a redundant select-pane would fail.
-	tmuxPath, err := exec.LookPath("tmux")
-	require.NoError(t, err)
-	bin := t.TempDir()
-	wrapper := "#!/bin/sh\nif [ \"$4\" = select-pane ] || { [ \"$4\" = set-option ] && [ \"$5\" = -p ]; }; then exit 1; fi\nexec \"" + tmuxPath + "\" \"$@\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "tmux"), []byte(wrapper), 0700))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	require.NoError(t, os.Remove(agentMarker))
-	require.NoError(t, runOpenPane(t.Context(), cfg, []string{"feature-branch"}, "demo", true))
-	require.Eventually(t, func() bool { _, err := os.Stat(agentMarker); return err == nil }, 5*time.Second, 50*time.Millisecond)
-
-	// A transport failure after the split must leave the new pane usable.
-	wrapper = "#!/bin/sh\nif [ \"$4\" = send-keys ]; then exit 1; fi\nexec \"" + tmuxPath + "\" \"$@\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "tmux"), []byte(wrapper), 0700))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	beforeFailure := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")
-	err = runOpenPane(t.Context(), cfg, []string{"feature-branch"}, "demo", true)
-	require.ErrorContains(t, err, "new pane remains open")
-	allPanes := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")
-	require.Len(t, allPanes, 5)
-	var failedPane string
-	for _, id := range allPanes {
-		if !slices.Contains(beforeFailure, id) {
-			failedPane = id
-		}
-	}
-	require.NotEmpty(t, failedPane)
-	require.Empty(t, run("display-message", "-p", "-t", failedPane, "#{@kwt_pane_agent}"))
 }
 
 func TestOpenPaneRejectsInvalidAgentAndDirectory(t *testing.T) {

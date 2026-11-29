@@ -98,7 +98,8 @@ func (b Builder) CreateSession(ctx context.Context, s Session, first Window) (Cr
 	// A server started outside kwt can hold launcher state and configured
 	// credentials; the session masks them before any shell starts, as kwt's
 	// workspace sessions do.
-	for _, name := range b.maskedNames(ctx) {
+	masked, _ := b.MaskedNames(ctx, "")
+	for _, name := range masked {
 		args = append(args, ";", "set-environment", "-t", "="+s.Name, "-r", name)
 	}
 	// A reboot empties /tmp, and tmux given a socket path does not create
@@ -135,17 +136,30 @@ func (b Builder) CreateSession(ctx context.Context, s Session, first Window) (Cr
 	return created, nil
 }
 
-// maskedNames lists the variables a restored session hides from its panes:
-// kwt's launcher-state names and the configured credentials, spelled as the
-// server spells them when it has them. Masking a name the server lacks does
-// nothing, so a server that cannot be read still gets every known name.
-func (b Builder) maskedNames(ctx context.Context) []string {
+// MaskedNames lists launcher state and credentials hidden from panes. An empty
+// target preserves restore's best-effort global environment lookup; pane
+// launches require both the global and target environments to be readable.
+func (b Builder) MaskedNames(ctx context.Context, target string) ([]string, error) {
 	names := append(kwttmux.CanonicalStripExactNames(), b.Tmux.StripNames...)
-	if out, err := b.Tmux.Run(ctx, "show-environment", "-g"); err == nil {
+	queries := [][]string{{"show-environment", "-g"}}
+	if target != "" {
+		queries = append(queries, []string{"show-environment", "-t", target})
+	}
+	for _, query := range queries {
+		out, err := b.Tmux.Run(ctx, query...)
+		if err != nil {
+			if target == "" {
+				continue
+			}
+			if query[1] == "-t" {
+				return nil, fmt.Errorf("read tmux environment for invoking tmux pane %s: %w", target, err)
+			}
+			return nil, fmt.Errorf("read tmux environment: %w", err)
+		}
 		names = append(names, kwttmux.ObservedStripNames(kwttmux.ParseServerEnvNames(out), b.Tmux.StripNames)...)
 	}
 	slices.Sort(names)
-	return slices.Compact(names)
+	return slices.Compact(names), nil
 }
 
 // Shell returns the command restored panes start with: tmux's default shell
