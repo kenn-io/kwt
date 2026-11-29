@@ -142,13 +142,7 @@ func (b Builder) CreateSession(ctx context.Context, s Session, first Window) (Cr
 func (b Builder) maskedNames(ctx context.Context) []string {
 	names := append(kwttmux.CanonicalStripExactNames(), b.Tmux.StripNames...)
 	if out, err := b.Tmux.Run(ctx, "show-environment", "-g"); err == nil {
-		server := kwttmux.ParseServerEnvNames(out)
-		names = append(names, kwttmux.CanonicalStripNames(server)...)
-		for _, name := range server {
-			if slices.ContainsFunc(b.Tmux.StripNames, func(s string) bool { return strings.EqualFold(s, name) }) {
-				names = append(names, name)
-			}
-		}
+		names = append(names, kwttmux.ObservedStripNames(kwttmux.ParseServerEnvNames(out), b.Tmux.StripNames)...)
 	}
 	slices.Sort(names)
 	return slices.Compact(names)

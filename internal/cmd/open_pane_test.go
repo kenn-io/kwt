@@ -66,11 +66,29 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	require.Error(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false))
 	require.Len(t, strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n"), 1)
 	selectedGeneration = generation
+	t.Setenv("TMUX_PANE", "%999999")
+	require.ErrorContains(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false), "invoking tmux pane %999999")
+	t.Setenv("TMUX_PANE", caller)
+	openCmd.SetContext(t.Context())
+	paneFlag := openCmd.Flags().Lookup("pane")
+	agentFlag := openCmd.Flags().Lookup("agent")
+	require.NoError(t, paneFlag.Value.Set("true"))
+	paneFlag.Changed = true
+	t.Cleanup(func() {
+		_ = paneFlag.Value.Set("false")
+		paneFlag.Changed = false
+		_ = agentFlag.Value.Set("")
+		agentFlag.Changed = false
+	})
+	// A multiline value can look like a name to show-environment's text parser.
+	run("set-environment", "-g", "DUMMY_MULTILINE", "value\nVSCODE_FAKE;=value")
+	require.ErrorContains(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false), "unsafe tmux environment name")
+	run("set-environment", "-gu", "DUMMY_MULTILINE")
 	run("set-environment", "-g", "KWT_GITHUB_TOKEN", "synthetic-global")
 	run("set-environment", "-t", "fixture", "kwt_fleet_token", "synthetic-session")
 	run("set-environment", "-t", "fixture", "CuStOm_SeCrEt", "synthetic-custom")
 	run("set-environment", "-t", "fixture", "ORDINARY_VALUE", "preserved")
-	require.NoError(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false))
+	require.NoError(t, runOpenWithContext(openCmd, []string{"feature-branch"}, &CommandContext{Config: &models.Config{}}))
 	require.Equal(t, "other", run("display-message", "-p", "-t", "fixture", "#{window_name}"))
 	panes := run("list-panes", "-t", caller, "-F", "#{pane_id} #{pane_start_path} #{pane_current_command}")
 	require.Len(t, strings.Split(panes, "\n"), 2)
@@ -83,7 +101,9 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	require.NoFileExists(t, marker)
 	agentMarker := filepath.Join(home, "agent-started")
 	cfg := &CommandContext{Config: &models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_SECRET"}, Agents: map[string]string{"demo": "printf '%s,%s,%s,%s' \"${KWT_GITHUB_TOKEN-unset}\" \"${kwt_fleet_token-unset}\" \"${CuStOm_SeCrEt-unset}\" \"$ORDINARY_VALUE\" > " + agentMarker}}}
-	require.NoError(t, runOpenPane(t.Context(), cfg, []string{"feature-branch"}, " demo", true))
+	require.NoError(t, agentFlag.Value.Set(" demo"))
+	agentFlag.Changed = true
+	require.NoError(t, runOpenWithContext(openCmd, []string{"feature-branch"}, cfg))
 	require.Eventually(t, func() bool {
 		contents, err := os.ReadFile(agentMarker)
 		return err == nil && string(contents) == "unset,unset,unset,preserved"
@@ -94,16 +114,24 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	require.Contains(t, run("show-environment", "-t", "fixture", "CuStOm_SeCrEt"), "synthetic-custom")
 	require.NoFileExists(t, marker)
 
-	// A transport failure after the split must leave the new pane usable.
+	// Delivery succeeds even if a redundant select-pane would fail.
 	tmuxPath, err := exec.LookPath("tmux")
 	require.NoError(t, err)
 	bin := t.TempDir()
-	wrapper := "#!/bin/sh\nif [ \"$4\" = send-keys ]; then exit 1; fi\nexec \"" + tmuxPath + "\" \"$@\"\n"
+	wrapper := "#!/bin/sh\nif [ \"$4\" = select-pane ]; then exit 1; fi\nexec \"" + tmuxPath + "\" \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "tmux"), []byte(wrapper), 0700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	require.NoError(t, os.Remove(agentMarker))
+	require.NoError(t, runOpenPane(t.Context(), cfg, []string{"feature-branch"}, "demo", true))
+	require.Eventually(t, func() bool { _, err := os.Stat(agentMarker); return err == nil }, 5*time.Second, 50*time.Millisecond)
+
+	// A transport failure after the split must leave the new pane usable.
+	wrapper = "#!/bin/sh\nif [ \"$4\" = send-keys ]; then exit 1; fi\nexec \"" + tmuxPath + "\" \"$@\"\n"
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "tmux"), []byte(wrapper), 0700))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	err = runOpenPane(t.Context(), cfg, []string{"feature-branch"}, "demo", true)
 	require.ErrorContains(t, err, "new pane remains open")
-	require.Len(t, strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n"), 4)
+	require.Len(t, strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n"), 5)
 	require.NotContains(t, run("list-panes", "-t", caller, "-F", "#{@kwt_pane_agent}"), "demo")
 }
 

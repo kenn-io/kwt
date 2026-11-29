@@ -24,11 +24,11 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 		if agent == "" {
 			return fmt.Errorf("empty agent name")
 		}
-		layout, err := tmux.ResolvePaneCommands(models.Layout{Name: "--agent", Panes: []string{"agent:" + agent}}, command.Config.Agents)
+		var err error
+		agentCommand, err = tmux.ResolveAgentCommand(agent, command.Config.Agents)
 		if err != nil {
-			return fmt.Errorf("--agent: %s", strings.TrimPrefix(err.Error(), `layout "--agent" references `))
+			return fmt.Errorf("--agent: %w", err)
 		}
-		agentCommand = layout.Panes[0]
 	}
 	if len(args) == 1 {
 		if _, ok := findRegisteredDirectoryWorkspace(command.Config.Workspaces, args[0]); ok {
@@ -57,19 +57,25 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 		return withCurrentWorktreeIdentity(ctx, mainPath, entry.Path, entry.Generation, func() error {
 			shell, err := (tmuxrestore.Builder{Tmux: runner}).Shell(ctx, pane)
 			if err != nil {
-				return err
+				return fmt.Errorf("read invoking tmux pane %s: %w", pane, err)
 			}
 			var observed []string
 			for _, args := range [][]string{{"show-environment", "-g"}, {"show-environment", "-t", pane}} {
 				out, err := runner.Run(ctx, args...)
 				if err != nil {
+					if len(args) > 1 && args[1] == "-t" {
+						return fmt.Errorf("read tmux environment for invoking tmux pane %s: %w", pane, err)
+					}
 					return fmt.Errorf("read tmux environment: %w", err)
 				}
 				observed = append(observed, tmux.ParseServerEnvNames(out)...)
 			}
-			strip := tmux.MergeStripNames(tmux.CanonicalStripExactNames(), names, tmux.CanonicalStripNames(observed), tmux.MatchingProtectedNames(observed, names))
+			strip := tmux.MergeStripNames(tmux.CanonicalStripExactNames(), names, tmux.ObservedStripNames(observed, names))
 			launch := []string{"/usr/bin/env"}
 			for _, name := range strip {
+				if strings.HasSuffix(name, ";") {
+					return fmt.Errorf("unsafe tmux environment name %q", name)
+				}
 				launch = append(launch, "-u", name)
 			}
 			launch = append(launch, shell...)
@@ -79,7 +85,9 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 				return err
 			}
 			if agentSet {
-				for _, args := range tmux.BuildPaneCommandSequence([]string{strings.TrimSpace(out)}, []string{agentCommand}, nil) {
+				sequence := tmux.BuildPaneCommandSequence([]string{strings.TrimSpace(out)}, []string{agentCommand}, nil)
+				// split-window already selected the new pane.
+				for _, args := range sequence[:len(sequence)-1] {
 					if _, err := runner.Run(ctx, args...); err != nil {
 						return fmt.Errorf("deliver agent command; new pane remains open: %w", err)
 					}

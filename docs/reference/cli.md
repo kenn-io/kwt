@@ -427,7 +427,7 @@ Kwt deliberately removes `TMUX_TMPDIR` for the canonical server, so clients
 that attach independently, including remote clients, must do the same.
 
 Inside tmux, `kwt open <worktree> --pane` splits the invoking pane and starts
-a login shell in the Git worktree. Add `--agent <name>` to run an agent from
+a login shell in the Git worktree. tmux selects the new pane. Add `--agent <name>` to run an agent from
 the global `[agents]` table in that shell; `--agent` requires `--pane`. Pane
 mode is placement only: it neither creates or repairs a workspace session nor
 applies a layout. It cannot be combined with `--layout`, `--select-layout`,
