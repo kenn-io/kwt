@@ -113,7 +113,8 @@ var prImportCmd = &cobra.Command{
 		"import runs the target repository's setup_commands only when its " +
 		"setting has setup_unreviewed_checkouts = true; those commands may run " +
 		"programs from the contributor's files. Template outputs are inserted as " +
-		"quoted literal shell data; an invalid or unsupported template skips its " +
+		"quoted literal shell data, so use them as command arguments, including " +
+		"inside $(...); an invalid or unsupported template skips its " +
 		"command with a warning. Setup output goes to stderr, " +
 		"and a repeated import of the same pull request does not run setup again.",
 	Args: prExactArgs(1),

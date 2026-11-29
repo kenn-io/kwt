@@ -213,11 +213,17 @@ Templates evaluate the actual values, so `{{.Branch}}`, field arguments such as
 `{{printf "%s" .Path}}`, and conditionals such as `{{if eq .Branch "main"}}`
 see the real branch and path. kwt inserts each output into the command as
 literal shell data, quoted for where it appears, so `$`, quotes and spaces in a
-branch name reach the command unchanged. Use template outputs as shell argument
-data, as the example does; some structural shell positions cannot hold quoted
-data. An invalid or unsupported template warns and skips its command, and a
-failing command also warns; the remaining commands still run and the worktree
-is kept. kwt-managed credentials are removed from the setup environment.
+branch name reach the command unchanged.
+
+Place template values where the shell expects data: quoted or unquoted command
+arguments, including arguments inside `$(...)`, assignment values, redirect
+file names, `for ... in` words, and `case` subjects and patterns. Backticks,
+structural shell positions such as command names, keywords and operators, and
+arbitrary programs chosen by a template value are not supported. Each command
+is checked on its own: an invalid or unsupported template warns and skips only
+that command, and a failing command also warns; the remaining commands still
+run and the worktree is kept. kwt-managed credentials are removed from the
+setup environment.
 `kwt add -b` keeps its existing template rendering.
 
 ## Multi-machine sync config
