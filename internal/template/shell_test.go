@@ -1,0 +1,91 @@
+package template
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestRenderShellCommandsData(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh unavailable")
+	}
+	for _, value := range []string{"feature/$literal", "topic/$(touch${IFS}injected)", "a+b@c! 'quoted'", "", "if", "é"} {
+		t.Run(value, func(t *testing.T) {
+			dir := t.TempDir()
+			source := `printf '%s\n%s\n%s\n%s\n' "{{.Branch}}" '{{.Branch}}' {{.Branch}} pre{{.Branch}}post > result`
+			result := RenderShellCommands([]string{source}, &TemplateData{Branch: value})[0]
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			cmd := exec.CommandContext(t.Context(), sh, "-c", result.Rendered)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v: %s", result.Rendered, err, out)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, "result"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := strings.Repeat(value+"\n", 3) + "pre" + value + "post\n"
+			if string(got) != want {
+				t.Fatalf("got %q want %q", got, want)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "injected")); !os.IsNotExist(err) {
+				t.Fatalf("injection: %v", err)
+			}
+		})
+	}
+}
+
+func TestRenderShellCommandsRejectsStructuralPositions(t *testing.T) {
+	for _, source := range []string{`{{.Branch}} arg`, `pre{{.Branch}} arg`, `printf x $'{{.Branch}}'`, `printf x >&{{.Branch}}`, `printf x <&{{.Branch}}`, `printf x $(echo {{.Branch}})`, `printf x # {{.Branch}}`, `printf x \{{.Branch}}`, `cat <<EOF
+{{.Branch}}
+EOF`, `printf x ${foo{{.Branch}}}`} {
+		t.Run(source, func(t *testing.T) {
+			if got := RenderShellCommands([]string{source}, &TemplateData{Branch: "x"})[0]; got.Err == nil {
+				t.Errorf("accepted %q", got.Rendered)
+			}
+		})
+	}
+}
+
+func TestRenderShellCommandsRealValues(t *testing.T) {
+	source := `{{if eq .Branch "if"}}printf '%s' '{{.Branch | printf "%s"}}'{{else}}false{{end}}`
+	got := RenderShellCommands([]string{source}, &TemplateData{Branch: "if"})[0]
+	if got.Err != nil || got.Rendered != `printf '%s' 'if'` {
+		t.Fatalf("%q: %v", got.Rendered, got.Err)
+	}
+}
+
+func TestRenderShellCommandsAssignmentAndRedirect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh unavailable")
+	}
+	dir := t.TempDir()
+	source := `value={{.Branch}}; printf '%s' "$value" | cat > "{{.Path}}"`
+	path := filepath.Join(dir, "out file")
+	result := RenderShellCommands([]string{source}, &TemplateData{Branch: `a+$' b`, Path: path})[0]
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	cmd := exec.CommandContext(t.Context(), sh, "-c", result.Rendered)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != `a+$' b` {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}

@@ -50,17 +50,3 @@ func StripEnvironment(env, protectedNames []string) []string {
 	}
 	return filtered
 }
-
-// SafeEnvironment removes kwt configuration and credential variables.
-func SafeEnvironment(environment []string, fleetTokenEnv string) []string {
-	fleetTokenEnv = strings.ToLower(strings.TrimSpace(fleetTokenEnv))
-	result := make([]string, 0, len(environment))
-	for _, entry := range environment {
-		name, _, _ := strings.Cut(entry, "=")
-		name = strings.ToLower(name)
-		if !strings.HasPrefix(name, "kwt_") && (fleetTokenEnv == "" || name != fleetTokenEnv) {
-			result = append(result, entry)
-		}
-	}
-	return result
-}

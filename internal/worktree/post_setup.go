@@ -4,9 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
-
-	"github.com/google/safetext/shtemplate"
 
 	"go.kenn.io/kwt/internal/command"
 	"go.kenn.io/kwt/internal/credentials"
@@ -104,20 +101,15 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 		return
 	}
 	data := buildSetupTemplateData(m.git, branch, path)
-	env := credentials.SafeEnvironment(os.Environ(), m.config.Fleet.TokenEnv)
+	env := credentials.StripEnvironment(os.Environ(), credentials.ProtectedNames(m.config))
 	executor := &safeSetupExecutor{env: env}
 	var commands []string
-	for _, source := range setting.SetupCommands {
-		tmpl, err := shtemplate.New("setup_command").Option("missingkey=error").Parse(source)
-		var rendered strings.Builder
-		if err == nil {
-			err = tmpl.Execute(&rendered, data)
-		}
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "[kwt] warning: skipping setup command %q: unsafe or invalid shell template: %v; quote template values or revise the command\n", source, err)
+	for _, result := range template.RenderShellCommands(setting.SetupCommands, data) {
+		if result.Err != nil {
+			fmt.Fprintf(os.Stderr, "[kwt] setup command template error: %v\n", result.Err)
 			continue
 		}
-		commands = append(commands, rendered.String())
+		commands = append(commands, result.Rendered)
 	}
 	runSetup(ctx, executor, path, commands)
 }

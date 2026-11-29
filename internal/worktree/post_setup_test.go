@@ -3,7 +3,9 @@ package worktree
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -161,6 +163,12 @@ func TestRunPostWorktreeSetup_NoMatchingRepoSetting(t *testing.T) {
 }
 
 func TestUnreviewedSetupOptInAndShellSafety(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh unavailable")
+	}
 	dir := filepath.Join(t.TempDir(), "path space")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -173,17 +181,17 @@ func TestUnreviewedSetupOptInAndShellSafety(t *testing.T) {
 	git := &mockGit{repoPath: "/mock/repo/path", repoURL: "https://github.com/test/repo"}
 	setting := models.RepositorySetting{Repository: "/mock/repo/path", SetupUnreviewedCheckouts: true, SetupCommands: []string{
 		`false`,
-		`printf '%s\n%s\n%s\n%s\n' "{{.Branch}}" "{{.Path}}" "$KWT_GITHUB_TOKEN" "$CUSTOM_FLEET_TOKEN" > result`,
+		`printf '%s\n%s\n%s\n%s\n%s\n' "{{.Branch}}" "{{.Path}}" "$KWT_GITHUB_TOKEN" "$CUSTOM_FLEET_TOKEN" "$KWT_HOME" > result`,
 	}}
 	m := buildManagerWithRepoSetting(git, setting)
 	m.config.Fleet.TokenEnv = "CUSTOM_FLEET_TOKEN"
-	branch := `topic/selected`
+	branch := `feature/$(touch${IFS}injected)`
 	m.RunUnreviewedSetup(t.Context(), branch, dir)
 	got, err := os.ReadFile(filepath.Join(dir, "result"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != branch+"\n"+dir+"\n\n\n" {
+	if string(got) != branch+"\n"+dir+"\n\n\n"+os.Getenv("KWT_HOME")+"\n" {
 		t.Fatalf("got %q", got)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "injected")); !os.IsNotExist(err) {
@@ -192,6 +200,12 @@ func TestUnreviewedSetupOptInAndShellSafety(t *testing.T) {
 }
 
 func TestUnreviewedSetupTemplateValues(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh unavailable")
+	}
 	dir := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -213,7 +227,13 @@ func TestUnreviewedSetupTemplateValues(t *testing.T) {
 	}
 }
 
-func TestUnreviewedSetupSkipsUnsafePath(t *testing.T) {
+func TestUnreviewedSetupPreservesPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh unavailable")
+	}
 	dir := filepath.Join(t.TempDir(), `path $(touch injected)`)
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -227,8 +247,8 @@ func TestUnreviewedSetupSkipsUnsafePath(t *testing.T) {
 		`printf continued > later`,
 	}}
 	buildManagerWithRepoSetting(git, setting).RunUnreviewedSetup(t.Context(), "topic", dir)
-	if _, err := os.Stat(filepath.Join(dir, "unsafe")); !os.IsNotExist(err) {
-		t.Errorf("unsafe command ran: %v", err)
+	if got, err := os.ReadFile(filepath.Join(dir, "unsafe")); err != nil || string(got) != dir {
+		t.Errorf("path = %q, %v; want %q", got, err, dir)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "injected")); !os.IsNotExist(err) {
 		t.Errorf("injection ran: %v", err)
@@ -238,7 +258,13 @@ func TestUnreviewedSetupSkipsUnsafePath(t *testing.T) {
 	}
 }
 
-func TestUnreviewedSetupSkipsUnsafeRenderAndContinues(t *testing.T) {
+func TestUnreviewedSetupPreservesValuesAndContinues(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh unavailable")
+	}
 	dir := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -253,8 +279,8 @@ func TestUnreviewedSetupSkipsUnsafeRenderAndContinues(t *testing.T) {
 	m := buildManagerWithRepoSetting(git, setting)
 	m.RunUnreviewedSetup(t.Context(), `topic'";$(touch injected)`, dir)
 	for _, name := range []string{"unsafe", "unsafe-single", "unsafe-double"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
-			t.Errorf("%s command ran: %v", name, err)
+		if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != `topic'";$(touch injected)` {
+			t.Errorf("%s = %q, %v", name, got, err)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(dir, "injected")); !os.IsNotExist(err) {
