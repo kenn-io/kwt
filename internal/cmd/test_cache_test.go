@@ -114,6 +114,8 @@ func ensureTUITestRepoTemplate(t *testing.T) string {
 	}
 	dir := testCacheDir(t, "repo-template")
 	runTUITestGit(t, "", "init", "-b", "main", dir)
+	// Keep background maintenance from changing files while tests copy this repository.
+	runTUITestGit(t, dir, "config", "maintenance.auto", "false")
 	runTUITestGit(t, dir, "config", "user.name", "Test User")
 	runTUITestGit(t, dir, "config", "user.email", "test@example.com")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Test Repository\n"), 0o644))
