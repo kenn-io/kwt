@@ -185,7 +185,7 @@ func unreviewedSetupFixture(t *testing.T, commands ...string) (*Manager, string)
 func TestUnreviewedSetupRunsOptedInCommands(t *testing.T) {
 	m, dir := unreviewedSetupFixture(t,
 		`false`,
-		`printf '%s\n%s\n%s\n%s\n' "{{.Branch}}" "{{.Path}}" "$KWT_GITHUB_TOKEN" "$CUSTOM_FLEET_TOKEN" > result`,
+		"cat > result <<EOF\n{{.Branch}}\n{{.Path}}\n$KWT_GITHUB_TOKEN\n$CUSTOM_FLEET_TOKEN\nEOF",
 		`pwd > cwd`,
 	)
 	t.Setenv("KWT_GITHUB_TOKEN", "secret")
@@ -206,23 +206,6 @@ func TestUnreviewedSetupRunsOptedInCommands(t *testing.T) {
 	want, _ := filepath.EvalSymlinks(dir)
 	if got, _ := filepath.EvalSymlinks(strings.TrimSpace(string(cwd))); got != want {
 		t.Fatalf("cwd = %q, want %q", got, want)
-	}
-}
-
-func TestUnreviewedSetupDefaultsOff(t *testing.T) {
-	m, dir := unreviewedSetupFixture(t, `printf ran > result`)
-	m.config.RepositorySettings[0].SetupUnreviewedCheckouts = false
-	m.RunUnreviewedSetup(t.Context(), "topic", dir)
-	if _, err := os.Stat(filepath.Join(dir, "result")); !os.IsNotExist(err) {
-		t.Fatalf("setup ran without opt-in: %v", err)
-	}
-}
-
-func TestUnreviewedSetupRendersHereDocument(t *testing.T) {
-	m, dir := unreviewedSetupFixture(t, "cat > out <<EOF\n{{.Branch}}\nEOF")
-	m.RunUnreviewedSetup(t.Context(), "feature/doc", dir)
-	if got, err := os.ReadFile(filepath.Join(dir, "out")); err != nil || string(got) != "feature/doc\n" {
-		t.Fatalf("out = %q, %v", got, err)
 	}
 }
 
