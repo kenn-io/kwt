@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/tmuxrestore"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -69,6 +72,21 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	t.Setenv("TMUX_PANE", "%999999")
 	require.ErrorContains(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false), "invoking tmux pane %999999")
 	t.Setenv("TMUX_PANE", caller)
+	// A real split failure must retain tmux's diagnostic without exposing the agent.
+	run("resize-window", "-t", caller, "-y", "1")
+	secretCommand := "printf synthetic-secret-119; sleep 30"
+	failCfg := &CommandContext{Config: &models.Config{Agents: map[string]string{"demo": secretCommand}}}
+	splitErr := runOpenPane(t.Context(), failCfg, []string{"feature-branch"}, "demo", true)
+	require.ErrorContains(t, splitErr, "no space for a new pane")
+	require.NotContains(t, splitErr.Error(), secretCommand)
+	require.NotContains(t, splitErr.Error(), "synthetic-secret-119")
+	var commandErr *tmuxrestore.CommandError
+	require.ErrorAs(t, splitErr, &commandErr)
+	var exitErr *exec.ExitError
+	require.True(t, errors.As(splitErr, &exitErr))
+	require.NotZero(t, exitErr.ExitCode())
+	require.Len(t, strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n"), 1)
+	run("resize-window", "-t", caller, "-y", "24")
 	openCmd.SetContext(t.Context())
 	paneFlag := openCmd.Flags().Lookup("pane")
 	agentFlag := openCmd.Flags().Lookup("agent")
