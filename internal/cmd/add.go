@@ -53,8 +53,8 @@ Use -i flag to interactively select a branch using fuzzy finder.
 
 When -b creates a branch, kwt fetches origin and starts from its default branch.
 If that remote base is unavailable, it falls back to local main, then master,
-then the branch checked out in the primary worktree. Repository setup
-(copy_files and setup_commands) runs automatically when -b creates a new branch.
+then the branch checked out in the primary worktree. Repository setup runs
+automatically when -b creates a new branch.
 
 Use --from with a fetched remote ref to create a local tracking branch and its
 worktree. Shorthand such as origin/topic is verified and resolved to its full
