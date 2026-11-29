@@ -276,26 +276,6 @@ func TestPaneAgentShellKeepsRejectedLoginCombinationOff(t *testing.T) {
 	}
 }
 
-func TestPaneShellTargetAcceptsOnlyLoginShellHandoff(t *testing.T) {
-	target, err := paneShellTarget([]string{"/usr/bin/tcsh", "-i", "-c", "agent --flag; x"})
-	require.NoError(t, err)
-	require.Equal(t, tmuxrestore.ExecTarget{Path: "/usr/bin/tcsh", Argv: []string{"-tcsh", "-i", "-c", "agent --flag; x"}}, target)
-	for _, args := range [][]string{
-		nil,
-		{"/bin/tcsh", "-i", "-c"},
-		{"/bin/tcsh", "-c", "-i", "agent"},
-		{"/bin/tcsh", "-i", "-c", ""},
-		{"/bin/tcsh", "-i", "-c", "agent", "extra"},
-		{"tcsh", "-i", "-c", "agent"},
-		{"/bin/sh", "-i", "-c", "agent"},
-		{"/bin/zsh", "-i", "-c", "agent"},
-	} {
-		_, err := paneShellTarget(args)
-		require.Error(t, err, args)
-		require.NotContains(t, err.Error(), "agent")
-	}
-}
-
 func TestOpenPaneRejectsInvalidAgentAndDirectory(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

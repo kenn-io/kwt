@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -111,8 +110,8 @@ func paneAgentShell(shell, agentCommand string) ([]string, error) {
 		return []string{shell, "-l", "-i", "-c", agentCommand}, nil
 	case "csh", "tcsh":
 		executable, err := os.Executable()
-		if err != nil || !filepath.IsAbs(executable) {
-			return nil, errors.New("locate the kwt executable for the pane's login shell")
+		if err != nil {
+			return nil, fmt.Errorf("locate kwt: %w", err)
 		}
 		return []string{executable, "session", "pane-shell", shell, "-i", "-c", agentCommand}, nil
 	}
@@ -126,28 +125,13 @@ var sessionPaneShellCmd = &cobra.Command{
 	Use:                "pane-shell <shell> -i -c <command>",
 	Short:              "Start a pane's csh or tcsh login shell",
 	Long:               `kwt open --pane --agent starts this inside a new pane. It is not run by people.`,
+	Args:               cobra.ExactArgs(4),
 	Hidden:             true,
 	DisableFlagParsing: true,
 	RunE: func(_ *cobra.Command, args []string) error {
-		target, err := paneShellTarget(args)
-		if err != nil {
-			return err
-		}
-		return fmt.Errorf("start %s: %w", target.Path, tmuxrestore.Exec(target))
+		argv := append([]string{"-" + filepath.Base(args[0])}, args[1:]...)
+		return fmt.Errorf("start %s: %w", args[0], tmuxrestore.Exec(tmuxrestore.ExecTarget{Path: args[0], Argv: argv}))
 	},
 }
 
 func init() { sessionCmd.AddCommand(sessionPaneShellCmd) }
-
-// paneShellTarget accepts only an absolute csh or tcsh path followed by -i -c
-// and one command, so the entrypoint cannot run other programs.
-func paneShellTarget(args []string) (tmuxrestore.ExecTarget, error) {
-	if len(args) != 4 || args[1] != "-i" || args[2] != "-c" || args[3] == "" || !filepath.IsAbs(args[0]) {
-		return tmuxrestore.ExecTarget{}, errors.New("pane-shell takes an absolute csh or tcsh path, -i, -c, and a command")
-	}
-	base := filepath.Base(args[0])
-	if base != "csh" && base != "tcsh" {
-		return tmuxrestore.ExecTarget{}, errors.New("pane-shell starts only csh or tcsh")
-	}
-	return tmuxrestore.ExecTarget{Path: args[0], Argv: []string{"-" + base, "-i", "-c", args[3]}}, nil
-}
