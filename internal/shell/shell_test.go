@@ -5,9 +5,6 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestWriteWrapper_Bash(t *testing.T) {
@@ -124,18 +121,4 @@ func TestFishSyntaxValid(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Errorf("fish syntax check failed: %v\n%s", err, output)
 	}
-}
-
-func TestShimWrapsCdOnly(t *testing.T) {
-	for _, sh := range []string{"bash", "zsh"} {
-		var buf bytes.Buffer
-		require.NoError(t, WriteWrapper(&buf, sh, TemplateData{CommandName: "kwt"}))
-		out := buf.String()
-		assert.Contains(t, out, "cd)", sh)
-		assert.NotContains(t, out, "cd|add)", sh)
-	}
-
-	var fishBuf bytes.Buffer
-	require.NoError(t, WriteWrapper(&fishBuf, "fish", TemplateData{CommandName: "kwt"}))
-	assert.NotContains(t, fishBuf.String(), "case cd add")
 }

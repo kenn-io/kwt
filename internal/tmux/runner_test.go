@@ -812,83 +812,58 @@ func TestEnsureAndAttachReturnsErrorOnCaptureFailure(t *testing.T) {
 
 // TestEnsureAndAttachKillsPartialSessionOnCreateFailure pins the other side
 // of the created boundary: once new-session has succeeded, a later
-// construction command failing must kill the now-partially-built session so
-// a subsequent EnsureAndAttach rebuilds instead of attaching to it broken.
-func TestEnsureAndAttachKillsPartialSessionOnCreateFailure(t *testing.T) {
-	m := &mockWorkspaceTmux{hasSession: false, failOutputOnCall: 4}
-	r := NewWorkspaceRunner(m, nil)
+// A construction command failing after new-session must kill the partially
+// built session so a subsequent EnsureAndAttach rebuilds instead of attaching
+// to it broken.
+func TestEnsureAndAttachKillsPartialSessionOnSetupFailure(t *testing.T) {
+	tests := []struct {
+		name             string
+		failOutputOnCall int
+		failRunOnCall    int
+		wantErrContains  string
+	}{
+		{
+			name:             "split-window",
+			failOutputOnCall: 4,
+			wantErrContains:  "split-window",
+		},
+		{
+			name:            "respawn-pane",
+			failRunOnCall:   2,
+			wantErrContains: "respawn-pane",
+		},
+		{
+			name:            "select-layout",
+			failRunOnCall:   3,
+			wantErrContains: "select-layout",
+		},
+		{
+			name:            "send-keys",
+			failRunOnCall:   4,
+			wantErrContains: "send-keys",
+		},
+	}
+
 	layout := models.Layout{Arrange: "even-horizontal", Panes: []string{"codex", "vim"}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &mockWorkspaceTmux{
+				hasSession:       false,
+				failOutputOnCall: tt.failOutputOnCall,
+				failRunOnCall:    tt.failRunOnCall,
+			}
+			r := NewWorkspaceRunner(m, nil)
 
-	err := r.EnsureAndAttach(t.Context(), "s", "/wt", layout, false)
+			err := r.EnsureAndAttach(t.Context(), "s", "/wt", layout, false)
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "split-window")
-	assert.True(t, m.killSessionCalled, "must kill the partially built session")
-	assert.Equal(t, "s", m.killedSession)
-	assert.Empty(t, m.attachedTo, "must not attach to a killed session")
-	assert.Empty(t, m.switchedTo, "must not switch to a killed session")
-}
-
-// TestEnsureAndAttachKillsPartialSessionOnRespawnFailure covers cleanup when
-// the first-pane respawn (RunCommandContext call 2, after the bootstrap's
-// set-option default-command) fails: the session exists by then, so it must be
-// killed rather than left half-built.
-func TestEnsureAndAttachKillsPartialSessionOnRespawnFailure(t *testing.T) {
-	m := &mockWorkspaceTmux{hasSession: false, failRunOnCall: 2}
-	r := NewWorkspaceRunner(m, nil)
-	layout := models.Layout{Arrange: "even-horizontal", Panes: []string{"codex", "vim"}}
-
-	err := r.EnsureAndAttach(t.Context(), "s", "/wt", layout, false)
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "respawn-pane")
-	assert.True(t, m.killSessionCalled, "must kill the partially built session")
-	assert.Equal(t, "s", m.killedSession)
-	assert.Empty(t, m.attachedTo, "must not attach to a killed session")
-	assert.Empty(t, m.switchedTo, "must not switch to a killed session")
-}
-
-// TestEnsureAndAttachKillsPartialSessionOnLayoutFailure covers cleanup when a
-// RunCommandContext call fails at select-layout. It is the third
-// RunCommandContext call: call 1 is the bootstrap's set-option default-command
-// (applied right after new-session, before the split-windows), call 2 is the
-// first-pane respawn, and the split-windows are RunCommandOutputContext. The
-// RunCommandOutputContext branch is covered by
-// TestEnsureAndAttachKillsPartialSessionOnCreateFailure, and the
-// BuildPaneCommandSequence branch by the pane-command test below.
-func TestEnsureAndAttachKillsPartialSessionOnLayoutFailure(t *testing.T) {
-	m := &mockWorkspaceTmux{hasSession: false, failRunOnCall: 3}
-	r := NewWorkspaceRunner(m, nil)
-	layout := models.Layout{Arrange: "even-horizontal", Panes: []string{"codex", "vim"}}
-
-	err := r.EnsureAndAttach(t.Context(), "s", "/wt", layout, false)
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "select-layout")
-	assert.True(t, m.killSessionCalled, "must kill the partially built session")
-	assert.Equal(t, "s", m.killedSession)
-	assert.Empty(t, m.attachedTo, "must not attach to a killed session")
-	assert.Empty(t, m.switchedTo, "must not switch to a killed session")
-}
-
-// TestEnsureAndAttachKillsPartialSessionOnPaneCommandFailure covers the last
-// cleanup branch: a BuildPaneCommandSequence send-keys failing after the panes
-// exist and the bootstrap has applied. failRunOnCall 4 targets the first
-// send-keys (call 1 is the bootstrap's set-option default-command, call 2 is
-// the first-pane respawn, call 3 is select-layout).
-func TestEnsureAndAttachKillsPartialSessionOnPaneCommandFailure(t *testing.T) {
-	m := &mockWorkspaceTmux{hasSession: false, failRunOnCall: 4}
-	r := NewWorkspaceRunner(m, nil)
-	layout := models.Layout{Arrange: "even-horizontal", Panes: []string{"codex", "vim"}}
-
-	err := r.EnsureAndAttach(t.Context(), "s", "/wt", layout, false)
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "send-keys")
-	assert.True(t, m.killSessionCalled, "must kill the partially built session")
-	assert.Equal(t, "s", m.killedSession)
-	assert.Empty(t, m.attachedTo, "must not attach to a killed session")
-	assert.Empty(t, m.switchedTo, "must not switch to a killed session")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErrContains)
+			assert.True(t, m.killSessionCalled, "must kill the partially built session")
+			assert.Equal(t, "s", m.killedSession)
+			assert.Empty(t, m.attachedTo, "must not attach to a killed session")
+			assert.Empty(t, m.switchedTo, "must not switch to a killed session")
+		})
+	}
 }
 
 // tmux before 3.0 has no pane options. With an agent pane, call 4 is the

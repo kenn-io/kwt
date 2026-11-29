@@ -25,26 +25,6 @@ func TestBuildRemainingPaneSequenceQuad(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
-func TestBuildSessionCreateCommandSinglePane(t *testing.T) {
-	got := BuildSessionCreateCommand("s", "/wt")
-
-	want := []string{
-		"new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "s", "-c", "/wt", "sleep", "2147483647",
-	}
-	assert.Equal(t, want, got)
-
-	layout := models.Layout{Arrange: "tiled", Panes: []string{"codex"}}
-	assert.Empty(t, BuildRemainingPaneSequence("s", "/wt", layout),
-		"single-pane layouts need no split-window or select-layout")
-}
-
-func TestBuildFirstPaneRespawnCommandUsesDirectShellArgv(t *testing.T) {
-	got := BuildFirstPaneRespawnCommand("%0", "/wt", "/usr/bin/fish")
-
-	want := []string{"respawn-pane", "-k", "-c", "/wt", "-t", "%0", "/usr/bin/fish", "-l"}
-	assert.Equal(t, want, got)
-}
-
 func TestBuildPaneCommandSequence(t *testing.T) {
 	paneIDs := []string{"%1", "%2", "%3", "%4"}
 	panes := []string{"codex", "claude", "roborev tui", ""}

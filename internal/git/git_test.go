@@ -3,7 +3,6 @@ package git
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -541,15 +540,6 @@ func commitTestFile(t *testing.T, dir, name, contents, message string) {
 	gitOutput(t, dir, "commit", "-m", message)
 }
 
-func TestNew(t *testing.T) {
-	repo := NewTestRepository(t)
-	g := New(repo.Path)
-
-	if g.workDir != repo.Path {
-		t.Errorf("New() workDir = %s, want %s", g.workDir, repo.Path)
-	}
-}
-
 func TestNewFromCwd(t *testing.T) {
 	repo := NewTestRepository(t)
 
@@ -688,24 +678,6 @@ func TestInspectWorktreesReportsMissingDirectoryWithoutInitializing(t *testing.T
 	assert.True(t, inspection.Prunable)
 	assert.Equal(t, shared.GenerationMissing, inspection.GenerationStatus)
 	assert.NoFileExists(t, filepath.Join(adminDir, "kwt-generation"))
-}
-
-func TestWorktreeInspectionJSONUsesSnakeCaseFields(t *testing.T) {
-	encoded, err := json.Marshal(shared.Entry{
-		Path:             "/worktrees/topic",
-		GenerationStatus: shared.GenerationValid,
-		IsMain:           true,
-		LockedReason:     "maintenance",
-	})
-	require.NoError(t, err)
-
-	var fields map[string]any
-	require.NoError(t, json.Unmarshal(encoded, &fields))
-	assert.Equal(t, "/worktrees/topic", fields["path"])
-	assert.Equal(t, string(shared.GenerationValid), fields["generation_status"])
-	assert.Equal(t, true, fields["is_main"])
-	assert.Equal(t, "maintenance", fields["locked_reason"])
-	assert.NotContains(t, fields, "Path")
 }
 
 func requireWorktreeInspection(

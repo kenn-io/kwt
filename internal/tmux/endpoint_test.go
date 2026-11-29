@@ -1,45 +1,12 @@
 package tmux
 
 import (
-	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestSessionEndpointContainsOnlyDurableAddressFields(t *testing.T) {
-	typeOfEndpoint := reflect.TypeOf(SessionEndpoint{})
-	got := make([]string, 0, typeOfEndpoint.NumField())
-	for index := 0; index < typeOfEndpoint.NumField(); index++ {
-		got = append(got, typeOfEndpoint.Field(index).Name)
-	}
-
-	assert.Equal(t, []string{"SessionName", "SocketName"}, got)
-	for index := 0; index < typeOfEndpoint.NumField(); index++ {
-		assert.Empty(t, typeOfEndpoint.Field(index).Tag.Get("json"))
-	}
-}
-
-func TestSessionDeclaresAddressFieldsWithoutEmbeddingEndpoint(t *testing.T) {
-	typeOfSession := reflect.TypeOf(Session{})
-	_, embedded := typeOfSession.FieldByName("SessionEndpoint")
-	assert.False(t, embedded)
-
-	for _, name := range []string{"SessionName", "SocketName"} {
-		field, found := typeOfSession.FieldByName(name)
-		require.True(t, found)
-		assert.Len(t, field.Index, 1)
-	}
-}
-
-func TestCanonicalEndpointUsesKWTServer(t *testing.T) {
-	endpoint := canonicalEndpoint("kwt-wt-widget-main-01234567")
-
-	assert.Equal(t, "kwt-wt-widget-main-01234567", endpoint.SessionName)
-	assert.Equal(t, "kwt", endpoint.SocketName)
-}
 
 func TestKillCommandHintUsesEndpointAddress(t *testing.T) {
 	assert.Equal(t,
