@@ -327,24 +327,35 @@ func TestBuildManifestUsesRemoteWhenConfiguredProjectIdentityIsPathBacked(t *tes
 	assert.Equal(t, "github.com/kenn-io/kwt", findBranch(t, manifest, "main").ProjectIdentity)
 }
 
-func TestBuildManifestUsesRemoteWhenConfiguredProjectIdentityIsBarePathLike(t *testing.T) {
-	repo := initFleetTestRepo(t, "https://github.com/kenn-io/kwt.git")
+func TestBuildManifestUsesRemoteForUnsupportedConfiguredProjectIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured string
+	}{
+		{name: "bare path-like", configured: "workspace/repo"},
+		{name: "tilde path", configured: "~/.config/kwt"},
+		{name: "file URL", configured: "file:///tmp/org/repo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := initFleetTestRepo(t, "https://github.com/kenn-io/kwt.git")
 
-	manifest, err := NewManifestBuilder(ManifestBuilderOptions{
-		Now:      func() time.Time { return fixedTime },
-		Hostname: func() (string, error) { return "Host-A", nil },
-	}).Build(t.Context(), &models.Config{
-		Fleet: models.FleetConfig{HostID: "host-a"},
-		Projects: []models.Project{{
-			Repository: "workspace/repo",
-			Name:       "kwt",
-			Path:       repo,
-		}},
-	})
+			manifest, err := NewManifestBuilder(ManifestBuilderOptions{
+				Now:      func() time.Time { return fixedTime },
+				Hostname: func() (string, error) { return "Host-A", nil },
+			}).Build(t.Context(), &models.Config{
+				Fleet: models.FleetConfig{HostID: "host-a"},
+				Projects: []models.Project{{
+					Repository: tc.configured,
+					Name:       "kwt",
+					Path:       repo,
+				}},
+			})
 
-	require.NoError(t, err)
-	require.Len(t, manifest.Projects, 1)
-	assert.Equal(t, "github.com/kenn-io/kwt", manifest.Projects[0].Identity)
+			require.NoError(t, err)
+			require.Len(t, manifest.Projects, 1)
+			assert.Equal(t, "github.com/kenn-io/kwt", manifest.Projects[0].Identity)
+		})
+	}
 }
 
 // TestBuildManifestUsesConfiguredAliasSlugIdentity pins that a configured
@@ -370,46 +381,6 @@ func TestBuildManifestUsesConfiguredAliasSlugIdentity(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, manifest.Projects, 1)
 	assert.Equal(t, "workspace/org/repo", manifest.Projects[0].Identity)
-}
-
-func TestBuildManifestUsesRemoteWhenConfiguredProjectIdentityIsTildePath(t *testing.T) {
-	repo := initFleetTestRepo(t, "https://github.com/kenn-io/kwt.git")
-
-	manifest, err := NewManifestBuilder(ManifestBuilderOptions{
-		Now:      func() time.Time { return fixedTime },
-		Hostname: func() (string, error) { return "Host-A", nil },
-	}).Build(t.Context(), &models.Config{
-		Fleet: models.FleetConfig{HostID: "host-a"},
-		Projects: []models.Project{{
-			Repository: "~/.config/kwt",
-			Name:       "kwt",
-			Path:       repo,
-		}},
-	})
-
-	require.NoError(t, err)
-	require.Len(t, manifest.Projects, 1)
-	assert.Equal(t, "github.com/kenn-io/kwt", manifest.Projects[0].Identity)
-}
-
-func TestBuildManifestUsesRemoteWhenConfiguredProjectIdentityIsFileURL(t *testing.T) {
-	repo := initFleetTestRepo(t, "https://github.com/kenn-io/kwt.git")
-
-	manifest, err := NewManifestBuilder(ManifestBuilderOptions{
-		Now:      func() time.Time { return fixedTime },
-		Hostname: func() (string, error) { return "Host-A", nil },
-	}).Build(t.Context(), &models.Config{
-		Fleet: models.FleetConfig{HostID: "host-a"},
-		Projects: []models.Project{{
-			Repository: "file:///tmp/org/repo",
-			Name:       "kwt",
-			Path:       repo,
-		}},
-	})
-
-	require.NoError(t, err)
-	require.Len(t, manifest.Projects, 1)
-	assert.Equal(t, "github.com/kenn-io/kwt", manifest.Projects[0].Identity)
 }
 
 func TestBuildManifestSkipsProjectWhenConfiguredAndRemoteIdentitiesAreUnsupported(t *testing.T) {
@@ -580,75 +551,38 @@ func TestBuildManifestIncludesGlobalBaseDirWorktrees(t *testing.T) {
 }
 
 func TestBuildManifestSkipsGlobalWorktreeWithoutStableRemoteIdentity(t *testing.T) {
-	baseDir := t.TempDir()
-	initLocalOnlyFleetTestRepoAt(t, filepath.Join(baseDir, "local", "kwt", "main"))
+	for _, tc := range []struct {
+		name   string
+		remote string
+	}{
+		{name: "no remote", remote: ""},
+		{name: "file URL remote", remote: "file:///tmp/org/repo"},
+		{name: "path-like remote", remote: "workspace/repo"},
+		// Relative dotless remotes must not be published under a bogus host grouping.
+		{name: "relative dotless remote", remote: "cache/team/repo.git"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseDir := t.TempDir()
+			repoPath := filepath.Join(baseDir, "local", "kwt", "main")
+			if tc.remote == "" {
+				initLocalOnlyFleetTestRepoAt(t, repoPath)
+			} else {
+				initFleetTestRepoAt(t, repoPath, tc.remote)
+			}
 
-	manifest, err := NewManifestBuilder(ManifestBuilderOptions{
-		Now:      func() time.Time { return fixedTime },
-		Hostname: func() (string, error) { return "Host-A", nil },
-	}).Build(t.Context(), &models.Config{
-		Fleet:    models.FleetConfig{HostID: "host-a"},
-		Worktree: models.WorktreeConfig{BaseDir: baseDir},
-	})
+			manifest, err := NewManifestBuilder(ManifestBuilderOptions{
+				Now:      func() time.Time { return fixedTime },
+				Hostname: func() (string, error) { return "Host-A", nil },
+			}).Build(t.Context(), &models.Config{
+				Fleet:    models.FleetConfig{HostID: "host-a"},
+				Worktree: models.WorktreeConfig{BaseDir: baseDir},
+			})
 
-	require.NoError(t, err)
-	assert.Empty(t, manifest.Projects)
-	assert.Empty(t, manifest.Worktrees)
-}
-
-func TestBuildManifestSkipsGlobalWorktreeWithFileURLRemote(t *testing.T) {
-	baseDir := t.TempDir()
-	initFleetTestRepoAt(t, filepath.Join(baseDir, "local", "kwt", "main"), "file:///tmp/org/repo")
-
-	manifest, err := NewManifestBuilder(ManifestBuilderOptions{
-		Now:      func() time.Time { return fixedTime },
-		Hostname: func() (string, error) { return "Host-A", nil },
-	}).Build(t.Context(), &models.Config{
-		Fleet:    models.FleetConfig{HostID: "host-a"},
-		Worktree: models.WorktreeConfig{BaseDir: baseDir},
-	})
-
-	require.NoError(t, err)
-	assert.Empty(t, manifest.Projects)
-	assert.Empty(t, manifest.Worktrees)
-}
-
-func TestBuildManifestSkipsGlobalWorktreeWithPathLikeRemote(t *testing.T) {
-	baseDir := t.TempDir()
-	initFleetTestRepoAt(t, filepath.Join(baseDir, "local", "kwt", "main"), "workspace/repo")
-
-	manifest, err := NewManifestBuilder(ManifestBuilderOptions{
-		Now:      func() time.Time { return fixedTime },
-		Hostname: func() (string, error) { return "Host-A", nil },
-	}).Build(t.Context(), &models.Config{
-		Fleet:    models.FleetConfig{HostID: "host-a"},
-		Worktree: models.WorktreeConfig{BaseDir: baseDir},
-	})
-
-	require.NoError(t, err)
-	assert.Empty(t, manifest.Projects)
-	assert.Empty(t, manifest.Worktrees)
-}
-
-// TestBuildManifestSkipsGlobalWorktreeWithRelativeDotlessRemote is the
-// global-discovery side of the remote provenance split: a base-dir worktree
-// whose only identity source is a relative dotless remote must not be
-// published under a bogus host grouping.
-func TestBuildManifestSkipsGlobalWorktreeWithRelativeDotlessRemote(t *testing.T) {
-	baseDir := t.TempDir()
-	initFleetTestRepoAt(t, filepath.Join(baseDir, "local", "kwt", "main"), "cache/team/repo.git")
-
-	manifest, err := NewManifestBuilder(ManifestBuilderOptions{
-		Now:      func() time.Time { return fixedTime },
-		Hostname: func() (string, error) { return "Host-A", nil },
-	}).Build(t.Context(), &models.Config{
-		Fleet:    models.FleetConfig{HostID: "host-a"},
-		Worktree: models.WorktreeConfig{BaseDir: baseDir},
-	})
-
-	require.NoError(t, err)
-	assert.Empty(t, manifest.Projects)
-	assert.Empty(t, manifest.Worktrees)
+			require.NoError(t, err)
+			assert.Empty(t, manifest.Projects)
+			assert.Empty(t, manifest.Worktrees)
+		})
+	}
 }
 
 func buildTestManifestForRepo(t *testing.T, repo string) (*Manifest, error) {

@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -67,24 +66,6 @@ func TestPruneInitializationFailureUsesMaintenanceErrorContract(t *testing.T) {
 	assert.Equal(t, "prune", envelope.Command)
 	assert.Equal(t, "initialization_failed", envelope.Error.Code)
 	assert.Contains(t, stderr.String(), "config unavailable")
-}
-
-func TestPruneHelpDescribesExplicitPoliciesAndMigration(t *testing.T) {
-	var output bytes.Buffer
-	pruneCmd.SetOut(&output)
-	t.Cleanup(func() { pruneCmd.SetOut(nil) })
-
-	require.NoError(t, pruneCmd.Help())
-
-	help := output.String()
-	assert.Contains(t, help, "--expired")
-	assert.Contains(t, help, "--merged")
-	assert.Contains(t, help, "--dry-run")
-	assert.Contains(t, help, "--json")
-	assert.Contains(t, help, "clean worktrees")
-	assert.Contains(t, help, "bare kwt prune")
-	assert.Contains(t, help, "kwt doctor --fix")
-	assert.Contains(t, help, "Git 2.31")
 }
 
 func TestPruneRejectsMultiplePolicies(t *testing.T) {

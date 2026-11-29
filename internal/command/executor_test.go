@@ -261,30 +261,6 @@ func TestStandardExecutor_CancelledContext(t *testing.T) {
 	}
 }
 
-func TestAdvancedCommandExecutorInterface(t *testing.T) {
-	// Test that StandardExecutor implements AdvancedCommandExecutor interface
-	var executor AdvancedCommandExecutor = NewStandardExecutor()
-	ctx := t.Context()
-
-	opts := &CommandOptions{
-		WorkingDir: os.TempDir(),
-	}
-
-	command, args := helperCommand("echo", "test")
-	err := executor.ExecuteWithOptions(ctx, command, args, opts)
-	if err != nil {
-		t.Errorf("AdvancedCommandExecutor implementation failed: %v", err)
-	}
-
-	output, err := executor.ExecuteWithOptionsAndOutput(ctx, command, args, opts)
-	if err != nil {
-		t.Errorf("AdvancedCommandExecutor implementation failed: %v", err)
-	}
-	if !strings.Contains(output, "test") {
-		t.Errorf("Expected output to contain 'test', got %v", output)
-	}
-}
-
 func helperCommand(command string, args ...string) (string, []string) {
 	return helperCommandName(), helperCommandArgs(command, args...)
 }

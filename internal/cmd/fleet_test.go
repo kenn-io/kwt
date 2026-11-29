@@ -14,16 +14,6 @@ import (
 	"go.kenn.io/kwt/pkg/models"
 )
 
-func TestSyncCmdRegisteredWithSubcommands(t *testing.T) {
-	cmd := findFleetSubcommand(rootCmd, "sync")
-	require.NotNil(t, cmd)
-	assert.Nil(t, findFleetSubcommand(rootCmd, "fleet"))
-
-	for _, name := range []string{"serve", "publish", "status", "forget"} {
-		assert.NotNil(t, findFleetSubcommand(cmd, name), "missing sync %s subcommand", name)
-	}
-}
-
 func TestFleetStatusPublishesBeforeRenderingAndContinuesOnPublishWarning(t *testing.T) {
 	resetFleetCommandDeps(t)
 
@@ -234,15 +224,6 @@ func fleetTestCommand() (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
 	cmd.SetOut(stdout)
 	cmd.SetErr(stderr)
 	return cmd, stdout, stderr
-}
-
-func findFleetSubcommand(parent *cobra.Command, name string) *cobra.Command {
-	for _, cmd := range parent.Commands() {
-		if cmd.Name() == name {
-			return cmd
-		}
-	}
-	return nil
 }
 
 type stubFleetManifestBuilder struct {

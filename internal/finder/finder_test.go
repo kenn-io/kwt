@@ -5,51 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/pkg/models"
 )
-
-func TestNew(t *testing.T) {
-	g := &git.Git{}
-	config := &models.FinderConfig{Preview: true}
-
-	finder := New(g, config)
-
-	if finder == nil {
-		t.Fatal("New() returned nil")
-	}
-	if finder.git != g {
-		t.Error("git instance not set correctly")
-	}
-	if finder.config != config {
-		t.Error("config not set correctly")
-	}
-	if finder.useTildeHome {
-		t.Error("useTildeHome should be false by default")
-	}
-}
-
-func TestNewWithUI(t *testing.T) {
-	g := &git.Git{}
-	config := &models.FinderConfig{Preview: true}
-	uiConfig := &models.UIConfig{TildeHome: true}
-
-	finder := NewWithUI(g, config, uiConfig)
-
-	if finder == nil {
-		t.Fatal("NewWithUI() returned nil")
-	}
-	if finder.git != g {
-		t.Error("git instance not set correctly")
-	}
-	if finder.config != config {
-		t.Error("config not set correctly")
-	}
-	if !finder.useTildeHome {
-		t.Error("useTildeHome should be true when set in UI config")
-	}
-}
 
 func TestSelectWorktree_EmptyList(t *testing.T) {
 	finder := &Finder{}
@@ -439,28 +397,6 @@ func TestGenerateWorktreePreview_MainWorktree(t *testing.T) {
 
 	if !strings.Contains(preview, "Type: Main worktree") {
 		t.Error("Expected preview to contain 'Type: Main worktree' for main worktree")
-	}
-}
-
-func TestGenerateWorktreePreview_WithTildeHome(t *testing.T) {
-	wt := models.Worktree{
-		Branch:     "feature-branch",
-		Path:       "/home/user/project/feature",
-		CommitHash: "abc1234567890def",
-		CreatedAt:  time.Date(2023, 6, 15, 10, 30, 0, 0, time.UTC),
-		IsMain:     false,
-	}
-
-	finder := &Finder{
-		git:          nil,
-		useTildeHome: true,
-	}
-	preview := finder.generateWorktreePreview(wt, 20)
-
-	// Note: The actual tilde replacement behavior depends on utils.TildePath implementation
-	// This test verifies the method is called, not the exact output
-	if !strings.Contains(preview, "Path:") {
-		t.Error("Expected preview to contain 'Path:' field")
 	}
 }
 

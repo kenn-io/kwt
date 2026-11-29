@@ -895,104 +895,93 @@ func TestConvertToWorktreeModels_WithRepoName(t *testing.T) {
 	}
 }
 
-func TestFilterGlobalWorktrees_BranchMatch(t *testing.T) {
-	entries := []*GlobalWorktreeEntry{
-		{Branch: "main", Path: "/path/main"},
-		{Branch: "feature-auth", Path: "/path/feature"},
-		{Branch: "bugfix-login", Path: "/path/bugfix"},
+func TestFilterGlobalWorktrees(t *testing.T) {
+	webappRepo, _ := url.ParseRepositoryURL("https://github.com/user/webapp.git")
+	apiRepo, _ := url.ParseRepositoryURL("https://github.com/user/api.git")
+
+	tests := []struct {
+		name         string
+		entries      []*GlobalWorktreeEntry
+		pattern      string
+		wantBranches []string
+	}{
+		{
+			name: "branch match",
+			entries: []*GlobalWorktreeEntry{
+				{Branch: "main", Path: "/path/main"},
+				{Branch: "feature-auth", Path: "/path/feature"},
+				{Branch: "bugfix-login", Path: "/path/bugfix"},
+			},
+			pattern:      "feature",
+			wantBranches: []string{"feature-auth"},
+		},
+		{
+			name: "path match",
+			entries: []*GlobalWorktreeEntry{
+				{Branch: "main", Path: "/projects/webapp/main"},
+				{Branch: "feature", Path: "/projects/api/feature"},
+				{Branch: "test", Path: "/other/test"},
+			},
+			pattern:      "api",
+			wantBranches: []string{"feature"},
+		},
+		{
+			name: "repo match",
+			entries: []*GlobalWorktreeEntry{
+				{RepositoryInfo: webappRepo, Branch: "main", Path: "/path1"},
+				{RepositoryInfo: apiRepo, Branch: "feature", Path: "/path2"},
+			},
+			pattern:      "webapp",
+			wantBranches: []string{"main"},
+		},
+		{
+			name: "repo colon branch match",
+			entries: []*GlobalWorktreeEntry{
+				{RepositoryInfo: webappRepo, Branch: "main", Path: "/path1"},
+				{RepositoryInfo: webappRepo, Branch: "feature", Path: "/path2"},
+			},
+			pattern:      "webapp:feature",
+			wantBranches: []string{"feature"},
+		},
+		{
+			name: "case insensitive",
+			entries: []*GlobalWorktreeEntry{
+				{Branch: "Feature-Auth", Path: "/path"},
+			},
+			pattern:      "FEATURE",
+			wantBranches: []string{"Feature-Auth"},
+		},
+		{
+			name: "no matches",
+			entries: []*GlobalWorktreeEntry{
+				{Branch: "main", Path: "/path"},
+				{Branch: "feature", Path: "/other"},
+			},
+			pattern: "nonexistent",
+		},
+		{
+			name: "empty pattern matches all",
+			entries: []*GlobalWorktreeEntry{
+				{Branch: "main", Path: "/path"},
+				{Branch: "feature", Path: "/other"},
+			},
+			pattern:      "",
+			wantBranches: []string{"main", "feature"},
+		},
 	}
 
-	matches := FilterGlobalWorktrees(entries, "feature")
-	if len(matches) != 1 {
-		t.Fatalf("Expected 1 match, got %d", len(matches))
-	}
-	if matches[0].Branch != "feature-auth" {
-		t.Errorf("Expected branch 'feature-auth', got '%s'", matches[0].Branch)
-	}
-}
-
-func TestFilterGlobalWorktrees_PathMatch(t *testing.T) {
-	entries := []*GlobalWorktreeEntry{
-		{Branch: "main", Path: "/projects/webapp/main"},
-		{Branch: "feature", Path: "/projects/api/feature"},
-		{Branch: "test", Path: "/other/test"},
-	}
-
-	matches := FilterGlobalWorktrees(entries, "api")
-	if len(matches) != 1 {
-		t.Fatalf("Expected 1 match, got %d", len(matches))
-	}
-	if matches[0].Branch != "feature" {
-		t.Errorf("Expected branch 'feature', got '%s'", matches[0].Branch)
-	}
-}
-
-func TestFilterGlobalWorktrees_RepoMatch(t *testing.T) {
-	repoInfo1, _ := url.ParseRepositoryURL("https://github.com/user/webapp.git")
-	repoInfo2, _ := url.ParseRepositoryURL("https://github.com/user/api.git")
-
-	entries := []*GlobalWorktreeEntry{
-		{RepositoryInfo: repoInfo1, Branch: "main", Path: "/path1"},
-		{RepositoryInfo: repoInfo2, Branch: "feature", Path: "/path2"},
-	}
-
-	matches := FilterGlobalWorktrees(entries, "webapp")
-	if len(matches) != 1 {
-		t.Fatalf("Expected 1 match, got %d", len(matches))
-	}
-	if matches[0].Branch != "main" {
-		t.Errorf("Expected branch 'main', got '%s'", matches[0].Branch)
-	}
-}
-
-func TestFilterGlobalWorktrees_RepoColonBranchMatch(t *testing.T) {
-	repoInfo, _ := url.ParseRepositoryURL("https://github.com/user/webapp.git")
-	entries := []*GlobalWorktreeEntry{
-		{RepositoryInfo: repoInfo, Branch: "main", Path: "/path1"},
-		{RepositoryInfo: repoInfo, Branch: "feature", Path: "/path2"},
-	}
-
-	matches := FilterGlobalWorktrees(entries, "webapp:feature")
-	if len(matches) != 1 {
-		t.Fatalf("Expected 1 match, got %d", len(matches))
-	}
-	if matches[0].Branch != "feature" {
-		t.Errorf("Expected branch 'feature', got '%s'", matches[0].Branch)
-	}
-}
-
-func TestFilterGlobalWorktrees_CaseInsensitive(t *testing.T) {
-	entries := []*GlobalWorktreeEntry{
-		{Branch: "Feature-Auth", Path: "/path"},
-	}
-
-	matches := FilterGlobalWorktrees(entries, "FEATURE")
-	if len(matches) != 1 {
-		t.Fatalf("Expected 1 match for case-insensitive search, got %d", len(matches))
-	}
-}
-
-func TestFilterGlobalWorktrees_NoMatches(t *testing.T) {
-	entries := []*GlobalWorktreeEntry{
-		{Branch: "main", Path: "/path"},
-		{Branch: "feature", Path: "/other"},
-	}
-
-	matches := FilterGlobalWorktrees(entries, "nonexistent")
-	if len(matches) != 0 {
-		t.Errorf("Expected no matches, got %d", len(matches))
-	}
-}
-
-func TestFilterGlobalWorktrees_EmptyPattern(t *testing.T) {
-	entries := []*GlobalWorktreeEntry{
-		{Branch: "main", Path: "/path"},
-		{Branch: "feature", Path: "/other"},
-	}
-
-	matches := FilterGlobalWorktrees(entries, "")
-	if len(matches) != 2 {
-		t.Errorf("Expected all entries to match empty pattern, got %d", len(matches))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			matches := FilterGlobalWorktrees(tt.entries, tt.pattern)
+			if len(matches) != len(tt.wantBranches) {
+				t.Fatalf("FilterGlobalWorktrees(%q) returned %d matches, want %d", tt.pattern, len(matches), len(tt.wantBranches))
+			}
+			for i, wantBranch := range tt.wantBranches {
+				if matches[i].Branch != wantBranch {
+					t.Errorf("match[%d].Branch = %q, want %q", i, matches[i].Branch, wantBranch)
+				}
+			}
+		})
 	}
 }
 
@@ -1106,6 +1095,10 @@ func TestGlobalWorktreeEntryModelCarriesRepositoryAndCreatedAt(t *testing.T) {
 		got.CommitHash != entry.CommitHash || got.IsMain != entry.IsMain {
 		t.Errorf("Model() did not copy core fields: %+v", got)
 	}
+	wantSession := tmux.WorkspaceSessionName(entry.RepositoryInfo, entry.Branch, entry.Path)
+	if got.SessionName != wantSession || got.SessionName == "" {
+		t.Errorf("SessionName = %q, want non-empty %q", got.SessionName, wantSession)
+	}
 }
 
 func TestDiscoverGlobalWorktreesPopulatesCreatedAt(t *testing.T) {
@@ -1166,29 +1159,5 @@ func BenchmarkFilterGlobalWorktrees(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		FilterGlobalWorktrees(entries, "branch-500")
-	}
-}
-
-func TestGlobalWorktreeEntryModelExposesSessionName(t *testing.T) {
-	info := &url.RepositoryInfo{
-		Host:       "github.com",
-		Owner:      "wesm",
-		Repository: "kwt",
-		FullPath:   "github.com/wesm/kwt",
-	}
-	entry := &GlobalWorktreeEntry{
-		RepositoryInfo: info,
-		Branch:         "feature/foo",
-		Path:           "/wt/github.com/wesm/kwt/feature-foo",
-	}
-
-	got := entry.Model()
-
-	want := tmux.WorkspaceSessionName(info, "feature/foo", "/wt/github.com/wesm/kwt/feature-foo")
-	if got.SessionName != want {
-		t.Errorf("SessionName = %q, want %q", got.SessionName, want)
-	}
-	if got.SessionName == "" {
-		t.Error("SessionName should not be empty for an identified repository")
 	}
 }

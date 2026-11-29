@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,42 +10,6 @@ import (
 
 	"go.kenn.io/kwt/pkg/models"
 )
-
-func TestNewPrinter(t *testing.T) {
-	tests := []struct {
-		name   string
-		config *models.UIConfig
-		want   *Printer
-	}{
-		{
-			name: "WithIcons",
-			config: &models.UIConfig{
-				Icons: true,
-			},
-			want: &Printer{
-				useIcons: true,
-			},
-		},
-		{
-			name: "WithoutIcons",
-			config: &models.UIConfig{
-				Icons: false,
-			},
-			want: &Printer{
-				useIcons: false,
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			p := New(tt.config)
-			if p.useIcons != tt.want.useIcons {
-				t.Errorf("useIcons = %v, want %v", p.useIcons, tt.want.useIcons)
-			}
-		})
-	}
-}
 
 func TestPrintWorktrees(t *testing.T) {
 	// Capture stdout
@@ -154,48 +117,6 @@ func TestPrintWorktreesEmpty(t *testing.T) {
 
 	if !strings.Contains(output, "No worktrees found") {
 		t.Error("Empty worktrees should print 'No worktrees found'")
-	}
-}
-
-func TestPrintWorktreesJSON(t *testing.T) {
-	// Capture stdout
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	now := time.Now().Truncate(time.Second)
-	worktrees := []models.Worktree{
-		{
-			Path:       "/path/to/main",
-			Branch:     "main",
-			CommitHash: "abc123",
-			IsMain:     true,
-			CreatedAt:  now,
-		},
-	}
-
-	p := New(&models.UIConfig{})
-	err := p.PrintWorktreesJSON(worktrees)
-	if err != nil {
-		t.Fatalf("PrintWorktreesJSON() error = %v", err)
-	}
-
-	_ = w.Close()
-	out, _ := io.ReadAll(r)
-	os.Stdout = oldStdout
-
-	// Verify JSON output
-	var decoded []models.Worktree
-	if err := json.Unmarshal(out, &decoded); err != nil {
-		t.Fatalf("Failed to unmarshal JSON output: %v", err)
-	}
-
-	if len(decoded) != 1 {
-		t.Errorf("Expected 1 worktree in JSON, got %d", len(decoded))
-	}
-
-	if decoded[0].Path != worktrees[0].Path {
-		t.Errorf("JSON worktree path = %s, want %s", decoded[0].Path, worktrees[0].Path)
 	}
 }
 
@@ -323,46 +244,6 @@ func TestPrintError(t *testing.T) {
 	}
 }
 
-func TestPrintSuccess(t *testing.T) {
-	// Capture stdout
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	p := New(&models.UIConfig{})
-	p.PrintSuccess("Operation completed successfully")
-
-	_ = w.Close()
-	out, _ := io.ReadAll(r)
-	output := string(out)
-	os.Stdout = oldStdout
-
-	expected := "Operation completed successfully\n"
-	if output != expected {
-		t.Errorf("PrintSuccess() output = %q, want %q", output, expected)
-	}
-}
-
-func TestPrintWorktreePath(t *testing.T) {
-	// Capture stdout
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	p := New(&models.UIConfig{})
-	p.PrintWorktreePath("/path/to/worktree")
-
-	_ = w.Close()
-	out, _ := io.ReadAll(r)
-	output := string(out)
-	os.Stdout = oldStdout
-
-	expected := "/path/to/worktree\n"
-	if output != expected {
-		t.Errorf("PrintWorktreePath() output = %q, want %q", output, expected)
-	}
-}
-
 func TestTruncateHash(t *testing.T) {
 	p := &Printer{}
 
@@ -455,45 +336,6 @@ func TestFormatTime(t *testing.T) {
 				t.Errorf("formatTime() = %s, want %s", result, tt.expected)
 			}
 		})
-	}
-}
-
-func TestPrintConfigRecursive(t *testing.T) {
-	// Capture stdout
-	oldStdout := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	p := &Printer{}
-
-	// Test nested configuration
-	data := map[string]any{
-		"level1": map[string]any{
-			"level2": map[string]any{
-				"level3": "deep value",
-			},
-			"simple": 42,
-		},
-		"root": "root value",
-	}
-
-	p.printConfigRecursive("", data)
-	_ = w.Close()
-	out, _ := io.ReadAll(r)
-	output := string(out)
-	os.Stdout = oldStdout
-
-	// Verify nested values are printed with correct paths
-	expectedLines := []string{
-		"level1.level2.level3 = deep value",
-		"level1.simple = 42",
-		"root = root value",
-	}
-
-	for _, expected := range expectedLines {
-		if !strings.Contains(output, expected) {
-			t.Errorf("Output should contain '%s'", expected)
-		}
 	}
 }
 

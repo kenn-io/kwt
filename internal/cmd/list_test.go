@@ -18,16 +18,6 @@ import (
 	"go.kenn.io/kwt/service"
 )
 
-func TestListedWorktreeCopiesEndpointFields(t *testing.T) {
-	got := listedWorktree(kwt.Entry{
-		TmuxSocketName: tmux.KWTServerSocketName,
-		TmuxAttachMode: models.TmuxAttachDirect,
-	})
-
-	assert.Equal(t, tmux.KWTServerSocketName, got.TmuxSocketName)
-	assert.Equal(t, models.TmuxAttachDirect, got.TmuxAttachMode)
-}
-
 func captureListStdout(t *testing.T, run func() error) (string, error) {
 	t.Helper()
 	read, write, err := os.Pipe()

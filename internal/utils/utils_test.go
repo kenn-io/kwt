@@ -57,30 +57,6 @@ func TestTildePath(t *testing.T) {
 			input:    "./relative/path",
 			expected: "./relative/path",
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := TildePath(tt.input)
-			if result != tt.expected {
-				t.Errorf("TildePath(%q) = %q, want %q", tt.input, result, tt.expected)
-			}
-		})
-	}
-}
-
-func TestTildePathWithDifferentSeparators(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatalf("Failed to get user home directory: %v", err)
-	}
-
-	// Test with unclean paths that might have extra separators
-	tests := []struct {
-		name     string
-		input    string
-		expected string
-	}{
 		{
 			name:     "Home with trailing slash",
 			input:    home + string(filepath.Separator),

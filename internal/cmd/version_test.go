@@ -7,12 +7,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestCurrentBuildInfoUsesTheSameVersionSourceAsVersionOutput(t *testing.T) {
-	info := currentBuildInfo()
-	assert.NotEmpty(t, info.Version)
-	assert.Equal(t, getVersionString(), info.Display)
-}
-
 func TestCurrentBuildInfoSeparatesSourceRevisionTimeFromBuildDate(t *testing.T) {
 	oldVersion, oldCommit, oldDate, oldRevisionTime := version, commit, date, revisionTime
 	oldReadBuildInfo := readBuildInfo

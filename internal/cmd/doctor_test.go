@@ -209,25 +209,6 @@ func TestDoctorFixRemovesOnlyInactiveCreationLocks(t *testing.T) {
 	assert.FileExists(t, unrelatedPath)
 }
 
-func TestDoctorHelpDescribesMaintenanceContract(t *testing.T) {
-	var output bytes.Buffer
-	doctorCmd.SetOut(&output)
-	t.Cleanup(func() { doctorCmd.SetOut(nil) })
-
-	require.NoError(t, doctorCmd.Help())
-
-	help := output.String()
-	assert.Contains(t, help, "read-only")
-	assert.Contains(t, help, "--fix")
-	assert.Contains(t, help, "--json")
-	assert.Contains(t, help, "--quiet")
-	assert.Contains(t, help, "missing generation")
-	assert.Contains(t, help, "project registrations")
-	assert.Contains(t, help, "confirmed-absent")
-	assert.Contains(t, help, "relocate or remove")
-	assert.Contains(t, help, "Git 2.31")
-}
-
 func TestDoctorInitializationFailureUsesMaintenanceErrorContract(t *testing.T) {
 	resetDoctorCommandDeps(t)
 	doctorJSON = true

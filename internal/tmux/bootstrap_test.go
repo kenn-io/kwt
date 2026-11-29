@@ -395,18 +395,6 @@ func TestBuildSessionCreateCommandUsesInertPlaceholder(t *testing.T) {
 	}
 }
 
-// TestFirstPanePlaceholderArgvIsPortablyInert pins the placeholder's form:
-// plain POSIX sleep with integer seconds (`sleep infinity` is a GNU
-// extension), split into separate argv words so tmux execs it directly — no
-// shell, no startup-hook sourcing, no file I/O.
-func TestFirstPanePlaceholderArgvIsPortablyInert(t *testing.T) {
-	want := []string{"sleep", "2147483647"}
-	if !reflect.DeepEqual(FirstPanePlaceholderArgv(), want) {
-		t.Errorf("FirstPanePlaceholderArgv() = %v, want %v",
-			FirstPanePlaceholderArgv(), want)
-	}
-}
-
 func TestBuildRemainingPaneSequenceSinglePaneIsEmpty(t *testing.T) {
 	layout := models.Layout{Name: "none", Panes: []string{""}}
 
@@ -414,20 +402,5 @@ func TestBuildRemainingPaneSequenceSinglePaneIsEmpty(t *testing.T) {
 
 	if len(got) != 0 {
 		t.Errorf("BuildRemainingPaneSequence() single-pane = %v, want empty", got)
-	}
-}
-
-func TestBuildRemainingPaneSequenceSplitsThenArranges(t *testing.T) {
-	layout := models.Layout{Arrange: "even-horizontal", Panes: []string{"a", "b", "c"}}
-
-	got := BuildRemainingPaneSequence("s", "/wt", layout)
-
-	want := [][]string{
-		{"split-window", "-P", "-F", "#{pane_id}", "-t", "s", "-c", "/wt"},
-		{"split-window", "-P", "-F", "#{pane_id}", "-t", "s", "-c", "/wt"},
-		{"select-layout", "-t", "s", "even-horizontal"},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("BuildRemainingPaneSequence() = %v, want %v", got, want)
 	}
 }

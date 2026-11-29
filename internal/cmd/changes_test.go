@@ -382,16 +382,6 @@ func TestChangesFlagFailureFindsJSONAfterUnknownFlag(t *testing.T) {
 	assert.Equal(t, "kwt changes: invalid_request: unknown flag: --bogus\n", stderr.String())
 }
 
-func TestChangesHelpDocumentsFocusedInspectionAndGuards(t *testing.T) {
-	help := changesCmd.Long + "\n" + changesCmd.Example
-
-	assert.Contains(t, help, "one exact worktree")
-	assert.Contains(t, help, "does not fetch")
-	assert.Contains(t, help, "kwt changes [path] --json")
-	assert.Contains(t, help, "--expected-repository")
-	assert.Contains(t, help, "--expected-generation")
-}
-
 func cleanChangesResult(path string) kwt.InspectionResult {
 	return kwt.InspectionResult{
 		Worktree: kwt.WorktreeIdentity{

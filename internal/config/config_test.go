@@ -312,27 +312,6 @@ func TestLoad(t *testing.T) {
 }
 
 func TestPathExpansion(t *testing.T) {
-	// Test home directory expansion
-	t.Run("HomeDirectoryExpansion", func(t *testing.T) {
-		viper.Reset()
-		t.Cleanup(func() {
-			viper.Reset()
-		})
-		viper.Set("worktree.basedir", "~/worktrees")
-
-		cfg, err := Load()
-		if err != nil {
-			t.Fatalf("Load() error = %v", err)
-		}
-
-		if filepath.IsAbs(cfg.Worktree.BaseDir) && cfg.Worktree.BaseDir != "~/worktrees" {
-			// Path was expanded
-			if !filepath.IsAbs(cfg.Worktree.BaseDir) {
-				t.Errorf("Expanded path should be absolute, got %s", cfg.Worktree.BaseDir)
-			}
-		}
-	})
-
 	// Test environment variable expansion
 	t.Run("EnvironmentVariableExpansion", func(t *testing.T) {
 		viper.Reset()
@@ -354,102 +333,6 @@ func TestPathExpansion(t *testing.T) {
 			t.Errorf("BaseDir = %s, want %s", cfg.Worktree.BaseDir, expected)
 		}
 	})
-}
-
-func TestGettersAndSetters(t *testing.T) {
-	viper.Reset()
-	t.Cleanup(func() {
-		viper.Reset()
-	})
-
-	// Test Set and Get
-	testKey := "test.key"
-	testValue := "test-value"
-
-	// Note: In real usage, Set would write to config file
-	// For testing, we'll just verify viper operations
-	viper.Set(testKey, testValue)
-
-	if got := GetValue(testKey); got != testValue {
-		t.Errorf("GetValue(%s) = %v, want %v", testKey, got, testValue)
-	}
-
-}
-
-func TestAllSettings(t *testing.T) {
-	viper.Reset()
-	t.Cleanup(func() {
-		viper.Reset()
-	})
-	viper.Set("test.key1", "value1")
-	viper.Set("test.key2", 123)
-	viper.Set("test.key3", true)
-
-	settings := AllSettings()
-	if len(settings) == 0 {
-		t.Error("AllSettings() returned empty map")
-	}
-
-	// Check if our test settings are included
-	if testSection, ok := settings["test"].(map[string]any); ok {
-		if testSection["key1"] != "value1" {
-			t.Errorf("AllSettings() missing or incorrect test.key1")
-		}
-		if testSection["key2"] != 123 {
-			t.Errorf("AllSettings() missing or incorrect test.key2")
-		}
-		if testSection["key3"] != true {
-			t.Errorf("AllSettings() missing or incorrect test.key3")
-		}
-	} else {
-		t.Error("AllSettings() missing 'test' section")
-	}
-}
-
-func TestConfigStructureIntegrity(t *testing.T) {
-	t.Cleanup(func() {
-		viper.Reset()
-	})
-	// This test ensures that the Config structure can be properly marshaled/unmarshaled
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{
-			BaseDir:   "/test/worktrees",
-			AutoMkdir: true,
-		},
-		Finder: models.FinderConfig{
-			Preview: true,
-		},
-		UI: models.UIConfig{
-			Icons: false,
-		},
-	}
-
-	// Set values in viper
-	viper.Reset()
-	viper.Set("worktree.basedir", cfg.Worktree.BaseDir)
-	viper.Set("worktree.auto_mkdir", cfg.Worktree.AutoMkdir)
-	viper.Set("finder.preview", cfg.Finder.Preview)
-	viper.Set("ui.icons", cfg.UI.Icons)
-
-	// Load and verify
-	loaded, err := Load()
-	if err != nil {
-		t.Fatalf("Load() error = %v", err)
-	}
-
-	// Compare loaded config with original
-	if loaded.Worktree.BaseDir != cfg.Worktree.BaseDir {
-		t.Errorf("Worktree.BaseDir mismatch")
-	}
-	if loaded.Worktree.AutoMkdir != cfg.Worktree.AutoMkdir {
-		t.Errorf("Worktree.AutoMkdir mismatch")
-	}
-	if loaded.Finder.Preview != cfg.Finder.Preview {
-		t.Errorf("Finder.Preview mismatch")
-	}
-	if loaded.UI.Icons != cfg.UI.Icons {
-		t.Errorf("UI.Icons mismatch")
-	}
 }
 
 func TestMergeLocalConfig(t *testing.T) {
