@@ -18,8 +18,8 @@ import (
 
 // runPostWorktreeSetup runs file copy and setup commands for the new worktree.
 // branch is used as the raw value for {{.Branch}} in templated setup commands.
-func (m *Manager) runPostWorktreeSetup(ctx context.Context, branch, worktreePath string) {
-	m.runPostWorktreeSetupWithExecutor(ctx, command.NewStandardExecutor(), branch, worktreePath)
+func (m *Manager) runPostWorktreeSetup(branch, worktreePath string) {
+	m.runPostWorktreeSetupWithExecutor(context.Background(), command.NewStandardExecutor(), branch, worktreePath)
 }
 
 // runPostWorktreeSetupWithExecutor is the test seam for runPostWorktreeSetup.
@@ -129,8 +129,10 @@ func (e *safeSetupExecutor) ExecuteInDirWithOutput(ctx context.Context, dir, nam
 	return command.NewStandardExecutor().ExecuteWithOptionsAndOutput(ctx, name, args, &command.CommandOptions{WorkingDir: dir, Environment: e.env})
 }
 
+// runRenderedSetup renders setup commands, runs them in path, and reports
+// template errors, output, and command failures as warnings.
 func runRenderedSetup(ctx context.Context, executor Executor, path string, commands []string, data *template.TemplateData) []SetupResult {
-	var toRun []string
+	toRun := make([]string, 0, len(commands))
 	for _, rc := range template.RenderCommands(commands, data) {
 		if rc.Err != nil {
 			fmt.Fprintf(os.Stderr, "[kwt] setup command template error: %v\n", rc.Err)
@@ -138,18 +140,16 @@ func runRenderedSetup(ctx context.Context, executor Executor, path string, comma
 		}
 		toRun = append(toRun, rc.Rendered)
 	}
-	return runSetup(ctx, executor, path, toRun)
-}
 
-func runSetup(ctx context.Context, executor Executor, path string, commands []string) []SetupResult {
-	results := RunSetupCommands(ctx, executor, path, commands)
+	results := RunSetupCommands(ctx, executor, path, toRun)
 	for _, r := range results {
 		if r.Output != "" {
 			fmt.Fprintf(os.Stderr, "[kwt] setup command output: %s\n", r.Output)
 		}
 		if r.Err != nil {
-			fmt.Fprintf(os.Stderr, "[kwt] setup command error: %q: %v\n", r.Command, r.Err)
+			fmt.Fprintf(os.Stderr, "[kwt] setup command error: %s: %v\n", r.Command, r.Err)
 		}
 	}
+
 	return results
 }

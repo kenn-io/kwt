@@ -34,7 +34,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 	if opts.Source != "" || !opts.NewBranch {
 		result, err := m.addUnreviewedSource(ctx, path, opts.Branch, func() (shared.CreateResult, error) { return m.createGit(ctx, opts) })
 		if err == nil && !opts.SkipSetup {
-			m.RunUnreviewedSetup(ctx, result.Branch, result.Path)
+			m.RunUnreviewedSetup(ctx, opts.Branch, path)
 		}
 		return result, err
 	}
@@ -43,7 +43,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 		return result, err
 	}
 	if !opts.SkipSetup {
-		m.runPostWorktreeSetup(ctx, result.Branch, result.Path)
+		m.runPostWorktreeSetup(opts.Branch, path)
 	}
 	return result, nil
 }
