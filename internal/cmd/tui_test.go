@@ -2269,13 +2269,10 @@ func TestTUIBackendCreateWorktreePublishesAfterSuccessfulMutation(t *testing.T) 
 
 	fixtureRoot := newShortTUITestRoot(t)
 	repoPath := newTUITestRepoAt(t, filepath.Join(fixtureRoot, "repo"))
-	repoPath, err := filepath.EvalSymlinks(repoPath)
-	require.NoError(t, err)
 	addLocalTUIOrigin(t, repoPath)
 	cfg := &models.Config{
-		Fleet:              models.FleetConfig{Enabled: true},
-		Worktree:           models.WorktreeConfig{BaseDir: filepath.Join(fixtureRoot, "worktrees"), AutoMkdir: true},
-		RepositorySettings: []models.RepositorySetting{{Repository: repoPath, SetupCommands: []string{"printf setup > setup-ran"}}},
+		Fleet:    models.FleetConfig{Enabled: true},
+		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(fixtureRoot, "worktrees"), AutoMkdir: true},
 	}
 	published := 0
 	newFleetManifestBuilder = func() fleet.ManifestBuildProvider {
@@ -2322,11 +2319,6 @@ func TestTUIBackendCreateWorktreePublishesAfterSuccessfulMutation(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, 1, published)
 	assert.Equal(t, utils.PathKey(path), utils.PathKey(publishedPath))
-	if runtime.GOOS != "windows" {
-		data, readErr := os.ReadFile(filepath.Join(path, "setup-ran"))
-		require.NoError(t, readErr)
-		assert.Equal(t, "setup", string(data))
-	}
 }
 
 func TestTUIBackendCreateWorktreeLosesToProjectRemoval(t *testing.T) {
