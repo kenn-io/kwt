@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"path/filepath"
 	"strings"
 	texttemplate "text/template"
 	"text/template/parse"
@@ -14,7 +15,7 @@ import (
 // RenderShellCommands renders template outputs as shell data. Outputs are supported
 // in arguments, assignments, redirections, for-in words, and case words,
 // including within $(...) commands. Executable names and structural positions
-// are deliberately rejected.
+// are rejected except for fixed scripts under the direct worktree path.
 func RenderShellCommands(commands []string, data *TemplateData) []RenderedCommand {
 	results := make([]RenderedCommand, 0, len(commands))
 	for _, src := range commands {
@@ -36,9 +37,15 @@ func renderShellCommand(src string, data *TemplateData) RenderedCommand {
 		return fail(fmt.Errorf("marker collision"))
 	}
 	values := map[string]string{}
+	paths := map[string]bool{}
 	tmpl, err := texttemplate.New("setup").Option("missingkey=error").Funcs(texttemplate.FuncMap{"kwtdata": func(v any) string {
 		marker := fmt.Sprintf("%s%dX", prefix, len(values))
 		values[marker] = fmt.Sprint(v)
+		return marker
+	}, "kwtpath": func(v any) string {
+		marker := fmt.Sprintf("%s%dX", prefix, len(values))
+		values[marker] = fmt.Sprint(v)
+		paths[marker] = data != nil && values[marker] == data.Path && filepath.IsAbs(data.Path)
 		return marker
 	}}).Parse(src)
 	if err != nil {
@@ -116,7 +123,7 @@ func renderShellCommand(src string, data *TemplateData) RenderedCommand {
 						wordIndex = i
 					}
 				case *syntax.CmdSubst:
-					if node.Backquotes {
+					if node.Backquotes || executableAncestor(stack[:i]) {
 						valid = false
 					}
 				case *syntax.ProcSubst, *syntax.ArithmExp, *syntax.ParamExp:
@@ -135,7 +142,7 @@ func renderShellCommand(src string, data *TemplateData) RenderedCommand {
 							validArg = true
 						}
 					}
-					valid = valid && validArg
+					valid = valid && (validArg || (len(parent.Args) > 0 && parent.Args[0] == word && paths[marker] && fixedWorktreeScript(word, marker, prefix)))
 				case *syntax.Assign:
 					valid = valid && parent.Value == word
 				case *syntax.Redirect:
@@ -188,6 +195,63 @@ func renderShellCommand(src string, data *TemplateData) RenderedCommand {
 	return RenderedCommand{Source: src, Rendered: result.String()}
 }
 
+// fixedWorktreeScript accepts only literal word parts and a confined, fixed suffix.
+func fixedWorktreeScript(word *syntax.Word, marker, prefix string) bool {
+	var literal strings.Builder
+	var appendParts func([]syntax.WordPart) bool
+	appendParts = func(parts []syntax.WordPart) bool {
+		for _, part := range parts {
+			switch p := part.(type) {
+			case *syntax.Lit:
+				literal.WriteString(p.Value)
+			case *syntax.SglQuoted:
+				if p.Dollar {
+					return false
+				}
+				literal.WriteString(p.Value)
+			case *syntax.DblQuoted:
+				if p.Dollar || !appendParts(p.Parts) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	if !appendParts(word.Parts) || !strings.HasPrefix(literal.String(), marker+"/") {
+		return false
+	}
+	suffix := strings.TrimPrefix(literal.String(), marker+"/")
+	if strings.Contains(suffix, prefix) {
+		return false
+	}
+	for _, component := range strings.Split(suffix, "/") {
+		if component == "" || component == "." || component == ".." {
+			return false
+		}
+		for _, c := range component {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func executableAncestor(stack []syntax.Node) bool {
+	for i := 1; i < len(stack); i++ {
+		word, ok := stack[i].(*syntax.Word)
+		if !ok {
+			continue
+		}
+		if call, ok := stack[i-1].(*syntax.CallExpr); ok && len(call.Args) > 0 && call.Args[0] == word {
+			return true
+		}
+	}
+	return false
+}
+
 func containsWord(words []*syntax.Word, target *syntax.Word) bool {
 	for _, word := range words {
 		if word == target {
@@ -207,7 +271,13 @@ func markOutputs(node parse.Node) {
 		}
 	case *parse.ActionNode:
 		if len(n.Pipe.Decl) == 0 {
-			n.Pipe.Cmds = append(n.Pipe.Cmds, &parse.CommandNode{NodeType: parse.NodeCommand, Args: []parse.Node{parse.NewIdentifier("kwtdata")}})
+			name := "kwtdata"
+			if len(n.Pipe.Cmds) == 1 && len(n.Pipe.Cmds[0].Args) == 1 {
+				if field, ok := n.Pipe.Cmds[0].Args[0].(*parse.FieldNode); ok && len(field.Ident) == 1 && field.Ident[0] == "Path" {
+					name = "kwtpath"
+				}
+			}
+			n.Pipe.Cmds = append(n.Pipe.Cmds, &parse.CommandNode{NodeType: parse.NodeCommand, Args: []parse.Node{parse.NewIdentifier(name)}})
 		}
 	case *parse.IfNode:
 		markOutputs(n.List)

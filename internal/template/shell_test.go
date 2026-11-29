@@ -122,3 +122,59 @@ func TestRenderShellCommandsAssignmentAndRedirect(t *testing.T) {
 		t.Fatalf("got %q, %v", got, err)
 	}
 }
+
+func TestRenderShellCommandsWorktreeScript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "work tree $() 'quoted';")
+	if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := exec.CommandContext(t.Context(), "git", "init", "-q", dir)
+	git.Env = []string{"HOME=" + root, "XDG_CONFIG_HOME=" + root, "KWT_HOME=" + root, "PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1"}
+	if out, err := git.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "scripts", "setup.sh"), []byte("#!/bin/sh\nprintf '%s' success > result\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{`"{{.Path}}/scripts/setup.sh"`, `"{{.Path}}"/scripts/setup.sh`, `{{.Path}}/scripts/setup.sh`} {
+		t.Run(source, func(t *testing.T) {
+			got := RenderShellCommands([]string{source}, &TemplateData{Path: dir})[0]
+			if got.Err != nil {
+				t.Fatal(got.Err)
+			}
+			cmd := exec.CommandContext(t.Context(), sh, "-c", got.Rendered)
+			cmd.Dir = dir
+			cmd.Env = []string{"HOME=" + root, "XDG_CONFIG_HOME=" + root, "KWT_HOME=" + root, "PATH=" + os.Getenv("PATH")}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%q: %v: %s", got.Rendered, err, out)
+			}
+			if out, err := os.ReadFile(filepath.Join(dir, "result")); err != nil || string(out) != "success" {
+				t.Fatalf("result %q: %v", out, err)
+			}
+		})
+	}
+}
+
+func TestRenderShellCommandsRejectsDynamicExecutable(t *testing.T) {
+	for _, source := range []string{
+		`{{.Branch}}/scripts/setup.sh`, `{{.Path | printf "%s"}}/scripts/setup.sh`,
+		`pre{{.Path}}/scripts/setup.sh`, `{{.Path}}`, `{{.Path}}/../setup.sh`,
+		`{{.Path}}/scripts/../../setup.sh`, `{{.Path}}/scripts/{{.Branch}}`,
+		`{{.Path}}/scripts/$name`, `{{.Path}}/scripts/$(printf setup.sh)`,
+		`$(printf '%s' {{.Path}})/scripts/setup.sh`, `{{.Path}}/scripts/*.sh`,
+	} {
+		t.Run(source, func(t *testing.T) {
+			if got := RenderShellCommands([]string{source}, &TemplateData{Path: "/tmp/work", Branch: "setup.sh"})[0]; got.Err == nil {
+				t.Errorf("accepted %q", got.Rendered)
+			}
+		})
+	}
+}
