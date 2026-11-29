@@ -85,13 +85,16 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 				return err
 			}
 			if agentSet {
-				sequence := tmux.BuildPaneCommandSequence([]string{strings.TrimSpace(out)}, []string{agentCommand}, nil)
+				newPane := strings.TrimSpace(out)
+				sequence := tmux.BuildPaneCommandSequence([]string{newPane}, []string{agentCommand}, nil)
 				// split-window already selected the new pane.
 				for _, args := range sequence[:len(sequence)-1] {
 					if _, err := runner.Run(ctx, args...); err != nil {
 						return fmt.Errorf("deliver agent command; new pane remains open: %w", err)
 					}
 				}
+				// Pane options are unavailable in tmux 2.1; delivery still succeeded.
+				_, _ = runner.Run(ctx, "set-option", "-p", "-t", newPane, tmux.PaneAgentOption, agent)
 			}
 			return nil
 		})
