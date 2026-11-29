@@ -12,8 +12,9 @@ import (
 )
 
 // RenderShellCommands renders template outputs as shell data. Outputs are supported
-// in ordinary arguments, assignment values, and redirection operands; executable
-// names and other structural shell positions are deliberately rejected.
+// in arguments, assignments, redirections, for-in words, and case words,
+// including within $(...) commands. Executable names and structural positions
+// are deliberately rejected.
 func RenderShellCommands(commands []string, data *TemplateData) []RenderedCommand {
 	results := make([]RenderedCommand, 0, len(commands))
 	for _, src := range commands {
@@ -58,6 +59,12 @@ func renderShellCommand(src string, data *TemplateData) RenderedCommand {
 	if err != nil {
 		return fail(err)
 	}
+	// The system shell may accept Bash extensions that POSIX parsing treats as
+	// literals (such as $[...]). Inspect the superset to reject those contexts.
+	file, err = syntax.NewParser(syntax.Variant(syntax.LangBash), syntax.KeepComments(true)).Parse(strings.NewReader(rendered), "")
+	if err != nil {
+		return fail(err)
+	}
 	type replacement struct {
 		start, end int
 		value      string
@@ -88,22 +95,31 @@ func renderShellCommand(src string, data *TemplateData) RenderedCommand {
 				continue
 			}
 			at += start
-			// The immediate word must occupy a known data position, and no nested
-			// expansion may surround it. A command name is never a data position.
+			// Determine quoting only within the nearest word: a surrounding
+			// substitution has its own shell quote context.
 			wordIndex := -1
 			valid := true
-			if quote == '\'' && start > 0 && rendered[start-1] == '$' {
+			if q, ok := n.(*syntax.SglQuoted); ok && q.Dollar {
 				valid = false
 			}
 			for i := len(stack) - 2; i >= 0; i-- {
-				switch stack[i].(type) {
+				switch node := stack[i].(type) {
 				case *syntax.DblQuoted:
-					if quote == 0 {
+					if node.Dollar {
+						valid = false
+					}
+					if wordIndex < 0 && quote == 0 {
 						quote = '"'
 					}
 				case *syntax.Word:
-					wordIndex = i
-				case *syntax.CmdSubst, *syntax.ProcSubst, *syntax.ArithmExp, *syntax.ParamExp:
+					if wordIndex < 0 {
+						wordIndex = i
+					}
+				case *syntax.CmdSubst:
+					if node.Backquotes {
+						valid = false
+					}
+				case *syntax.ProcSubst, *syntax.ArithmExp, *syntax.ParamExp:
 					valid = false
 				}
 			}
@@ -124,6 +140,12 @@ func renderShellCommand(src string, data *TemplateData) RenderedCommand {
 					valid = valid && parent.Value == word
 				case *syntax.Redirect:
 					valid = valid && parent.Word == word && (parent.Op == syntax.RdrOut || parent.Op == syntax.AppOut || parent.Op == syntax.RdrIn || parent.Op == syntax.RdrInOut || parent.Op == syntax.RdrClob)
+				case *syntax.WordIter:
+					valid = valid && containsWord(parent.Items, word)
+				case *syntax.CaseClause:
+					valid = valid && parent.Word == word
+				case *syntax.CaseItem:
+					valid = valid && containsWord(parent.Patterns, word)
 				default:
 					valid = false
 				}
@@ -164,6 +186,15 @@ func renderShellCommand(src string, data *TemplateData) RenderedCommand {
 		}
 	}
 	return RenderedCommand{Source: src, Rendered: result.String()}
+}
+
+func containsWord(words []*syntax.Word, target *syntax.Word) bool {
+	for _, word := range words {
+		if word == target {
+			return true
+		}
+	}
+	return false
 }
 
 func markOutputs(node parse.Node) {

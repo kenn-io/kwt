@@ -46,12 +46,45 @@ func TestRenderShellCommandsData(t *testing.T) {
 }
 
 func TestRenderShellCommandsRejectsStructuralPositions(t *testing.T) {
-	for _, source := range []string{`{{.Branch}} arg`, `pre{{.Branch}} arg`, `printf x $'{{.Branch}}'`, `printf x >&{{.Branch}}`, `printf x <&{{.Branch}}`, `printf x $(echo {{.Branch}})`, `printf x # {{.Branch}}`, `printf x \{{.Branch}}`, `cat <<EOF
+	for _, source := range []string{`{{.Branch}} arg`, `pre{{.Branch}} arg`, `printf x $'{{.Branch}}'`, `printf x $"{{.Branch}}"`, `printf x $[{{.Branch}}]`, `printf x $(( {{.Branch}} ))`, `printf x >&{{.Branch}}`, `printf x <&{{.Branch}}`, "printf x `echo {{.Branch}}`", `printf x "$({{.Branch}} arg)"`, `printf x # {{.Branch}}`, `printf x \{{.Branch}}`, `cat <<EOF
 {{.Branch}}
 EOF`, `printf x ${foo{{.Branch}}}`} {
 		t.Run(source, func(t *testing.T) {
 			if got := RenderShellCommands([]string{source}, &TemplateData{Branch: "x"})[0]; got.Err == nil {
 				t.Errorf("accepted %q", got.Rendered)
+			}
+		})
+	}
+}
+
+func TestRenderShellCommandsNestedAndControlWords(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh unavailable")
+	}
+	for _, value := range []string{`normal path`, `a'"$(&);*?\` + "`" + `$(touch injected)`, "*", "", "é"} {
+		t.Run(value, func(t *testing.T) {
+			dir := t.TempDir()
+			source := `printf '%s\n' "$(basename "{{.Path}}")" "$(printf '%s' {{.Path}})" "$(printf '%s' '{{.Path}}')"; for x in {{.Path}}; do printf '%s\n' "$x"; done; case {{.Path}} in {{.Path}}) printf 'matched\n';; esac; case other in {{.Path}}) printf 'wrong\n';; *) printf 'literal\n';; esac`
+			result := RenderShellCommands([]string{source}, &TemplateData{Path: value})[0]
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			cmd := exec.CommandContext(t.Context(), sh, "-c", result.Rendered)
+			cmd.Dir = dir
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s: %v: %s", result.Rendered, err, out)
+			}
+			want := value + "\n" + value + "\n" + value + "\n" + value + "\nmatched\nliteral\n"
+			if string(out) != want {
+				t.Fatalf("got %q want %q", out, want)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "injected")); !os.IsNotExist(err) {
+				t.Fatalf("injection: %v", err)
 			}
 		})
 	}

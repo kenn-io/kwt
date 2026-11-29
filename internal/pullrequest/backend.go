@@ -77,12 +77,18 @@ func (b *GitBackend) AcquireWorkspaceCreation(
 // SafeGitEnvironment retains ordinary Git authentication context while
 // removing credentials and configuration locators owned or configured by KWT.
 func SafeGitEnvironment(environment []string, fleetTokenEnv string) []string {
-	blocked := strings.ToLower(strings.TrimSpace(fleetTokenEnv))
+	blocked := map[string]bool{
+		"kwt_github_token": true,
+		"kwt_fleet_token":  true,
+	}
+	if fleetTokenEnv = strings.TrimSpace(fleetTokenEnv); fleetTokenEnv != "" {
+		blocked[strings.ToLower(fleetTokenEnv)] = true
+	}
 	result := make([]string, 0, len(environment))
 	for _, entry := range environment {
 		name, _, _ := strings.Cut(entry, "=")
-		name = strings.ToLower(name)
-		if !strings.HasPrefix(name, "kwt_") && (blocked == "" || name != blocked) {
+		normalizedName := strings.ToLower(name)
+		if !strings.HasPrefix(normalizedName, "kwt_") && !blocked[normalizedName] {
 			result = append(result, entry)
 		}
 	}
