@@ -1,6 +1,7 @@
 package ssh
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,15 +10,23 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"go.kenn.io/kit/openssh"
+	"go.kenn.io/kit/safefileio"
 	"go.kenn.io/kwt/service"
 )
 
-const leaseRollbackTimeout = 5 * time.Second
+const (
+	leaseRollbackTimeout             = 5 * time.Second
+	defaultMasterlessProbeTimeout    = 5 * time.Minute
+	defaultMasterlessProbePollPeriod = 25 * time.Millisecond
+)
+
+var errMasterlessProbeAuthenticated = errors.New("masterless SSH probe authenticated")
 
 type PersistentManager interface {
 	ConnectWithRunner(context.Context, string, openssh.Target, openssh.RunSSH) (openssh.Generation, error)
@@ -35,6 +44,8 @@ type ManagerOptions struct {
 	PrivateDirectory   string
 	IdleTimeout        time.Duration
 	PersistenceTimeout time.Duration
+	ProbeTimeout       time.Duration
+	ProbePollInterval  time.Duration
 	OnEvent            func(Event)
 }
 
@@ -44,6 +55,8 @@ type Manager struct {
 	privateDirectory   string
 	idleTimeout        time.Duration
 	persistenceTimeout time.Duration
+	probeTimeout       time.Duration
+	probePollInterval  time.Duration
 	onEvent            func(Event)
 
 	mu                   sync.Mutex
@@ -83,12 +96,22 @@ type routeCleanupTarget struct {
 }
 
 func NewManager(options ManagerOptions) *Manager {
+	probeTimeout := options.ProbeTimeout
+	if probeTimeout <= 0 {
+		probeTimeout = defaultMasterlessProbeTimeout
+	}
+	probePollInterval := options.ProbePollInterval
+	if probePollInterval <= 0 {
+		probePollInterval = defaultMasterlessProbePollPeriod
+	}
 	return &Manager{
 		persistent:         options.Persistent,
 		runner:             options.Runner,
 		privateDirectory:   options.PrivateDirectory,
 		idleTimeout:        options.IdleTimeout,
 		persistenceTimeout: options.PersistenceTimeout,
+		probeTimeout:       probeTimeout,
+		probePollInterval:  probePollInterval,
 		onEvent:            options.OnEvent,
 		routes:             make(map[string]*managedRoute),
 		operations:         make(map[string]*identityOperation),
@@ -1093,21 +1116,8 @@ func (m *Manager) acquireMasterlessTarget(
 			return nil, connectionFailed(runnerErr)
 		}
 	}
-	probeArguments, probeArgErr := masterlessProbeArguments(
-		target.EffectiveTarget.openSSH(),
-		request.Prompt != nil,
-	)
-	if probeArgErr != nil {
-		return nil, connectionFailed(probeArgErr)
-	}
-	exitCode, probeErr := probeRunner(ctx, probeArguments)
-	if probeErr != nil {
-		return nil, mapManagerError(probeErr)
-	}
-	if exitCode != 0 {
-		return nil, connectionFailed(
-			fmt.Errorf("SSH verification probe exited with status %d", exitCode),
-		)
+	if err := m.verifyMasterlessConnection(ctx, target, request.Prompt != nil, probeRunner); err != nil {
+		return nil, err
 	}
 
 	// Host-key review has already completed in the probe above; lock direct
@@ -1168,9 +1178,138 @@ func (m *Manager) acquireMasterlessTarget(
 	return lease, nil
 }
 
+func (m *Manager) verifyMasterlessConnection(
+	ctx context.Context,
+	target ResolvedTarget,
+	allowInteraction bool,
+	probeRunner openssh.RunSSH,
+) error {
+	logPath, cleanupLog, err := createMasterlessProbeLog(m.privateDirectory)
+	if err != nil {
+		return connectionFailed(err)
+	}
+	defer func() { _ = cleanupLog() }()
+
+	probeArguments, probeArgErr := masterlessProbeArguments(
+		target.EffectiveTarget.openSSH(),
+		allowInteraction,
+		logPath,
+	)
+	if probeArgErr != nil {
+		return connectionFailed(probeArgErr)
+	}
+
+	probeCtx, cancelProbe := context.WithTimeout(ctx, m.probeTimeout)
+	defer cancelProbe()
+	runCtx, cancelRun := context.WithCancelCause(probeCtx)
+	defer cancelRun(nil)
+
+	stopWatch := make(chan struct{})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		ticker := time.NewTicker(m.probePollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopWatch:
+				return
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				if probeLogAuthenticated(logPath) {
+					cancelRun(errMasterlessProbeAuthenticated)
+					return
+				}
+			}
+		}
+	}()
+
+	exitCode, probeErr := probeRunner(runCtx, probeArguments)
+	close(stopWatch)
+	<-watchDone
+
+	if errors.Is(context.Cause(runCtx), errMasterlessProbeAuthenticated) ||
+		(probeErr == nil && exitCode == 0) ||
+		(probeCtx.Err() == nil && probeLogAuthenticated(logPath)) {
+		return nil
+	}
+	return masterlessProbeError(probeCtx, probeErr, exitCode, readProbeDiagnostic(logPath))
+}
+
+func createMasterlessProbeLog(privateDirectory string) (string, func() error, error) {
+	if privateDirectory != "" {
+		if err := safefileio.EnsurePrivateDir(privateDirectory); err != nil {
+			return "", nil, err
+		}
+	}
+	file, err := os.CreateTemp(privateDirectory, "probe-")
+	if err != nil {
+		return "", nil, err
+	}
+	path := file.Name()
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", nil, err
+	}
+	return path, func() error {
+		if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return removeErr
+		}
+		return nil
+	}, nil
+}
+
+func probeLogAuthenticated(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.HasPrefix(line, "Authenticated to ") {
+			return true
+		}
+	}
+	return false
+}
+
+func readProbeDiagnostic(path string) []byte {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return bytes.TrimSpace(data)
+}
+
+func masterlessProbeError(
+	probeCtx context.Context,
+	probeErr error,
+	exitCode int,
+	logDiagnostic []byte,
+) error {
+	var typed *service.Error
+	if errors.As(probeErr, &typed) && typed.Code != service.SSHConnectionFailed {
+		return typed
+	}
+	if probeCtx.Err() != nil {
+		return connectionFailed(errors.Join(probeCtx.Err(), probeErr))
+	}
+	if len(logDiagnostic) > 0 && (typed == nil || !strings.Contains(typed.Message, "\n")) {
+		return sshProcessError(logDiagnostic, exitCode, probeErr)
+	}
+	if probeErr != nil {
+		return mapManagerError(probeErr)
+	}
+	return connectionFailed(
+		fmt.Errorf("SSH verification probe exited with status %d", exitCode),
+	)
+}
+
 func masterlessProbeArguments(
 	target openssh.Target,
 	allowInteraction bool,
+	logPath string,
 ) ([]string, error) {
 	if err := openssh.ValidateTarget(target); err != nil {
 		return nil, err
@@ -1185,19 +1324,21 @@ func masterlessProbeArguments(
 		batchMode = "no"
 	}
 	arguments = append(arguments,
+		"-N",
+		"-o", "LogLevel=VERBOSE",
+		"-E", logPath,
 		"-o", "BatchMode="+batchMode,
 		"-o", "ConnectionAttempts=1",
 		"-o", "ConnectTimeout="+strconv.Itoa(max(int(options.ConnectTimeout/time.Second), 1)),
 		"-o", "ServerAliveInterval="+strconv.Itoa(max(int(options.ServerAliveInterval/time.Second), 1)),
 		"-o", "ServerAliveCountMax="+strconv.Itoa(options.ServerAliveCountMax),
 		"-o", "TCPKeepAlive=yes",
-		"-T",
 	)
 	destination, port := target.CommandDestination()
 	if port != 0 {
 		arguments = append(arguments, "-p", strconv.Itoa(port))
 	}
-	return append(arguments, "--", destination, "exit 0"), nil
+	return append(arguments, "--", destination), nil
 }
 
 type masterlessLease struct {

@@ -1430,15 +1430,37 @@ func TestManagerDoesNotDisconnectSharedMasterWhenSecondLeaseChanges(t *testing.T
 	require.NoError(t, first.Release(t.Context()))
 }
 
+func masterlessProbeLogPath(t *testing.T, args []string) string {
+	t.Helper()
+	for index := 0; index+1 < len(args); index++ {
+		if args[index] == "-E" {
+			return args[index+1]
+		}
+	}
+	t.Fatalf("masterless probe arguments omitted -E log path: %v", args)
+	return ""
+}
+
 func TestManagerReturnsMasterlessLeaseWhenPersistenceIsUnsupported(t *testing.T) {
 	persistent := &fakePersistentManager{connectErr: openssh.ErrPersistentUnsupported}
+	privateDirectory := filepath.Join(t.TempDir(), "private")
 	var probedArgs []string
+	var probeLogPath string
 	manager := NewManager(ManagerOptions{
-		Persistent: persistent,
+		Persistent:        persistent,
+		PrivateDirectory:  privateDirectory,
+		ProbePollInterval: 5 * time.Millisecond,
 		Runner: func(LeaseRequest, ResolvedTarget) (openssh.RunSSH, error) {
-			return func(_ context.Context, args []string) (int, error) {
+			return func(ctx context.Context, args []string) (int, error) {
 				probedArgs = append([]string(nil), args...)
-				return 0, nil
+				probeLogPath = masterlessProbeLogPath(t, args)
+				require.NoError(t, os.WriteFile(
+					probeLogPath,
+					[]byte("Authenticated to deploy@build.internal ([192.0.2.1]:22) using \"publickey\".\n"),
+					0o600,
+				))
+				<-ctx.Done()
+				return 255, ctx.Err()
 			}, nil
 		},
 	})
@@ -1454,14 +1476,18 @@ func TestManagerReturnsMasterlessLeaseWhenPersistenceIsUnsupported(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, []string{
 		"-o", "ControlMaster=no", "-o", "ControlPersist=no", "-S", "none",
+		"-N",
+		"-o", "LogLevel=VERBOSE",
+		"-E", probeLogPath,
 		"-o", "BatchMode=yes",
 		"-o", "ConnectionAttempts=1",
 		"-o", "ConnectTimeout=10",
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=3",
 		"-o", "TCPKeepAlive=yes",
-		"-T", "-p", "22", "--", "deploy@build.internal", "exit 0",
+		"-p", "22", "--", "deploy@build.internal",
 	}, probedArgs)
+	assert.NoFileExists(t, probeLogPath)
 	assert.Equal(t, LeaseModeMasterless, lease.Mode())
 	arguments, err := lease.Arguments(t.Context())
 	require.NoError(t, err)
@@ -1475,6 +1501,146 @@ func TestManagerReturnsMasterlessLeaseWhenPersistenceIsUnsupported(t *testing.T)
 	require.NoError(t, lease.Release(t.Context()))
 	_, _, _, disconnects := persistent.counts()
 	assert.Equal(t, 0, disconnects)
+}
+
+func TestManagerMasterlessProbeTimesOutAndReleasesRouteLock(t *testing.T) {
+	persistent := &fakePersistentManager{connectErr: openssh.ErrPersistentUnsupported}
+	privateDirectory := filepath.Join(t.TempDir(), "private")
+	var attempts atomic.Int32
+	var firstLogPath string
+	manager := NewManager(ManagerOptions{
+		Persistent:        persistent,
+		PrivateDirectory:  privateDirectory,
+		ProbeTimeout:      40 * time.Millisecond,
+		ProbePollInterval: 5 * time.Millisecond,
+		Runner: func(LeaseRequest, ResolvedTarget) (openssh.RunSSH, error) {
+			return func(ctx context.Context, args []string) (int, error) {
+				logPath := masterlessProbeLogPath(t, args)
+				if attempts.Add(1) == 1 {
+					firstLogPath = logPath
+					<-ctx.Done()
+					return 255, ctx.Err()
+				}
+				require.NoError(t, os.WriteFile(
+					logPath,
+					[]byte("Authenticated to deploy@build.internal ([192.0.2.1]:22) using \"publickey\".\n"),
+					0o600,
+				))
+				<-ctx.Done()
+				return 255, ctx.Err()
+			}, nil
+		},
+	})
+	snapshot := directSnapshot("route-masterless-timeout")
+	resolve := func(context.Context) (RouteSnapshot, error) { return snapshot, nil }
+
+	lease, err := manager.Acquire(t.Context(), LeaseRequest{Snapshot: snapshot}, resolve)
+	require.Error(t, err)
+	assert.Nil(t, lease)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.True(t, service.IsCode(err, service.SSHConnectionFailed))
+	assert.NoFileExists(t, firstLogPath)
+
+	// The route lock must be released so a follow-up request succeeds.
+	second, err := manager.Acquire(t.Context(), LeaseRequest{Snapshot: snapshot}, resolve)
+	require.NoError(t, err)
+	require.NoError(t, second.Release(t.Context()))
+}
+
+func TestManagerMasterlessProbeCancellationReleasesRouteLock(t *testing.T) {
+	persistent := &fakePersistentManager{connectErr: openssh.ErrPersistentUnsupported}
+	privateDirectory := filepath.Join(t.TempDir(), "private")
+	probeStarted := make(chan struct{})
+	var startOnce sync.Once
+	var attempts atomic.Int32
+	var firstLogPath string
+	manager := NewManager(ManagerOptions{
+		Persistent:        persistent,
+		PrivateDirectory:  privateDirectory,
+		ProbeTimeout:      time.Minute,
+		ProbePollInterval: 5 * time.Millisecond,
+		Runner: func(LeaseRequest, ResolvedTarget) (openssh.RunSSH, error) {
+			return func(ctx context.Context, args []string) (int, error) {
+				logPath := masterlessProbeLogPath(t, args)
+				if attempts.Add(1) == 1 {
+					firstLogPath = logPath
+					startOnce.Do(func() { close(probeStarted) })
+					<-ctx.Done()
+					return 255, ctx.Err()
+				}
+				require.NoError(t, os.WriteFile(
+					logPath,
+					[]byte("Authenticated to deploy@build.internal ([192.0.2.1]:22) using \"publickey\".\n"),
+					0o600,
+				))
+				<-ctx.Done()
+				return 255, ctx.Err()
+			}, nil
+		},
+	})
+	snapshot := directSnapshot("route-masterless-cancel")
+	resolve := func(context.Context) (RouteSnapshot, error) { return snapshot, nil }
+
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, acquireErr := manager.Acquire(cancelCtx, LeaseRequest{Snapshot: snapshot}, resolve)
+		done <- acquireErr
+	}()
+	select {
+	case <-probeStarted:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("masterless probe did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.True(t, service.IsCode(err, service.SSHConnectionFailed))
+	case <-time.After(time.Second):
+		t.Fatal("masterless probe did not stop on cancellation")
+	}
+	assert.NoFileExists(t, firstLogPath)
+
+	second, err := manager.Acquire(t.Context(), LeaseRequest{Snapshot: snapshot}, resolve)
+	require.NoError(t, err)
+	require.NoError(t, second.Release(t.Context()))
+}
+
+func TestManagerMasterlessProbePreservesLogDiagnosticsOnFailure(t *testing.T) {
+	persistent := &fakePersistentManager{connectErr: openssh.ErrPersistentUnsupported}
+	privateDirectory := filepath.Join(t.TempDir(), "private")
+	var logPath string
+	manager := NewManager(ManagerOptions{
+		Persistent:       persistent,
+		PrivateDirectory: privateDirectory,
+		Runner: func(LeaseRequest, ResolvedTarget) (openssh.RunSSH, error) {
+			return func(_ context.Context, args []string) (int, error) {
+				logPath = masterlessProbeLogPath(t, args)
+				require.NoError(t, os.WriteFile(
+					logPath,
+					[]byte("deploy@build.internal: Permission denied (publickey).\n"),
+					0o600,
+				))
+				return 255, sshProcessError(nil, 255, errors.New("exit status 255"))
+			}, nil
+		},
+	})
+	snapshot := directSnapshot("route-masterless-diagnostic")
+
+	lease, err := manager.Acquire(
+		t.Context(),
+		LeaseRequest{Snapshot: snapshot},
+		func(context.Context) (RouteSnapshot, error) { return snapshot, nil },
+	)
+
+	require.Error(t, err)
+	assert.Nil(t, lease)
+	assert.True(t, service.IsCode(err, service.SSHConnectionFailed))
+	assert.Contains(t, err.Error(), "Permission denied (publickey).")
+	assert.NoFileExists(t, logPath)
 }
 
 func TestManagerMasterlessLeaseReviewsHostKeyThenLocksClientArguments(t *testing.T) {
@@ -1633,8 +1799,9 @@ func TestManagerMasterlessLeaseFailsWhenProbeFails(t *testing.T) {
 	assert.Nil(t, lease)
 	assert.True(t, service.IsCode(err, service.SSHConnectionFailed))
 	assert.Empty(t, events)
-	_, statErr := os.Stat(privateDirectory)
-	assert.ErrorIs(t, statErr, os.ErrNotExist)
+	entries, readErr := os.ReadDir(privateDirectory)
+	require.NoError(t, readErr)
+	assert.Empty(t, entries)
 }
 
 func TestManagerAppliesLeaseHostKeyPolicyBeforeConnecting(t *testing.T) {
