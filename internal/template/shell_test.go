@@ -45,6 +45,34 @@ func TestRenderShellCommandsData(t *testing.T) {
 	}
 }
 
+func TestRenderShellCommandsBackslashBeforeMarker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh unavailable")
+	}
+	for _, slashes := range []string{`\`, `\\\`} {
+		source := `printf '%s' 'prefix` + slashes + `{{.Branch}}'`
+		result := RenderShellCommands([]string{source}, &TemplateData{Branch: `a'$(echo injected)`})[0]
+		if result.Err != nil {
+			t.Fatalf("%q: %v", source, result.Err)
+		}
+		cmd := exec.CommandContext(t.Context(), sh, "-c", result.Rendered)
+		cmd.Dir = t.TempDir()
+		out, err := cmd.CombinedOutput()
+		if err != nil || string(out) != `prefix`+slashes+`a'$(echo injected)` {
+			t.Fatalf("%q: got %q, %v", result.Rendered, out, err)
+		}
+	}
+	for _, source := range []string{`printf '%s' \{{.Branch}}`, `printf '%s' "\{{.Branch}}"`, `printf '%s' $'\{{.Branch}}'`} {
+		if result := RenderShellCommands([]string{source}, &TemplateData{Branch: "x"})[0]; result.Err == nil {
+			t.Errorf("accepted %q", result.Rendered)
+		}
+	}
+}
+
 func TestRenderShellCommandsRejectsStructuralPositions(t *testing.T) {
 	for _, source := range []string{`{{.Branch}} arg`, `pre{{.Branch}} arg`, `printf x $'{{.Branch}}'`, `printf x $"{{.Branch}}"`, `printf x $[{{.Branch}}]`, `printf x $(( {{.Branch}} ))`, `printf x >&{{.Branch}}`, `printf x <&{{.Branch}}`, "printf x `echo {{.Branch}}`", `printf x "$({{.Branch}} arg)"`, `printf x # {{.Branch}}`, `printf x \{{.Branch}}`, `cat <<EOF
 {{.Branch}}

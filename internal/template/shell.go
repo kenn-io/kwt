@@ -157,12 +157,12 @@ func renderShellCommand(src string, data *TemplateData) RenderedCommand {
 					valid = false
 				}
 			}
-			// A backslash adjacent to a marker changes how its first byte is parsed.
+			// Backslashes are literal in ordinary single quotes.
 			slashes := 0
 			for i := at - 1; i >= 0 && rendered[i] == '\\'; i-- {
 				slashes++
 			}
-			if slashes%2 != 0 {
+			if quote != '\'' && slashes%2 != 0 {
 				valid = false
 			}
 			if !valid {
