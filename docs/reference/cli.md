@@ -412,6 +412,14 @@ acknowledgement that opts in to its layout and pane commands.
 
 ## `kwt open`
 
+Inside tmux, `kwt open <branch> --pane` splits the invoking pane and starts
+an interactive shell in the Git worktree. Add `--agent <name>` to run an agent
+from the global `[agents]` table in that shell. Pane mode requires tmux and
+cannot be combined with `--layout`, `--select-layout`, `--start-session`,
+`--json`, or any `--expected-*` flag. It does not open registered directory
+workspaces; protected pull-request workspaces still require `kwt pr attach`.
+The caller's `.kwt.toml` is not merged for `open`.
+
 With no argument, `kwt open` fuzzy-picks a worktree. A pattern narrows the
 cross-project list and opens the sole match directly. An exact registered
 directory workspace path resolves before Git worktree discovery. Kwt creates
