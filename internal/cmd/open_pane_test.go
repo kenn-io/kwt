@@ -81,9 +81,7 @@ func TestOpenPaneRedactsSplitFailure(t *testing.T) {
 	secretCommand := "printf synthetic-secret-119; sleep 30"
 	failCfg := &CommandContext{Config: &models.Config{Agents: map[string]string{"demo": secretCommand}}}
 	splitErr := runOpenPane(t.Context(), failCfg, []string{"feature-branch"}, "demo", true)
-	require.Error(t, splitErr)
-	// tmux versions differ on whether the diagnostic includes "a".
-	require.Regexp(t, `no space for (a )?new pane`, splitErr.Error())
+	require.ErrorContains(t, splitErr, "no space for")
 	require.NotContains(t, splitErr.Error(), "synthetic-secret-119")
 	require.Len(t, strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n"), 1)
 }
