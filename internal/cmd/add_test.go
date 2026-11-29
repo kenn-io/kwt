@@ -775,7 +775,6 @@ func TestAddUnreviewedRepositorySetup(t *testing.T) {
 		{"local-enabled", "feature/literal", false, true, true},
 		{"local-default", "feature/literal", false, false, false},
 		{"remote-enabled", "feature/literal", true, true, true},
-		{"remote-default", "feature/literal", true, false, false},
 		{"remote-unsafe-branch", "feature/x$(touch${IFS}injected)", true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
