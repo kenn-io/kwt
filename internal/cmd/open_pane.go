@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"go.kenn.io/kwt/internal/credentials"
@@ -68,7 +69,7 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 				launch = append(launch, "-u", tmux.LiteralArg(name))
 			}
 			if agentSet {
-				shell = []string{shell[0], "-i", "-c", agentCommand}
+				shell = paneAgentShell(shell[0], agentCommand)
 			}
 			for _, arg := range shell {
 				launch = append(launch, tmux.LiteralArg(arg))
@@ -85,4 +86,16 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 			return nil
 		})
 	})
+}
+
+// paneAgentShell runs the agent as one opaque argv command so the shell's own
+// startup reads keep the terminal. Shells known to accept -l -i -c also read
+// their login profile, as layout agents do. Others, such as csh and tcsh, reject
+// that combination, so they keep -i -c.
+func paneAgentShell(shell, agentCommand string) []string {
+	switch filepath.Base(shell) {
+	case "bash", "zsh", "ksh":
+		return []string{shell, "-l", "-i", "-c", agentCommand}
+	}
+	return []string{shell, "-i", "-c", agentCommand}
 }

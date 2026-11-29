@@ -115,6 +115,24 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "answer", string(answer))
 	run("kill-pane", "-t", startupPane)
+	// The configured command must find executables added only by a login profile.
+	if _, err := os.Stat("/bin/zsh"); err == nil {
+		profile := filepath.Join(home, "zsh-profile")
+		bin := filepath.Join(home, "login-bin")
+		require.NoError(t, os.MkdirAll(profile, 0700))
+		require.NoError(t, os.MkdirAll(bin, 0700))
+		loginMarker := filepath.Join(home, "login-agent")
+		require.NoError(t, os.WriteFile(filepath.Join(profile, ".zprofile"), []byte("export PATH="+bin+":$PATH\n"), 0600))
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "kwt-synthetic-login-agent"), []byte("#!/bin/sh\nprintf started > "+loginMarker+"\nsleep 30\n"), 0700))
+		run("set-environment", "-t", "fixture", "ZDOTDIR", profile)
+		run("set-option", "-t", "fixture", "default-shell", "/bin/zsh")
+		loginCfg := &CommandContext{Config: &models.Config{Agents: map[string]string{"demo": "kwt-synthetic-login-agent"}}}
+		require.NoError(t, runOpenPane(t.Context(), loginCfg, []string{"feature-branch"}, "demo", true))
+		require.Eventually(t, func() bool { _, err := os.Stat(loginMarker); return err == nil }, 5*time.Second, 50*time.Millisecond, "agent from login-profile PATH did not start")
+		loginPane := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")[1]
+		run("kill-pane", "-t", loginPane)
+		run("set-environment", "-u", "-t", "fixture", "ZDOTDIR")
+	}
 	run("set-option", "-t", "fixture", "default-shell", "/bin/sh")
 	// A multiline value can look like a name to show-environment's text parser.
 	run("set-environment", "-g", "DUMMY_MULTILINE", "value\nVSCODE_FAKE;=value")
@@ -159,6 +177,15 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	require.Contains(t, run("show-environment", "-t", "fixture", "kwt_fleet_token"), "synthetic-session")
 	require.Contains(t, run("show-environment", "-t", "fixture", "CuStOm_SeCrEt"), "synthetic-custom")
 	require.NoFileExists(t, marker)
+}
+
+func TestPaneAgentShellKeepsRejectedLoginCombinationOff(t *testing.T) {
+	for _, shell := range []string{"/bin/bash", "/opt/homebrew/bin/zsh", "/bin/ksh"} {
+		require.Equal(t, []string{shell, "-l", "-i", "-c", "agent"}, paneAgentShell(shell, "agent"))
+	}
+	for _, shell := range []string{"/bin/csh", "/bin/tcsh", "/bin/sh", "/tmp/custom-shell"} {
+		require.Equal(t, []string{shell, "-i", "-c", "agent"}, paneAgentShell(shell, "agent"))
+	}
 }
 
 func TestOpenPaneRejectsInvalidAgentAndDirectory(t *testing.T) {
