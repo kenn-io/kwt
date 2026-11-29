@@ -74,6 +74,7 @@ var workspaceRemoveCmd = &cobra.Command{
 func init() {
 	workspaceAddCmd.Flags().StringVar(&workspaceAddName, "name", "", "workspace name (defaults to the directory base name)")
 	workspaceListCmd.Flags().BoolVar(&workspaceJSON, "json", false, "Output in JSON format")
+	workspaceRemoveCmd.Flags().String("if-path", "", "Require the absolute path reported by workspace list")
 	workspaceCmd.AddCommand(workspaceAddCmd, workspaceListCmd, workspaceRemoveCmd)
 	rootCmd.AddCommand(workspaceCmd)
 }
@@ -132,17 +133,28 @@ func runWorkspaceList(cmd *cobra.Command, args []string) error {
 
 func runWorkspaceRemove(cmd *cobra.Command, args []string) error {
 	name := args[0]
-	cfg, cfgErr := loadWorkspaceConfig()
 	livePath := ""
-	if cfgErr == nil {
-		for _, workspace := range cfg.Workspaces {
-			if strings.EqualFold(workspace.Name, name) {
-				livePath = workspace.Path
+	if cmd.Flags().Changed("if-path") {
+		expectedPath, err := cmd.Flags().GetString("if-path")
+		if err != nil {
+			return err
+		}
+		if err := config.UnregisterWorkspaceIfPath(name, expectedPath); err != nil {
+			return err
+		}
+		livePath = expectedPath
+	} else {
+		cfg, cfgErr := loadWorkspaceConfig()
+		if cfgErr == nil {
+			for _, workspace := range cfg.Workspaces {
+				if strings.EqualFold(workspace.Name, name) {
+					livePath = workspace.Path
+				}
 			}
 		}
-	}
-	if err := unregisterWorkspace(name); err != nil {
-		return err
+		if err := unregisterWorkspace(name); err != nil {
+			return err
+		}
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "unregistered workspace %s\n", name)
 	if livePath != "" {

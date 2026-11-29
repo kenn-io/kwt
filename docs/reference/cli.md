@@ -492,6 +492,10 @@ command accepts its name and unregisters it without deleting the directory or
 killing a live tmux session. `workspace list` reports registered directories
 and session state.
 
+Use `workspace remove --if-path <path> -- <name>` with the exact name and
+absolute path reported by `workspace list --json`. Kwt checks both under the
+registry lock and leaves the registration in place if either has changed.
+
 `workspace list --json` emits an array of objects with `name`, canonical
 absolute `path`, effective `session_name`, and boolean `session_live`. An empty
 registry emits `[]` with no table prose. When a workspace was renamed while its
