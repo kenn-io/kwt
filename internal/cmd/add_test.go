@@ -763,3 +763,51 @@ func isolateCommandTestHome(t *testing.T) {
 	t.Helper()
 	t.Setenv("KWT_HOME", t.TempDir())
 }
+
+func TestAddUnreviewedRepositorySetup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	for _, tc := range []struct {
+		name            string
+		remote, enabled bool
+	}{{"local-enabled", false, true}, {"local-default", false, false}, {"remote-enabled", true, true}, {"remote-default", true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetFleetCommandDeps(t)
+			resetAddCommandFlags(t)
+			repo := newTUITestRepo(t)
+			initCommandTestConfig(t, t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Chdir(repo)
+			require.NoError(t, os.WriteFile(filepath.Join(repo, "copy-me"), []byte("private"), 0600))
+			runTUITestGit(t, repo, "branch", "feature/test")
+			if tc.remote {
+				remote := filepath.Join(t.TempDir(), "origin.git")
+				runTUITestGit(t, filepath.Dir(remote), "init", "--bare", "-b", "main", remote)
+				runTUITestGit(t, repo, "remote", "add", "origin", remote)
+				runTUITestGit(t, repo, "push", "origin", "feature/test")
+				runTUITestGit(t, repo, "branch", "-D", "feature/test")
+				addFrom = "origin/feature/test"
+			}
+			viper.Set("repository_settings", []models.RepositorySetting{{Repository: repo, SetupUnreviewedCheckouts: tc.enabled, CopyFiles: []string{"copy-me"}, SetupCommands: []string{`printf '%s\n%s\n' "{{.Branch}}" "{{.Path}}" > setup-result`, `pwd > setup-pwd`}}})
+			path := filepath.Join(t.TempDir(), "worktree space")
+			cmd, _, _ := fleetTestCommand()
+			require.NoError(t, runAdd(cmd, []string{"feature/test", path}))
+			assert.NoFileExists(t, filepath.Join(path, "copy-me"))
+			if !tc.enabled {
+				assert.NoFileExists(t, filepath.Join(path, "setup-result"))
+				return
+			}
+			got, err := os.ReadFile(filepath.Join(path, "setup-result"))
+			require.NoError(t, err)
+			assert.Equal(t, "feature/test\n"+path+"\n", string(got))
+			pwd, err := os.ReadFile(filepath.Join(path, "setup-pwd"))
+			require.NoError(t, err)
+			actual, err := filepath.EvalSymlinks(strings.TrimSpace(string(pwd)))
+			require.NoError(t, err)
+			expected, err := filepath.EvalSymlinks(path)
+			require.NoError(t, err)
+			assert.Equal(t, expected, actual)
+		})
+	}
+}

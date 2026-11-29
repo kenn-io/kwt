@@ -2,6 +2,8 @@ package worktree
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -155,5 +157,36 @@ func TestRunPostWorktreeSetup_NoMatchingRepoSetting(t *testing.T) {
 	}
 	if len(exec.calls) != 0 {
 		t.Errorf("expected no executor calls, got %d", len(exec.calls))
+	}
+}
+
+func TestUnreviewedSetupOptInAndShellSafety(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "path space $(touch injected)")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("KWT_HOME", t.TempDir())
+	t.Setenv("KWT_GITHUB_TOKEN", "secret")
+	t.Setenv("CUSTOM_FLEET_TOKEN", "secret")
+	git := &mockGit{repoPath: "/mock/repo/path", repoURL: "https://github.com/test/repo"}
+	setting := models.RepositorySetting{Repository: "/mock/repo/path", SetupUnreviewedCheckouts: true, SetupCommands: []string{
+		`false`,
+		`printf '%s\n%s\n%s\n%s\n' "{{.Branch}}" "{{.Path}}" "$KWT_GITHUB_TOKEN" "$CUSTOM_FLEET_TOKEN" > result`,
+	}}
+	m := buildManagerWithRepoSetting(git, setting)
+	m.config.Fleet.TokenEnv = "CUSTOM_FLEET_TOKEN"
+	branch := `topic$(touch injected)"\x`
+	m.RunUnreviewedSetup(t.Context(), branch, dir)
+	got, err := os.ReadFile(filepath.Join(dir, "result"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != branch+"\n"+dir+"\n\n\n" {
+		t.Fatalf("got %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "injected")); !os.IsNotExist(err) {
+		t.Fatalf("injection: %v", err)
 	}
 }

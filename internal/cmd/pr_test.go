@@ -3225,3 +3225,37 @@ func assertPRCode(t *testing.T, err error, code pullrequest.ErrorCode) {
 	require.ErrorAs(t, err, &typed)
 	assert.Equal(t, code, typed.Code)
 }
+
+func TestPRImportRunsSetupOnlyForCreated(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	for _, status := range []pullrequest.ImportStatus{pullrequest.ImportCreated, pullrequest.ImportExisting} {
+		t.Run(string(status), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv("KWT_HOME", t.TempDir())
+			repo := newTUITestRepo(t)
+			repo, err := filepath.EvalSymlinks(repo)
+			require.NoError(t, err)
+			path := t.TempDir()
+			cfg := testPRConfig()
+			cfg.Projects[0].Path = repo
+			cfg.RepositorySettings = []models.RepositorySetting{{Repository: repo, SetupUnreviewedCheckouts: true, SetupCommands: []string{`printf '%s\n%s\n' "{{.Branch}}" "{{.Path}}" >> result`, `false`}}}
+			service := &fakePRService{result: pullrequest.ImportResult{Status: status, Workspace: pullrequest.Workspace{Branch: "feature/test", Path: path}}}
+			withPRCommandDeps(t, cfg, service)
+			cmd, stdout, _ := prTestCommand()
+			require.NoError(t, runPRImport(cmd, []string{"https://github.com/acme/widget/pull/17"}))
+			var got pullrequest.ImportResult
+			require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+			assert.Equal(t, status, got.Status)
+			if status == pullrequest.ImportExisting {
+				assert.NoFileExists(t, filepath.Join(path, "result"))
+				return
+			}
+			data, err := os.ReadFile(filepath.Join(path, "result"))
+			require.NoError(t, err)
+			assert.Equal(t, "feature/test\n"+path+"\n", string(data))
+		})
+	}
+}

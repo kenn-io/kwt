@@ -10,6 +10,7 @@ import (
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	managedworktree "go.kenn.io/kit/git/managed"
+	"go.kenn.io/kwt/internal/credentials"
 	gitadapter "go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/tmux"
@@ -77,22 +78,7 @@ func (b *GitBackend) AcquireWorkspaceCreation(
 // SafeGitEnvironment retains ordinary Git authentication context while
 // removing credentials and configuration locators owned or configured by KWT.
 func SafeGitEnvironment(environment []string, fleetTokenEnv string) []string {
-	blocked := map[string]bool{
-		"kwt_github_token": true,
-		"kwt_fleet_token":  true,
-	}
-	if fleetTokenEnv = strings.TrimSpace(fleetTokenEnv); fleetTokenEnv != "" {
-		blocked[strings.ToLower(fleetTokenEnv)] = true
-	}
-	result := make([]string, 0, len(environment))
-	for _, entry := range environment {
-		name, _, _ := strings.Cut(entry, "=")
-		normalizedName := strings.ToLower(name)
-		if !strings.HasPrefix(normalizedName, "kwt_") && !blocked[normalizedName] {
-			result = append(result, entry)
-		}
-	}
-	return result
+	return credentials.SafeEnvironment(environment, fleetTokenEnv)
 }
 
 func (b *GitBackend) ListWorkspaces(ctx context.Context) ([]Workspace, error) {

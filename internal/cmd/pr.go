@@ -280,6 +280,9 @@ func runPRImport(cmd *cobra.Command, args []string) error {
 		if importErr != nil {
 			return importErr
 		}
+		if result.Status == pullrequest.ImportCreated {
+			worktree.New(gitadapter.NewWithContext(cmd.Context(), project.Path), cfg).RunUnreviewedSetup(cmd.Context(), result.Workspace.Branch, result.Workspace.Path)
+		}
 		result.PullRequest.Workspace = &result.Workspace
 		if !prStartSession {
 			return nil

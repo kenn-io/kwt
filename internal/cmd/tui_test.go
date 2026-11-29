@@ -3414,8 +3414,9 @@ func TestTUIBackendMaterializeWorktreeSkipsRepositorySetupCommands(t *testing.T)
 			Path:       repoPath,
 		}},
 		RepositorySettings: []models.RepositorySetting{{
-			Repository:    repoPath,
-			SetupCommands: []string{"printf setup > setup-ran"},
+			Repository:               repoPath,
+			SetupUnreviewedCheckouts: true,
+			SetupCommands:            []string{"printf setup > setup-ran"},
 		}},
 	}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
