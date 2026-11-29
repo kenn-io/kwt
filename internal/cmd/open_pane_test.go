@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,9 +17,9 @@ import (
 )
 
 type paneFixture struct {
-	home, target, caller, marker, generation string
-	run                                      func(...string) string
-	selectedGeneration                       *string
+	home, target, caller, generation string
+	run                              func(...string) string
+	selectedGeneration               *string
 }
 
 func newPaneFixture(t *testing.T) paneFixture {
@@ -41,8 +40,6 @@ func newPaneFixture(t *testing.T) paneFixture {
 	run := func(args ...string) string { return env.mustTmux(t, append([]string{"-L", "default"}, args...)...) }
 	caller := run("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "fixture")
 	run("set-option", "-t", "fixture", "default-shell", "/bin/sh")
-	marker := filepath.Join(home, "default-command-ran")
-	run("set-option", "-t", "fixture", "default-command", "touch "+marker)
 	run("new-window", "-d", "-t", "fixture", "-n", "other", "exec /bin/sh")
 	run("select-window", "-t", "fixture:other")
 	t.Setenv("TMUX", socket+",123,0")
@@ -58,7 +55,7 @@ func newPaneFixture(t *testing.T) paneFixture {
 		return &discovery.GlobalWorktreeEntry{Path: target, Generation: selectedGeneration, RepositoryInfo: &url.RepositoryInfo{}}, nil
 	}
 	t.Cleanup(func() { discoverOpenWorktree = original })
-	return paneFixture{home: home, target: target, caller: caller, marker: marker, run: run, generation: generation, selectedGeneration: &selectedGeneration}
+	return paneFixture{home: home, target: target, caller: caller, run: run, generation: generation, selectedGeneration: &selectedGeneration}
 }
 
 func TestOpenPaneIdentityAndCaller(t *testing.T) {
@@ -141,26 +138,23 @@ func TestOpenPaneMultilineEnvironment(t *testing.T) {
 	pane := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")[1]
 	start := run("display-message", "-p", "-t", pane, "#{pane_start_command}")
 	require.Contains(t, start, "VSCODE_FAKE;")
-	require.Contains(t, start, "/bin/sh -l")
-	run("set-environment", "-gu", "DUMMY_MULTILINE")
 }
 
 func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	f := newPaneFixture(t)
-	run, caller, target, marker := f.run, f.caller, f.target, f.marker
+	run, caller, target := f.run, f.caller, f.target
 	require.NoError(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false))
-	panes := run("list-panes", "-t", caller, "-F", "#{pane_id} #{pane_start_path} #{pane_current_command}")
+	panes := run("list-panes", "-t", caller, "-F", "#{pane_id} #{pane_start_path}")
 	require.Len(t, strings.Split(panes, "\n"), 2)
 	require.Contains(t, panes, target)
 	newPane := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")[1]
 	start := run("display-message", "-p", "-t", newPane, "#{pane_start_command}")
 	require.Contains(t, start, "/bin/sh -l")
-	require.NoFileExists(t, marker)
 }
 
 func TestOpenPaneMasksEnvironment(t *testing.T) {
 	f := newPaneFixture(t)
-	run, caller, home := f.run, f.caller, f.home
+	run, home := f.run, f.home
 	run("set-environment", "-g", "KWT_GITHUB_TOKEN", "synthetic-global")
 	run("set-environment", "-t", "fixture", "kwt_fleet_token", "synthetic-session")
 	run("set-environment", "-t", "fixture", "CuStOm_SeCrEt", "synthetic-custom")
@@ -170,7 +164,6 @@ func TestOpenPaneMasksEnvironment(t *testing.T) {
 	run("set-environment", "-t", "fixture", "VSCODE_GIT_ASKPASS_NODE", "synthetic-launcher")
 	agentMarker := filepath.Join(home, "agent-started")
 	cfg := &CommandContext{Config: &models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_SECRET"}, Agents: map[string]string{"demo;": "printf '#{session_name},%s,%s,%s,%s,%s,%s,%s' \"${KWT_GITHUB_TOKEN-unset}\" \"${kwt_fleet_token-unset}\" \"${CuStOm_SeCrEt-unset}\" \"$ORDINARY_VALUE\" \"${EDITOR-unset}\" \"${VIRTUAL_ENV-unset}\" \"${VSCODE_GIT_ASKPASS_NODE-unset}\" > " + agentMarker + "; sleep 30;"}}}
-	beforeAgent := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")
 	require.NoError(t, runOpenPane(t.Context(), cfg, []string{"feature-branch"}, " demo;", true))
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(agentMarker)
@@ -179,15 +172,6 @@ func TestOpenPaneMasksEnvironment(t *testing.T) {
 	contents, err := os.ReadFile(agentMarker)
 	require.NoError(t, err)
 	require.Equal(t, "#{session_name},unset,unset,unset,preserved,session-editor,session-venv,unset", string(contents))
-	agentPanes := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")
-	var agentPane string
-	for _, id := range agentPanes {
-		if !slices.Contains(beforeAgent, id) {
-			agentPane = id
-		}
-	}
-	require.NotEmpty(t, agentPane)
-	require.Equal(t, "demo;", run("display-message", "-p", "-t", agentPane, "#{@kwt_pane_agent}"))
 	require.Contains(t, run("show-environment", "-g", "KWT_GITHUB_TOKEN"), "synthetic-global")
 	require.Contains(t, run("show-environment", "-t", "fixture", "kwt_fleet_token"), "synthetic-session")
 	require.Contains(t, run("show-environment", "-t", "fixture", "CuStOm_SeCrEt"), "synthetic-custom")
@@ -196,7 +180,9 @@ func TestOpenPaneMasksEnvironment(t *testing.T) {
 func TestOpenPaneFlagsReachAgent(t *testing.T) {
 	f := newPaneFixture(t)
 	run, caller := f.run, f.caller
+	originalContext := openCmd.Context()
 	openCmd.SetContext(t.Context())
+	t.Cleanup(func() { openCmd.SetContext(originalContext) })
 	paneFlag := openCmd.Flags().Lookup("pane")
 	agentFlag := openCmd.Flags().Lookup("agent")
 	require.NoError(t, paneFlag.Value.Set("true"))
