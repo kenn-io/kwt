@@ -213,17 +213,16 @@ PR import starts its protected session only when you pass
 a repeated import of the same pull request, or a later `kwt open`, does not run
 it again.
 
-On these paths template fields such as `{{.Branch}}` and `{{.Path}}` become
-references to shell variables that hold the actual values, so branch names and paths stay data and
-cannot become shell syntax. Write them inside double quotes, as in the example.
-Inside single quotes the reference stays literal and is not expanded, and
-template conditionals see the reference rather than the value; test the value
-in the shell command instead. This covers template values only: kwt does not
-inspect or reject the rest of your command text. If a command's template is
-malformed, kwt warns and skips that command. A failing command also warns;
-the remaining commands still run and the worktree is kept. kwt-managed
-credentials are removed from the setup environment. `kwt add -b` keeps its
-existing template rendering.
+On these paths kwt renders template fields such as `{{.Branch}}` and
+`{{.Path}}` with their actual values, so straightforward values work inside
+single or double quotes and template conditionals test the real value. kwt
+rejects a rendered command whose shell syntax differs from the template's, such
+as a branch name or path that would add a command substitution or close a
+quote. Such a command, or one with a malformed template, is skipped with a
+warning; kwt does not otherwise inspect your command text. A failing command
+also warns. In both cases the remaining commands still run and the worktree is
+kept. kwt-managed credentials are removed from the setup environment.
+`kwt add -b` keeps its existing template rendering.
 
 ## Multi-machine sync config
 
