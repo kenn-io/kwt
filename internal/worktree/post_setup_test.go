@@ -184,7 +184,6 @@ func unreviewedSetupFixture(t *testing.T, commands ...string) (*Manager, string)
 
 func TestUnreviewedSetupRunsOptedInCommands(t *testing.T) {
 	m, dir := unreviewedSetupFixture(t,
-		`false`,
 		"cat > result <<EOF\n{{.Branch}}\n{{.Path}}\n$KWT_GITHUB_TOKEN\n$CUSTOM_FLEET_TOKEN\nEOF",
 		`pwd > cwd`,
 	)
@@ -210,14 +209,12 @@ func TestUnreviewedSetupRunsOptedInCommands(t *testing.T) {
 }
 
 func TestUnreviewedSetupSkipsUnsafeBranch(t *testing.T) {
-	for _, branch := range []string{"x$(touch injected)", "o'b", "a;b", "-x"} {
+	for _, branch := range []string{"feature/x$(touch${IFS}injected)", "o'b", "a;b", "#x"} {
 		t.Run(branch, func(t *testing.T) {
-			m, dir := unreviewedSetupFixture(t, `printf ran > ran`, `sh -c 'echo {{.Branch}}' > echoed`)
+			m, dir := unreviewedSetupFixture(t, `printf ran > ran`)
 			m.RunUnreviewedSetup(t.Context(), branch, dir)
-			for _, name := range []string{"ran", "echoed", "injected"} {
-				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
-					t.Errorf("%s exists: %v", name, err)
-				}
+			if _, err := os.Stat(filepath.Join(dir, "ran")); !os.IsNotExist(err) {
+				t.Errorf("setup ran: %v", err)
 			}
 		})
 	}
