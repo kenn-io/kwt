@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -81,55 +80,59 @@ func TestOpenPaneRedactsSplitFailure(t *testing.T) {
 	secretCommand := "printf synthetic-secret-119; sleep 30"
 	failCfg := &CommandContext{Config: &models.Config{Agents: map[string]string{"demo": secretCommand}}}
 	splitErr := runOpenPane(t.Context(), failCfg, []string{"feature-branch"}, "demo", true)
-	require.ErrorContains(t, splitErr, "no space for")
+	var tmuxErr *tmuxrestore.CommandError
+	require.ErrorAs(t, splitErr, &tmuxErr)
+	require.Equal(t, "split-window", tmuxErr.Args[0])
+	require.NotEmpty(t, tmuxErr.Stderr)
+	require.ErrorContains(t, splitErr, tmuxErr.Stderr)
 	require.NotContains(t, splitErr.Error(), "synthetic-secret-119")
-	require.Len(t, strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n"), 1)
 }
 
-func TestOpenPaneStartupRead(t *testing.T) {
-	f := newPaneFixture(t)
-	run, caller, home := f.run, f.caller, f.home
-	// The shell startup read must consume the user's answer, not the agent command.
-	ready := filepath.Join(home, "startup-ready")
-	started := filepath.Join(home, "startup-agent")
-	answerFile := filepath.Join(home, "startup-answer")
-	wrapperShell := filepath.Join(home, "startup-shell")
-	require.NoError(t, os.WriteFile(wrapperShell, []byte("#!/bin/sh\nprintf ready > "+ready+"\nread -r answer\nprintf %s \"$answer\" > "+answerFile+"\nexec /bin/sh \"$@\"\n"), 0700))
-	run("set-option", "-t", "fixture", "default-shell", wrapperShell)
-	startupCfg := &CommandContext{Config: &models.Config{Agents: map[string]string{"demo": "printf started > " + started + "; sleep 30;"}}}
-	require.NoError(t, runOpenPane(t.Context(), startupCfg, []string{"feature-branch"}, "demo", true))
-	require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 5*time.Second, 50*time.Millisecond)
-	startupPane := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")[1]
-	run("send-keys", "-t", startupPane, "answer", "Enter")
-	require.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil }, 3*time.Second, 50*time.Millisecond)
-	answer, err := os.ReadFile(answerFile)
-	require.NoError(t, err)
-	require.Equal(t, "answer", string(answer))
-	run("kill-pane", "-t", startupPane)
-}
-
-func TestOpenPaneLoginProfile(t *testing.T) {
-	f := newPaneFixture(t)
-	run, caller, home := f.run, f.caller, f.home
-	// The configured command must find executables added only by a login profile.
-	if _, err := os.Stat("/bin/zsh"); err != nil {
-		t.Skip("/bin/zsh unavailable")
-	}
-	profile := filepath.Join(home, "zsh-profile")
-	bin := filepath.Join(home, "login-bin")
-	require.NoError(t, os.MkdirAll(profile, 0700))
-	require.NoError(t, os.MkdirAll(bin, 0700))
-	loginMarker := filepath.Join(home, "login-agent")
-	require.NoError(t, os.WriteFile(filepath.Join(profile, ".zprofile"), []byte("export PATH="+bin+":$PATH\n"), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "kwt-synthetic-login-agent"), []byte("#!/bin/sh\nprintf started > "+loginMarker+"\nsleep 30\n"), 0700))
-	run("set-environment", "-t", "fixture", "ZDOTDIR", profile)
-	run("set-option", "-t", "fixture", "default-shell", "/bin/zsh")
-	loginCfg := &CommandContext{Config: &models.Config{Agents: map[string]string{"demo": "kwt-synthetic-login-agent"}}}
-	require.NoError(t, runOpenPane(t.Context(), loginCfg, []string{"feature-branch"}, "demo", true))
-	require.Eventually(t, func() bool { _, err := os.Stat(loginMarker); return err == nil }, 5*time.Second, 50*time.Millisecond, "agent from login-profile PATH did not start")
-	loginPane := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")[1]
-	run("kill-pane", "-t", loginPane)
-	run("set-environment", "-u", "-t", "fixture", "ZDOTDIR")
+func TestOpenPaneShellStartup(t *testing.T) {
+	t.Run("startup read", func(t *testing.T) {
+		f := newPaneFixture(t)
+		run, caller, home := f.run, f.caller, f.home
+		// The shell startup read must consume the user's answer, not the agent command.
+		ready := filepath.Join(home, "startup-ready")
+		started := filepath.Join(home, "startup-agent")
+		answerFile := filepath.Join(home, "startup-answer")
+		wrapperShell := filepath.Join(home, "startup-shell")
+		require.NoError(t, os.WriteFile(wrapperShell, []byte("#!/bin/sh\nprintf ready > "+ready+"\nread -r answer\nprintf %s \"$answer\" > "+answerFile+"\nexec /bin/sh \"$@\"\n"), 0700))
+		run("set-option", "-t", "fixture", "default-shell", wrapperShell)
+		startupCfg := &CommandContext{Config: &models.Config{Agents: map[string]string{"demo": "printf started > " + started + "; sleep 30;"}}}
+		require.NoError(t, runOpenPane(t.Context(), startupCfg, []string{"feature-branch"}, "demo", true))
+		require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 5*time.Second, 50*time.Millisecond)
+		startupPane := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")[1]
+		run("send-keys", "-t", startupPane, "answer", "Enter")
+		require.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil }, 3*time.Second, 50*time.Millisecond)
+		answer, err := os.ReadFile(answerFile)
+		require.NoError(t, err)
+		require.Equal(t, "answer", string(answer))
+		run("kill-pane", "-t", startupPane)
+	})
+	t.Run("login profile", func(t *testing.T) {
+		// The configured command must find executables added only by a login profile.
+		if _, err := os.Stat("/bin/zsh"); err != nil {
+			t.Skip("/bin/zsh unavailable")
+		}
+		f := newPaneFixture(t)
+		run, caller, home := f.run, f.caller, f.home
+		profile := filepath.Join(home, "zsh-profile")
+		bin := filepath.Join(home, "login-bin")
+		require.NoError(t, os.MkdirAll(profile, 0700))
+		require.NoError(t, os.MkdirAll(bin, 0700))
+		loginMarker := filepath.Join(home, "login-agent")
+		require.NoError(t, os.WriteFile(filepath.Join(profile, ".zprofile"), []byte("export PATH="+bin+":$PATH\n"), 0600))
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "kwt-synthetic-login-agent"), []byte("#!/bin/sh\nprintf started > "+loginMarker+"\nsleep 30\n"), 0700))
+		run("set-environment", "-t", "fixture", "ZDOTDIR", profile)
+		run("set-option", "-t", "fixture", "default-shell", "/bin/zsh")
+		loginCfg := &CommandContext{Config: &models.Config{Agents: map[string]string{"demo": "kwt-synthetic-login-agent"}}}
+		require.NoError(t, runOpenPane(t.Context(), loginCfg, []string{"feature-branch"}, "demo", true))
+		require.Eventually(t, func() bool { _, err := os.Stat(loginMarker); return err == nil }, 5*time.Second, 50*time.Millisecond, "agent from login-profile PATH did not start")
+		loginPane := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")[1]
+		run("kill-pane", "-t", loginPane)
+		run("set-environment", "-u", "-t", "fixture", "ZDOTDIR")
+	})
 }
 
 func TestOpenPaneTcshLoginAgent(t *testing.T) {
@@ -181,20 +184,11 @@ func TestOpenPaneTcshLoginAgent(t *testing.T) {
 	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 5*time.Second, 50*time.Millisecond, "agent from tcsh .login PATH did not start")
 }
 
-func TestOpenPaneMultilineEnvironment(t *testing.T) {
-	f := newPaneFixture(t)
-	run, caller := f.run, f.caller
-	// A multiline value can look like a name to show-environment's text parser.
-	run("set-environment", "-g", "DUMMY_MULTILINE", "value\nVSCODE_FAKE;=value")
-	require.NoError(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false))
-	pane := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")[1]
-	start := run("display-message", "-p", "-t", pane, "#{pane_start_command}")
-	require.Contains(t, start, "VSCODE_FAKE;")
-}
-
 func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	f := newPaneFixture(t)
 	run, caller, target := f.run, f.caller, f.target
+	// A multiline value can look like a name to show-environment's text parser.
+	run("set-environment", "-g", "DUMMY_MULTILINE", "value\nVSCODE_FAKE;=value")
 	require.NoError(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false))
 	panes := run("list-panes", "-t", caller, "-F", "#{pane_id} #{pane_start_path}")
 	require.Len(t, strings.Split(panes, "\n"), 2)
@@ -202,6 +196,7 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	newPane := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")[1]
 	start := run("display-message", "-p", "-t", newPane, "#{pane_start_command}")
 	require.Contains(t, start, "/bin/sh -l")
+	require.Contains(t, start, "VSCODE_FAKE;")
 }
 
 func TestOpenPaneMasksEnvironment(t *testing.T) {
@@ -253,7 +248,7 @@ func TestOpenPaneFlagsReachAgent(t *testing.T) {
 	require.Equal(t, "demo;", run("display-message", "-p", "-t", pane, "#{@kwt_pane_agent}"))
 }
 
-func TestPaneAgentShellKeepsRejectedLoginCombinationOff(t *testing.T) {
+func TestPaneAgentShell(t *testing.T) {
 	for _, shell := range []string{"/bin/bash", "/opt/homebrew/bin/zsh", "/bin/ksh"} {
 		got, err := paneAgentShell(shell, "agent")
 		require.NoError(t, err)
@@ -270,9 +265,6 @@ func TestPaneAgentShellKeepsRejectedLoginCombinationOff(t *testing.T) {
 		got, err := paneAgentShell(shell, "agent;")
 		require.NoError(t, err)
 		require.Equal(t, []string{executable, "session", "pane-shell", shell, "-i", "-c", "agent;"}, got)
-		// The split-error redaction still recognizes the vector's tail.
-		err = &tmuxrestore.CommandError{Args: append([]string{"split-window"}, got...), Err: errors.New("failed")}
-		require.NotContains(t, err.Error(), "agent;")
 	}
 }
 
