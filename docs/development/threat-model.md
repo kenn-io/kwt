@@ -52,9 +52,12 @@ creation unsurprising:
 That opt-in is the user's statement that the repository's checkouts are
 trusted for its setup commands, which may run programs from unreviewed files.
 kwt inserts rendered branch and path values into those commands as quoted
-literal data, skips a command it cannot render that way, and removes its own
-credentials from the setup environment. This limits exposure but does not
-sandbox the commands from same-user files.
+literal data for the shell it launches, skips a command it cannot render that
+way, and removes its own credentials from the setup environment. The only
+template-derived command name it accepts is the worktree path followed by a
+fixed relative script path. A trusted command decides how it uses its
+arguments, including passing one to another interpreter as program text. This
+limits exposure but does not sandbox the commands from same-user files.
 
 After checkout, the worktree participates in normal status, discovery, and
 fleet observation. Opening it is the explicit opt-in to create its configured
