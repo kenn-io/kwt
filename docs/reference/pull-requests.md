@@ -429,8 +429,7 @@ can attach to; it does not launch or manipulate tmux panes.
 Cross-project imports load the selected project's already trusted `.kwt.toml`
 in isolation. They never load configuration from the caller's working
 directory and never prompt or auto-trust in this automation path. Repository
-`copy_files` are deliberately ignored for PR imports, and `setup_commands` run
-only under the target repository's `setup_unreviewed_checkouts` opt-in. A
+`copy_files` are deliberately ignored for PR imports. A
 target repository's `.kwt.toml` must be a
 regular file, not a symlink, so trust granted to another path cannot be reused.
 The registered project path must resolve to that repository's main Git root;
