@@ -202,39 +202,17 @@ setup_commands = [
 These checkouts hold files you have not reviewed, and commands such as
 `npm install` or `make` run programs those files supply. Opt in only for a
 repository whose branches and pull requests you would run that way. Without the
-key, these paths run no setup. The key and commands come from the single
-setting kwt applies under the usual repository-setting rules: a trusted
-`.kwt.toml` entry with the same `repository` replaces the global entry, and the
-first entry matching the repository applies.
+key, these paths run no setup.
 
-The key enables only `setup_commands`: kwt never applies `copy_files` here,
-keeps the unreviewed marker, and starts no workspace; a PR import starts its
-protected session only with `--start-session`. Setup runs once, after the
-checkout exists, not on a repeated import or a later `kwt open`.
-
-Templates evaluate the actual values, so `{{.Branch}}`, field arguments such as
-`{{printf "%s" .Path}}`, and conditionals such as `{{if eq .Branch "main"}}`
-see the real branch and path. kwt inserts each output into the command as
-literal shell data, quoted for where it appears, so `$`, quotes and spaces in a
-branch name reach the command unchanged. That quoting applies to the shell kwt
-launches; the command you choose decides how it uses its arguments. Pass values
-as shell data, and keep them out of script or format arguments that a program
-interprets again, such as an `sh -c` script or a `printf` format.
-
-Place template values where the shell expects data: quoted or unquoted command
-arguments, including arguments inside `$(...)`, assignment values, redirect
-file names, `for ... in` words, and `case` subjects and patterns. Backticks,
-structural shell positions such as command names, keywords and operators, and
-programs chosen by a template value are not supported. The one exception runs a
-fixed script in the worktree: a command name of `{{.Path}}` directly followed
-by a fixed relative path, such as `"{{.Path}}/scripts/setup.sh"`. Each path
-component uses only letters, digits, `.`, `_` and `-`, and cannot be `.` or
-`..`. Each command
-is checked on its own: an invalid or unsupported template warns and skips only
-that command, and a failing command also warns; the remaining commands still
-run and the worktree is kept. kwt-managed credentials are removed from the
-setup environment.
-`kwt add -b` keeps its existing template rendering.
+The key enables only `setup_commands`; `copy_files` never applies here, and no
+workspace starts. Setup runs once, from the new worktree, after checkout, and
+not on a repeated import or a later `kwt open`. Templates render as they do for
+`kwt add -b`, which is unchanged. A branch name with shell-special characters
+(anything other than letters, digits and `._-/+=@,%#`, or not starting with a
+letter or digit) skips setup with a warning; setup commands decide how they use
+their arguments. Output goes to stderr, a failing command is a warning, the
+remaining commands still run, and the worktree is kept. kwt-managed credentials
+are removed from the setup environment.
 
 ## Multi-machine sync config
 

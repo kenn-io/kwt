@@ -89,7 +89,7 @@
           <div class="guide-copy">
             <h2>Create a worktree</h2>
             <p>Press <kbd>n</kbd> in the dashboard, or run <code>kwt add -b</code>, to create a branch, its worktree, and its tmux workspace. Worktrees go under a configured base directory with a configured naming rule, so you do not choose a path.</p>
-            <p>Press <kbd>b</kbd>, or run <code>kwt add --from</code>, to check out a branch that already exists locally or on a remote. Those worktrees start inert. kwt runs no hooks, never copies configured files into them, and starts no workspace until you open the worktree yourself. Setup commands run only for a repository that opts in with <code>setup_unreviewed_checkouts</code>.</p>
+            <p>Press <kbd>b</kbd>, or run <code>kwt add --from</code>, to check out a branch that already exists locally or on a remote. Those worktrees start inert. kwt runs no hooks, setup commands, or file copies and starts no workspace until you open the worktree yourself.</p>
             <p><a href="/docs/workflows/worktree-maintenance/#create-or-import-a-worktree">Create or import a worktree</a> · <a href="/docs/reference/configuration/">Configuration</a></p>
           </div>
           <div class="guide-media">

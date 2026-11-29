@@ -74,8 +74,7 @@ reported conflict before deciding whether an explicit `--force` is appropriate.
 
 Worktrees created from an existing local or remote branch start inert. kwt does
 not run repository setup or launch a workspace until you review the checkout
-and open it explicitly, unless the repository opts in to setup with
-`setup_unreviewed_checkouts`. See [Agent workspaces](../workflows/agent-workspaces.md)
+and open it explicitly. See [Agent workspaces](../workflows/agent-workspaces.md)
 for that loop and for tmux layouts.
 
 ## What to read next

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 260" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="13">
-  <title>A worktree created from an existing branch or pull request starts inert with no hooks, copied files, or tmux, and runs setup commands only if the repository opts in; a person reviews it with kwt changes; only an explicit open or pr attach starts the workspace</title>
+  <title>A worktree created from an existing branch or pull request starts inert with no hooks, setup, copied files, or tmux; a person reviews it with kwt changes; only an explicit open or pr attach starts the workspace</title>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10z" fill="#3a3a3a"/>
@@ -23,7 +23,7 @@
     <rect x="284" y="56" width="236" height="148" rx="4" fill="#0a0a0a" stroke="#d9a45b"/>
     <text x="300" y="80" fill="#d9a45b" font-size="11" letter-spacing="1">INERT CHECKOUT</text>
     <text x="300" y="106" fill="#a3a3a3" font-size="12">no repository hooks</text>
-    <text x="300" y="126" fill="#a3a3a3" font-size="12">setup_commands: opt-in</text>
+    <text x="300" y="126" fill="#a3a3a3" font-size="12">no setup_commands</text>
     <text x="300" y="146" fill="#a3a3a3" font-size="12">no copy_files</text>
     <text x="300" y="166" fill="#a3a3a3" font-size="12">no tmux, no agents</text>
     <text x="300" y="190" fill="#f2f2f2" font-size="12">push routing preserved</text>
@@ -53,8 +53,8 @@
     <text x="790" y="80" fill="#e8e8e8" font-size="11" letter-spacing="1">WORKSPACE LIVE</text>
     <text x="790" y="106" fill="#f2f2f2" font-weight="600">kwt open</text>
     <text x="790" y="126" fill="#f2f2f2" font-weight="600">kwt pr attach</text>
-    <text x="790" y="152" fill="#a3a3a3" font-size="12">layout and agents</text>
-    <text x="790" y="170" fill="#a3a3a3" font-size="12">start when</text>
+    <text x="790" y="152" fill="#a3a3a3" font-size="12">layout, agents, and</text>
+    <text x="790" y="170" fill="#a3a3a3" font-size="12">setup run when</text>
     <text x="790" y="188" fill="#a3a3a3" font-size="12">you open it</text>
   </g>
 

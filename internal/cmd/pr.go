@@ -112,16 +112,9 @@ var prImportCmd = &cobra.Command{
 		"starts no workspace unless --start-session is given. A newly created " +
 		"import runs the target repository's setup_commands only when its " +
 		"setting has setup_unreviewed_checkouts = true; those commands may run " +
-		"programs from the contributor's files. Template outputs are inserted as " +
-		"quoted literal shell data, so use them as command arguments, including " +
-		"inside $(...); an invalid or unsupported template skips its " +
-		"command with a warning. Setup output goes to stderr, a failing setup " +
-		"command is only a warning, and a repeated import of the same checkout " +
-		"does not run setup again. If setup changes the checkout's branch or " +
-		"identity, import reports an error and starts no session; kwt does not " +
-		"clean up or adopt it. Restore the recorded checkout and branch at the " +
-		"original path before retrying; kwt does not recover files that setup " +
-		"moved or removed.",
+		"programs from the contributor's files. Setup output goes to stderr, a " +
+		"failing setup command is only a warning, and a repeated import of the " +
+		"same checkout does not run setup again.",
 	Args: prExactArgs(1),
 	RunE: withGracefulSignals(runPRImport),
 }

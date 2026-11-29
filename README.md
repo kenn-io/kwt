@@ -63,11 +63,10 @@ Requirements:
 ## Safety boundaries
 
 Worktrees created from existing local or remote branches start inert. kwt does
-not run repository setup or copy configured files for them, including when you
-open them later, and launches no workspace until you review the checkout and
-open it explicitly. A repository that sets `setup_unreviewed_checkouts = true`
-opts in to running its `setup_commands` once at creation; `copy_files` still
-never applies. Pull-request imports use a protected session boundary and
+not run repository setup, copy configured files, or launch a workspace until
+you review the checkout and open it explicitly. A repository setting with
+`setup_unreviewed_checkouts = true` opts in to running its `setup_commands`
+once at creation. Pull-request imports use a protected session boundary and
 preserve exact push routing. Multi-machine sync is opt-in and reports advisory
 state; follow the [multi-machine guide](docs/multi-machine-sync.md) before
 enabling it.

@@ -166,10 +166,10 @@
       <section class="site-section" aria-labelledby="safety-title">
         <div class="section-heading">
           <h2 id="safety-title">Checkouts of existing branches start inert</h2>
-          <p>When kwt checks out an existing local or remote branch, or imports a pull request, it runs no repository hooks or file copies, and starts no tmux session or agent. It runs setup commands only for a repository that opts in with <code>setup_unreviewed_checkouts</code>. You review the checkout with <code>kwt changes</code>. Only an explicit <code>kwt open</code> starts the workspace.</p>
+          <p>When kwt checks out an existing local or remote branch, or imports a pull request, it runs no repository hooks, setup commands, or file copies, and starts no tmux session or agent. You review the checkout with <code>kwt changes</code>. Only an explicit <code>kwt open</code> starts the workspace.</p>
         </div>
         <figure class="diagram pipeline">
-          <img src="/assets/safety-gate.svg" alt="A worktree created from an existing branch or pull request starts inert with no hooks, copied files, or tmux, and runs setup commands only if the repository opts in; a person reviews it with kwt changes; only an explicit open or protected attach starts the workspace">
+          <img src="/assets/safety-gate.svg" alt="A worktree created from an existing branch or pull request starts inert with no hooks, setup, copied files, or tmux; a person reviews it with kwt changes; only an explicit open or protected attach starts the workspace">
         </figure>
         <div class="choice-grid">
           <article class="choice">

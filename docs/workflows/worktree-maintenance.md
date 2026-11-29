@@ -19,9 +19,7 @@ kwt add --from origin/feature/review feature/review
 ```
 
 Existing-branch worktrees start inert. kwt skips repository setup and workspace
-launch until you inspect the checkout and open it explicitly. A repository that
-sets `setup_unreviewed_checkouts = true` runs its `setup_commands` at creation;
-see [Setup for existing branches and PR imports](../reference/configuration.md#setup-for-existing-branches-and-pr-imports).
+launch until you inspect the checkout and open it explicitly:
 
 ```sh
 kwt changes "$(kwt get feature/review)"
