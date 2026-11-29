@@ -162,6 +162,21 @@ func (b Builder) MaskedNames(ctx context.Context, target string) ([]string, erro
 	return slices.Compact(names), nil
 }
 
+// PaneMaskedNames lists what a pane added to an existing session must not
+// inherit: credentials and VS Code's launcher inputs, such as its askpass
+// helpers. Other session settings, including EDITOR and VIRTUAL_ENV, are the
+// caller's own and stay.
+func (b Builder) PaneMaskedNames(ctx context.Context, target string) ([]string, error) {
+	names, err := b.MaskedNames(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(names, func(name string) bool {
+		return !strings.HasPrefix(name, "VSCODE_") &&
+			!slices.ContainsFunc(b.Tmux.StripNames, func(s string) bool { return strings.EqualFold(s, name) })
+	}), nil
+}
+
 // Shell returns the command restored panes start with: tmux's default shell
 // for target, as a login shell. tmux would run default-command instead, and
 // that may start a program before the layout is ready or one that receives

@@ -60,7 +60,7 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 			if err != nil {
 				return fmt.Errorf("read invoking tmux pane %s: %w", pane, err)
 			}
-			strip, err := (tmuxrestore.Builder{Tmux: runner}).MaskedNames(ctx, pane)
+			strip, err := (tmuxrestore.Builder{Tmux: runner}).PaneMaskedNames(ctx, pane)
 			if err != nil {
 				return err
 			}

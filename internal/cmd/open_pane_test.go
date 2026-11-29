@@ -143,6 +143,9 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	run("set-environment", "-t", "fixture", "kwt_fleet_token", "synthetic-session")
 	run("set-environment", "-t", "fixture", "CuStOm_SeCrEt", "synthetic-custom")
 	run("set-environment", "-t", "fixture", "ORDINARY_VALUE", "preserved")
+	run("set-environment", "-t", "fixture", "EDITOR", "session-editor")
+	run("set-environment", "-t", "fixture", "VIRTUAL_ENV", "session-venv")
+	run("set-environment", "-t", "fixture", "VSCODE_GIT_ASKPASS_NODE", "synthetic-launcher")
 	require.NoError(t, runOpenWithContext(openCmd, []string{"feature-branch"}, &CommandContext{Config: &models.Config{}}))
 	require.Equal(t, "other", run("display-message", "-p", "-t", "fixture", "#{window_name}"))
 	panes := run("list-panes", "-t", caller, "-F", "#{pane_id} #{pane_start_path} #{pane_current_command}")
@@ -155,15 +158,18 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	require.NotContains(t, start, `exec "$SHELL"`)
 	require.NoFileExists(t, marker)
 	agentMarker := filepath.Join(home, "agent-started")
-	cfg := &CommandContext{Config: &models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_SECRET"}, Agents: map[string]string{"demo;": "printf '#{session_name},%s,%s,%s,%s' \"${KWT_GITHUB_TOKEN-unset}\" \"${kwt_fleet_token-unset}\" \"${CuStOm_SeCrEt-unset}\" \"$ORDINARY_VALUE\" > " + agentMarker + "; sleep 30;"}}}
+	cfg := &CommandContext{Config: &models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_SECRET"}, Agents: map[string]string{"demo;": "printf '#{session_name},%s,%s,%s,%s,%s,%s,%s' \"${KWT_GITHUB_TOKEN-unset}\" \"${kwt_fleet_token-unset}\" \"${CuStOm_SeCrEt-unset}\" \"$ORDINARY_VALUE\" \"${EDITOR-unset}\" \"${VIRTUAL_ENV-unset}\" \"${VSCODE_GIT_ASKPASS_NODE-unset}\" > " + agentMarker + "; sleep 30;"}}}
 	require.NoError(t, agentFlag.Value.Set(" demo;"))
 	agentFlag.Changed = true
 	beforeAgent := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")
 	require.NoError(t, runOpenWithContext(openCmd, []string{"feature-branch"}, cfg))
 	require.Eventually(t, func() bool {
-		contents, err := os.ReadFile(agentMarker)
-		return err == nil && string(contents) == "#{session_name},unset,unset,unset,preserved"
+		_, err := os.Stat(agentMarker)
+		return err == nil
 	}, 5*time.Second, 50*time.Millisecond)
+	contents, err := os.ReadFile(agentMarker)
+	require.NoError(t, err)
+	require.Equal(t, "#{session_name},unset,unset,unset,preserved,session-editor,session-venv,unset", string(contents))
 	agentPanes := strings.Split(run("list-panes", "-t", caller, "-F", "#{pane_id}"), "\n")
 	var agentPane string
 	for _, id := range agentPanes {
