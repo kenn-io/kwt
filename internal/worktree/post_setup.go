@@ -102,14 +102,35 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 	if setting == nil || !setting.SetupUnreviewedCheckouts || len(setting.SetupCommands) == 0 {
 		return
 	}
-	if !shellSafeBranch(branch) {
-		fmt.Fprintln(os.Stderr, "[kwt] setup skipped: branch name contains characters unsafe for shell commands")
-		return
-	}
 	data := buildSetupTemplateData(m.git, branch, path)
 	env := credentials.StripEnvironment(os.Environ(), credentials.ProtectedNames(m.config))
 	executor := &safeSetupExecutor{env: env}
-	runRenderedSetup(ctx, executor, path, setting.SetupCommands, data)
+	runRenderedSetup(ctx, executor, path, branchSafeCommands(setting.SetupCommands, data), data)
+}
+
+// branchSafeCommands returns commands unchanged for a shell-safe branch. For
+// any other branch it drops, with one warning, each command whose rendering
+// depends on a branch-derived value (Branch, Path, Hash): a command depends on
+// them when rendering with those values changed alters its text. Commands that
+// fail to render stay so runRenderedSetup reports the template error.
+func branchSafeCommands(commands []string, data *template.TemplateData) []string {
+	if shellSafeBranch(data.Branch) {
+		return commands
+	}
+	// A NUL on both sides differs from every real value, which cannot hold one.
+	altered := *data
+	altered.Branch, altered.Path, altered.Hash = "\x00"+data.Branch+"\x00", "\x00"+data.Path+"\x00", "\x00"+data.Hash+"\x00"
+	actual, other := template.RenderCommands(commands, data), template.RenderCommands(commands, &altered)
+	kept := make([]string, 0, len(commands))
+	for i, cmd := range commands {
+		if actual[i].Err != nil || (other[i].Err == nil && other[i].Rendered == actual[i].Rendered) {
+			kept = append(kept, cmd)
+		}
+	}
+	if skipped := len(commands) - len(kept); skipped > 0 {
+		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d setup command(s) that use the branch, path or hash: branch name contains characters unsafe for shell commands\n", skipped)
+	}
+	return kept
 }
 
 // shellSafeBranch reports whether a branch name is plain data in any shell

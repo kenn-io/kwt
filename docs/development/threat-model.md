@@ -50,9 +50,9 @@ creation unsurprising:
 - `kwt`-managed tokens are removed from checkout and workspace processes.
 
 That opt-in trusts the repository's checkouts for its setup commands, which may
-run programs from unreviewed files. kwt skips that setup when the branch name
-contains shell-special characters; a trusted command decides how it uses its
-arguments.
+run programs from unreviewed files. When the branch name contains
+shell-special characters, commands that use the branch, path or hash are
+skipped with a warning; other commands still run.
 
 After checkout, the worktree participates in normal status, discovery, and
 fleet observation. Opening it is the explicit opt-in to create its configured

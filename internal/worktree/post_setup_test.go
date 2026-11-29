@@ -211,10 +211,19 @@ func TestUnreviewedSetupRunsOptedInCommands(t *testing.T) {
 func TestUnreviewedSetupSkipsUnsafeBranch(t *testing.T) {
 	for _, branch := range []string{"feature/x$(touch${IFS}injected)", "o'b", "a;b", "#x"} {
 		t.Run(branch, func(t *testing.T) {
-			m, dir := unreviewedSetupFixture(t, `printf ran > ran`)
+			m, dir := unreviewedSetupFixture(t,
+				`printf ran > ran`,
+				`printf %s {{.Branch}} > echoed`,
+				`printf %s "{{.Path}}" > pathed`,
+			)
 			m.RunUnreviewedSetup(t.Context(), branch, dir)
-			if _, err := os.Stat(filepath.Join(dir, "ran")); !os.IsNotExist(err) {
-				t.Errorf("setup ran: %v", err)
+			if _, err := os.Stat(filepath.Join(dir, "ran")); err != nil {
+				t.Errorf("branch-independent command did not run: %v", err)
+			}
+			for _, name := range []string{"echoed", "pathed", "injected"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+					t.Errorf("%s exists: %v", name, err)
+				}
 			}
 		})
 	}

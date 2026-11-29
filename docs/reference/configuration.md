@@ -206,9 +206,10 @@ repository whose branches and pull requests you would run that way.
 The key enables only `setup_commands`; `copy_files` never applies here. Setup
 runs once, from the new worktree, after checkout, and not on a repeated import
 or a later `kwt open`. Templates render as they do for `kwt add -b`, which is
-unchanged. A branch name with shell-special characters (anything other than
-letters, digits and `._-/+=@,%#`, or not starting with a letter or digit) skips
-setup with a warning; setup commands decide how they use their arguments.
+unchanged. For a branch name with shell-special characters (anything other than
+letters, digits and `._-/+=@,%#`, or not starting with a letter or digit),
+commands that use the branch, path or hash are skipped with a warning; other
+commands still run.
 Output goes to stderr, a failing command is a warning, the remaining commands
 still run, and the worktree is kept. kwt-managed credentials are removed from
 the setup environment.
