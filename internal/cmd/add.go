@@ -62,10 +62,12 @@ refs/remotes/... identity before creation. Existing local and remote-branch
 worktrees skip repository setup by default. A repository setting with
 setup_unreviewed_checkouts = true runs its setup_commands in them after
 checkout; those commands may run programs from files you have not reviewed, so
-opt in only for repositories you trust that way. A command whose rendered
-template values would change its shell syntax is skipped with a warning, and
-later commands still run. copy_files never applies to them. They also skip
-workspace launch until you inspect the checkout and explicitly open it. Opening does not run repository setup.`,
+opt in only for repositories you trust that way. Template outputs are inserted
+as quoted literal shell data, so use them as command arguments; an invalid or
+unsupported template skips its command with a warning, and later commands still
+run. copy_files never applies to them. They also skip workspace launch until
+you inspect the checkout and explicitly open it. Opening does not run
+repository setup.`,
 	Example: `  # Create worktree from existing branch
   kwt add feature/new-ui
 

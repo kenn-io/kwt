@@ -199,29 +199,25 @@ setup_commands = [
 ]
 ```
 
-Those checkouts contain files you have not reviewed, and setup commands may
-deliberately run programs from them: `npm install`, `make`, or a project script
-executes whatever the branch or pull request supplies. Set the key only for a
-repository whose branches and pull requests you would run that way. Existing
-configurations are unchanged; without the key these paths still run nothing.
+These checkouts hold files you have not reviewed, and commands such as
+`npm install` or `make` run programs those files supply. Opt in only for a
+repository whose branches and pull requests you would run that way. Without the
+key, these paths run no setup.
 
-The key enables only `setup_commands`. On these paths kwt never applies
-`copy_files` and keeps the unreviewed marker. The key itself launches no tmux
-workspace or layout: an existing-branch worktree waits until you open it, and a
-PR import starts its protected session only when you pass
-`kwt pr import --start-session`. Setup runs once, after the checkout exists;
-a repeated import of the same pull request, or a later `kwt open`, does not run
-it again.
+The key enables only `setup_commands`: kwt never applies `copy_files` here,
+keeps the unreviewed marker, and starts no workspace; a PR import starts its
+protected session only with `--start-session`. Setup runs once, after the
+checkout exists, not on a repeated import or a later `kwt open`.
 
-On these paths kwt renders template fields such as `{{.Branch}}` and
-`{{.Path}}` with their actual values, so straightforward values work inside
-single or double quotes and template conditionals test the real value. kwt
-rejects a rendered command whose shell syntax differs from the template's, such
-as a branch name or path that would add a command substitution or close a
-quote. Such a command, or one with a malformed template, is skipped with a
-warning; kwt does not otherwise inspect your command text. A failing command
-also warns. In both cases the remaining commands still run and the worktree is
-kept. kwt-managed credentials are removed from the setup environment.
+Templates evaluate the actual values, so `{{.Branch}}`, field arguments such as
+`{{printf "%s" .Path}}`, and conditionals such as `{{if eq .Branch "main"}}`
+see the real branch and path. kwt inserts each output into the command as
+literal shell data, quoted for where it appears, so `$`, quotes and spaces in a
+branch name reach the command unchanged. Use template outputs as shell argument
+data, as the example does; some structural shell positions cannot hold quoted
+data. An invalid or unsupported template warns and skips its command, and a
+failing command also warns; the remaining commands still run and the worktree
+is kept. kwt-managed credentials are removed from the setup environment.
 `kwt add -b` keeps its existing template rendering.
 
 ## Multi-machine sync config

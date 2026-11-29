@@ -51,10 +51,10 @@ creation unsurprising:
 
 That opt-in is the user's statement that the repository's checkouts are
 trusted for its setup commands, which may run programs from unreviewed files.
-kwt still skips any setup command whose rendered branch or path values would
-change its shell syntax and removes its own credentials from the setup
-environment. This limits exposure but does not sandbox the commands from
-same-user files.
+kwt inserts rendered branch and path values into those commands as quoted
+literal data, skips a command it cannot render that way, and removes its own
+credentials from the setup environment. This limits exposure but does not
+sandbox the commands from same-user files.
 
 After checkout, the worktree participates in normal status, discovery, and
 fleet observation. Opening it is the explicit opt-in to create its configured
