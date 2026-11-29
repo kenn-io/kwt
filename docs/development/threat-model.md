@@ -108,10 +108,13 @@ the thirty-second expiry policy, so a suspended foreground CLI keeps authority
 without letting a crashed CLI pin authentication state indefinitely. During
 replacement, new leases are refused, existing leases may finish within the
 advertised grace period, and remaining lease handles are invalidated before the
-SSH owner is closed. Live masters are never transferred to the successor.
-Masterless direct arguments are never published through the daemon API. They
-remain available only to an in-process Go owner that assumes responsibility for
-the direct authentication, prompt, and trust boundary.
+SSH owner is closed. Live masters are never transferred to the successor. On platforms where OpenSSH
+does not support persistent multiplexing (such as Windows), the daemon verifies
+connectivity and host-key review through a connect-time probe with forced
+askpass before publishing a masterless lease. Masterless probes reject
+interactive password or passphrase prompts, and published masterless arguments
+lock `StrictHostKeyChecking=yes` and `BatchMode=yes` while keeping private
+projection files daemon-owned until release or daemon shutdown.
 
 Interactive SSH preparation uses the running kwt executable as a forced
 OpenSSH askpass helper only when its process environment contains a fresh,

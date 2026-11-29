@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -250,57 +251,9 @@ func (m *Manager) acquireTarget(
 		runner,
 	)
 	if errors.Is(err, openssh.ErrPersistentUnsupported) {
-		projectionArguments, cleanup, projectionErr := materializeProjection(
-			m.privateDirectory,
-			executionProjection(target),
+		return m.acquireMasterlessTarget(
+			ctx, request, target, runner, releaseIdentity, resolve,
 		)
-		if projectionErr != nil {
-			return nil, connectionFailed(projectionErr)
-		}
-		arguments, argumentErr := openssh.ClientArguments("")
-		if argumentErr != nil {
-			_ = cleanup()
-			return nil, connectionFailed(argumentErr)
-		}
-		arguments = append(projectionArguments, arguments...)
-		current, resolveErr := resolve(ctx)
-		if resolveErr != nil {
-			if cleanupErr := cleanup(); cleanupErr != nil {
-				return nil, cleanupFailed(cleanupErr)
-			}
-			return nil, resolveErr
-		}
-		if !sameRoute(request.Snapshot, current) {
-			if cleanupErr := cleanup(); cleanupErr != nil {
-				return nil, cleanupFailed(cleanupErr)
-			}
-			return nil, configurationChanged()
-		}
-		generation := m.masterlessGeneration.Add(1)
-		lease := &masterlessLease{
-			generation:    generation,
-			arguments:     arguments,
-			cleanup:       cleanup,
-			manager:       m,
-			routeIdentity: request.Snapshot.RouteIdentity,
-		}
-		m.mu.Lock()
-		if m.closed {
-			m.mu.Unlock()
-			if cleanupErr := cleanup(); cleanupErr != nil {
-				return nil, cleanupFailed(cleanupErr)
-			}
-			return nil, connectionChanged()
-		}
-		m.masterless[generation] = lease
-		m.mu.Unlock()
-		releaseIdentity()
-		m.emit(Event{
-			RouteIdentity: request.Snapshot.RouteIdentity,
-			Generation:    generation,
-			State:         EventStateConnected,
-		})
-		return lease, nil
 	}
 	if err != nil {
 		return nil, mapManagerError(err)
@@ -1105,6 +1058,146 @@ func (m *Manager) lockIdentityContext(
 		}
 		m.mu.Unlock()
 	}, nil
+}
+
+func (m *Manager) acquireMasterlessTarget(
+	ctx context.Context,
+	request LeaseRequest,
+	target ResolvedTarget,
+	runner openssh.RunSSH,
+	releaseIdentity func(),
+	resolve func(context.Context) (RouteSnapshot, error),
+) (Lease, error) {
+	probeRunner := runner
+	if request.Prompt != nil {
+		originalPrompt := request.Prompt
+		probeRequest := request
+		probeRequest.Prompt = func(
+			promptCtx context.Context,
+			prompt service.OperationPrompt,
+		) (string, error) {
+			if prompt.Kind == "ssh_authentication" {
+				return "", service.NewError(
+					service.SSHInteractionRequired,
+					"SSH authentication requires a key or SSH agent when connection multiplexing is unavailable",
+					false,
+					nil,
+					nil,
+				)
+			}
+			return originalPrompt(promptCtx, prompt)
+		}
+		var runnerErr error
+		probeRunner, runnerErr = m.runner(probeRequest, target)
+		if runnerErr != nil {
+			return nil, connectionFailed(runnerErr)
+		}
+	}
+	probeArguments, probeArgErr := masterlessProbeArguments(
+		target.EffectiveTarget.openSSH(),
+		request.Prompt != nil,
+	)
+	if probeArgErr != nil {
+		return nil, connectionFailed(probeArgErr)
+	}
+	exitCode, probeErr := probeRunner(ctx, probeArguments)
+	if probeErr != nil {
+		return nil, mapManagerError(probeErr)
+	}
+	if exitCode != 0 {
+		return nil, connectionFailed(
+			fmt.Errorf("SSH verification probe exited with status %d", exitCode),
+		)
+	}
+
+	// Host-key review has already completed in the probe above; lock direct
+	// client arguments to strict host-key verification and non-interactive mode.
+	leaseTarget := target
+	leaseTarget.StrictHostKeyChecking = "yes"
+	projectionArguments, cleanup, projectionErr := materializeProjection(
+		m.privateDirectory,
+		executionProjection(leaseTarget),
+	)
+	if projectionErr != nil {
+		return nil, connectionFailed(projectionErr)
+	}
+	arguments, argumentErr := openssh.ClientArguments("")
+	if argumentErr != nil {
+		_ = cleanup()
+		return nil, connectionFailed(argumentErr)
+	}
+	arguments = append(projectionArguments, arguments...)
+	arguments = append(arguments, "-o", "BatchMode=yes")
+	current, resolveErr := resolve(ctx)
+	if resolveErr != nil {
+		if cleanupErr := cleanup(); cleanupErr != nil {
+			return nil, cleanupFailed(cleanupErr)
+		}
+		return nil, resolveErr
+	}
+	if !sameRoute(request.Snapshot, current) {
+		if cleanupErr := cleanup(); cleanupErr != nil {
+			return nil, cleanupFailed(cleanupErr)
+		}
+		return nil, configurationChanged()
+	}
+	generation := m.masterlessGeneration.Add(1)
+	lease := &masterlessLease{
+		generation:    generation,
+		arguments:     arguments,
+		cleanup:       cleanup,
+		manager:       m,
+		routeIdentity: request.Snapshot.RouteIdentity,
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		if cleanupErr := cleanup(); cleanupErr != nil {
+			return nil, cleanupFailed(cleanupErr)
+		}
+		return nil, connectionChanged()
+	}
+	m.masterless[generation] = lease
+	m.mu.Unlock()
+	releaseIdentity()
+	m.emit(Event{
+		RouteIdentity: request.Snapshot.RouteIdentity,
+		Generation:    generation,
+		State:         EventStateConnected,
+	})
+	return lease, nil
+}
+
+func masterlessProbeArguments(
+	target openssh.Target,
+	allowInteraction bool,
+) ([]string, error) {
+	if err := openssh.ValidateTarget(target); err != nil {
+		return nil, err
+	}
+	arguments, err := openssh.ClientArguments("")
+	if err != nil {
+		return nil, err
+	}
+	options := openssh.DefaultConnectionOptions()
+	batchMode := "yes"
+	if allowInteraction {
+		batchMode = "no"
+	}
+	arguments = append(arguments,
+		"-o", "BatchMode="+batchMode,
+		"-o", "ConnectionAttempts=1",
+		"-o", "ConnectTimeout="+strconv.Itoa(max(int(options.ConnectTimeout/time.Second), 1)),
+		"-o", "ServerAliveInterval="+strconv.Itoa(max(int(options.ServerAliveInterval/time.Second), 1)),
+		"-o", "ServerAliveCountMax="+strconv.Itoa(options.ServerAliveCountMax),
+		"-o", "TCPKeepAlive=yes",
+		"-T",
+	)
+	destination, port := target.CommandDestination()
+	if port != 0 {
+		arguments = append(arguments, "-p", strconv.Itoa(port))
+	}
+	return append(arguments, "--", destination, "exit 0"), nil
 }
 
 type masterlessLease struct {

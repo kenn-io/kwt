@@ -393,11 +393,12 @@ func startSSHLease(
 			if acquireErr != nil {
 				return nil, acquireErr
 			}
-			if lease.Mode() != kwt.SSHLeaseModeMultiplexed {
+			if lease.Mode() != kwt.SSHLeaseModeMultiplexed &&
+				lease.Mode() != kwt.SSHLeaseModeMasterless {
 				return nil, errors.Join(
 					service.NewError(
 						service.SSHRouteUnreviewable,
-						"daemon SSH leases require a persistent OpenSSH master",
+						"unsupported SSH lease mode",
 						false,
 						nil,
 						nil,

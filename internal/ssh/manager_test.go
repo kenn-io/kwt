@@ -1432,10 +1432,14 @@ func TestManagerDoesNotDisconnectSharedMasterWhenSecondLeaseChanges(t *testing.T
 
 func TestManagerReturnsMasterlessLeaseWhenPersistenceIsUnsupported(t *testing.T) {
 	persistent := &fakePersistentManager{connectErr: openssh.ErrPersistentUnsupported}
+	var probedArgs []string
 	manager := NewManager(ManagerOptions{
 		Persistent: persistent,
 		Runner: func(LeaseRequest, ResolvedTarget) (openssh.RunSSH, error) {
-			return func(context.Context, []string) (int, error) { return 0, nil }, nil
+			return func(_ context.Context, args []string) (int, error) {
+				probedArgs = append([]string(nil), args...)
+				return 0, nil
+			}, nil
 		},
 	})
 	snapshot := directSnapshot("route-one")
@@ -1448,6 +1452,16 @@ func TestManagerReturnsMasterlessLeaseWhenPersistenceIsUnsupported(t *testing.T)
 	)
 
 	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"-o", "ControlMaster=no", "-o", "ControlPersist=no", "-S", "none",
+		"-o", "BatchMode=yes",
+		"-o", "ConnectionAttempts=1",
+		"-o", "ConnectTimeout=10",
+		"-o", "ServerAliveInterval=15",
+		"-o", "ServerAliveCountMax=3",
+		"-o", "TCPKeepAlive=yes",
+		"-T", "-p", "22", "--", "deploy@build.internal", "exit 0",
+	}, probedArgs)
 	assert.Equal(t, LeaseModeMasterless, lease.Mode())
 	arguments, err := lease.Arguments(t.Context())
 	require.NoError(t, err)
@@ -1455,11 +1469,172 @@ func TestManagerReturnsMasterlessLeaseWhenPersistenceIsUnsupported(t *testing.T)
 		"-F", os.DevNull, "-o", "HostName=build.internal",
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "ControlMaster=no", "-o", "ControlPersist=no", "-S", "none",
+		"-o", "BatchMode=yes",
 	}, arguments)
 	require.NoError(t, lease.Touch())
 	require.NoError(t, lease.Release(t.Context()))
 	_, _, _, disconnects := persistent.counts()
 	assert.Equal(t, 0, disconnects)
+}
+
+func TestManagerMasterlessLeaseReviewsHostKeyThenLocksClientArguments(t *testing.T) {
+	persistent := &fakePersistentManager{connectErr: openssh.ErrPersistentUnsupported}
+	var probeTarget ResolvedTarget
+	var probeArgs []string
+	var hostKeyPrompts int
+	manager := NewManager(ManagerOptions{
+		Persistent: persistent,
+		Runner: func(req LeaseRequest, target ResolvedTarget) (openssh.RunSSH, error) {
+			probeTarget = target
+			return func(ctx context.Context, args []string) (int, error) {
+				probeArgs = append([]string(nil), args...)
+				reply, promptErr := req.Prompt(ctx, service.OperationPrompt{
+					ID:   "host-key-1",
+					Kind: "ssh_host_key",
+				})
+				if promptErr != nil {
+					return 255, promptErr
+				}
+				assert.Equal(t, "yes", reply)
+				return 0, nil
+			}, nil
+		},
+	})
+	snapshot := directSnapshot("route-masterless-review")
+	snapshot.Targets[0].StrictHostKeyChecking = "accept-new"
+
+	lease, err := manager.Acquire(
+		t.Context(),
+		LeaseRequest{
+			Snapshot:      snapshot,
+			HostKeyPolicy: HostKeyPolicyReview,
+			Prompt: func(_ context.Context, prompt service.OperationPrompt) (string, error) {
+				assert.Equal(t, "ssh_host_key", prompt.Kind)
+				hostKeyPrompts++
+				return "yes", nil
+			},
+		},
+		func(context.Context) (RouteSnapshot, error) { return snapshot, nil },
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, hostKeyPrompts)
+	assert.Equal(t, "ask", probeTarget.StrictHostKeyChecking)
+	assert.Contains(t, probeArgs, "BatchMode=no")
+	arguments, err := lease.Arguments(t.Context())
+	require.NoError(t, err)
+	assert.Contains(t, arguments, "StrictHostKeyChecking=yes")
+	assert.NotContains(t, arguments, "StrictHostKeyChecking=ask")
+	assert.Contains(t, arguments, "BatchMode=yes")
+	require.NoError(t, lease.Release(t.Context()))
+}
+
+func TestManagerMasterlessLeaseRejectsInteractiveAuthenticationPrompt(t *testing.T) {
+	persistent := &fakePersistentManager{connectErr: openssh.ErrPersistentUnsupported}
+	callerPrompted := false
+	manager := NewManager(ManagerOptions{
+		Persistent: persistent,
+		Runner: func(req LeaseRequest, _ ResolvedTarget) (openssh.RunSSH, error) {
+			return func(ctx context.Context, _ []string) (int, error) {
+				_, promptErr := req.Prompt(ctx, service.OperationPrompt{
+					ID:        "auth-1",
+					Kind:      "ssh_authentication",
+					Sensitive: true,
+				})
+				return 255, promptErr
+			}, nil
+		},
+	})
+	snapshot := directSnapshot("route-masterless-auth")
+
+	lease, err := manager.Acquire(
+		t.Context(),
+		LeaseRequest{
+			Snapshot: snapshot,
+			Prompt: func(_ context.Context, _ service.OperationPrompt) (string, error) {
+				callerPrompted = true
+				return "secret", nil
+			},
+		},
+		func(context.Context) (RouteSnapshot, error) { return snapshot, nil },
+	)
+
+	require.Error(t, err)
+	assert.Nil(t, lease)
+	assert.False(t, callerPrompted)
+	assert.True(t, service.IsCode(err, service.SSHInteractionRequired))
+}
+
+func TestManagerMasterlessLeaseAllowsBrowserAuthenticationPrompt(t *testing.T) {
+	persistent := &fakePersistentManager{connectErr: openssh.ErrPersistentUnsupported}
+	browserPrompts := 0
+	manager := NewManager(ManagerOptions{
+		Persistent: persistent,
+		Runner: func(req LeaseRequest, _ ResolvedTarget) (openssh.RunSSH, error) {
+			return func(ctx context.Context, _ []string) (int, error) {
+				_, promptErr := req.Prompt(ctx, service.OperationPrompt{
+					ID:   "browser-1",
+					Kind: "ssh_browser_authentication",
+				})
+				return 0, promptErr
+			}, nil
+		},
+	})
+	snapshot := directSnapshot("route-masterless-browser")
+
+	lease, err := manager.Acquire(
+		t.Context(),
+		LeaseRequest{
+			Snapshot: snapshot,
+			Prompt: func(_ context.Context, prompt service.OperationPrompt) (string, error) {
+				assert.Equal(t, "ssh_browser_authentication", prompt.Kind)
+				browserPrompts++
+				return "", nil
+			},
+		},
+		func(context.Context) (RouteSnapshot, error) { return snapshot, nil },
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, browserPrompts)
+	require.NoError(t, lease.Release(t.Context()))
+}
+
+func TestManagerMasterlessLeaseFailsWhenProbeFails(t *testing.T) {
+	persistent := &fakePersistentManager{connectErr: openssh.ErrPersistentUnsupported}
+	privateDirectory := filepath.Join(t.TempDir(), "private")
+	var events []Event
+	manager := NewManager(ManagerOptions{
+		Persistent:       persistent,
+		PrivateDirectory: privateDirectory,
+		OnEvent:          func(event Event) { events = append(events, event) },
+		Runner: func(LeaseRequest, ResolvedTarget) (openssh.RunSSH, error) {
+			return func(context.Context, []string) (int, error) {
+				return 255, service.NewError(
+					service.SSHConnectionFailed,
+					"SSH command failed (exit status 255).\nPermission denied (publickey).",
+					true,
+					map[string]any{"exit_code": 255},
+					nil,
+				)
+			}, nil
+		},
+	})
+	snapshot := directSnapshot("route-masterless-fail")
+	snapshot.Targets[0].Projection.PrivateConfig = []string{`IdentityFile "C:/keys/build"`}
+
+	lease, err := manager.Acquire(
+		t.Context(),
+		LeaseRequest{Snapshot: snapshot},
+		func(context.Context) (RouteSnapshot, error) { return snapshot, nil },
+	)
+
+	require.Error(t, err)
+	assert.Nil(t, lease)
+	assert.True(t, service.IsCode(err, service.SSHConnectionFailed))
+	assert.Empty(t, events)
+	_, statErr := os.Stat(privateDirectory)
+	assert.ErrorIs(t, statErr, os.ErrNotExist)
 }
 
 func TestManagerAppliesLeaseHostKeyPolicyBeforeConnecting(t *testing.T) {
