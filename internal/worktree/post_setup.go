@@ -66,7 +66,7 @@ func buildSetupTemplateData(git GitInterface, branch, worktreePath string) *temp
 
 	repoInfo, err := url.ParseRepositoryURL(repoURL)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[kwt] warning: failed to parse repository URL %q: %v\n", repoURL, err)
+		fmt.Fprintln(os.Stderr, "[kwt] warning: could not parse the origin URL; Host/Owner/Repository/FullPath/Hash will be empty")
 		return data
 	}
 
