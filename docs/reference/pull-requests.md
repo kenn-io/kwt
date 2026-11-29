@@ -419,8 +419,13 @@ repository. Unlike `kwt add -b`, PR import does not apply `copy_files`.
 It runs `setup_commands` only when the repository sets
 `setup_unreviewed_checkouts = true`, and only for a newly created import, after
 the head is fetched and validated and provenance is saved. Setup output goes to
-stderr; the JSON result is unchanged. Otherwise run any desired project setup
-explicitly after reviewing the imported files.
+stderr; the JSON result is unchanged, and a failing setup command is only a
+warning. A repeated import of the same checkout does not run setup again. If
+setup changes the checkout's branch or identity, import reports an error and
+starts no session; kwt does not clean up or adopt the changed checkout. Restore
+the recorded checkout and branch at the original path before retrying; files
+the setup commands moved or removed are not recovered by kwt. Otherwise run any
+desired project setup explicitly after reviewing the imported files.
 When Kit creates a fork remote, it preserves the project's working push
 authentication transport, including SSH host aliases and explicit ports. KWT
 then verifies the effective push destination and rejects broader push behavior

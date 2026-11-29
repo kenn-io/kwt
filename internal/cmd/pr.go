@@ -115,8 +115,13 @@ var prImportCmd = &cobra.Command{
 		"programs from the contributor's files. Template outputs are inserted as " +
 		"quoted literal shell data, so use them as command arguments, including " +
 		"inside $(...); an invalid or unsupported template skips its " +
-		"command with a warning. Setup output goes to stderr, " +
-		"and a repeated import of the same pull request does not run setup again.",
+		"command with a warning. Setup output goes to stderr, a failing setup " +
+		"command is only a warning, and a repeated import of the same checkout " +
+		"does not run setup again. If setup changes the checkout's branch or " +
+		"identity, import reports an error and starts no session; kwt does not " +
+		"clean up or adopt it. Restore the recorded checkout and branch at the " +
+		"original path before retrying; kwt does not recover files that setup " +
+		"moved or removed.",
 	Args: prExactArgs(1),
 	RunE: withGracefulSignals(runPRImport),
 }
