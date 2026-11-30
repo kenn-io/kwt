@@ -110,7 +110,7 @@ type removalDoneMsg struct {
 	refresh bool
 }
 
-type openInTmuxReadyMsg struct {
+type openResidentReadyMsg struct {
 	process *exec.Cmd
 	message string
 	err     error
@@ -260,8 +260,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.applyActionDone(msg)
 	case removalDoneMsg:
 		return m.applyRemovalDone(msg)
-	case openInTmuxReadyMsg:
-		return m.applyOpenInTmuxReady(msg)
+	case openResidentReadyMsg:
+		return m.applyOpenResidentReady(msg)
 	case branchListMsg:
 		return m.applyBranchList(msg)
 	case tea.KeyPressMsg:
@@ -932,7 +932,7 @@ func (m Model) applyActionDone(msg actionDoneMsg) (Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) applyOpenInTmuxReady(msg openInTmuxReadyMsg) (Model, tea.Cmd) {
+func (m Model) applyOpenResidentReady(msg openResidentReadyMsg) (Model, tea.Cmd) {
 	if msg.err != nil {
 		return m.applyActionDone(actionDoneMsg{err: msg.err})
 	}
@@ -1539,7 +1539,7 @@ func (m Model) currentConfirmationRow(confirmed Row) (Row, bool) {
 		if !m.rowScopeCurrent(row) ||
 			!sameCheckout(confirmed, row) ||
 			row.SessionName != confirmed.SessionName ||
-			row.TmuxEndpoint != confirmed.TmuxEndpoint ||
+			row.Endpoint != confirmed.Endpoint ||
 			row.SessionLive != confirmed.SessionLive {
 			return Row{}, false
 		}
@@ -1592,14 +1592,14 @@ func (m Model) openSelected() (Model, tea.Cmd) {
 			m.inventoryMessage = "project inventory is refreshing; starting a workspace waits for current results"
 			return m, nil
 		}
-		if m.backend.InsideTmux() {
-			return m, m.openExistingInTmuxCmd(row)
+		if m.backend.AttachesResident() {
+			return m, m.openExistingResidentCmd(row)
 		}
 		m.handoff = Handoff{Kind: HandoffAttach, Row: row, ExistingOnly: true}
 		return m, quitCmd()
 	}
-	if m.backend.InsideTmux() {
-		return m, m.openInTmuxCmd(row)
+	if m.backend.AttachesResident() {
+		return m, m.openResidentCmd(row)
 	}
 	m.handoff = Handoff{Kind: HandoffAttach, Row: row, LayoutName: m.selectedLayout}
 	return m, quitCmd()
@@ -2086,11 +2086,11 @@ func (m Model) killSessionCmd(row Row) tea.Cmd {
 	}
 }
 
-func (m Model) openInTmuxCmd(row Row) tea.Cmd {
+func (m Model) openResidentCmd(row Row) tea.Cmd {
 	layoutName := m.selectedLayout
 	return func() tea.Msg {
-		process, err := m.backend.OpenInTmux(context.Background(), row, layoutName)
-		return openInTmuxReadyMsg{
+		process, err := m.backend.OpenResident(context.Background(), row, layoutName)
+		return openResidentReadyMsg{
 			process: process,
 			message: fmt.Sprintf("attached %s", rowLabel(row)),
 			err:     err,
@@ -2098,10 +2098,10 @@ func (m Model) openInTmuxCmd(row Row) tea.Cmd {
 	}
 }
 
-func (m Model) openExistingInTmuxCmd(row Row) tea.Cmd {
+func (m Model) openExistingResidentCmd(row Row) tea.Cmd {
 	return func() tea.Msg {
-		process, err := m.backend.OpenExistingInTmux(context.Background(), row)
-		return openInTmuxReadyMsg{
+		process, err := m.backend.OpenExistingResident(context.Background(), row)
+		return openResidentReadyMsg{
 			process: process,
 			message: fmt.Sprintf("attached %s", rowLabel(row)),
 			err:     err,
@@ -2309,7 +2309,16 @@ func (m Model) renderSelectionDetails() string {
 	if row.SessionLive {
 		workspace = "workspace live"
 	}
-	detail := fmt.Sprintf("selected %s · layout %s · %s", rowLabel(row), m.renderLayoutLabel(), workspace)
+	if row.Endpoint.IsCore() {
+		workspace = ""
+		if row.Endpoint.Address != "" {
+			workspace = "Core " + row.Endpoint.Address
+		}
+	}
+	detail := fmt.Sprintf("selected %s · layout %s", rowLabel(row), m.renderLayoutLabel())
+	if workspace != "" {
+		detail += " · " + workspace
+	}
 	if fleetDetail := renderLocalFleetDetails(row); fleetDetail != "" {
 		detail += "\n" + fleetDetail
 	}

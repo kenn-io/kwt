@@ -523,6 +523,38 @@ func TestPruneExpiredRemovesMatchingGenerationAndPublishesOnce(t *testing.T) {
 	assert.False(t, exists)
 }
 
+func TestPruneExpiredRefusesUnreachableConfiguredCore(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		t.Run(map[bool]string{false: "real run", true: "dry run"}[dryRun], func(t *testing.T) {
+			resetFleetCommandDeps(t)
+			resetPruneCommandFlags(t)
+			initCommandTestConfig(t, t.TempDir())
+			repoPath := newTUITestRepo(t)
+			worktreePath := filepath.Join(t.TempDir(), "expired-core")
+			runTUITestGit(t, repoPath, "branch", "feature/expired-core")
+			runTUITestGit(t, repoPath, "worktree", "add", worktreePath, "feature/expired-core")
+			generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
+			registerExpiredWorktree(t, worktreePath, generation)
+			configureUnreachableCore(t)
+			pruneExpired, pruneForce, pruneDryRun = true, true, dryRun
+			cmd, stdout, _ := fleetTestCommand()
+			err = runPrune(cmd, nil)
+			assertExitCode(t, err, 1)
+			if dryRun {
+				// A dry run removes nothing, so only the preview verdict can show the refusal.
+				assert.Contains(t, stdout.String(), string(prunepolicy.RemovalFailed))
+				return
+			}
+			assert.DirExists(t, worktreePath)
+			reg, err := registry.New()
+			require.NoError(t, err)
+			_, exists := reg.Get(worktreePath)
+			assert.True(t, exists)
+		})
+	}
+}
+
 func TestPruneExpiredNoopDoesNotPublish(t *testing.T) {
 	resetFleetCommandDeps(t)
 	resetPruneCommandFlags(t)

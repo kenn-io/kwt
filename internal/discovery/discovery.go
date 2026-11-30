@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -30,7 +31,7 @@ type GlobalWorktreeEntry struct {
 	IsMain          bool
 	CreatedAt       time.Time // Worktree directory modification time
 	Generation      string    // Durable worktree registration identity
-	TmuxEndpoint    tmux.SessionEndpoint
+	Endpoint        workspaceRuntime.Endpoint
 	TmuxSessionLive bool // Liveness from the same observation as TmuxEndpoint.
 	TmuxResolved    bool // Inventory supplied endpoint and liveness; do not probe again.
 	// Protected is derived from the inventory attachment policy. Socket names

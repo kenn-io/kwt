@@ -18,10 +18,23 @@ const (
 	TmuxAttachDirect TmuxAttachMode = "direct"
 	// TmuxAttachProtected requires KWT's protected pull-request attachment.
 	TmuxAttachProtected TmuxAttachMode = "protected"
+	// TmuxAttachNone marks an endpoint with no tmux attachment. Herdr Core
+	// workspaces report it with workspace_runtime and workspace_address.
+	TmuxAttachNone TmuxAttachMode = "none"
+)
+
+// Workspace backends selectable with workspace.backend.
+const (
+	WorkspaceBackendTmux      = "tmux"
+	WorkspaceBackendHerdrCore = "herdr-core"
 )
 
 // Worktree represents a Git worktree with its associated metadata.
 type Worktree struct {
+	WorkspaceRuntime   string `json:"workspace_runtime,omitempty"`
+	WorkspaceAddress   string `json:"workspace_address,omitempty"`
+	WorkspaceCreatedMS int64  `json:"workspace_created_ms,omitempty"`
+
 	Path           string         `json:"path"`                       // Absolute path to the worktree directory
 	Branch         string         `json:"branch"`                     // Branch name associated with this worktree
 	CommitHash     string         `json:"commit_hash"`                // Current HEAD commit hash
@@ -70,8 +83,18 @@ type SSHConfig struct {
 	IdleTimeout time.Duration `mapstructure:"idle_timeout" toml:"idle_timeout"`
 }
 
+// WorkspaceConfig selects the machine-wide workspace runtime.
+type WorkspaceConfig struct {
+	Backend    string `mapstructure:"backend" toml:"backend"`
+	CoreSocket string `mapstructure:"core_socket" toml:"core_socket"`
+}
+
+// UsesCore reports whether workspaces run on Herdr Core.
+func (c WorkspaceConfig) UsesCore() bool { return c.Backend == WorkspaceBackendHerdrCore }
+
 // Config represents the application configuration.
 type Config struct {
+	Workspace          WorkspaceConfig     `mapstructure:"workspace" toml:"workspace"`
 	Daemon             DaemonConfig        `mapstructure:"daemon" toml:"daemon"`
 	SSH                SSHConfig           `mapstructure:"ssh" toml:"ssh"`
 	Worktree           WorktreeConfig      `mapstructure:"worktree"`                     // Worktree-related configuration

@@ -1,0 +1,273 @@
+package herdrcore
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sync"
+)
+
+// TestingT is the part of testing.TB FakeCore needs.
+type TestingT interface {
+	Context() context.Context
+	Helper()
+	Cleanup(func())
+	Fatalf(format string, args ...any)
+	Skip(args ...any)
+}
+
+// FakeCore is an in-memory Herdr Core for kwt's tests. It serves the RPC
+// methods kwt uses on a Unix socket, with Core's naming and removal rules.
+type FakeCore struct {
+	mu        sync.Mutex
+	socket    string
+	listener  net.Listener
+	terminals []Terminal
+	next      int
+	calls     map[string]int
+	failures  map[string]*RPCError
+	sent      []string
+	wg        sync.WaitGroup
+}
+
+// StartFakeCore serves a fake Core until the test ends. The socket lives in a
+// short temporary directory so it fits Unix socket path limits.
+func StartFakeCore(t TestingT) *FakeCore {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Herdr Core workspaces use Unix sockets")
+	}
+	dir, err := os.MkdirTemp("", "kc")
+	if err != nil {
+		t.Fatalf("fake Core directory: %v", err)
+	}
+	f := &FakeCore{socket: filepath.Join(dir, "core.sock"), calls: map[string]int{}, failures: map[string]*RPCError{}}
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", f.socket)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		t.Fatalf("fake Core listener: %v", err)
+	}
+	f.listener = listener
+	f.wg.Go(f.accept)
+	t.Cleanup(func() {
+		f.Stop()
+		_ = os.RemoveAll(dir)
+	})
+	return f
+}
+
+// Socket is the path kwt dials.
+func (f *FakeCore) Socket() string { return f.socket }
+
+// Stop closes the socket, as when Core is not running.
+func (f *FakeCore) Stop() {
+	_ = f.listener.Close()
+	f.wg.Wait()
+}
+
+// Add stores a terminal, assigning an address and creation time when absent.
+func (f *FakeCore) Add(t Terminal) Terminal {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.add(t)
+}
+
+func (f *FakeCore) add(t Terminal) Terminal {
+	f.next++
+	if t.Address == "" {
+		t.Address = fmt.Sprintf("t%d", f.next)
+	}
+	if t.CreatedMS == 0 {
+		t.CreatedMS = int64(1000 + f.next)
+	}
+	if t.State == "" {
+		t.State = "live"
+	}
+	t.Labels = maps.Clone(t.Labels)
+	if t.Labels == nil {
+		t.Labels = map[string]string{}
+	}
+	f.terminals = append(f.terminals, t)
+	return t
+}
+
+// Terminals returns a copy of every stored terminal.
+func (f *FakeCore) Terminals() []Terminal {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := slices.Clone(f.terminals)
+	for i := range out {
+		out[i].Labels = maps.Clone(out[i].Labels)
+	}
+	return out
+}
+
+// Update changes a stored terminal in place.
+func (f *FakeCore) Update(address string, change func(*Terminal)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t := f.find(address); t != nil {
+		change(t)
+	}
+}
+
+// Finish marks a terminal as exited.
+func (f *FakeCore) Finish(address string) {
+	f.Update(address, func(t *Terminal) { t.State, t.Reason = "finished", "exited" })
+}
+
+// Fail makes every later call to method return failure; nil clears it.
+func (f *FakeCore) Fail(method string, failure *RPCError) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if failure == nil {
+		delete(f.failures, method)
+		return
+	}
+	f.failures[method] = failure
+}
+
+// Calls counts requests for method.
+func (f *FakeCore) Calls(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[method]
+}
+
+// Sent returns the text of every terminal.send.
+func (f *FakeCore) Sent() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.sent)
+}
+
+func (f *FakeCore) find(address string) *Terminal {
+	for i := range f.terminals {
+		if f.terminals[i].Address == address {
+			return &f.terminals[i]
+		}
+	}
+	return nil
+}
+
+func (f *FakeCore) accept() {
+	for {
+		connection, err := f.listener.Accept()
+		if err != nil {
+			return
+		}
+		f.wg.Go(func() { f.serve(connection) })
+	}
+}
+
+func (f *FakeCore) serve(connection net.Conn) {
+	defer func() { _ = connection.Close() }()
+	scanner := bufio.NewScanner(connection)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	encoder := json.NewEncoder(connection)
+	for scanner.Scan() {
+		var request struct {
+			ID     int             `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &request) != nil {
+			return
+		}
+		result, failure := f.handle(request.Method, request.Params)
+		reply := map[string]any{"jsonrpc": "2.0", "id": request.ID}
+		if failure != nil {
+			reply["error"] = map[string]any{"code": -32000, "message": failure.Message, "data": map[string]string{"kind": failure.Kind, "hint": failure.Hint}}
+		} else {
+			reply["result"] = result
+		}
+		if encoder.Encode(reply) != nil {
+			return
+		}
+	}
+}
+
+func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls[method]++
+	if failure := f.failures[method]; failure != nil {
+		return nil, failure
+	}
+	var params struct {
+		All      bool              `json:"all"`
+		Labels   map[string]string `json:"labels"`
+		Terminal string            `json:"terminal"`
+		Text     string            `json:"text"`
+		Argv     []string          `json:"argv"`
+		Cwd      string            `json:"cwd"`
+		Name     string            `json:"name"`
+		Keep     bool              `json:"keep"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &params) != nil {
+		return nil, &RPCError{Message: "invalid params", Kind: "invalid_params"}
+	}
+	notFound := &RPCError{Message: fmt.Sprintf("no terminal %q", params.Terminal), Kind: "not_found"}
+	switch method {
+	case "hello":
+		return map[string]any{"generation": protocolGeneration, "framed": false, "core": map[string]string{"id": "fake"}}, nil
+	case "terminal.list":
+		terminals := []Terminal{}
+		for _, t := range f.terminals {
+			if (params.All || t.State == "live") && labelsMatch(t.Labels, params.Labels) {
+				terminals = append(terminals, t)
+			}
+		}
+		return map[string]any{"terminals": terminals, "hidden_finished": 0, "machines": []any{}}, nil
+	case "terminal.get":
+		if t := f.find(params.Terminal); t != nil {
+			return *t, nil
+		}
+		return nil, notFound
+	case "terminal.run":
+		if params.Name != "" && slices.ContainsFunc(f.terminals, func(t Terminal) bool { return t.Name == params.Name && t.State == "live" }) {
+			return nil, &RPCError{Message: fmt.Sprintf("a live terminal is already named %q", params.Name), Kind: "name_taken"}
+		}
+		return f.add(Terminal{Name: params.Name, Labels: params.Labels, Argv: params.Argv, Directory: params.Cwd, Keep: params.Keep}), nil
+	case "terminal.send":
+		if f.find(params.Terminal) == nil {
+			return nil, notFound
+		}
+		f.sent = append(f.sent, params.Text)
+		return map[string]any{"turn": 0}, nil
+	case "terminal.kill":
+		t := f.find(params.Terminal)
+		if t == nil {
+			return nil, notFound
+		}
+		t.State, t.Reason = "finished", "killed"
+		return *t, nil
+	case "terminal.rm":
+		t := f.find(params.Terminal)
+		if t == nil {
+			return nil, notFound
+		}
+		if t.State == "live" {
+			return nil, &RPCError{Message: t.Address + " is still running", Kind: "live"}
+		}
+		f.terminals = slices.DeleteFunc(f.terminals, func(other Terminal) bool { return other.Address == params.Terminal })
+		return map[string]string{"removed": params.Terminal}, nil
+	}
+	return nil, &RPCError{Message: "unknown method " + method, Kind: "method_not_found"}
+}
+
+func labelsMatch(labels, want map[string]string) bool {
+	for key, value := range want {
+		if labels[key] != value {
+			return false
+		}
+	}
+	return true
+}

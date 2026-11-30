@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/tmux"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
@@ -563,7 +564,7 @@ func TestAnnotateWorkspaceEndpointsUsesCanonicalStateWhenTmuxIsUnavailable(t *te
 	}}
 
 	_, err := source.annotateWorkspaceEndpoints(
-		t.Context(), testExpansion(t), nil, entries, nil,
+		t.Context(), &models.Config{}, testExpansion(t), nil, entries, nil,
 	)
 
 	require.NoError(t, err)
@@ -575,17 +576,18 @@ func TestAnnotateWorkspaceEndpointsPublishesCanonicalAndAdoptedState(t *testing.
 	source := &currentSource{
 		resolveWorkspaceSessions: func(
 			_ context.Context,
+			_ *models.Config,
 			_ tmux.WorkspaceSessionsOptions,
-			requests []tmux.WorkspaceEndpointRequest,
-		) ([]tmux.WorkspaceSessionResolution, error) {
+			requests []workspaceRuntime.Request,
+		) ([]workspaceRuntime.Resolution, error) {
 			require.Len(t, requests, 2)
-			return []tmux.WorkspaceSessionResolution{
-				{Session: tmux.WorkspaceSession{Endpoint: tmux.SessionEndpoint{
+			return []workspaceRuntime.Resolution{
+				{Session: workspaceRuntime.Session{Endpoint: workspaceRuntime.Endpoint{
 					SessionName: "canonical-renamed",
 					SocketName:  tmux.KWTServerSocketName,
 				}}},
 				{
-					Session: tmux.WorkspaceSession{Endpoint: tmux.SessionEndpoint{
+					Session: workspaceRuntime.Session{Endpoint: workspaceRuntime.Endpoint{
 						SessionName: "adopted-renamed",
 					},
 						Live: true,
@@ -600,7 +602,7 @@ func TestAnnotateWorkspaceEndpointsPublishesCanonicalAndAdoptedState(t *testing.
 	}
 
 	_, err := source.annotateWorkspaceEndpoints(
-		t.Context(), testExpansion(t), nil, entries, nil,
+		t.Context(), &models.Config{}, testExpansion(t), nil, entries, nil,
 	)
 
 	require.NoError(t, err)
@@ -617,20 +619,21 @@ func TestAnnotateWorkspaceEndpointsDegradesOnlyUnsafeEntry(t *testing.T) {
 	source := &currentSource{
 		resolveWorkspaceSessions: func(
 			_ context.Context,
+			_ *models.Config,
 			_ tmux.WorkspaceSessionsOptions,
-			requests []tmux.WorkspaceEndpointRequest,
-		) ([]tmux.WorkspaceSessionResolution, error) {
+			requests []workspaceRuntime.Request,
+		) ([]workspaceRuntime.Resolution, error) {
 			require.Len(t, requests, 2)
-			return []tmux.WorkspaceSessionResolution{
+			return []workspaceRuntime.Resolution{
 				{
-					Session: tmux.WorkspaceSession{Endpoint: tmux.SessionEndpoint{
+					Session: workspaceRuntime.Session{Endpoint: workspaceRuntime.Endpoint{
 						SessionName: requests[0].SessionName,
 						SocketName:  tmux.KWTServerSocketName,
 					}},
 					Err: &tmux.SessionSafetyError{Reason: "stale generation"},
 				},
-				{Session: tmux.WorkspaceSession{
-					Endpoint: tmux.SessionEndpoint{SessionName: requests[1].SessionName},
+				{Session: workspaceRuntime.Session{
+					Endpoint: workspaceRuntime.Endpoint{SessionName: requests[1].SessionName},
 					Live:     true,
 				}},
 			}, nil
@@ -642,7 +645,7 @@ func TestAnnotateWorkspaceEndpointsDegradesOnlyUnsafeEntry(t *testing.T) {
 	}
 
 	notes, err := source.annotateWorkspaceEndpoints(
-		t.Context(), testExpansion(t), nil, entries, nil,
+		t.Context(), &models.Config{}, testExpansion(t), nil, entries, nil,
 	)
 
 	require.NoError(t, err)
@@ -660,13 +663,14 @@ func TestAnnotateWorkspaceEndpointsPublishesResolverDiagnostic(t *testing.T) {
 	source := &currentSource{
 		resolveWorkspaceSessions: func(
 			_ context.Context,
+			_ *models.Config,
 			options tmux.WorkspaceSessionsOptions,
-			requests []tmux.WorkspaceEndpointRequest,
-		) ([]tmux.WorkspaceSessionResolution, error) {
+			requests []workspaceRuntime.Request,
+		) ([]workspaceRuntime.Resolution, error) {
 			require.NotNil(t, options.ReportDiagnostic)
 			options.ReportDiagnostic(errors.New("default tmux server unavailable"))
-			return []tmux.WorkspaceSessionResolution{{
-				Session: tmux.WorkspaceSession{Endpoint: tmux.SessionEndpoint{
+			return []workspaceRuntime.Resolution{{
+				Session: workspaceRuntime.Session{Endpoint: workspaceRuntime.Endpoint{
 					SessionName: requests[0].SessionName,
 					SocketName:  tmux.KWTServerSocketName,
 				}},
@@ -676,7 +680,7 @@ func TestAnnotateWorkspaceEndpointsPublishesResolverDiagnostic(t *testing.T) {
 	entries := []Entry{{Path: "/work/widget", SessionName: "workspace"}}
 
 	notes, err := source.annotateWorkspaceEndpoints(
-		t.Context(), testExpansion(t), nil, entries, nil,
+		t.Context(), &models.Config{}, testExpansion(t), nil, entries, nil,
 	)
 
 	require.NoError(t, err)
@@ -693,12 +697,13 @@ func TestAnnotateWorkspaceEndpointsTreatsRequestTempDirAsExplicitlyUnset(t *test
 	source := &currentSource{
 		resolveWorkspaceSessions: func(
 			_ context.Context,
+			_ *models.Config,
 			options tmux.WorkspaceSessionsOptions,
-			requests []tmux.WorkspaceEndpointRequest,
-		) ([]tmux.WorkspaceSessionResolution, error) {
+			requests []workspaceRuntime.Request,
+		) ([]workspaceRuntime.Resolution, error) {
 			captured = options
-			return []tmux.WorkspaceSessionResolution{{
-				Session: tmux.WorkspaceSession{Endpoint: tmux.SessionEndpoint{
+			return []workspaceRuntime.Resolution{{
+				Session: workspaceRuntime.Session{Endpoint: workspaceRuntime.Endpoint{
 					SessionName: requests[0].SessionName,
 					SocketName:  tmux.KWTServerSocketName,
 				}},
@@ -708,7 +713,7 @@ func TestAnnotateWorkspaceEndpointsTreatsRequestTempDirAsExplicitlyUnset(t *test
 	entries := []Entry{{Path: "/work/widget", SessionName: "workspace"}}
 
 	_, err := source.annotateWorkspaceEndpoints(
-		t.Context(), expansion, nil, entries, nil,
+		t.Context(), &models.Config{}, expansion, nil, entries, nil,
 	)
 
 	require.NoError(t, err)

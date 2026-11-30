@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -208,4 +210,228 @@ func TestRegisterProjectIdentityMatchesPublishedCanonicalIdentity(t *testing.T) 
 		inventory.Snapshot.Projects[0].RegistrationFingerprint,
 		registered.RegistrationFingerprint,
 	)
+}
+
+func TestDirectorySessionEstablishmentHoldsCheckoutGuard(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	repoPath, checkout := directoryGuardLinkedCheckout(t)
+	dir := filepath.Join(checkout, "subdir")
+	require.NoError(t, os.Mkdir(dir, 0755))
+	alias := filepath.Join(t.TempDir(), "alias")
+	require.NoError(t, os.Symlink(checkout, alias))
+	cfg := &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}
+	err := runDirectorySessionEstablishment(t.Context(), cfg, filepath.Join(alias, "subdir"), func(generation string) error {
+		require.NoError(t, shared.ValidateWorktreeGeneration(generation))
+		lock := flock.New(filepath.Join(repoPath, ".git", "kwt-worktree.lock"))
+		locked, err := lock.TryLock()
+		require.NoError(t, err)
+		if locked {
+			_ = lock.Unlock()
+		}
+		assert.False(t, locked, "checkout lock must remain held during establishment")
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+// directoryGuardLinkedCheckout creates a linked checkout with the generation
+// kwt's inventory assigns to every worktree it lists.
+func directoryGuardLinkedCheckout(t *testing.T) (string, string) {
+	t.Helper()
+	repo := newTUITestRepo(t)
+	checkout := filepath.Join(t.TempDir(), "checkout")
+	runTUITestGit(t, repo, "worktree", "add", "-b", "directory-guard", checkout)
+	ensureTestGeneration(t, repo, checkout)
+	return repo, checkout
+}
+
+func ensureTestGeneration(t *testing.T, repo, checkout string) string {
+	t.Helper()
+	generation, err := openSharedWorktrees(t, git.New(repo)).EnsureIdentity(t.Context(), checkout, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	return generation
+}
+
+// Opening a directory in a checkout without a kwt generation holds the
+// repository lock across the launch, so inventory cannot assign a generation
+// and removal cannot miss the new terminal. It writes no marker.
+func TestDirectorySessionEstablishmentWithoutGenerationHoldsLockWithoutMarker(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	repo := newTUITestRepo(t)
+	checkout := filepath.Join(t.TempDir(), "checkout")
+	runTUITestGit(t, repo, "worktree", "add", "-b", "unmarked", checkout)
+	dir := filepath.Join(checkout, "notes")
+	require.NoError(t, os.Mkdir(dir, 0755))
+	called := false
+	err := runDirectorySessionEstablishment(t.Context(), &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(generation string) error {
+		called = true
+		assert.Empty(t, generation)
+		lock := flock.New(filepath.Join(repo, ".git", "kwt-worktree.lock"))
+		locked, err := lock.TryLock()
+		require.NoError(t, err)
+		if locked {
+			_ = lock.Unlock()
+		}
+		assert.False(t, locked, "launch must hold the repository lock")
+		return nil
+	})
+	require.NoError(t, err)
+	require.True(t, called)
+	_, err = openSharedWorktrees(t, git.New(repo)).ReadIdentity(t.Context(), checkout, "kwt-generation")
+	assert.ErrorIs(t, err, shared.ErrWorktreeGenerationNotFound)
+}
+
+func TestDirectorySessionEstablishmentRejectsNestedLinkedCheckouts(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	_, outer := directoryGuardLinkedCheckout(t)
+	innerRepo := newTUITestRepo(t)
+	inner := filepath.Join(outer, "inner")
+	runTUITestGit(t, innerRepo, "worktree", "add", "-b", "inner", inner)
+	dir := filepath.Join(inner, "notes")
+	require.NoError(t, os.Mkdir(dir, 0755))
+	called := false
+	err := runDirectorySessionEstablishment(t.Context(), &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(string) error { called = true; return nil })
+	require.ErrorContains(t, err, "multiple linked checkouts")
+	require.False(t, called)
+}
+
+func TestDirectorySessionEstablishmentGuardsSelectedSeparateGitDir(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	root := filepath.Join(t.TempDir(), "checkout")
+	admin := filepath.Join(t.TempDir(), "admin")
+	runTUITestGit(t, "", "init", "--separate-git-dir", admin, root)
+	lock := flock.New(filepath.Join(admin, "kwt-worktree.lock"))
+	require.NoError(t, lock.Lock())
+	t.Cleanup(func() { assert.NoError(t, lock.Unlock()) })
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	called := false
+	err := runDirectorySessionEstablishment(ctx, &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, root, func(string) error { called = true; return nil })
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.False(t, called)
+}
+
+func TestDirectorySessionEstablishmentRejectsUnverifiedLinkedRegistration(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	_, checkout := directoryGuardLinkedCheckout(t)
+	admin, err := shared.ReadWorktreeBacklink(t.Context(), checkout)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(admin, "gitdir"), []byte(filepath.Join(t.TempDir(), ".git")+"\n"), 0600))
+	dir := filepath.Join(checkout, "notes")
+	require.NoError(t, os.Mkdir(dir, 0755))
+	called := false
+	err = runDirectorySessionEstablishment(t.Context(), &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(string) error { called = true; return nil })
+	require.ErrorContains(t, err, "cannot verify linked checkout registration")
+	require.False(t, called)
+}
+
+func TestDirectorySessionEstablishmentSkipsUnrelatedAncestors(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	cfg := &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}
+	for _, broken := range []bool{false, true} {
+		t.Run(map[bool]string{false: "standalone", true: "broken"}[broken], func(t *testing.T) {
+			root := t.TempDir()
+			if broken {
+				require.NoError(t, os.WriteFile(filepath.Join(root, ".git"), []byte("broken"), 0600))
+			} else {
+				root = newTUITestRepo(t)
+			}
+			dir := filepath.Join(root, "notes")
+			require.NoError(t, os.Mkdir(dir, 0755))
+			called := false
+			require.NoError(t, runDirectorySessionEstablishment(t.Context(), cfg, dir, func(string) error { called = true; return nil }))
+			require.True(t, called)
+			if !broken {
+				_, err := os.Stat(filepath.Join(root, ".git", "kwt-generation"))
+				require.True(t, os.IsNotExist(err))
+				_, err = os.Stat(filepath.Join(root, ".git", "kwt-worktree.lock"))
+				require.True(t, os.IsNotExist(err))
+			}
+		})
+	}
+}
+
+func TestDirectorySessionEstablishmentPermissionProbes(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires enforced POSIX permissions")
+	}
+	cfg := &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}
+	for _, selected := range []bool{false, true} {
+		t.Run(map[bool]string{false: "ancestor", true: "selected"}[selected], func(t *testing.T) {
+			root := t.TempDir()
+			gitfile := filepath.Join(root, ".git")
+			require.NoError(t, os.WriteFile(gitfile, []byte("gitdir: x\n"), 0o000))
+			t.Cleanup(func() { _ = os.Chmod(gitfile, 0o600) })
+			_, err := os.ReadFile(gitfile)
+			if !os.IsPermission(err) {
+				t.Skip("filesystem does not enforce file permissions")
+			}
+			dir := root
+			if !selected {
+				dir = filepath.Join(root, "notes")
+				require.NoError(t, os.Mkdir(dir, 0o755))
+			}
+			called := false
+			err = runDirectorySessionEstablishment(t.Context(), cfg, dir, func(string) error { called = true; return nil })
+			if selected {
+				require.ErrorIs(t, err, fs.ErrPermission)
+				require.False(t, called)
+			} else {
+				require.NoError(t, err)
+				require.True(t, called)
+			}
+		})
+	}
+}
+
+func TestDirectorySessionEstablishmentInaccessibleCommonDir(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires enforced POSIX permissions")
+	}
+	for _, selected := range []bool{false, true} {
+		t.Run(map[bool]string{false: "ancestor", true: "selected"}[selected], func(t *testing.T) {
+			_, checkout := directoryGuardLinkedCheckout(t)
+			admin, err := shared.ReadWorktreeBacklink(t.Context(), checkout)
+			require.NoError(t, err)
+			dir := checkout
+			if !selected {
+				dir = filepath.Join(checkout, "notes")
+				require.NoError(t, os.Mkdir(dir, 0o755))
+			}
+			require.NoError(t, os.Chmod(admin, 0o000))
+			t.Cleanup(func() { _ = os.Chmod(admin, 0o700) })
+			_, err = os.Stat(filepath.Join(admin, "commondir"))
+			if !os.IsPermission(err) {
+				t.Skip("filesystem does not enforce directory permissions")
+			}
+			called := false
+			err = runDirectorySessionEstablishment(t.Context(), &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(string) error { called = true; return nil })
+			if selected {
+				require.ErrorIs(t, err, fs.ErrPermission)
+				require.False(t, called)
+			} else {
+				require.NoError(t, err)
+				require.True(t, called)
+			}
+		})
+	}
+}
+
+func TestDirectorySessionEstablishmentGuardsLinkedOuterAcrossNestedRepository(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	repo := newTUITestRepo(t)
+	outer := filepath.Join(t.TempDir(), "outer")
+	runTUITestGit(t, repo, "worktree", "add", "-b", "outer", outer)
+	inner := newTUITestRepoAt(t, filepath.Join(outer, "inner"))
+	dir := filepath.Join(inner, "notes")
+	require.NoError(t, os.Mkdir(dir, 0755))
+	lock := flock.New(filepath.Join(repo, ".git", "kwt-worktree.lock"))
+	require.NoError(t, lock.Lock())
+	t.Cleanup(func() { assert.NoError(t, lock.Unlock()) })
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	called := false
+	err := runDirectorySessionEstablishment(ctx, &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(string) error { called = true; return nil })
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.False(t, called)
 }

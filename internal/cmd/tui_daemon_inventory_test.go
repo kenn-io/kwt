@@ -20,8 +20,8 @@ import (
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/discovery"
-	"go.kenn.io/kwt/internal/tmux"
 	dashboard "go.kenn.io/kwt/internal/tui"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -303,8 +303,8 @@ func TestTUIBackendApplyInventoryConfigRewiresCleanupResolver(t *testing.T) {
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	backend.liveEndpoints = func(
 		context.Context,
-		tmux.WorkspaceEndpointRequest,
-	) ([]tmux.SessionEndpoint, error) {
+		workspaceRuntime.Request,
+	) ([]workspaceRuntime.Endpoint, error) {
 		return nil, errors.New("stale cleanup resolver")
 	}
 
@@ -312,7 +312,7 @@ func TestTUIBackendApplyInventoryConfigRewiresCleanupResolver(t *testing.T) {
 	require.NoError(t, err)
 	endpoints, err := backend.liveEndpoints(
 		t.Context(),
-		tmux.WorkspaceEndpointRequest{SessionName: "workspace", WorkspacePath: "/work"},
+		workspaceRuntime.Request{SessionName: "workspace", WorkspacePath: "/work"},
 	)
 
 	require.NoError(t, err)
@@ -457,8 +457,8 @@ func TestTUIBackendDaemonInventoryRetainsProtectedEndpoint(t *testing.T) {
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	backend.resolveSessions = func(
 		_ context.Context,
-		requests []tmux.WorkspaceEndpointRequest,
-	) ([]tmux.WorkspaceSession, error) {
+		requests []workspaceRuntime.Request,
+	) ([]workspaceRuntime.Session, error) {
 		assert.Empty(t, requests, "protected workspaces must bypass shared-server resolution")
 		return nil, nil
 	}
@@ -487,16 +487,16 @@ func TestTUIBackendDaemonInventoryRetainsProtectedEndpoint(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.NotNil(t, rows[0].Entry)
 	assert.True(t, rows[0].Entry.Protected)
-	assert.Equal(t, "kwt-pr-0123456789abcdef", rows[0].TmuxEndpoint.SocketName)
-	assert.Equal(t, "kwt-wt-widget-feature-protected-01234567", rows[0].TmuxEndpoint.SessionName)
+	assert.Equal(t, "kwt-pr-0123456789abcdef", rows[0].Endpoint.SocketName)
+	assert.Equal(t, "kwt-wt-widget-feature-protected-01234567", rows[0].Endpoint.SessionName)
 }
 
 func TestTUIBackendDaemonInventoryReusesPublishedDirectSession(t *testing.T) {
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	backend.resolveSessions = func(
 		_ context.Context,
-		requests []tmux.WorkspaceEndpointRequest,
-	) ([]tmux.WorkspaceSession, error) {
+		requests []workspaceRuntime.Request,
+	) ([]workspaceRuntime.Session, error) {
 		assert.Empty(t, requests, "daemon worktrees must not be resolved twice")
 		return nil, nil
 	}
@@ -521,7 +521,7 @@ func TestTUIBackendDaemonInventoryReusesPublishedDirectSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.True(t, rows[0].SessionLive)
-	assert.Empty(t, rows[0].TmuxEndpoint.SocketName)
+	assert.Empty(t, rows[0].Endpoint.SocketName)
 	assert.Equal(t, "kwt-wt-widget-feature-adopted-01234567", rows[0].SessionName)
 }
 

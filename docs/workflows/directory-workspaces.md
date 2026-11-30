@@ -110,3 +110,13 @@ cannot add them, and [multi-machine sync](../multi-machine-sync.md) never
 publishes them. See the
 [configuration reference](../reference/configuration.md#directory-workspaces)
 for the `[[workspaces]]` schema.
+
+When using Herdr Core, a directory workspace inside a linked checkout can
+continue to protect that checkout from removal after `git worktree move`. This
+protection is based on the checkout generation recorded at launch, which
+requires the linked checkout's Git metadata to be readable and kwt to have
+given the checkout a generation, as it does for every worktree it lists.
+Core workspace records without that evidence use only their original paths;
+stop those workspaces before moving the checkout. Removing a checkout keeps a
+finished directory workspace's Core record for its path as history; only records
+verified as that checkout's own are cleaned up.

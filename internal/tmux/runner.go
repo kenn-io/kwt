@@ -144,22 +144,22 @@ func cleanNames(names []string) []string {
 // external tool ran new-session first), it re-applies the safe bootstrap
 // subset — default-command plus the remove-markers — which is idempotent and
 // non-destructive on any session, so a session created bare still gets
-// consistent behavior for future windows. insideTmux selects switch-client
+// consistent behavior for future windows. attachesResident selects switch-client
 // (already in tmux) over attach-session.
 func (r *WorkspaceRunner) EnsureAndAttach(
-	ctx context.Context, session, worktreeDir string, layout models.Layout, insideTmux bool,
+	ctx context.Context, session, worktreeDir string, layout models.Layout, attachesResident bool,
 ) error {
 	if err := r.Ensure(ctx, session, worktreeDir, layout); err != nil {
 		return err
 	}
-	return r.attach(session, insideTmux)
+	return r.attach(session, attachesResident)
 }
 
 // Attach presents an already-established workspace session. Callers that
 // guard Ensure with a lifecycle lock can release that lock before the direct
 // tmux client occupies the foreground.
-func (r *WorkspaceRunner) Attach(session string, insideTmux bool) error {
-	return r.attach(session, insideTmux)
+func (r *WorkspaceRunner) Attach(session string, attachesResident bool) error {
+	return r.attach(session, attachesResident)
 }
 
 // Ensure creates or repairs the workspace session without attaching a client.
@@ -864,8 +864,8 @@ func wrapTmuxErr(args []string, err error) error {
 }
 
 // attach connects the current client to the session.
-func (r *WorkspaceRunner) attach(session string, insideTmux bool) error {
-	if insideTmux {
+func (r *WorkspaceRunner) attach(session string, attachesResident bool) error {
+	if attachesResident {
 		return r.tmux.SwitchClient(session)
 	}
 	return r.tmux.AttachSession(session)

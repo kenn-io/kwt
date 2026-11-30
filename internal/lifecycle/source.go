@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/kwt/internal/tmux"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	internalworktree "go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
@@ -34,9 +35,10 @@ type SourceOptions struct {
 	Home                     string
 	resolveWorkspaceSessions func(
 		context.Context,
+		*models.Config,
 		tmux.WorkspaceSessionsOptions,
-		[]tmux.WorkspaceEndpointRequest,
-	) ([]tmux.WorkspaceSessionResolution, error)
+		[]workspaceRuntime.Request,
+	) ([]workspaceRuntime.Resolution, error)
 }
 
 type currentSource struct {
@@ -44,25 +46,16 @@ type currentSource struct {
 	workspaceSessions        *tmux.WorkspaceSessionsOptions
 	resolveWorkspaceSessions func(
 		context.Context,
+		*models.Config,
 		tmux.WorkspaceSessionsOptions,
-		[]tmux.WorkspaceEndpointRequest,
-	) ([]tmux.WorkspaceSessionResolution, error)
+		[]workspaceRuntime.Request,
+	) ([]workspaceRuntime.Resolution, error)
 }
 
 func NewSource(options SourceOptions) Source {
-	resolveWorkspaceSessions := options.resolveWorkspaceSessions
-	if resolveWorkspaceSessions == nil {
-		resolveWorkspaceSessions = func(
-			ctx context.Context,
-			options tmux.WorkspaceSessionsOptions,
-			requests []tmux.WorkspaceEndpointRequest,
-		) ([]tmux.WorkspaceSessionResolution, error) {
-			return tmux.NewWorkspaceSessions(options).ResolveAllBestEffort(ctx, requests)
-		}
-	}
 	return &currentSource{
 		home:                     options.Home,
-		resolveWorkspaceSessions: resolveWorkspaceSessions,
+		resolveWorkspaceSessions: options.resolveWorkspaceSessions,
 	}
 }
 
@@ -115,30 +108,43 @@ func (s *currentSource) Load(ctx context.Context, request Request) (result Resul
 			return Result{}, inventorySourceFailure("load dashboard inventory", err)
 		}
 	}
+	// Core resolves protected workspaces as their own terminals, so it needs
+	// provenance first. Protected tmux sockets instead replace the default
+	// endpoint afterwards.
+	usesCore := snapshot.Config.Workspace.UsesCore()
+	if usesCore {
+		if err := s.annotateProtectedSockets(ctx, false, result.Snapshot.Entries, result.Snapshot.LaunchEntries); err != nil {
+			return Result{}, inventorySourceFailure("failed to read pull-request provenance", err)
+		}
+	}
 	notes, err := s.annotateWorkspaceEndpoints(
 		ctx,
+		snapshot.Config,
 		expansion,
 		protectedNames,
 		result.Snapshot.Entries,
 		result.Snapshot.LaunchEntries,
 	)
 	if err != nil {
-		return Result{}, inventorySourceFailure("inspect KWT tmux endpoints", err)
+		return Result{}, inventorySourceFailure("inspect workspace endpoints", err)
 	}
 	result.Notes = append(result.Notes, notes...)
-	if err := s.annotateProtectedSockets(
-		ctx,
-		request.IncludeProtectedSockets,
-		result.Snapshot.Entries,
-		result.Snapshot.LaunchEntries,
-	); err != nil {
-		return Result{}, inventorySourceFailure("failed to read pull-request provenance", err)
+	if !usesCore {
+		if err := s.annotateProtectedSockets(
+			ctx,
+			request.IncludeProtectedSockets,
+			result.Snapshot.Entries,
+			result.Snapshot.LaunchEntries,
+		); err != nil {
+			return Result{}, inventorySourceFailure("failed to read pull-request provenance", err)
+		}
 	}
 	return result, nil
 }
 
 func (s *currentSource) annotateWorkspaceEndpoints(
 	ctx context.Context,
+	cfg *models.Config,
 	expansion ExpansionContext,
 	stripNames []string,
 	entries []Entry,
@@ -148,13 +154,14 @@ func (s *currentSource) annotateWorkspaceEndpoints(
 	if total == 0 {
 		return nil, nil
 	}
-	requests := make([]tmux.WorkspaceEndpointRequest, 0, total)
+	requests := make([]workspaceRuntime.Request, 0, total)
 	for _, group := range [][]Entry{entries, launchEntries} {
 		for _, entry := range group {
-			requests = append(requests, tmux.WorkspaceEndpointRequest{
+			requests = append(requests, workspaceRuntime.Request{
 				SessionName:         entry.SessionName,
 				WorkspacePath:       entry.Path,
 				WorkspaceGeneration: entry.Generation,
+				Protected:           entry.TmuxAttachMode == models.TmuxAttachProtected,
 			})
 		}
 	}
@@ -179,19 +186,20 @@ func (s *currentSource) annotateWorkspaceEndpoints(
 	if resolve == nil {
 		resolve = func(
 			ctx context.Context,
+			cfg *models.Config,
 			options tmux.WorkspaceSessionsOptions,
-			requests []tmux.WorkspaceEndpointRequest,
-		) ([]tmux.WorkspaceSessionResolution, error) {
-			return tmux.NewWorkspaceSessions(options).ResolveAllBestEffort(ctx, requests)
+			requests []workspaceRuntime.Request,
+		) ([]workspaceRuntime.Resolution, error) {
+			return workspaceRuntime.New(cfg, options).ResolveAllBestEffort(ctx, requests)
 		}
 	}
-	resolutions, err := resolve(ctx, options, requests)
+	resolutions, err := resolve(ctx, cfg, options, requests)
 	if err != nil {
 		return nil, err
 	}
 	if len(resolutions) != total {
 		return nil, fmt.Errorf(
-			"KWT tmux endpoint resolver returned %d results for %d workspaces",
+			"workspace endpoint resolver returned %d results for %d workspaces",
 			len(resolutions),
 			total,
 		)
@@ -206,13 +214,21 @@ func (s *currentSource) annotateWorkspaceEndpoints(
 	apply := func(group []Entry, offset int) {
 		for index := range group {
 			resolution := resolutions[offset+index]
-			group[index].SessionName = resolution.Session.Endpoint.SessionName
+			endpoint := resolution.Session.Endpoint
+			group[index].SessionName = endpoint.SessionName
 			group[index].SessionLive = resolution.Session.Live
-			group[index].TmuxSocketName = resolution.Session.Endpoint.SocketName
-			group[index].TmuxAttachMode = models.TmuxAttachDirect
+			group[index].TmuxSocketName = endpoint.SocketName
+			group[index].WorkspaceRuntime = endpoint.Runtime
+			group[index].WorkspaceAddress = endpoint.Address
+			group[index].WorkspaceCreatedMS = endpoint.CreatedMS
+			group[index].TmuxAttachMode = endpoint.AttachMode()
 			if resolution.Err != nil {
+				code := "tmux_endpoint_degraded"
+				if endpoint.IsCore() {
+					code = "core_endpoint_degraded"
+				}
 				notes = append(notes, Note{
-					Code:    "tmux_endpoint_degraded",
+					Code:    code,
 					Path:    group[index].Path,
 					Message: boundedDiagnostic(resolution.Err),
 				})

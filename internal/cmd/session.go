@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	kwttmux "go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/tmuxrestore"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -300,7 +301,7 @@ func restoreSavedWorktreeSession(ctx context.Context, req kwttmux.SkeletonReques
 // newSavedWorktreeSessions returns the worktree sessions restore opens a
 // saved worktree session through. Tests replace it to keep off kwt's server.
 var newSavedWorktreeSessions = func(names []string, restore kwttmux.SkeletonRestorer) openWorkspaceRunner {
-	return kwttmux.NewWorkspaceSessions(kwttmux.WorkspaceSessionsOptions{
+	return workspaceRuntime.New(nil, kwttmux.WorkspaceSessionsOptions{
 		StripNames:       names,
 		ReportDiagnostic: tmuxDiagnosticReporter(os.Stderr),
 		Restore:          restore,

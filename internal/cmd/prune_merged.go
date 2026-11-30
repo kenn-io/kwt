@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/prunepolicy"
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/registry"
@@ -209,6 +210,7 @@ func mergePruneEvidence(
 
 func removePruneMergedCandidate(
 	ctx context.Context,
+	cfg *models.Config,
 	reg pruneMergedRegistry,
 	store pruneMergedProvenanceStore,
 	candidate pruneMergedCandidate,
@@ -228,9 +230,13 @@ func removePruneMergedCandidate(
 						candidate.Policy.Path,
 						candidate.RegistryEntry,
 						func() error {
+							cleanup, guardErr := lifecycle.PrepareCoreWorkspaceRemoval(ctx, cfg, candidate.Policy.Path, candidate.Policy.Generation)
+							if guardErr != nil {
+								return guardErr
+							}
 							effects, err := remove()
 							if effects.RegistrationRemoved {
-								residualWarning = err
+								residualWarning = errors.Join(err, cleanup())
 								return nil
 							}
 							return err
@@ -374,7 +380,10 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 			case pruneDryRun:
 				if err := runPruneMergedProtectedOperation(ctx, cfg, candidate, func() error {
 					return withPruneMergedOwnershipGuard(ctx, reg, store, candidate, func() error {
-						return validatePruneMergedDirtyWorktree(cmd.Context(), candidate)
+						if err := validatePruneMergedDirtyWorktree(cmd.Context(), candidate); err != nil {
+							return err
+						}
+						return checkCoreWorkspaceRemoval(ctx, cfg, candidate.Policy.Path, candidate.Policy.Generation)
 					})
 				}); err != nil {
 					providerEvidence := outcome.Evidence
@@ -424,7 +433,10 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 					return withPruneMergedOwnershipGuard(
 						ctx, reg, store, candidate,
 						func() error {
-							return validatePruneMergedWorktree(cmd.Context(), candidate)
+							if err := validatePruneMergedWorktree(cmd.Context(), candidate); err != nil {
+								return err
+							}
+							return checkCoreWorkspaceRemoval(ctx, cfg, candidate.Policy.Path, candidate.Policy.Generation)
 						},
 					)
 				},
@@ -449,7 +461,8 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 			func() error {
 				var err error
 				mutation, err = removePruneMergedCandidate(
-					ctx, reg, store, candidate, force,
+					ctx,
+					cfg, reg, store, candidate, force,
 				)
 				return err
 			},

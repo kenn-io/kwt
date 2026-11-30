@@ -128,7 +128,24 @@ func IsSameOrChildPath(path, parent string) bool {
 	if path == "" || parent == "" {
 		return false
 	}
-	rel, err := filepath.Rel(CanonicalPath(parent), CanonicalPath(path))
+	return isSameOrChildPath(CanonicalPath(path), CanonicalPath(parent))
+}
+
+// IsSameOrChildPathLexical compares recorded paths without following symlinks.
+func IsSameOrChildPathLexical(path, parent string) bool {
+	if path == "" || parent == "" {
+		return false
+	}
+	path, pathErr := filepath.Abs(path)
+	parent, parentErr := filepath.Abs(parent)
+	if pathErr != nil || parentErr != nil {
+		return false
+	}
+	return isSameOrChildPath(path, parent)
+}
+
+func isSameOrChildPath(path, parent string) bool {
+	rel, err := filepath.Rel(parent, path)
 	if err != nil {
 		return false
 	}

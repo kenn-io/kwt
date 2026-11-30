@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -14,12 +16,14 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	gitadapter "go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/herdrcore"
 	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/tmux"
 	urlutil "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
@@ -50,6 +54,9 @@ var (
 	prAttachExpectedGeneration   string
 	prAttachExpectedSession      string
 	prAttachExpectedSocket       string
+	prAttachExpectedRuntime      string
+	prAttachExpectedAddress      string
+	prAttachExpectedCreatedMS    int64
 
 	loadPRConfig                     = config.Load
 	loadPRTargetConfig               = config.LoadForTarget
@@ -178,6 +185,9 @@ func init() {
 		"",
 		"require this protected tmux socket name before attaching",
 	)
+	prAttachCmd.Flags().StringVar(&prAttachExpectedRuntime, "expected-runtime", "", "require this workspace runtime before attaching")
+	prAttachCmd.Flags().StringVar(&prAttachExpectedAddress, "expected-address", "", "require this Core terminal address before attaching")
+	prAttachCmd.Flags().Int64Var(&prAttachExpectedCreatedMS, "expected-created-ms", 0, "require this Core terminal creation identity before attaching")
 	prCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return writePRError(cmd, pullrequest.NewError(pullrequest.CodeInvalidSelector, err.Error(), false, nil))
 	})
@@ -192,7 +202,7 @@ func runPRList(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return writePRError(cmd, err)
 	}
-	service, _, project, err := preparePRService(cmd.Context(), project)
+	service, cfg, project, err := preparePRService(cmd.Context(), project)
 	if err != nil {
 		return writePRError(cmd, err)
 	}
@@ -202,7 +212,7 @@ func runPRList(cmd *cobra.Command, _ []string) error {
 	}
 	return writePRJSON(cmd, struct {
 		PullRequests []pullrequest.PullRequest `json:"pull_requests"`
-	}{PullRequests: nonNilPullRequests(prs)})
+	}{PullRequests: nonNilPullRequests(prsWithCoreWorkspaces(cmd.Context(), cfg, cmd.ErrOrStderr(), prs))})
 }
 
 func runPRImport(cmd *cobra.Command, args []string) error {
@@ -292,6 +302,24 @@ func runPRImport(cmd *cobra.Command, args []string) error {
 		if !prStartSession {
 			return nil
 		}
+		if cfg.Workspace.UsesCore() {
+			var endpoint workspaceRuntime.Endpoint
+			startErr := withPRWorkspaceGeneration(cmd.Context(), project.Path, result.Workspace.Path, result.Workspace.Generation, func() error {
+				var establishErr error
+				endpoint, establishErr = startPRCoreWorkspace(cmd.Context(), result.Workspace, cfg)
+				if establishErr == nil && endpoint.SessionName != result.Workspace.SessionName {
+					establishErr = errors.New("herdr Core terminal session identity differs from the imported workspace")
+				}
+				return establishErr
+			})
+			if startErr != nil {
+				result.SessionStartError = pullrequest.NewError(pullrequest.CodeWorkspaceCreation, coreFailureMessage(startErr, "failed to start imported Core workspace"), false, startErr)
+				return nil
+			}
+			result.Workspace.WorkspaceAddress = endpoint.Address
+			result.Workspace.WorkspaceCreatedMS = endpoint.CreatedMS
+			return nil
+		}
 		if result.Workspace.TmuxSocketName == "" {
 			result.SessionStartError = pullrequest.NewError(
 				pullrequest.CodeWorkspaceCreation,
@@ -324,6 +352,7 @@ func runPRImport(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return writePRError(cmd, err)
 	}
+	projectPRCoreWorkspaces(cmd.Context(), cfg, cmd.ErrOrStderr(), &result.Workspace)
 	result.PullRequest.Workspace = &result.Workspace
 	return writePRJSON(cmd, result)
 }
@@ -393,6 +422,9 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 			err,
 		))
 	}
+	if guarded && ((prAttachExpectedRuntime == models.WorkspaceBackendHerdrCore) != (cfg.Workspace.UsesCore())) {
+		return writePRError(cmd, service.NewError(service.RegistrationChanged, "workspace runtime changed before attachment", true, nil, nil))
+	}
 	home, err := config.CanonicalHome()
 	if err != nil {
 		return writePRError(cmd, err)
@@ -418,6 +450,7 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 		return writePRError(cmd, err)
 	}
 	var socketName string
+	var coreEndpoint workspaceRuntime.Endpoint
 	err = guard.run(cmd.Context(), func() error {
 		currentVerified, currentErr := importedWorkspaceProvenance(
 			cmd.Context(), args[0],
@@ -445,14 +478,35 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 			}
 			current.Workspace.Generation = currentVerified.liveGeneration
 		}
+		if cfg.Workspace.UsesCore() {
+			current.Workspace.Generation = currentVerified.liveGeneration
+		}
 		record = current
 		establish := func() error {
+			if cfg.Workspace.UsesCore() {
+				if guarded {
+					sessions := newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), cmd.ErrOrStderr())
+					coreEndpoint, currentErr = sessions.ResolveLive(cmd.Context(), workspaceRuntime.Request{
+						SessionName: record.Workspace.SessionName, WorkspacePath: record.Workspace.Path,
+						WorkspaceGeneration: currentVerified.liveGeneration, Protected: true,
+					})
+					if currentErr != nil {
+						return guardedCoreResolutionError(currentErr)
+					}
+					if coreEndpoint.SessionName != prAttachExpectedSession || coreEndpoint.Address != prAttachExpectedAddress || coreEndpoint.CreatedMS != prAttachExpectedCreatedMS {
+						return service.NewError(service.RegistrationChanged, "Core workspace changed before attachment", true, nil, nil)
+					}
+					return nil
+				}
+				coreEndpoint, currentErr = startPRCoreWorkspace(cmd.Context(), record.Workspace, cfg)
+				return currentErr
+			}
 			socketName, currentErr = ensurePRWorkspaceSession(
 				cmd.Context(), record.Workspace, cfg,
 			)
 			return currentErr
 		}
-		if !guarded {
+		if !guarded && !cfg.Workspace.UsesCore() {
 			return establish()
 		}
 		currentErr = withPRWorkspaceGeneration(
@@ -476,10 +530,11 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 	if service.IsCode(err, service.RegistrationChanged) {
 		return writePRError(cmd, err)
 	}
+	if err == nil && cfg.Workspace.UsesCore() {
+		return runPRCoreAttach(cmd, cfg, coreEndpoint, guarded)
+	}
 	if err == nil {
-		err = attachExistingPRWorkspaceSession(
-			cmd.Context(), record.Workspace, cfg, socketName,
-		)
+		err = attachExistingPRWorkspaceSession(cmd.Context(), record.Workspace, cfg, socketName)
 	}
 	if err != nil {
 		message := "failed to attach imported workspace session"
@@ -511,6 +566,48 @@ func defaultWithPRWorkspaceGeneration(
 	return repo.WithIdentity(ctx, workspacePath, shared.IdentityPolicy{FileName: "kwt-generation", Value: generation}, func(*shared.Scope) error { return establish() })
 }
 
+// runPRCoreAttach verifies the Core terminal again and runs hc attach as a
+// child. Failures before the client starts are structured: in a guarded
+// attach, a terminal that exited or changed since the guard is the retryable
+// registration_changed. Once the client runs, it owns the terminal output, so
+// its exit status passes through without a JSON envelope, as tmux's does.
+func runPRCoreAttach(cmd *cobra.Command, cfg *models.Config, endpoint workspaceRuntime.Endpoint, guarded bool) error {
+	sessions := newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), cmd.ErrOrStderr())
+	client, err := sessions.PrepareResidentAttach(cmd.Context(), endpoint)
+	if err != nil {
+		if guarded && (errors.Is(err, workspaceRuntime.ErrNotLive) || errors.Is(err, workspaceRuntime.ErrSessionChanged)) {
+			return writePRError(cmd, service.NewError(service.RegistrationChanged, "Core workspace changed before attachment", true, nil, err))
+		}
+		return writePRError(cmd, pullrequest.NewError(pullrequest.CodeWorkspaceCreation, coreFailureMessage(err, "failed to attach imported workspace session"), false, err))
+	}
+	err = client.Run()
+	if _, exited := errors.AsType[*exec.ExitError](err); exited {
+		cmd.Root().SilenceUsage = true
+		cmd.Root().SilenceErrors = true
+		return err
+	}
+	if err != nil {
+		return writePRError(cmd, pullrequest.NewError(pullrequest.CodeWorkspaceCreation, "failed to start the Core attach client", false, err))
+	}
+	return nil
+}
+
+// coreFailureMessage shows a Core refusal's recovery instructions, which are
+// safe for structured output, and otherwise keeps the generic message.
+func coreFailureMessage(err error, fallback string) string {
+	if recovery, ok := errors.AsType[*herdrcore.RecoveryError](err); ok {
+		return fallback + ": " + recovery.Error()
+	}
+	return fallback
+}
+
+func guardedCoreResolutionError(err error) error {
+	if errors.Is(err, workspaceRuntime.ErrNotLive) {
+		return service.NewError(service.RegistrationChanged, "Core workspace exited before attachment", true, nil, err)
+	}
+	return err
+}
+
 func guardedPRAttachError(err error, guarded bool) error {
 	if !guarded || !errors.Is(err, errImportedPRWorkspaceChanged) {
 		return err
@@ -524,20 +621,48 @@ func guardedPRAttachError(err error, guarded bool) error {
 	)
 }
 
+// expectedCoreAttachFlags validates the Core identity that replaces
+// --expected-socket in a guarded attach to a Core workspace.
+func expectedCoreAttachFlags(cmd *cobra.Command) (bool, error) {
+	set := 0
+	for _, name := range []string{"expected-runtime", "expected-address", "expected-created-ms"} {
+		if commandFlagChanged(cmd, name) {
+			set++
+		}
+	}
+	switch {
+	case set == 0:
+		return false, nil
+	case set != 3 || commandFlagChanged(cmd, "expected-socket"):
+		return true, service.NewError(service.InvalidRequest, "expected Core runtime, address, and creation identity must be provided together, without --expected-socket", false, nil, nil)
+	case prAttachExpectedRuntime != models.WorkspaceBackendHerdrCore:
+		return true, service.NewError(service.InvalidRequest, "expected runtime must be herdr-core", false, nil, nil)
+	case !herdrcore.ValidAddress(prAttachExpectedAddress) || prAttachExpectedCreatedMS <= 0:
+		return true, service.NewError(service.InvalidRequest, "expected Core address or creation identity is invalid", false, nil, nil)
+	}
+	return true, nil
+}
+
 func validateExpectedPRAttachFlags(cmd *cobra.Command) (bool, error) {
+	core, err := expectedCoreAttachFlags(cmd)
+	if err != nil {
+		return false, err
+	}
 	names := []string{
 		"expected-repository",
 		"expected-registration",
 		"expected-generation",
 		"expected-session",
-		"expected-socket",
 	}
 	values := []string{
 		prAttachExpectedRepository,
 		prAttachExpectedRegistration,
 		prAttachExpectedGeneration,
 		prAttachExpectedSession,
-		prAttachExpectedSocket,
+	}
+	if !core {
+		names = append(names, "expected-socket")
+		values = append(values, prAttachExpectedSocket)
 	}
 	changed := 0
 	for _, name := range names {
@@ -545,7 +670,7 @@ func validateExpectedPRAttachFlags(cmd *cobra.Command) (bool, error) {
 			changed++
 		}
 	}
-	if changed == 0 {
+	if changed == 0 && !core {
 		return false, nil
 	}
 	if changed != len(names) {
@@ -589,8 +714,8 @@ func validateExpectedPRAttachFlags(cmd *cobra.Command) (bool, error) {
 		)
 	}
 	if strings.ContainsAny(prAttachExpectedSession, "\t\r\n") ||
-		strings.TrimSpace(prAttachExpectedSocket) != prAttachExpectedSocket ||
-		strings.ContainsAny(prAttachExpectedSocket, "\t\r\n/\\") {
+		(!core && (strings.TrimSpace(prAttachExpectedSocket) != prAttachExpectedSocket ||
+			strings.ContainsAny(prAttachExpectedSocket, "\t\r\n/\\"))) {
 		return false, service.NewError(
 			service.InvalidRequest,
 			"expected protected session identity is invalid",
@@ -616,10 +741,10 @@ func expectedPRAttachMatches(
 	}
 	return record.Workspace.Generation == prAttachExpectedGeneration &&
 		record.Workspace.SessionName == prAttachExpectedSession &&
-		tmux.ProtectedWorkspaceSocketName(
+		(prAttachExpectedRuntime == models.WorkspaceBackendHerdrCore || tmux.ProtectedWorkspaceSocketName(
 			record.Workspace.SessionName,
 			record.Workspace.Path,
-		) == prAttachExpectedSocket
+		) == prAttachExpectedSocket)
 }
 
 func provenanceMatchesProjectClaim(
@@ -1469,6 +1594,49 @@ func nonNilPullRequests(prs []pullrequest.PullRequest) []pullrequest.PullRequest
 	return prs
 }
 
+func prsWithCoreWorkspaces(ctx context.Context, cfg *models.Config, stderr io.Writer, prs []pullrequest.PullRequest) []pullrequest.PullRequest {
+	workspaces := make([]*pullrequest.Workspace, len(prs))
+	for i := range prs {
+		workspaces[i] = prs[i].Workspace
+	}
+	projectPRCoreWorkspaces(ctx, cfg, stderr, workspaces...)
+	return prs
+}
+
+// projectPRCoreWorkspaces reports Core runtime in response copies. It reads
+// Core only; it never starts a terminal or invents an endpoint.
+func projectPRCoreWorkspaces(ctx context.Context, cfg *models.Config, stderr io.Writer, workspaces ...*pullrequest.Workspace) {
+	if !cfg.Workspace.UsesCore() {
+		return
+	}
+	var pending []*pullrequest.Workspace
+	var requests []workspaceRuntime.Request
+	for _, w := range workspaces {
+		if w == nil {
+			continue
+		}
+		w.TmuxSocketName, w.WorkspaceRuntime = "", models.WorkspaceBackendHerdrCore
+		if w.WorkspaceAddress != "" || w.Path == "" || w.SessionName == "" || w.Generation == "" {
+			continue
+		}
+		pending = append(pending, w)
+		requests = append(requests, workspaceRuntime.Request{SessionName: w.SessionName, WorkspacePath: w.Path, WorkspaceGeneration: w.Generation, Protected: true})
+	}
+	if len(requests) == 0 {
+		return
+	}
+	resolutions, err := newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), stderr).ResolveAllBestEffort(ctx, requests)
+	if err != nil || len(resolutions) != len(pending) {
+		return
+	}
+	for i, r := range resolutions {
+		// Guarded attach compares this verified name with the published session.
+		if r.Err == nil && r.Session.Live && r.Session.Endpoint.SessionName == pending[i].SessionName {
+			pending[i].WorkspaceAddress, pending[i].WorkspaceCreatedMS = r.Session.Endpoint.Address, r.Session.Endpoint.CreatedMS
+		}
+	}
+}
+
 func writePRJSON(cmd *cobra.Command, value any) error {
 	encoder := json.NewEncoder(cmd.OutOrStdout())
 	encoder.SetIndent("", "  ")
@@ -1525,4 +1693,14 @@ func prExitCode(code pullrequest.ErrorCode) int {
 	default:
 		return 1
 	}
+}
+
+func startPRCoreWorkspace(ctx context.Context, workspace pullrequest.Workspace, cfg *models.Config) (workspaceRuntime.Endpoint, error) {
+	if workspace.Path == "" || workspace.SessionName == "" || workspace.Generation == "" {
+		return workspaceRuntime.Endpoint{}, fmt.Errorf("imported Core workspace lacks current identity")
+	}
+	sessions := newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), os.Stderr)
+	return sessions.EstablishProtected(ctx, workspaceRuntime.Request{
+		SessionName: workspace.SessionName, WorkspacePath: workspace.Path, WorkspaceGeneration: workspace.Generation,
+	})
 }

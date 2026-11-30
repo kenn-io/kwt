@@ -11,8 +11,11 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/herdrcore"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/tmux"
+	"go.kenn.io/kwt/internal/utils"
+	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -99,20 +102,11 @@ func (s *removalService) Remove(
 	if err := ctx.Err(); err != nil {
 		return result, classifyRemovalError(err, result)
 	}
-	var protectedNames []string
-	if request.Session != nil {
-		configSnapshot, err := config.LoadGlobalSnapshotAtWithExpansion(
-			s.home,
-			request.Expansion.expandPath,
-		)
-		if err != nil {
-			return result, classifyRemovalError(
-				fmt.Errorf("reload removal credential policy: %w", err),
-				result,
-			)
-		}
-		protectedNames = credentials.ProtectedNames(configSnapshot.Config)
+	configSnapshot, err := config.LoadGlobalSnapshotAtWithExpansion(s.home, request.Expansion.expandPath)
+	if err != nil {
+		return result, classifyRemovalError(fmt.Errorf("reload removal runtime policy: %w", err), result)
 	}
+	protectedNames := credentials.ProtectedNames(configSnapshot.Config)
 
 	repository := newRemovalInventoryGit(ctx, request.RepositoryPath, protectedNames)
 	root, err := repository.GetMainRepositoryPath()
@@ -195,6 +189,10 @@ func (s *removalService) Remove(
 		Force:                request.Force, DeleteObservedBranch: request.DeleteBranch, ForceObservedBranch: request.ForceDeleteBranch,
 		Claim: func(_ context.Context, preflight func() error, remove func() (shared.RemovalResult, error)) (bool, error) {
 			return reg.RemoveIfMatchAfter(request.Path, record, func() error {
+				cleanupCore, err := PrepareCoreWorkspaceRemoval(ctx, configSnapshot.Config, request.Path, request.ExpectedGeneration)
+				if err != nil {
+					return err
+				}
 				if request.Session != nil {
 					sessionCondition := *request.Session
 					// compat(kag1): default-server adoption
@@ -236,6 +234,9 @@ func (s *removalService) Remove(
 					}
 				}
 				effects, cleanupErr := remove()
+				if effects.RegistrationRemoved {
+					cleanupErr = errors.Join(cleanupErr, cleanupCore())
+				}
 				mutationErr = cleanupErr
 
 				if effects.RegistrationRemoved {
@@ -370,4 +371,58 @@ func requestSafePath(path string) string {
 		return path
 	}
 	return ""
+}
+
+// PrepareCoreWorkspaceRemoval refuses to remove a checkout while a Herdr Core
+// workspace may still run in it, and returns cleanup for the checkout's own
+// finished records. Direct, session, force and prune removals all use it:
+// force relaxes Git's dirty-worktree policy, never live runtime protection.
+// Call it under the repository removal lock and run cleanup after a removal
+// that dropped the registration. An unreachable configured Core fails closed,
+// since it is no proof that no workspace survives.
+func PrepareCoreWorkspaceRemoval(ctx context.Context, cfg *models.Config, path, generation string) (func() error, error) {
+	noCleanup := func() error { return nil }
+	if cfg.Workspace.CoreSocket == "" {
+		return noCleanup, nil
+	}
+	core := herdrcore.NewCore(cfg.Workspace.CoreSocket, nil)
+	terminals, err := core.List(ctx)
+	if err != nil {
+		return nil, service.NewError(service.ProtectedEndpointInventoryIncomplete, "cannot verify Core workspace state; start the configured Core and retry", true, nil, err)
+	}
+	var history []herdrcore.Terminal
+	for _, t := range terminals {
+		if !herdrcore.ReservedContext(t.Context()) || !coreWorkspaceInCheckout(t, path, generation) {
+			continue
+		}
+		if !t.Finished() {
+			message := fmt.Sprintf("a live Core workspace runs in this worktree; stop it with %s before removal", core.Hint("kill", t.Address))
+			return nil, service.NewError(service.ProtectedSessionLive, message, false, nil, nil)
+		}
+		// Directory workspaces inside the checkout keep their history; only
+		// the checkout's own finished records go with it.
+		if generation != "" && t.WorkspaceGeneration() == generation {
+			history = append(history, t)
+		}
+	}
+	return func() error {
+		var errs []error
+		for _, t := range history {
+			if err := core.RemoveFinished(ctx, t); err != nil {
+				errs = append(errs, fmt.Errorf("clean finished Core workspace %s: %w", t.Address, err))
+			}
+		}
+		return errors.Join(errs...)
+	}, nil
+}
+
+// coreWorkspaceInCheckout reports whether a workspace terminal depends on the
+// checkout at path: it belongs to the checkout's generation, a directory
+// workspace inside the checkout recorded that generation, or the terminal
+// was launched at or below path.
+func coreWorkspaceInCheckout(t herdrcore.Terminal, path, generation string) bool {
+	if generation != "" && (t.WorkspaceGeneration() == generation || t.ContainingGeneration() == generation) {
+		return true
+	}
+	return utils.IsSameOrChildPath(t.Directory, path) || utils.IsSameOrChildPathLexical(t.Directory, path)
 }

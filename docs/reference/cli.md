@@ -50,6 +50,7 @@ underlying tmux error.
 | `kwt rex`        | List, attach, create, and control Rex terminals and windows. |
 | `kwt sync`       | Publish and inspect multi-machine sync state.                |
 | `kwt ssh`        | Resolve, lease, and use reviewed OpenSSH routes.             |
+| `kwt herdr`      | Manage standalone Herdr Core terminals.                      |
 | `kwt tmux`       | Manage standalone tmux sessions.                             |
 | `kwt workspace`  | Browse, add, list, and remove directory workspaces.          |
 | `kwt config`     | Read and write config values.                                |
@@ -434,9 +435,12 @@ acknowledgement that opts in to its layout and pane commands.
 With no argument, `kwt open` fuzzy-picks a worktree. A pattern narrows the
 cross-project list and opens the sole match directly. An exact registered
 directory workspace path resolves before Git worktree discovery. Kwt creates
-or repairs the canonical tmux workspace on the dedicated `kwt` server with its
-resolved layout before attaching. On POSIX systems, the equivalent manual
-inventory command is:
+or reuses the workspace through the global `workspace.backend` setting.
+The default tmux backend creates or repairs the canonical workspace on the
+dedicated `kwt` server with its resolved layout before attaching. See
+[Core workspaces](../workflows/agent-workspaces.md#choose-herdr-core) for the
+required socket, single-terminal layout support, and history behavior.
+On POSIX systems, the equivalent manual tmux inventory command is:
 
 ```sh
 env -u TMUX_TMPDIR tmux -L kwt list-sessions
@@ -475,10 +479,11 @@ client may require sending the prefix twice. Protected attachment uses the same
 cross-server nesting mechanism while retaining its stricter environment rules.
 
 `kwt open <exact-workspace-path> --start-session` performs the same layout and
-session bootstrap without attaching a client. Use it before an external
-direct tmux client attaches to a session that may not exist yet. Registered
-directory paths resolve from the workspace registry; worktree paths resolve
-directly from Git rather than the global worktree base. Both `--start-session`
+session bootstrap without attaching a client. Its JSON result preserves the
+selected runtime and address separately from tmux socket fields. Use it before
+an external direct tmux client attaches to a session that may not exist yet.
+Registered directory paths resolve from the workspace registry. Worktree paths
+resolve directly from Git rather than the global worktree base. Both `--start-session`
 and guarded opens (`--expected-*`) skip interactive `.kwt.toml` trust prompts
 while still honoring already-trusted target configs, keeping automation
 noninteractive and supporting both plain directories and linked worktrees stored
@@ -522,7 +527,7 @@ and browsing never creates or changes kwt settings.
 
 `workspace add [path]` registers a plain directory. The `workspace remove`
 command accepts its name and unregisters it without deleting the directory or
-killing a live tmux session. `workspace list` reports registered directories
+stopping a live workspace. `workspace list` reports registered directories
 and session state.
 
 Use `workspace remove --if-path <path> -- <name>` with the exact name and
@@ -534,7 +539,9 @@ absolute `path`, effective `session_name`, and boolean `session_live`. An empty
 registry emits `[]` with no table prose. When a workspace was renamed while its
 session remained live, `session_name` reports that matching live session so
 clients can attach to it; otherwise it reports the canonical name kwt will use
-when establishing the session.
+when establishing the session. Core records also carry the separate
+`workspace_runtime`, `workspace_address`, and `workspace_created_ms` fields,
+and report `tmux_attach_mode: "none"`.
 
 ## `kwt list`
 
@@ -554,6 +561,14 @@ conventional `.bare/` plus `main/` layout, the `main/` checkout retains
 identity for conditional removal), `repository` (the `host/owner/name` slug,
 or a `local/<path>` fallback for a repository without a usable remote, described
 below), `session_name`, `tmux_socket_name`, and `tmux_attach_mode`.
+Core entries additionally report `workspace_runtime: "herdr-core"`,
+`workspace_address`, and `workspace_created_ms`; they omit `tmux_socket_name`
+and report `tmux_attach_mode: "none"`, or `"protected"` for an imported pull
+request. Clients that do not recognize the mode must not attach with tmux.
+An offline Core workspace has no address until an explicit open establishes
+one. Treat the address and creation timestamp together as the exact observed
+identity. Refresh does not start Core or create a terminal; an unreachable
+configured socket produces a degraded inventory note and an offline endpoint.
 When a branch is switched or renamed while its session remains live,
 `session_name` reports that verified live name even though its branch component
 is stale. Otherwise it reports the canonical name kwt will use for the next
@@ -1451,15 +1466,20 @@ to resolve the block:
 `kwt pr list` and `kwt pr import` are the noninteractive, structured boundary
 for pull-request clients. kwt owns provider calls, ref handling, branch and
 workspace naming, normal worktree creation and setup, push configuration,
-provenance, and tmux session naming. See [Pull-request
+provenance, and session naming. See [Pull-request
 automation](pull-requests.md) for the JSON and exit-status contract.
 Every imported workspace record includes `tmux_attach_mode: "protected"`.
 An attachable record also includes `tmux_socket_name`; an empty socket means the
 protected endpoint is unresolved, not that the default tmux server should be
 used.
+With `workspace.backend = "herdr-core"`, `pr list` and `pr import` report
+`workspace_runtime: "herdr-core"` and omit `tmux_socket_name`.
+`workspace_address` and `workspace_created_ms` appear only for a verified live
+Core terminal; neither command starts Core.
 `pr import --start-session` additionally establishes a blank shell-only
-session without attaching, for clients that provide their own direct tmux
-presentation. It does not execute configured layouts or agent commands.
+session (a Core terminal under herdr Core) without attaching, for clients that
+provide their own direct presentation. It does not execute configured layouts
+or agent commands.
 Automation clients may pass `--expected-repository` and
 `--expected-registration` together to bind an import to the selected
 `kwt projects --json` record. Kwt revalidates that authority under the project
@@ -1476,6 +1496,13 @@ Automation clients may additionally pass `--expected-repository`,
 under the project lifecycle fence before creating or repairing the protected
 session; a mismatch fails with retryable `registration_changed` and does not
 touch tmux. Omit all five flags for ordinary interactive attachment.
+For a Core workspace, use `--expected-repository`, `--expected-registration`,
+`--expected-generation`, and `--expected-session` together with
+`--expected-runtime herdr-core`, `--expected-address`, and
+`--expected-created-ms` from inventory instead of `--expected-socket`. This
+guarded form attaches only to the same live Core terminal whose label matches
+`--expected-session`; it does not create a replacement when the recorded
+endpoint has exited.
 Provenance with a durable generation applies only to that exact worktree
 incarnation. If the path is later reused, stale provenance neither protects the
 replacement from ordinary `kwt open` nor authorizes `kwt pr attach` or merged
@@ -1644,3 +1671,57 @@ launcher variables in its global environment table.
 Commands intended to launch the dashboard or attach to tmux require an
 interactive terminal. In non-interactive contexts, use data-oriented commands
 such as `list`, `status`, `get`, and `exec`.
+
+## `kwt herdr`
+
+Requires the Herdr Core CLI, `hc`, on `PATH`; this is separate from the older
+`herdr` multiplexer. Commands operate on the current local Core session and
+only terminals carrying `kwt.managed=true`. Remote terminals and personal
+terminals are excluded. kwt does not install Core or change its settings.
+
+```sh
+kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach] [--auto-cleanup] "command"
+kwt herdr list [--all] [--json | --csv] [--watch]
+kwt herdr attach <address-or-pattern>
+kwt herdr kill [<address-or-pattern> | --all] [--force]
+```
+
+`run` executes a shell command in the current directory or a resolved worktree.
+Quote a command containing shell syntax; use `--` before command arguments
+that begin with a dash. kwt starts the terminal detached and allows it to
+outlive its parent. `--no-detach` attaches immediately; Ctrl+\ detaches.
+`--id` defaults to a command/directory identifier and `--context` to `run`.
+They are labels, so identifiers do not need Core terminal-name syntax. The
+contexts `workspace` and `protected-workspace` are reserved for workspace
+terminals.
+
+Before invoking the shell, kwt's internal helper removes the built-in GitHub
+and fleet credential variables and the configured fleet token variable from
+the environment inherited from Core. Core still supplies its own terminal
+identity and environment. The helper runs from the same kwt executable that
+created the terminal; leave that executable available during launch.
+
+An ordinary command exit leaves Core's finished terminal record and history.
+`--auto-cleanup` delegates removal to Core's `--rm` lifecycle (after exit is
+observed). It does not restart a shell or retry a command. A launch error may
+have an uncertain outcome: inspect `kwt herdr list --all` before retrying.
+
+`list` shows address, identifier, context, state, and launch directory. JSON
+includes the Core address, name, labels, argv, cwd, state, creation timestamp,
+exit code and agent status when supplied by Core. `--watch` refreshes every
+five seconds and stops on cancellation; JSON and CSV cannot be combined.
+
+`attach` and `kill` accept an exact immutable address or a case-insensitive
+substring of the identifier, context, or name. Multiple matches require a
+more specific pattern or exact address; no arbitrary terminal is selected.
+`kill` confirms unless `--force` is supplied. `--all` covers kwt-managed local
+terminals, including finished records. Live terminals are killed before their
+records are removed; finished records are removed directly. Errors stop that
+operation and never trigger automatic retries.
+
+These standalone commands keep their command-and-exit behavior regardless of
+`workspace.backend`. The optional [Core workspace
+backend](../workflows/agent-workspaces.md#choose-herdr-core) routes ordinary
+workspace launch and dashboard operations through Core, while retaining
+protected PR provenance and credential policy. Stop live Core terminals before
+removing their checkout.
