@@ -3314,7 +3314,7 @@ func TestPRImportRunsSetupOnlyForCreated(t *testing.T) {
 	repository := pullrequest.Repository{Provider: "github", Identity: project.Identity, Host: "github.com", Owner: "acme", Name: "widget", CloneURL: "https://github.com/acme/widget.git"}
 	provider := &setupPRProvider{request: pullrequest.PullRequest{ID: pullrequest.OpaqueID(project.Identity, 17), Provider: "github", Repository: repository, Number: 17, URL: "https://github.com/acme/widget/pull/17", State: "open", HeadSHA: head, Source: pullrequest.Branch{Repository: repository, Name: "feature/test"}, Target: pullrequest.Branch{Repository: repository, Name: "main"}}}
 	g := gitadapter.New(repo)
-	backend := pullrequest.NewGitBackend(g, worktree.New(g, cfg), project, nil, "")
+	backend := pullrequest.NewGitBackend(g, worktree.New(g, cfg), project, nil, "", nil)
 	service := pullrequest.NewService(provider, backend, pullrequest.NewFileStore(prStorePath()))
 	withPRCommandDeps(t, cfg, service)
 	inspectPRProjectClone = defaultInspectPRProjectClone
