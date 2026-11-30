@@ -63,7 +63,7 @@ func newRunner(
 			run = func(ctx context.Context, arguments []string, directory string, environment []string) (int, error) {
 				return runSSHProcess(ctx, arguments, directory, environment,
 					func(ctx context.Context, argv []string, directory string, environment []string, input []byte) ([]byte, []byte, int, error) {
-						return runOutputWithStderr(ctx, argv, directory, environment, input, browser)
+						return runOutputWithStderr(ctx, argv, directory, environment, input, false, browser)
 					})
 			}
 		}
