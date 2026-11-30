@@ -208,8 +208,10 @@ runs once, from the new worktree, after checkout, and not on a repeated import
 or a later `kwt open`. Templates render as they do for `kwt add -b`, which is
 unchanged. For a branch name with shell-special characters (anything other than
 letters, digits and `._-/+=@,%#`, or not starting with a letter or digit),
-commands that use the branch, path or hash are skipped with a warning; other
-commands still run.
+commands that use the branch or path are skipped with a warning; other
+commands still run. A command is also skipped when a line using the branch or
+path could end one of its here-documents, such as a branch named `EOF` on its
+own line inside `<<EOF`.
 Output goes to stderr, a failing command is a warning, the remaining commands
 still run, and the worktree is kept. kwt-managed credentials are removed from
 the setup environment.

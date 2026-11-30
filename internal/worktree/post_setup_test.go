@@ -213,14 +213,40 @@ func TestUnreviewedSetupSkipsUnsafeBranch(t *testing.T) {
 		t.Run(branch, func(t *testing.T) {
 			m, dir := unreviewedSetupFixture(t,
 				`printf ran > ran`,
+				`printf %s {{.Hash}} > hashed`,
 				`printf %s {{.Branch}} > echoed`,
 				`printf %s "{{.Path}}" > pathed`,
 			)
 			m.RunUnreviewedSetup(t.Context(), branch, dir)
+			for _, name := range []string{"ran", "hashed"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+					t.Errorf("branch-independent command did not run: %v", err)
+				}
+			}
+			for _, name := range []string{"echoed", "pathed", "injected"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+					t.Errorf("%s exists: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestUnreviewedSetupSkipsHereDocDelimiterBranch(t *testing.T) {
+	for _, tc := range []struct{ branch, command string }{
+		{"EOF", "cat > info <<EOF\n{{.Branch}}\ntouch injected\nEOF"},
+		{"EOF", "cat > info <<'EOF'\n{{.Branch}}\ntouch injected\nEOF"},
+		{"EOF", "cat > info << \"E\"OF\n{{.Branch}}\ntouch injected\nEOF"},
+		{"EOF", "cat > info <<-EOF\n\t{{.Branch}}\n\ttouch injected\n\tEOF"},
+		{"END", "cat > info <<END_\n{{.Branch}}_\ntouch injected\nEND_"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			m, dir := unreviewedSetupFixture(t, `printf ran > ran`, tc.command)
+			m.RunUnreviewedSetup(t.Context(), tc.branch, dir)
 			if _, err := os.Stat(filepath.Join(dir, "ran")); err != nil {
 				t.Errorf("branch-independent command did not run: %v", err)
 			}
-			for _, name := range []string{"echoed", "pathed", "injected"} {
+			for _, name := range []string{"info", "injected"} {
 				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
 					t.Errorf("%s exists: %v", name, err)
 				}

@@ -108,33 +108,78 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 	runRenderedSetup(ctx, executor, path, branchSafeCommands(setting.SetupCommands, data), data)
 }
 
-// branchSafeCommands returns commands unchanged for a shell-safe branch. For
-// any other branch it drops, with one warning, each command whose rendering
-// depends on a branch-derived value (Branch, Path, Hash): a command depends on
-// them when rendering with those values changed alters its text. Commands that
-// fail to render stay so runRenderedSetup reports the template error.
+// branchSafeCommands drops, with a warning, each command whose rendering
+// depends on the branch-derived Branch or Path values when that rendering could
+// let the branch name change how the shell reads the command: the branch holds
+// shell-special characters, or a line carrying those values matches a
+// here-document delimiter and would end the document early. A command depends
+// on the values when rendering with them changed alters its text; Hash is hex
+// and never unsafe. Commands that fail to render stay so runRenderedSetup
+// reports the template error.
 func branchSafeCommands(commands []string, data *template.TemplateData) []string {
-	if shellSafeBranch(data.Branch) {
-		return commands
-	}
 	// A NUL on both sides differs from every real value, which cannot hold one.
 	altered := *data
-	altered.Branch, altered.Path, altered.Hash = "\x00"+data.Branch+"\x00", "\x00"+data.Path+"\x00", "\x00"+data.Hash+"\x00"
+	altered.Branch, altered.Path = "\x00"+data.Branch+"\x00", "\x00"+data.Path+"\x00"
 	actual, other := template.RenderCommands(commands, data), template.RenderCommands(commands, &altered)
+	safeBranch := shellSafeBranch(data.Branch)
 	kept := make([]string, 0, len(commands))
+	var unsafe, delimiter int
 	for i, cmd := range commands {
-		if actual[i].Err != nil || (other[i].Err == nil && other[i].Rendered == actual[i].Rendered) {
-			kept = append(kept, cmd)
+		switch {
+		case actual[i].Err != nil || (other[i].Err == nil && other[i].Rendered == actual[i].Rendered):
+		case !safeBranch:
+			unsafe++
+			continue
+		case endsHereDocument(actual[i].Rendered, other[i].Rendered):
+			delimiter++
+			continue
 		}
+		kept = append(kept, cmd)
 	}
-	if skipped := len(commands) - len(kept); skipped > 0 {
-		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d setup command(s) that use the branch, path or hash: branch name contains characters unsafe for shell commands\n", skipped)
+	if unsafe > 0 {
+		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d setup command(s) that use the branch or path: branch name contains characters unsafe for shell commands\n", unsafe)
+	}
+	if delimiter > 0 {
+		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d setup command(s) where a line using the branch or path matches a here-document delimiter\n", delimiter)
 	}
 	return kept
 }
 
-// shellSafeBranch reports whether a branch name is plain data in any shell
-// context, so rendering it into trusted setup commands cannot inject code.
+// endsHereDocument reports whether a line of rendered that carries
+// branch-derived text (it differs from the same line of altered) could close a
+// here-document: with leading tabs removed, it appears in a line that opens one,
+// once quotes and backslashes, which the shell strips from delimiters, are gone.
+func endsHereDocument(rendered, altered string) bool {
+	if !strings.Contains(rendered, "<<") {
+		return false
+	}
+	lines, otherLines := strings.Split(rendered, "\n"), strings.Split(altered, "\n")
+	if len(lines) != len(otherLines) {
+		return true
+	}
+	unquote := strings.NewReplacer(`'`, "", `"`, "", `\`, "")
+	var openers []string
+	for _, line := range lines {
+		if strings.Contains(line, "<<") {
+			openers = append(openers, unquote.Replace(line))
+		}
+	}
+	for i, line := range lines {
+		if line == otherLines[i] {
+			continue
+		}
+		candidate := strings.TrimLeft(line, "\t")
+		for _, opener := range openers {
+			if strings.Contains(opener, candidate) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// shellSafeBranch reports whether a branch name cannot inject shell syntax
+// into a word, quoted string, or here-document line of a setup command.
 func shellSafeBranch(branch string) bool {
 	for i, r := range branch {
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && (i == 0 || !strings.ContainsRune("._-/+=@,%#", r)) {
