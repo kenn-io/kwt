@@ -334,11 +334,16 @@ Multiplexed-client arguments reapply the final target's reviewed
 `SetEnv` values remain in daemon-owned ephemeral configuration rather than
 appearing in argv.
 
-The daemon lease bridge requires a persistent OpenSSH master. A platform that
-cannot provide multiplexing returns `ssh_route_unreviewable` instead of
-publishing direct-connect arguments outside the daemon's prompt and trust
-boundary. The embeddable Go API may still return a masterless lease to an
-in-process owner that provides that direct execution boundary itself.
+On platforms where OpenSSH does not support persistent multiplexing (such as
+Windows), `kwt ssh lease` runs a connect-time verification probe through the
+daemon's forced askpass channel so host-key review still happens before the
+lease completes. Interactive password and passphrase prompts are rejected with
+`ssh_interaction_required` because no persistent master exists to hold them
+across follow-up commands; use an SSH key, the OpenSSH agent, or browser
+authentication instead. Published masterless lease arguments lock
+`StrictHostKeyChecking=yes`, `ControlMaster=no`, `ControlPersist=no`,
+`-S none`, and `BatchMode=yes`, while the daemon retains and cleans up any
+private projection file on release or expiry.
 
 The daemon expires a lease after thirty seconds without a successful touch.
 Release and expiry cleanup are bounded; a timed-out cleanup retains the lease
