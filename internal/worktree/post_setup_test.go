@@ -2,6 +2,10 @@ package worktree
 
 import (
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -155,5 +159,113 @@ func TestRunPostWorktreeSetup_NoMatchingRepoSetting(t *testing.T) {
 	}
 	if len(exec.calls) != 0 {
 		t.Errorf("expected no executor calls, got %d", len(exec.calls))
+	}
+}
+
+func unreviewedSetupFixture(t *testing.T, commands ...string) (*Manager, string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh unavailable")
+	}
+	dir := filepath.Join(t.TempDir(), "path space")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("KWT_HOME", t.TempDir())
+	git := &mockGit{repoPath: "/mock/repo/path", repoURL: "https://github.com/test/repo"}
+	setting := models.RepositorySetting{Repository: "/mock/repo/path", SetupUnreviewedCheckouts: true, SetupCommands: commands}
+	return buildManagerWithRepoSetting(git, setting), dir
+}
+
+func TestUnreviewedSetupRunsOptedInCommands(t *testing.T) {
+	m, dir := unreviewedSetupFixture(t,
+		`printf '%s\n' {{.Branch}} "{{.Path}}" "$KWT_GITHUB_TOKEN" "$CUSTOM_FLEET_TOKEN" > result`,
+		`pwd > cwd`,
+	)
+	t.Setenv("KWT_GITHUB_TOKEN", "secret")
+	t.Setenv("CUSTOM_FLEET_TOKEN", "secret")
+	m.config.Fleet.TokenEnv = "CUSTOM_FLEET_TOKEN"
+	m.RunUnreviewedSetup(t.Context(), "fix/café", dir)
+	got, err := os.ReadFile(filepath.Join(dir, "result"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "fix/café\n"+dir+"\n\n\n" {
+		t.Fatalf("result = %q", got)
+	}
+	cwd, err := os.ReadFile(filepath.Join(dir, "cwd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := filepath.EvalSymlinks(dir)
+	if got, _ := filepath.EvalSymlinks(strings.TrimSpace(string(cwd))); got != want {
+		t.Fatalf("cwd = %q, want %q", got, want)
+	}
+}
+
+func TestUnreviewedSetupSkipsUnsafeBranch(t *testing.T) {
+	for _, branch := range []string{"feature/x$(touch${IFS}injected)", "o'b", "a;b", "#x"} {
+		t.Run(branch, func(t *testing.T) {
+			m, dir := unreviewedSetupFixture(t,
+				`printf ran > ran`,
+				`printf %s {{.Hash}} > hashed`,
+				`printf %s {{.Branch}} > echoed`,
+				`printf %s "{{.Path}}" > pathed`,
+			)
+			m.RunUnreviewedSetup(t.Context(), branch, dir)
+			for _, name := range []string{"ran", "hashed"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+					t.Errorf("branch-independent command did not run: %v", err)
+				}
+			}
+			for _, name := range []string{"echoed", "pathed", "injected"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+					t.Errorf("%s exists: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestUnreviewedSetupSkipsBranchInHereDocument(t *testing.T) {
+	for _, tc := range []struct{ branch, command string }{
+		{"EOF", "cat > info <<E\\\nOF\n{{.Branch}}\ntouch injected\nEOF"},
+		{"EOF", "cat > info <\\\n<EOF\n{{.Branch}}\ntouch injected\nEOF"},
+		{"EOF", "cat > info <\\\n<'EOF'\n{{.Branch}}\ntouch injected\nEOF"},
+		{"EOF", "cat > info <<EOF\n{{.Branch}}\ntouch injected\nEOF"},
+		{"EOF", "cat > info <<'EOF'\n{{.Branch}}\ntouch injected\nEOF"},
+		{"EOF", "cat > info << \"E\"OF\n{{.Branch}}\ntouch injected\nEOF"},
+		{"EOF", "cat > info <<-EOF\n\t{{.Branch}}\n\ttouch injected\n\tEOF"},
+		{"END", "cat > info <<END_\n{{.Branch}}_\ntouch injected\nEND_"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			m, dir := unreviewedSetupFixture(t, `printf ran > ran`, tc.command)
+			m.RunUnreviewedSetup(t.Context(), tc.branch, dir)
+			if _, err := os.Stat(filepath.Join(dir, "ran")); err != nil {
+				t.Errorf("branch-independent command did not run: %v", err)
+			}
+			for _, name := range []string{"info", "injected"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+					t.Errorf("%s exists: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestUnreviewedSetupRunsHereDocumentOpenedWithBranch(t *testing.T) {
+	m, dir := unreviewedSetupFixture(t, "cat > {{.Branch}}.txt <<EOF\nstatic\nEOF")
+	m.RunUnreviewedSetup(t.Context(), "work", dir)
+	got, err := os.ReadFile(filepath.Join(dir, "work.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "static\n" {
+		t.Fatalf("work.txt = %q", got)
 	}
 }

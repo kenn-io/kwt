@@ -44,9 +44,17 @@ creation unsurprising:
 - ref and branch values are passed as arguments, never shell source;
 - automated checkout disables configured hooks, filters, and recursive
   submodule updates;
-- imported existing branches do not automatically run `copy_files`,
-  `setup_commands`, layouts, or pane commands; and
+- imported existing branches do not automatically run `copy_files`, layouts,
+  or pane commands, and run `setup_commands` only when the repository's trusted
+  configuration sets `setup_unreviewed_checkouts = true`; and
 - `kwt`-managed tokens are removed from checkout and workspace processes.
+
+That opt-in trusts the repository's checkouts for its setup commands, which may
+run programs from unreviewed files. When the branch name contains
+shell-special characters, commands that use the branch or path are skipped
+with a warning; other commands still run. Multi-line commands that use them after
+the first line are skipped for every branch, since a name such as `EOF` could
+end a here-document early.
 
 After checkout, the worktree participates in normal status, discovery, and
 fleet observation. Opening it is the explicit opt-in to create its configured

@@ -127,6 +127,9 @@ type RepositorySetting struct {
 	SetupCommands []string `mapstructure:"setup_commands"` // Commands to run in new worktree
 	CopyFiles     []string `mapstructure:"copy_files"`     // Files/globs to copy into new worktree
 	BaseDir       string   `mapstructure:"basedir"`        // Override global worktree.basedir for this repository
+
+	// SetupUnreviewedCheckouts also runs SetupCommands for existing-branch and PR-import worktrees.
+	SetupUnreviewedCheckouts bool `mapstructure:"setup_unreviewed_checkouts"`
 }
 
 // Project records a repository kwt has touched so cross-project commands can

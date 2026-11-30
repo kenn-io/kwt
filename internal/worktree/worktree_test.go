@@ -231,50 +231,70 @@ func (m *mockGit) GetBareContainerPath() (string, error) {
 }
 
 func TestManagerAddTrackingUsesRemoteSource(t *testing.T) {
-	baseDir := t.TempDir()
-	repoDir := t.TempDir()
-	worktreePath := filepath.Join(baseDir, "remote-worktree")
-	require.NoError(t, os.MkdirAll(worktreePath, 0755))
-	require.NoError(t, os.WriteFile(
-		filepath.Join(repoDir, "copy-me"),
-		[]byte("untrusted"),
-		0644,
-	))
-	mockG := &mockGit{repoPath: repoDir}
-	state := &mockRemoteSourceState{}
-	manager := newMockManager(mockG, &models.Config{
-		Worktree: models.WorktreeConfig{
-			BaseDir:   baseDir,
-			AutoMkdir: true,
-		},
-		RepositorySettings: []models.RepositorySetting{{
-			Repository:    repoDir,
-			CopyFiles:     []string{"copy-me"},
-			SetupCommands: []string{"touch setup-ran"},
-		}},
-		Fleet: models.FleetConfig{TokenEnv: "Custom_Fleet_Token"},
-	})
-	manager.openRemoteSourceState = func() (remoteSourceState, error) {
-		return state, nil
+	for _, tc := range []struct {
+		name  string
+		optIn bool
+	}{
+		{"default", false},
+		{"opted-in", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.optIn && runtime.GOOS == "windows" {
+				t.Skip("setup uses POSIX shell")
+			}
+			baseDir := t.TempDir()
+			repoDir := t.TempDir()
+			worktreePath := filepath.Join(baseDir, "remote-worktree")
+			require.NoError(t, os.MkdirAll(worktreePath, 0755))
+			require.NoError(t, os.WriteFile(
+				filepath.Join(repoDir, "copy-me"),
+				[]byte("untrusted"),
+				0644,
+			))
+			mockG := &mockGit{repoPath: repoDir}
+			state := &mockRemoteSourceState{}
+			manager := newMockManager(mockG, &models.Config{
+				Worktree: models.WorktreeConfig{
+					BaseDir:   baseDir,
+					AutoMkdir: true,
+				},
+				RepositorySettings: []models.RepositorySetting{{
+					Repository:               repoDir,
+					SetupUnreviewedCheckouts: tc.optIn,
+					CopyFiles:                []string{"copy-me"},
+					SetupCommands:            []string{"printf %s {{.Branch}} > setup-ran"},
+				}},
+				Fleet: models.FleetConfig{TokenEnv: "Custom_Fleet_Token"},
+			})
+			manager.openRemoteSourceState = func() (remoteSourceState, error) {
+				return state, nil
+			}
+
+			created, err := manager.Create(t.Context(), CreateOptions{Branch: "feature/remote", Source: "origin/feature/remote", Path: worktreePath})
+			path := created.Path
+
+			require.NoError(t, err)
+			assert.Equal(t, worktreePath, path)
+			require.Len(t, mockG.worktrees, 1)
+			assert.Equal(t, "feature/remote", mockG.worktrees[0].Branch)
+			assert.Equal(t, "origin/feature/remote", mockG.trackingSource)
+			require.Contains(t, state.entries, worktreePath)
+			assert.True(t, state.entries[worktreePath].UnreviewedRemoteSource)
+			assert.Equal(
+				t,
+				"0123456789abcdef0123456789abcdef",
+				state.entries[worktreePath].Generation,
+			)
+			assert.NoFileExists(t, filepath.Join(worktreePath, "copy-me"))
+			if !tc.optIn {
+				assert.NoFileExists(t, filepath.Join(worktreePath, "setup-ran"))
+				return
+			}
+			got, err := os.ReadFile(filepath.Join(worktreePath, "setup-ran"))
+			require.NoError(t, err)
+			assert.Equal(t, "feature/remote", string(got))
+		})
 	}
-
-	created, err := manager.Create(t.Context(), CreateOptions{Branch: "feature/remote", Source: "origin/feature/remote", Path: worktreePath})
-	path := created.Path
-
-	require.NoError(t, err)
-	assert.Equal(t, worktreePath, path)
-	require.Len(t, mockG.worktrees, 1)
-	assert.Equal(t, "feature/remote", mockG.worktrees[0].Branch)
-	assert.Equal(t, "origin/feature/remote", mockG.trackingSource)
-	require.Contains(t, state.entries, worktreePath)
-	assert.True(t, state.entries[worktreePath].UnreviewedRemoteSource)
-	assert.Equal(
-		t,
-		"0123456789abcdef0123456789abcdef",
-		state.entries[worktreePath].Generation,
-	)
-	assert.NoFileExists(t, filepath.Join(worktreePath, "copy-me"))
-	assert.NoFileExists(t, filepath.Join(worktreePath, "setup-ran"))
 }
 
 func TestManagerAddExistingMarksSourceUnreviewedAndSkipsSetup(t *testing.T) {

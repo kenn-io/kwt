@@ -3402,7 +3402,8 @@ func TestTUIBackendMaterializeWorktreeSkipsRepositorySetupCommands(t *testing.T)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
+	repoPath, err := filepath.EvalSymlinks(newTUITestRepo(t))
+	require.NoError(t, err)
 	runTUITestGit(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
 	runTUITestGit(t, repoPath, "branch", "feature/studio-only")
 	baseDir := filepath.Join(t.TempDir(), "worktrees")
@@ -3414,8 +3415,9 @@ func TestTUIBackendMaterializeWorktreeSkipsRepositorySetupCommands(t *testing.T)
 			Path:       repoPath,
 		}},
 		RepositorySettings: []models.RepositorySetting{{
-			Repository:    repoPath,
-			SetupCommands: []string{"printf setup > setup-ran"},
+			Repository:               repoPath,
+			SetupUnreviewedCheckouts: true,
+			SetupCommands:            []string{"printf setup > setup-ran"},
 		}},
 	}
 	backend := newTUIBackendWithLaunchDir(cfg, "")

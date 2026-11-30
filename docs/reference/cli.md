@@ -398,8 +398,11 @@ default branch. If that remote base is unavailable, it falls back to local
 `kwt add --from <remote-ref> <branch>` when a remote candidate must become a
 local tracking branch. Shorthand such as `origin/topic` is accepted, but kwt
 verifies it against fetched refs and passes the full `refs/remotes/...` identity
-to Git. Neither existing-branch path copies files, runs setup commands, or
-launches a workspace; `--layout` and `--select-layout` are rejected.
+to Git. Neither existing-branch path copies files or launches a workspace;
+`--layout` and `--select-layout` are rejected. They run repository
+`setup_commands` only when the repository sets
+`setup_unreviewed_checkouts = true`; see
+[Setup for existing branches and PR imports](configuration.md#setup-for-existing-branches-and-pr-imports).
 Git branch mutation and checkout run with an empty hooks directory, configured
 smudge and process filters disabled, and kwt credential variables removed.
 Environment references in the source-derived branch name remain literal when

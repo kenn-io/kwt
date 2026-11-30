@@ -196,12 +196,47 @@ repository-local glob selectors remain repository selectors rather than being
 resolved as paths beneath that repository.
 
 Existing local and remote branches and PR imports skip `copy_files` and
-`setup_commands`, including when you later open or attach to the workspace.
-Run any desired project bootstrap explicitly after reviewing the checkout.
+`setup_commands` by default, including when you later open or attach to the
+workspace. Run any desired project bootstrap explicitly after reviewing the
+checkout.
 
 Remote-only multi-machine sync skips repository setup (`copy_files` and
 `setup_commands`) because the branch name is reported by another host. Run any
 project bootstrap command manually after syncing if that branch needs it.
+
+### Setup for existing branches and PR imports
+
+Set `setup_unreviewed_checkouts = true` on a repository setting to also run its
+`setup_commands` when kwt creates a worktree with `kwt add <branch>`,
+`kwt add --from <ref> <branch>`, the dashboard's `b` picker, or a new
+`kwt pr import`:
+
+```toml
+[[repository_settings]]
+repository = "~/code/myapp"
+setup_unreviewed_checkouts = true
+setup_commands = [
+  "git fetch",
+  'printf "branch=%s\npath=%s\n" "{{.Branch}}" "{{.Path}}" > .worktree-info',
+]
+```
+
+These checkouts hold files you have not reviewed, and commands such as
+`npm install` or `make` run programs those files supply. Opt in only for a
+repository whose branches and pull requests you would run that way.
+
+The key enables only `setup_commands`; `copy_files` never applies here. Setup
+runs once, from the new worktree, after checkout, and not on a repeated import
+or a later `kwt open`. Templates render as they do for `kwt add -b`, which is
+unchanged. For a branch name with shell-special characters (anything other than
+letters, digits and `._-/+=@,%#`, or not starting with a letter or digit),
+commands that use the branch or path are skipped with a warning; other
+commands still run. A multi-line command is also skipped when the branch or path appears after its
+first line, because a branch named `EOF` there could end a here-document
+early; write such text with `printf` instead.
+Output goes to stderr, a failing command is a warning, the remaining commands
+still run, and the worktree is kept. kwt-managed credentials are removed from
+the setup environment.
 
 ## Multi-machine sync config
 

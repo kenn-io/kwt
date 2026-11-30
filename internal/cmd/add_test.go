@@ -763,3 +763,42 @@ func isolateCommandTestHome(t *testing.T) {
 	t.Helper()
 	t.Setenv("KWT_HOME", t.TempDir())
 }
+
+// TestAddUnreviewedRepositorySetup checks that kwt add leaves setup enabled
+// when it passes an existing or remote branch to Create.
+func TestAddUnreviewedRepositorySetup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	for _, tc := range []struct {
+		name   string
+		remote bool
+	}{
+		{"local", false},
+		{"remote", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetFleetCommandDeps(t)
+			resetAddCommandFlags(t)
+			repo := newTUITestRepo(t)
+			initCommandTestConfig(t, t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Chdir(repo)
+			const branch = "feature/literal"
+			runTUITestGit(t, repo, "branch", branch)
+			if tc.remote {
+				remote := filepath.Join(t.TempDir(), "origin.git")
+				runTUITestGit(t, filepath.Dir(remote), "init", "--bare", "-b", "main", remote)
+				runTUITestGit(t, repo, "remote", "add", "origin", remote)
+				runTUITestGit(t, repo, "push", "origin", branch)
+				runTUITestGit(t, repo, "branch", "-D", branch)
+				addFrom = "origin/" + branch
+			}
+			viper.Set("repository_settings", []models.RepositorySetting{{Repository: repo, SetupUnreviewedCheckouts: true, SetupCommands: []string{"touch setup-ran"}}})
+			path := filepath.Join(t.TempDir(), "worktree")
+			cmd, _, _ := fleetTestCommand()
+			require.NoError(t, runAdd(cmd, []string{branch, path}))
+			assert.FileExists(t, filepath.Join(path, "setup-ran"))
+		})
+	}
+}

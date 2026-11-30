@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/tmux"
 	urlutil "go.kenn.io/kwt/internal/url"
+	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
@@ -3278,4 +3279,62 @@ func assertPRCode(t *testing.T, err error, code pullrequest.ErrorCode) {
 	var typed *pullrequest.Error
 	require.ErrorAs(t, err, &typed)
 	assert.Equal(t, code, typed.Code)
+}
+
+type setupPRProvider struct{ request pullrequest.PullRequest }
+
+func (p *setupPRProvider) List(context.Context, pullrequest.Repository, string) ([]pullrequest.PullRequest, error) {
+	return []pullrequest.PullRequest{p.request}, nil
+}
+
+func (p *setupPRProvider) Get(context.Context, pullrequest.Repository, int) (pullrequest.PullRequest, error) {
+	return p.request, nil
+}
+
+func TestPRImportRunsSetupOnlyForCreated(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("KWT_HOME", t.TempDir())
+	repo := newTUITestRepo(t)
+	repo, err := filepath.EvalSymlinks(repo)
+	require.NoError(t, err)
+	runTUITestGit(t, repo, "branch", "feature/test")
+	runTUITestGit(t, repo, "remote", "add", "origin", repo)
+	runTUITestGit(t, repo, "remote", "set-url", "--push", "origin", "https://github.com/acme/widget.git")
+	head := strings.TrimSpace(runTUITestGitOutput(t, repo, "rev-parse", "HEAD"))
+	marker := filepath.Join(t.TempDir(), "setup-runs")
+	cfg := testPRConfig()
+	cfg.Projects[0].Path = repo
+	cfg.Worktree = models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "worktrees"), AutoMkdir: true}
+	cfg.RepositorySettings = []models.RepositorySetting{{Repository: repo, SetupUnreviewedCheckouts: true, SetupCommands: []string{fmt.Sprintf(`echo ran >> %q`, marker)}}}
+	project := pullrequest.Project{Identity: "github.com/acme/widget", Name: "widget", Path: repo}
+	repository := pullrequest.Repository{Provider: "github", Identity: project.Identity, Host: "github.com", Owner: "acme", Name: "widget", CloneURL: "https://github.com/acme/widget.git"}
+	provider := &setupPRProvider{request: pullrequest.PullRequest{ID: pullrequest.OpaqueID(project.Identity, 17), Provider: "github", Repository: repository, Number: 17, URL: "https://github.com/acme/widget/pull/17", State: "open", HeadSHA: head, Source: pullrequest.Branch{Repository: repository, Name: "feature/test"}, Target: pullrequest.Branch{Repository: repository, Name: "main"}}}
+	g := gitadapter.New(repo)
+	backend := pullrequest.NewGitBackend(g, worktree.New(g, cfg), project, nil, "", nil)
+	service := pullrequest.NewService(provider, backend, pullrequest.NewFileStore(prStorePath()))
+	withPRCommandDeps(t, cfg, service)
+	inspectPRProjectClone = defaultInspectPRProjectClone
+
+	cmd, stdout, _ := prTestCommand()
+	require.NoError(t, runPRImport(cmd, []string{"17"}))
+	var created pullrequest.ImportResult
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &created))
+	require.Equal(t, pullrequest.ImportCreated, created.Status)
+	data, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	assert.Equal(t, "ran\n", string(data))
+
+	cmd, stdout, _ = prTestCommand()
+	require.NoError(t, runPRImport(cmd, []string{"17"}))
+	var existing pullrequest.ImportResult
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &existing))
+	assert.Equal(t, pullrequest.ImportExisting, existing.Status)
+	assert.Equal(t, created.Workspace.Path, existing.Workspace.Path)
+	data, err = os.ReadFile(marker)
+	require.NoError(t, err)
+	assert.Equal(t, "ran\n", string(data), "re-import must not run setup")
 }

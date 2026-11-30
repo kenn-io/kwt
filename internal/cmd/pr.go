@@ -107,7 +107,12 @@ var prImportCmd = &cobra.Command{
 	Use:   "import <pull-request>",
 	Short: "Import a pull request as a configured kwt workspace",
 	Long: "Pull-request import requires Git 2.42.0 or newer on macOS and Linux, " +
-		"or Git for Windows 2.53.0.windows.3 or newer.",
+		"or Git for Windows 2.53.0.windows.3 or newer.\n\n" +
+		"A newly created import runs the target repository's setup_commands only " +
+		"when its setting has setup_unreviewed_checkouts = true; those commands " +
+		"may run programs from the contributor's files. copy_files never applies, " +
+		"setup output goes to stderr, a failing command is only a warning, and a " +
+		"repeated import does not run setup again.",
 	Args: prExactArgs(1),
 	RunE: withGracefulSignals(runPRImport),
 }
@@ -279,6 +284,9 @@ func runPRImport(cmd *cobra.Command, args []string) error {
 		)
 		if importErr != nil {
 			return importErr
+		}
+		if result.Status == pullrequest.ImportCreated {
+			worktree.New(gitadapter.NewWithContext(cmd.Context(), project.Path), cfg).RunUnreviewedSetup(cmd.Context(), result.Workspace.Branch, result.Workspace.Path)
 		}
 		result.PullRequest.Workspace = &result.Workspace
 		if !prStartSession {
