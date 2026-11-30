@@ -111,11 +111,11 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 // branchSafeCommands drops, with a warning, each command whose rendering
 // depends on the branch-derived Branch or Path values when that rendering could
 // let the branch name change how the shell reads the command: the branch holds
-// shell-special characters, or a line carrying those values follows a
-// here-document operator, where it could end the document early. A command
-// depends on the values when rendering with them changed alters its text; Hash
-// is hex and never unsafe. Commands that fail to render stay so
-// runRenderedSetup reports the template error.
+// shell-special characters, or a line after the first carries those values,
+// where it could end a here-document early. A command depends on the values
+// when rendering with them changed alters its text; Hash is hex and never
+// unsafe. Commands that fail to render stay so runRenderedSetup reports the
+// template error.
 func branchSafeCommands(commands []string, data *template.TemplateData) []string {
 	// A NUL on both sides differs from every real value, which cannot hold one.
 	altered := *data
@@ -123,15 +123,15 @@ func branchSafeCommands(commands []string, data *template.TemplateData) []string
 	actual, other := template.RenderCommands(commands, data), template.RenderCommands(commands, &altered)
 	safeBranch := shellSafeBranch(data.Branch)
 	kept := make([]string, 0, len(commands))
-	var unsafe, hereDocument int
+	var unsafe, laterLine int
 	for i, cmd := range commands {
 		switch {
 		case actual[i].Err != nil || (other[i].Err == nil && other[i].Rendered == actual[i].Rendered):
 		case !safeBranch:
 			unsafe++
 			continue
-		case valueInHereDocument(actual[i].Rendered, other[i].Rendered):
-			hereDocument++
+		case valueAfterFirstLine(actual[i].Rendered, other[i].Rendered):
+			laterLine++
 			continue
 		}
 		kept = append(kept, cmd)
@@ -139,27 +139,24 @@ func branchSafeCommands(commands []string, data *template.TemplateData) []string
 	if unsafe > 0 {
 		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d setup command(s) that use the branch or path: branch name contains characters unsafe for shell commands\n", unsafe)
 	}
-	if hereDocument > 0 {
-		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d setup command(s) that use the branch or path after a here-document begins\n", hereDocument)
+	if laterLine > 0 {
+		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d multi-line setup command(s) that use the branch or path after their first line\n", laterLine)
 	}
 	return kept
 }
 
-// valueInHereDocument reports whether a line of rendered that carries
-// branch-derived text (it differs from the same line of altered) follows the
-// first line holding a "<<" operator. Only such a line can be read as a
-// here-document's closing delimiter, so a safe branch name like EOF could end
-// the document early there; the opening line itself is plain command text.
-func valueInHereDocument(rendered, altered string) bool {
-	opener := strings.Index(rendered, "<<")
-	if opener < 0 {
-		return false
-	}
+// valueAfterFirstLine reports whether a line of rendered after the first
+// carries branch-derived text (it differs from the same line of altered). A
+// here-document's closing delimiter can only be such a line, so a safe branch
+// name like EOF there could end the document early. The first line can never
+// close one, and checking line position needs no shell parsing of operators,
+// quoting, or line continuations.
+func valueAfterFirstLine(rendered, altered string) bool {
 	lines, otherLines := strings.Split(rendered, "\n"), strings.Split(altered, "\n")
 	if len(lines) != len(otherLines) {
 		return true
 	}
-	for i := strings.Count(rendered[:opener], "\n") + 1; i < len(lines); i++ {
+	for i := 1; i < len(lines); i++ {
 		if lines[i] != otherLines[i] {
 			return true
 		}

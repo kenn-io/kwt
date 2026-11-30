@@ -231,9 +231,9 @@ or a later `kwt open`. Templates render as they do for `kwt add -b`, which is
 unchanged. For a branch name with shell-special characters (anything other than
 letters, digits and `._-/+=@,%#`, or not starting with a letter or digit),
 commands that use the branch or path are skipped with a warning; other
-commands still run. A command is also skipped when the branch or path appears on a
-line after its first `<<`, because a branch named `EOF` there could end a
-here-document early; write such text with `printf` instead.
+commands still run. A multi-line command is also skipped when the branch or path appears after its
+first line, because a branch named `EOF` there could end a here-document
+early; write such text with `printf` instead.
 Output goes to stderr, a failing command is a warning, the remaining commands
 still run, and the worktree is kept. kwt-managed credentials are removed from
 the setup environment.

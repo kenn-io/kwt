@@ -235,6 +235,8 @@ func TestUnreviewedSetupSkipsUnsafeBranch(t *testing.T) {
 func TestUnreviewedSetupSkipsBranchInHereDocument(t *testing.T) {
 	for _, tc := range []struct{ branch, command string }{
 		{"EOF", "cat > info <<E\\\nOF\n{{.Branch}}\ntouch injected\nEOF"},
+		{"EOF", "cat > info <\\\n<EOF\n{{.Branch}}\ntouch injected\nEOF"},
+		{"EOF", "cat > info <\\\n<'EOF'\n{{.Branch}}\ntouch injected\nEOF"},
 		{"EOF", "cat > info <<EOF\n{{.Branch}}\ntouch injected\nEOF"},
 		{"EOF", "cat > info <<'EOF'\n{{.Branch}}\ntouch injected\nEOF"},
 		{"EOF", "cat > info << \"E\"OF\n{{.Branch}}\ntouch injected\nEOF"},

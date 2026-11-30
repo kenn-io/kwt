@@ -52,9 +52,9 @@ creation unsurprising:
 That opt-in trusts the repository's checkouts for its setup commands, which may
 run programs from unreviewed files. When the branch name contains
 shell-special characters, commands that use the branch or path are skipped
-with a warning; other commands still run. Commands that use them on a line
-after a here-document operator are skipped for every branch, since a name such
-as `EOF` could end the document early.
+with a warning; other commands still run. Multi-line commands that use them after
+the first line are skipped for every branch, since a name such as `EOF` could
+end a here-document early.
 
 After checkout, the worktree participates in normal status, discovery, and
 fleet observation. Opening it is the explicit opt-in to create its configured
