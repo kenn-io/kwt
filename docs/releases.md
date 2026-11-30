@@ -1,45 +1,45 @@
 # Releases
 
-kwt uses semantic versions in `vMAJOR.MINOR.PATCH` form. It is still pre-1.0,
-so minor releases may refine command or configuration contracts as the project
-settles; upgrade notes call out changes that require attention.
+kwt uses semantic versions in `vMAJOR.MINOR.PATCH` form. Because the project is
+still pre-1.0, minor releases may refine command or configuration contracts;
+upgrade notes in the changelog call out anything that requires action.
 
 ## How releases work
 
-Install v0.7.0 through Go:
+Install v0.10.0 with Go:
 
 ```sh
-go install go.kenn.io/kwt/cmd/kwt@v0.7.0
+go install go.kenn.io/kwt/cmd/kwt@v0.10.0
 ```
 
-Versioned GitHub Releases provide platform archives, release notes, and
-checksums. Pushing a tag alone does not publish a release. `v0.4.0` was the
-first release produced by this automated artifact pipeline. `v0.3.0` was the
-first versioned tag and predates packaged archives.
+Versioned [GitHub Releases](https://github.com/kenn-io/kwt/releases) include
+platform archives, release notes, and checksums. Pushing a tag alone does not
+publish a release. `v0.4.0` was the first release produced by the automated
+artifact pipeline; `v0.3.0` was the first versioned tag and predates packaged
+archives.
 
-The latest published version and its notes live on
-[GitHub Releases](https://github.com/kenn-io/kwt/releases). Install the newest
-tag available through the Go module proxy with:
+To install the newest tagged release through the Go module proxy:
 
 ```sh
 go install go.kenn.io/kwt/cmd/kwt@latest
 ```
 
-See the [changelog](changelog.md) for the curated user-facing history.
+See the [changelog](changelog.md) for the curated release history and
+contributor acknowledgments.
 
 ## Choosing a version
 
-- **Patch** releases contain compatible fixes and documentation corrections.
-- **Minor** releases add capability or intentionally revise a pre-1.0 contract.
+- **Patch** releases contain compatible fixes and documentation updates.
+- **Minor** releases add capabilities or revise a pre-1.0 contract.
 - **Major** releases are reserved for a stable contract with explicit breaking
   changes.
 
-Every release binary reports the version, source commit, build time, Go version,
-and target platform:
+Every release binary prints its version, commit, build time, Go version, and
+target platform:
 
 ```sh
 kwt version
 ```
 
-Maintainers can find the tagging checklist in
+Maintainers can follow the tagging checklist in
 [Releasing kwt](development/releasing.md).

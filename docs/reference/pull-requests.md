@@ -280,8 +280,8 @@ opaque remote-helper (`transport::address`) URLs.
 
 Import fetches also force the SSH implementation's noninteractive mode
 (OpenSSH batch mode or PuTTY/plink's equivalent) and disable askpass-style
-credential prompts. Every ref-mutating import operation—including fetch,
-checkout, and rollback—runs with the same sanitized environment and an empty
+credential prompts. Every ref-mutating import operation, including fetch,
+checkout, and rollback, runs with the same sanitized environment and an empty
 trusted hooks directory. Checkout additionally disables every configured
 smudge/process filter. Repository hooks, filters, copied files, and setup
 commands therefore do not run during PR import: environment scrubbing alone

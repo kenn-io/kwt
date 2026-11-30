@@ -1,26 +1,28 @@
 # Embed and connect kwt
 
 kwt exposes the same worktree lifecycle used by its dashboard to scripts,
-long-running local clients, and Go applications. Ghosthub is one consumer of
-these interfaces, but none of them is specific to Ghosthub.
+terminal front ends, and Go applications. [Ghosthub](https://ghosthub.ai)
+builds on these interfaces across local and SSH-hosted machines, and any client
+can use them directly.
 
 ## Choose an integration boundary
 
-| Boundary              | Use it when                                                                                                        |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| CLI and JSON          | An agent, script, or remote shell can run a kwt process for each action.                                           |
-| Go services           | Your Go application wants inventory, removal, inspection, or SSH services in process.                              |
-| Local daemon          | A separate same-machine process needs current shared inventory, one lifecycle owner, or streamed operation events. |
-| Tmux session endpoint | Your application owns the terminal client and needs kwt to establish the correct workspace first.                  |
+| Boundary                | Use it when                                                                                                      |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| CLI and JSON            | An agent, script, or remote shell can invoke `kwt` for each action.                                              |
+| Go services             | Your Go app wants inventory, removal, change inspection, or SSH services in process (`go.kenn.io/kwt`).          |
+| Go worktree package     | Your Go app wants locked Git worktree creation, recovery, warm spares, and cleanup (`go.kenn.io/kwt/worktree`).  |
+| Local daemon            | A separate same-machine process needs shared live inventory, one lifecycle owner, or streamed operation events.  |
+| tmux and Rex endpoints  | Your terminal client owns rendering and needs kwt to prepare tmux sessions or bridge Rex windows.                |
 
-Start with the CLI unless process startup or in-process composition is a real
-constraint. It preserves kwt's command behavior, stable JSON, and exit status
-without requiring a client to reproduce local-daemon discovery.
+Start with the CLI unless process startup overhead or in-process composition
+forces a tighter boundary. The CLI keeps kwt's command behavior, JSON schemas,
+and exit statuses without requiring your client to implement daemon discovery.
 
-## Use the Go services in process
+## Use the Go packages in process
 
-The module root exports transport-neutral services and their request and result
-types:
+The module root (`go.kenn.io/kwt`) exports transport-neutral services and their
+request and result types:
 
 ```go
 import kwt "go.kenn.io/kwt"
@@ -39,124 +41,150 @@ ssh := kwt.NewSSHService(kwt.SSHServiceOptions{
 })
 ```
 
-Use the inventory service to obtain current project or worktree snapshots. Pass
-the returned generation and registration facts back to removal services so a
-later mutation applies only to the checkout or project entry that the user
-reviewed. The inspection service returns one generation-safe changed-file
-snapshot.
+Read current project and worktree snapshots from `InventoryService`, then pass
+the returned `generation` and registration fields back to `RemovalService` or
+`ProjectRemovalService` so mutations apply only to the exact target reviewed.
+`InspectionService` returns one generation-checked changed-file snapshot.
 
-The removal service checks the host process table by default and refuses to
-remove a worktree when it is in use or the check is inconclusive. An embedder
-that already owns an equivalent process-isolation boundary can supply
-`RemovalServiceOptions.ProcessGuard`. That callback replaces kwt's default
-check, so the embedder is responsible for preserving its own worktree-use
-policy. Callers can still request the documented `Force` override explicitly.
+`RemovalService` checks the host process table by default and stops if a live
+process is using the worktree or if the check is inconclusive. Embedders with
+their own process-isolation check can supply `RemovalServiceOptions.ProcessGuard`
+to replace kwt's default check while still honoring explicit `Force` requests.
 
 An SSH lifecycle owner also supplies an executable that dispatches
-`kwt.RunSSHAskpassHelper` before normal application startup. This keeps prompt
-transport inside kwt's reviewed boundary.
+`kwt.RunSSHAskpassHelper` before normal application startup, keeping prompt
+transport inside kwt's reviewed channel.
 
-The [`go.kenn.io/kwt/service`](https://pkg.go.dev/go.kenn.io/kwt/service)
-package defines stable error and operation-event contracts. The
-[`go.kenn.io/kwt/pkg/models`](https://pkg.go.dev/go.kenn.io/kwt/pkg/models)
-package contains shared wire-facing models, including tmux attachment policy.
-See the [root package documentation](https://pkg.go.dev/go.kenn.io/kwt) for
-constructor options and complete types.
+For lower-level Git worktree lifecycle without kwt's registry or daemon, import
+[`go.kenn.io/kwt/worktree`](https://pkg.go.dev/go.kenn.io/kwt/worktree). It
+provides repository locks (`Coordinator`), worktree creation, inventory,
+recovery, quarantine, removal, and warm spare checkouts while letting your
+application choose lock locations, identity markers, and Git execution policy.
+
+Supporting packages:
+
+- [`go.kenn.io/kwt/service`](https://pkg.go.dev/go.kenn.io/kwt/service): stable
+  error descriptors and operation-event contracts.
+- [`go.kenn.io/kwt/pkg/models`](https://pkg.go.dev/go.kenn.io/kwt/pkg/models):
+  shared wire models, including tmux attachment policy.
+- [`go.kenn.io/kwt`](https://pkg.go.dev/go.kenn.io/kwt): root constructor
+  options and service types.
 
 ## Use the local daemon
 
-kwt runs one writable daemon for each canonical kwt home. It binds an
-automatically selected loopback port, publishes an owner-only runtime record,
-and requires clients to prove the process identity before sending its bearer
-credential. Do not assume a fixed port or expose the daemon on a network.
+kwt runs one writable daemon per canonical `KWT_HOME`. It binds an ephemeral
+loopback port, writes an owner-only runtime record, and requires clients to
+verify the process identity before sending its bearer token. Never assume a
+fixed port or expose the daemon over a network.
 
-The versioned local API owns current worktree inventory, repository-config
-trust, worktree and project removal, operation streams, and reviewed SSH route
-and lease lifecycle. It also exposes status and graceful shutdown for daemon
-management. Read the advertised capability set before using an operation; a
-compatible API version alone does not promise every service.
+The versioned HTTP API serves live worktree inventory, repository-config trust,
+worktree and project removal, operation event streams, and reviewed SSH route
+and lease management, alongside status and graceful shutdown endpoints. Check
+the daemon's advertised capabilities before using an optional feature (for
+example `ssh.lease.connections.v1`).
 
-Use the [local service daemon design](../design/daemon.md) for discovery,
-authentication, replacement, capability, route, and error details. For a remote
-machine, invoke that machine's `kwt` CLI over the remote shell. The remote kwt
-process talks to its own loopback daemon; the daemon itself is not a remote API.
+See [Local service daemon](../design/daemon.md) for discovery, authentication,
+replacement, capabilities, routes, and errors. On a remote host, invoke that
+host's `kwt` CLI over SSH; the remote CLI talks to its own loopback daemon.
 
-The daemon does not expose tmux routes. Workspace establishment remains a CLI
-or in-process session-endpoint operation.
+The daemon does not serve tmux routes. Session setup remains a CLI or
+in-process operation.
 
-## Attach through a tmux session endpoint
+## Attach to tmux and Rex endpoints
 
-Worktree and directory-workspace JSON describes a selected endpoint with three
+Worktree and directory-workspace JSON describes each tmux endpoint with three
 fields:
 
 | Field              | Meaning                                                                                  |
 | ------------------ | ---------------------------------------------------------------------------------------- |
-| `session_name`     | The exact tmux session to attach to.                                                     |
-| `tmux_socket_name` | The selected named server or protected socket; an empty value has mode-specific meaning. |
+| `session_name`     | Exact tmux session to attach to.                                                         |
+| `tmux_socket_name` | Named server or protected socket; an empty value depends on `tmux_attach_mode`.          |
 | `tmux_attach_mode` | `direct` for an ordinary endpoint or `protected` for the pull-request attachment flow.   |
 
-Never infer attachment policy from whether the socket name is empty. A direct
-empty socket can name a verified adopted session on tmux's default server. A
-protected empty socket is unresolved and cannot be attached.
+Never infer attachment policy from whether `tmux_socket_name` is empty. With
+`direct`, an empty socket names a verified adopted session on tmux's default
+server. With `protected`, an empty socket is unresolved and must not be
+attached.
 
-Inventory is a snapshot. Immediately before a direct attachment, establish the
-workspace and use the returned endpoint:
+Immediately before a direct attachment, prepare the session and use the
+returned endpoint:
 
 ```sh
 kwt open /exact/workspace/path --start-session --json
 ```
 
-For `tmux_attach_mode: "protected"`, do not run tmux directly. Use
-`kwt pr attach /exact/workspace/path`, with current guarded inventory fields
-when the attachment follows a user selection. The
-[CLI reference](../reference/cli.md#attaching-from-other-tools) defines direct,
-adopted, nested, and protected attachment behavior.
+For `tmux_attach_mode: "protected"`, call `kwt pr attach /exact/workspace/path`
+with guarded inventory flags when attaching from a user selection. See
+[Attaching from other tools](../reference/cli.md#attaching-from-other-tools)
+for direct, adopted, nested, and protected behavior.
+
+Additional hooks for embedding terminal front ends:
+
+- **Terminal features:** set `KWT_TMUX_CLIENT_FEATURES` (for example
+  `hyperlinks,RGB`) to forward client features via `tmux -T` on new attachments
+  (tmux 3.2+; hyperlinks need 3.4+).
+- **Agent status badges:** run `kwt agent-hook install` so Claude Code, Codex,
+  and `agy` write `@kwt_agent` pane markers (`working`, `approval`, `input`,
+  `done`).
+- **Deliberately closed sessions:** call
+  `kwt session forget --socket-name NAME ...` when closing a session on purpose
+  so `kwt session restore` does not offer it later, even if the server already
+  exited.
+- **Rex windows:** use `kwt rex ls --json`, `kwt rex attach BLOCK_ID`,
+  `kwt rex control WINDOW_ID`, and `kwt rex new` to list, attach, create, and
+  control [Rex](https://www.superlogical.com/rex/docs) terminals locally or
+  over the network via `REX_SERVER`. See [`kwt rex`](../reference/cli.md#kwt-rex).
 
 ## Resolve and hold SSH connections
 
-The public SSH service resolves system OpenSSH configuration into a reviewed,
-credential-free route snapshot and can acquire a generation-bound lease for
-that route. It preserves direct and ProxyJump order and stops when a route
-cannot be reviewed safely.
+The SSH service resolves system OpenSSH configuration into a credential-free
+route snapshot and acquires generation-bound connection leases. It preserves
+direct and `ProxyJump` order and refuses routes it cannot review safely.
 
-New route snapshots use `SSHProjectionPolicyV2`. The deprecated
-`SSHProjectionPolicyV1` constant retains its original value for Go source
-compatibility; it does not enable v1 execution.
+Route snapshots use `SSHProjectionPolicyV2`. The deprecated
+`SSHProjectionPolicyV1` constant remains only for Go source compatibility.
 
-Choose host-key policy explicitly:
+Select host-key policy explicitly:
 
-- `review` allows a prompt-capable client to present the reviewed host,
-  algorithm, and fingerprint before answering OpenSSH.
-- `strict` is for unattended work and accepts only keys OpenSSH already trusts.
+- `review` lets a prompt-capable client show the host, algorithm, and
+  fingerprint before answering OpenSSH.
+- `strict` is for unattended commands and accepts only keys OpenSSH already
+  trusts.
 
-Leases report ordered progress and can carry multiple authentication prompts.
-They remain valid only for the route generation that was reviewed. Release a
-lease when the client no longer needs it, and close an in-process SSH service
-during application shutdown. The daemon also expires leases abandoned by its
-clients and bounds connection cleanup.
+Leases stream ordered progress and authentication prompts (including Tailscale
+SSH browser approval links) and stay bound to the reviewed route generation.
+Per-destination options include `--compression=yes|no`,
+`--forward-agent=yes|no`, and `--connection <n>` (1 through 15) to lease extra
+OpenSSH masters when you need more concurrent sessions than the server's
+`MaxSessions` limit. On platforms whose OpenSSH lacks `ControlMaster`
+multiplexing (including native Win32-OpenSSH without WSL), `kwt ssh lease`
+verifies connectivity and host-key review with a connect-time probe and issues
+a masterless lease for non-interactive authentication.
 
-Use `kwt ssh resolve` and `kwt ssh lease --json` for a subprocess boundary.
-Use `kwt ssh exec` or `kwt ssh copy` when kwt should own one short command or
-file transfer. Those commands construct and run the SSH or SFTP client; callers
-must not rebuild private OpenSSH arguments from a route snapshot.
+Release leases when finished and close an in-process `SSHService` on shutdown.
+The daemon expires abandoned leases automatically and bounds connection
+cleanup.
+
+Use `kwt ssh resolve` and `kwt ssh lease --json` from a subprocess, or
+`kwt ssh exec` and `kwt ssh copy` for single commands and file transfers. Let
+kwt build the OpenSSH and SFTP invocations directly; do not reconstruct private
+arguments from a route snapshot.
 
 ## Handle operations and errors
 
-Across Go, HTTP, and machine-readable CLI boundaries, use the stable error
-descriptor rather than matching prose:
+Across Go, HTTP, and JSON CLI responses, inspect the structured error object:
 
-- `code` identifies the failure category;
-- `retryable` says whether the error category permits another attempt after its
-  documented remediation;
-- `details` carries documented typed evidence; and
-- `message` explains the problem to a person and may change.
+- `code`: stable failure category for branching logic.
+- `retryable`: whether the category allows another attempt after its documented
+  remediation.
+- `details`: typed evidence for that error code.
+- `message`: human explanation that may change between releases.
 
-Operation events use one opaque operation ID and an increasing sequence. A
-client reconnecting to the same daemon can ask for events after its last
-accepted sequence. Bind every prompt response to the prompt ID that requested
-it, and keep reading until the daemon publishes the terminal result.
+Operation streams carry one opaque operation ID and monotonically increasing
+sequence numbers. Reconnecting clients ask for events after their last accepted
+sequence, bind every prompt response to its exact `prompt_id`, and read until
+the terminal event arrives.
 
-If kwt reports `operation_outcome_unknown`, do not repeat the mutation. The
-original operation may have completed even though its retained result can no
-longer be proved. Refresh current inventory and reconcile the observed state
-instead.
+If kwt returns `operation_outcome_unknown`, stop and refresh inventory to check
+the live state. Do not blindly replay the mutation, because the original
+operation may have succeeded.

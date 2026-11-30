@@ -24,10 +24,13 @@
   --rule: #282828;
   --rule-strong: #3a3a3a;
   --text: #f2f2f2;
-  --muted: #a3a3a3;
-  --dim: #6b6b6b;
+  --muted: #a8a8a8;
+  --dim: #737373;
   --carbon: #e8e8e8;
   --carbon-strong: #ffffff;
+  --accent: #43d6c5;
+  --accent-strong: #67e6d7;
+  --accent-tint: rgb(67 214 197 / 10%);
   --amber: #d9a45b;
   --body: "Inter", system-ui, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -199,7 +202,7 @@ main {
 
 .hero {
   position: relative;
-  padding: clamp(5rem, 12vw, 8rem) 0 clamp(4rem, 9vw, 6rem);
+  padding: clamp(2rem, 4.5vw, 3.25rem) 0 clamp(2.75rem, 6vw, 4.25rem);
   border-bottom: 1px solid var(--rule);
   overflow: hidden;
 }
@@ -210,17 +213,33 @@ main {
 }
 
 .hero.compact {
-  padding-bottom: clamp(3rem, 7vw, 5rem);
+  padding-bottom: clamp(2.5rem, 6vw, 4rem);
 }
 
-.hero-brand {
-  display: flex;
-  align-items: baseline;
-  margin: 0 0 2rem;
+.hero-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0 0 1.25rem;
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: 3px;
+  color: var(--muted);
+  background: var(--panel);
   font-family: var(--mono);
-  font-size: clamp(2.6rem, 6vw, 4.5rem);
-  font-weight: 700;
-  line-height: 1;
+  font-size: 0.78rem;
+  text-decoration: none;
+}
+
+.hero-kicker strong {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.hero-kicker:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--panel-raised);
 }
 
 h1,
@@ -240,16 +259,16 @@ h3 {
 
 h1 {
   max-width: 24ch;
-  margin-bottom: 1.5rem;
-  font-size: clamp(1.9rem, 4.6vw, 3.4rem);
+  margin-bottom: 1.15rem;
+  font-size: clamp(1.85rem, 4.2vw, 3.1rem);
   font-weight: 600;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.04em;
 }
 
 h2 {
   max-width: 26ch;
   margin-bottom: 1rem;
-  font-size: clamp(1.45rem, 3.1vw, 2.3rem);
+  font-size: clamp(1.4rem, 2.9vw, 2.15rem);
   font-weight: 600;
   letter-spacing: -0.035em;
 }
@@ -262,10 +281,10 @@ h3 {
 }
 
 .lede {
-  max-width: 52rem;
-  margin-bottom: 2rem;
+  max-width: 50rem;
+  margin-bottom: 1.75rem;
   color: var(--muted);
-  font-size: clamp(1.05rem, 1.9vw, 1.3rem);
+  font-size: clamp(1.02rem, 1.7vw, 1.2rem);
 }
 
 .lede strong {
@@ -275,9 +294,9 @@ h3 {
 
 .proof-tag,
 .choice-label {
-  margin: 0 0 1rem;
-  color: var(--muted);
-  font-size: 0.76rem;
+  margin: 0 0 0.75rem;
+  color: var(--accent);
+  font-size: 0.74rem;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -337,7 +356,7 @@ h3 {
 
 .term .ok,
 .term .live {
-  color: var(--carbon);
+  color: var(--accent);
   font-weight: 600;
 }
 
@@ -360,8 +379,8 @@ h3 {
 /* ----------------------------------------------------------- dashboard */
 
 .dash {
-  margin: 2.5rem 0 0;
-  max-width: 62rem;
+  margin: 1.75rem 0 0;
+  max-width: 60rem;
   border: 1px solid var(--rule-strong);
   background: var(--panel);
   box-shadow: 0 2rem 4rem rgb(0 0 0 / 35%);
@@ -378,7 +397,7 @@ h3 {
 .install-matrix {
   width: fit-content;
   max-width: 100%;
-  margin-top: 2.5rem;
+  margin-top: 1.75rem;
   border: 1px solid var(--rule);
   background: var(--panel);
 }
@@ -424,7 +443,7 @@ h3 {
 }
 
 .actions {
-  margin-top: 2rem;
+  margin-top: 1.5rem;
 }
 
 .button,
@@ -447,21 +466,22 @@ button.button {
 
 .button:hover,
 button.button:hover {
-  border-color: var(--carbon);
+  border-color: var(--accent);
   color: var(--text);
   background: var(--panel-raised);
 }
 
 .button.primary {
-  border-color: var(--carbon);
+  border-color: var(--accent);
   color: var(--ink);
-  background: var(--carbon);
+  background: var(--accent);
   font-weight: 600;
 }
 
 .button.primary:hover {
+  border-color: var(--accent-strong);
   color: var(--ink);
-  background: var(--carbon-strong);
+  background: var(--accent-strong);
 }
 
 /* ------------------------------------------------------------ sections */
@@ -621,9 +641,9 @@ dialog img {
 
 .guide-nav {
   display: grid;
-  grid-template-columns: repeat(9, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 1px;
-  margin: 2.5rem 0 0;
+  margin: 2rem 0 0;
   padding: 1px;
   background: var(--rule);
   list-style: none;
@@ -632,16 +652,16 @@ dialog img {
 .guide-nav a {
   display: block;
   height: 100%;
-  padding: 0.8rem;
+  padding: 0.75rem 0.9rem;
   color: var(--muted);
   background: var(--panel);
   font-family: var(--mono);
-  font-size: 0.75rem;
+  font-size: 0.78rem;
   text-decoration: none;
 }
 
 .guide-nav a:hover {
-  color: var(--text);
+  color: var(--accent);
   background: var(--panel-raised);
 }
 
@@ -665,7 +685,7 @@ dialog img {
 .guide-copy h2::before {
   display: block;
   margin-bottom: 1rem;
-  color: var(--dim);
+  color: var(--accent);
   font-family: var(--mono);
   font-size: 0.76rem;
   font-weight: 600;
@@ -774,7 +794,7 @@ dialog img {
   }
 
   .guide-nav {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .boundary-grid {
@@ -816,6 +836,10 @@ dialog img {
 
   .install-label {
     grid-column: 1 / -1;
+  }
+
+  .install-row code {
+    font-size: 0.78rem;
   }
 
   h1 {

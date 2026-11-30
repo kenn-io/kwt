@@ -100,8 +100,8 @@ registering a workspace.
 Pane entries are shell commands. `agent:<name>` expands through the `[agents]`
 table before tmux starts, so command flags live in one local config file.
 
-`layouts.default` is optional. When it is unset — or set to the reserved name
-`none` — workspaces launch as a blank single-pane session in the worktree
+`layouts.default` is optional. When it is unset or set to the reserved name
+`none`, workspaces launch as a blank single-pane session in the worktree
 directory. Repository-local `.kwt.toml` files may also set
 `layouts.default = "none"` to opt a single project back into blank sessions
 when the global config names a preset.

@@ -4,20 +4,20 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>The kwt guide</title>
-    <meta name="description" content="How to use kwt: register a project, create worktrees, configure layouts, run commands, inspect changes, import pull requests, remove and prune worktrees, sync across machines, and embed kwt in your own tools.">
+    <meta name="description" content="How to use kwt: register a project, create worktrees, set up layouts, track and restore coding agents, inspect changes, import pull requests, clean up, sync across machines, and embed kwt.">
     <link rel="canonical" href="https://kwt.sh/guide/">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <link rel="alternate" type="text/markdown" href="https://kwt.sh/guide.md">
     <link rel="stylesheet" href="/styles/site.css">
     <meta property="og:type" content="website">
     <meta property="og:title" content="The kwt guide">
-    <meta property="og:description" content="How to use kwt: register a project, create worktrees, configure layouts, run commands, inspect changes, import pull requests, remove and prune worktrees, sync across machines, and embed kwt in your own tools.">
+    <meta property="og:description" content="How to use kwt: register a project, create worktrees, set up layouts, track and restore coding agents, inspect changes, import pull requests, clean up, sync across machines, and embed kwt.">
     <meta property="og:url" content="https://kwt.sh/guide/">
     <meta property="og:site_name" content="kwt">
     <meta property="og:image" content="https://kwt.sh/docs/assets/og.png">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="The kwt guide">
-    <meta name="twitter:description" content="How to use kwt: register a project, create worktrees, configure layouts, run commands, inspect changes, import pull requests, remove and prune worktrees, sync across machines, and embed kwt in your own tools.">
+    <meta name="twitter:description" content="How to use kwt: register a project, create worktrees, set up layouts, track and restore coding agents, inspect changes, import pull requests, clean up, sync across machines, and embed kwt.">
     <meta name="twitter:image" content="https://kwt.sh/docs/assets/og.png">
   </head>
   <body>
@@ -27,6 +27,7 @@
       <nav aria-label="Primary navigation">
         <a href="/guide/" aria-current="page">Guide</a>
         <a href="/docs/">Docs</a>
+        <a href="/docs/changelog/">Changelog</a>
         <a class="repo" href="https://github.com/kenn-io/kwt">
           <span class="sr-only">kwt on GitHub:</span>
           <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true" fill="currentColor">
@@ -49,17 +50,18 @@
     <main id="main">
       <section class="hero compact" aria-labelledby="guide-title">
         <h1 id="guide-title">The kwt guide</h1>
-        <p class="lede">How to use kwt, from registering a project to embedding it in your own tools. Each section links to the <a href="/docs/">documentation</a> for exact commands, JSON fields, and configuration.</p>
+        <p class="lede">Ten practical steps from your first repository to embedding kwt in your own tools. Every section links to the <a href="/docs/">documentation</a> for exact flags, JSON fields, and configuration keys.</p>
         <ol class="guide-nav">
-          <li><a href="#register">Register a project</a></li>
-          <li><a href="#branch">Create a worktree</a></li>
-          <li><a href="#layout">Configure a layout</a></li>
-          <li><a href="#work">Run commands</a></li>
-          <li><a href="#inspect">Inspect changes</a></li>
-          <li><a href="#import">Import a pull request</a></li>
-          <li><a href="#clean">Remove and prune</a></li>
-          <li><a href="#sync">Sync across machines</a></li>
-          <li><a href="#extend">Embed kwt</a></li>
+          <li><a href="#register">1. Register a project</a></li>
+          <li><a href="#branch">2. Create a worktree</a></li>
+          <li><a href="#layout">3. Configure a layout</a></li>
+          <li><a href="#work">4. Run commands</a></li>
+          <li><a href="#sessions">5. Agents and restore</a></li>
+          <li><a href="#inspect">6. Inspect changes</a></li>
+          <li><a href="#import">7. Import a PR</a></li>
+          <li><a href="#clean">8. Remove and prune</a></li>
+          <li><a href="#sync">9. Sync machines</a></li>
+          <li><a href="#extend">10. Embed kwt</a></li>
         </ol>
       </section>
 
@@ -67,16 +69,16 @@
         <li class="guide-stop" id="register">
           <div class="guide-copy">
             <h2>Register a project</h2>
-            <p>There is no init step. Run <code>kwt</code> inside a repository and it becomes a registered project. The dashboard opens with its primary checkout and any linked worktrees, next to the other registered projects. A directory that is not a repository becomes a directory workspace: a tmux session with no Git behavior.</p>
-            <p>Registration is stored in <code>registry.json</code> under <code>KWT_HOME</code>, next to <code>config.toml</code> and pull-request records. kwt writes nothing into the repository.</p>
+            <p>There is no init step. Run <code>kwt</code> inside any Git repository and kwt registers it automatically. The dashboard opens on that repository's checkouts while refreshing your other registered projects in the background. Plain folders that are not Git repositories work too as directory workspaces with tmux sessions.</p>
+            <p>Registrations live in <code>registry.json</code> under <code>KWT_HOME</code>, beside <code>config.toml</code> and pull-request records. kwt writes nothing into your repository.</p>
             <p><a href="/docs/get-started/quickstart/">Quickstart</a> · <a href="/docs/get-started/install/">Install</a> · <a href="/docs/workflows/directory-workspaces/">Directory workspaces</a></p>
           </div>
           <div class="guide-media">
             <figure class="term">
               <pre><code><span class="ps1">$</span> <span class="cmd">cd ~/code/widget</span>
 <span class="ps1">$</span> <span class="cmd">kwt</span>
-<span class="cm"># widget is now a registered project; the dashboard opens</span>
-<span class="cm"># with main [primary] selected and every other project listed</span>
+<span class="cm"># widget is now registered; the dashboard opens with main [primary]</span>
+<span class="cm"># selected alongside every other registered project</span>
 
 <span class="ps1">$</span> <span class="cmd">kwt projects</span>
 <span class="out">github.com/acme/widget    ~/code/widget</span>
@@ -88,19 +90,17 @@
         <li class="guide-stop" id="branch">
           <div class="guide-copy">
             <h2>Create a worktree</h2>
-            <p>Press <kbd>n</kbd> in the dashboard, or run <code>kwt add -b</code>, to create a branch, its worktree, and its tmux workspace. Worktrees go under a configured base directory with a configured naming rule, so you do not choose a path.</p>
-            <p>Press <kbd>b</kbd>, or run <code>kwt add --from</code>, to check out a branch that already exists locally or on a remote. Those worktrees start inert. kwt runs no hooks, setup commands, or file copies and starts no workspace until you open the worktree yourself.</p>
+            <p>Press <kbd>n</kbd> in the dashboard, or run <code>kwt add -b</code>, to create a branch, its checkout, and its tmux workspace in one step. kwt puts the checkout under your configured base directory using your naming template.</p>
+            <p>Press <kbd>b</kbd>, or run <code>kwt add --from</code>, to check out an existing local or remote branch. Those checkouts start inert: kwt skips repository hooks, file copies, setup commands, and tmux until you review the files and open the worktree explicitly.</p>
             <p><a href="/docs/workflows/worktree-maintenance/#create-or-import-a-worktree">Create or import a worktree</a> · <a href="/docs/reference/configuration/">Configuration</a></p>
           </div>
           <div class="guide-media">
             <figure class="term">
               <pre><code><span class="ps1">$</span> <span class="cmd">kwt add -b feature/new-ui</span>
-<span class="cm"># branch created, checkout at ~/worktrees/widget-feature-new-ui,</span>
-<span class="cm"># workspace started with the current layout</span>
+<span class="cm"># creates branch and checkout, then launches your tmux layout</span>
 
 <span class="ps1">$</span> <span class="cmd">kwt add --from origin/contrib-fix contrib-fix</span>
-<span class="cm"># worktree created; nothing run, nothing launched</span>
-<span class="cm"># review it, then open it</span>
+<span class="cm"># inert checkout: no hooks, no setup, no tmux launched</span>
 <span class="ps1">$</span> <span class="cmd">kwt changes "$(kwt get contrib-fix)"</span>
 <span class="ps1">$</span> <span class="cmd">kwt open "$(kwt get contrib-fix)"</span></code></pre>
             </figure>
@@ -110,8 +110,8 @@
         <li class="guide-stop" id="layout">
           <div class="guide-copy">
             <h2>Configure a layout</h2>
-            <p>Name agent commands under <code>[agents]</code> and combine them into a preset under <code>[[layouts.presets]]</code>. Every workspace that uses the preset opens with those panes running. An empty pane string is a plain shell.</p>
-            <p>Layouts are opt-in. Select one with <code>--layout</code>, the <kbd>L</kbd> key, or <code>layouts.default</code>. The reserved name <code>none</code> gives a single blank pane. A repository's <code>.kwt.toml</code> can set a local default once you have trusted the file.</p>
+            <p>Define reusable commands under <code>[agents]</code> and combine them into pane presets under <code>[[layouts.presets]]</code>. An empty string opens a plain shell pane.</p>
+            <p>Layouts are opt-in. Pick one with <code>--layout</code>, the dashboard <kbd>L</kbd> key, or <code>layouts.default</code>. Set <code>none</code> for a single blank pane. A repository's <code>.kwt.toml</code> can choose a project-specific default after you trust that file.</p>
             <p><a href="/docs/workflows/agent-workspaces/#configure-a-layout">Configure a layout</a> · <a href="/docs/reference/configuration/">Configuration</a></p>
           </div>
           <div class="guide-media">
@@ -119,6 +119,7 @@
               <figcaption class="term-title"><span>~/.config/kwt/config.toml</span></figcaption>
               <pre><code><span class="key">[agents]</span>
 codex   = <span class="str">"codex"</span>
+claude  = <span class="str">"claude"</span>
 roborev = <span class="str">"roborev tui"</span>
 
 <span class="key">[[layouts.presets]]</span>
@@ -126,7 +127,7 @@ name    = <span class="str">"review"</span>
 arrange = <span class="str">"even-horizontal"</span>
 panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:roborev"</span>, <span class="str">""</span>]
 
-<span class="cm"># then:</span>
+<span class="cm"># launch with a preset or make it your default:</span>
 <span class="ps1">$</span> <span class="cmd">kwt add -b fix/flaky-status --layout review</span>
 <span class="ps1">$</span> <span class="cmd">kwt config set layouts.default review</span></code></pre>
             </figure>
@@ -135,18 +136,18 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
 
         <li class="guide-stop" id="work">
           <div class="guide-copy">
-            <h2>Run commands in a worktree</h2>
-            <p>Press <kbd>enter</kbd> or run <code>kwt open</code> to attach. Agents do not need tmux: <code>kwt exec</code> runs a command with the worktree as its working directory, and <code>kwt get</code> prints the path.</p>
-            <p>Workspaces run on kwt's own tmux server, <code>tmux -L kwt</code>, separate from your other sessions. A terminal client that manages its own attachment runs <code>kwt open</code> with <code>--start-session --json</code> and attaches to the endpoint kwt reports.</p>
+            <h2>Run commands and split panes</h2>
+            <p>Press <kbd>enter</kbd> or run <code>kwt open</code> to attach to a workspace on kwt's dedicated tmux server (<code>tmux -L kwt</code>). Already inside tmux and just want a quick split? Pass <code>--pane</code> (with an optional <code>--agent</code>) to open that worktree in a new pane in your current window.</p>
+            <p>Scripts and agents can skip tmux completely: <code>kwt exec</code> runs a command inside the worktree directory, and <code>kwt get</code> prints its path. External terminal clients call <code>kwt open --start-session --json</code> and attach to the returned endpoint.</p>
             <p><a href="/docs/workflows/agent-workspaces/#run-and-inspect-work">Run and inspect work</a> · <a href="/docs/reference/cli/#kwt-open">kwt open</a></p>
           </div>
           <div class="guide-media">
             <figure class="term">
               <pre><code><span class="ps1">$</span> <span class="cmd">kwt open fix/flaky-status</span>
-<span class="cm"># attaches; creates the session with the layout if needed</span>
+<span class="ps1">$</span> <span class="cmd">kwt open fix/flaky-status --pane --agent codex</span>
 
 <span class="ps1">$</span> <span class="cmd">kwt exec fix/flaky-status -- go test ./internal/status</span>
-<span class="out">ok      go.kenn.io/kwt/internal/status  1.204s</span>
+<span class="ok">ok</span>      <span class="out">go.kenn.io/kwt/internal/status  1.204s</span>
 
 <span class="ps1">$</span> <span class="cmd">kwt open "$(kwt get fix/flaky-status)" --start-session --json</span>
 <span class="out">{ "session_name": "kwt-wt-widget-fix-flaky-status-…",</span>
@@ -155,29 +156,49 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
           </div>
         </li>
 
+        <li class="guide-stop" id="sessions">
+          <div class="guide-copy">
+            <h2>Track agents and restore sessions</h2>
+            <p>Run <code>kwt agent-hook install</code> to wire up hooks for Claude Code, Codex, and Antigravity CLI (<code>agy</code>) whenever their config directories exist. Each pane records whether the agent is <code>working</code>, waiting for <code>approval</code> or <code>input</code>, or <code>done</code>, and keeps saved session state current.</p>
+            <p>After a reboot or <code>tmux kill-server</code>, run <code>kwt session restore --all</code> to rebuild your windows, pane layouts, and agent conversations. Add <code>--continue</code> to ask Codex and Claude Code to resume turns cut short by the shutdown. kwt can also detect running Claude Code and Codex conversations started without hooks.</p>
+            <p><a href="/docs/workflows/agent-workspaces/#track-agent-status-with-hooks">Agent hooks and restore</a> · <a href="/docs/reference/cli/#kwt-agent-hook">kwt agent-hook</a> · <a href="/docs/reference/cli/#kwt-session">kwt session</a></p>
+          </div>
+          <div class="guide-media">
+            <figure class="term">
+              <pre><code><span class="cm"># preview hook changes before writing config files:</span>
+<span class="ps1">$</span> <span class="cmd">kwt agent-hook install --dry-run</span>
+<span class="ps1">$</span> <span class="cmd">kwt agent-hook install</span>
+
+<span class="cm"># inspect what can be restored, then bring it back:</span>
+<span class="ps1">$</span> <span class="cmd">kwt session snapshot --json</span>
+<span class="ps1">$</span> <span class="cmd">kwt session restore --all --continue</span>
+<span class="ok">restored</span>  <span class="out">kwt-wt-widget-fix-flaky-status</span></code></pre>
+            </figure>
+          </div>
+        </li>
+
         <li class="guide-stop" id="inspect">
           <div class="guide-copy">
             <h2>Inspect changes</h2>
-            <p><code>kwt status</code> summarizes every worktree across projects: branch, dirty files, ahead, behind, and last activity. <code>kwt changes</code> lists the changed files in one worktree, staged and working-tree sides separately, including untracked files, renames, deletions, and conflicts.</p>
-            <p>Both are read-only. With <code>--json</code> the result carries the worktree's <code>generation</code>. Pass <code>--expected-generation</code> to make kwt fail if the checkout you reviewed has been replaced. <code>kwt list --json</code> is the inventory for the rest of your tooling.</p>
+            <p><code>kwt status</code> summarizes every worktree across your projects: branch, dirty files, ahead/behind counts, and recent activity. <code>kwt changes</code> lists changed files in one worktree, separating staged changes from working-tree edits, untracked files, renames, deletions, and conflicts.</p>
+            <p>Both commands are read-only. In JSON mode, every worktree carries a <code>generation</code> ID. Pass <code>--expected-generation</code> so kwt fails safely if the directory was replaced after you inspected it.</p>
             <p><a href="/docs/workflows/worktree-maintenance/#inspect-current-state">Inspect current state</a> · <a href="/docs/reference/cli/#kwt-changes">kwt changes</a> · <a href="/docs/reference/cli/#kwt-list">kwt list</a></p>
           </div>
           <div class="guide-media">
             <figure class="term">
               <pre><code><span class="ps1">$</span> <span class="cmd">kwt changes "$(kwt get fix/flaky-status)" \
     --expected-repository github.com/acme/widget \
-    --expected-generation 0123456789abcdef… --json</span>
+    --expected-generation 0123456789abcdef --json</span>
 <span class="out">{
-  "worktree": { "repository": "github.com/acme/widget", "path": "…", "generation": "0123456789abcdef…" },
+  "worktree": { "repository": "github.com/acme/widget", "generation": "0123456789abcdef" },
   "changes": {
     "state": "modified",
-    "summary": { "modified": 1, "added": 0, "deleted": 0, "untracked": 1, "staged": 0, "conflicts": 0 },
+    "summary": { "modified": 1, "added": 0, "deleted": 0, "untracked": 1, "staged": 0 },
     "files": [
       { "path": "internal/status/poll.go", "worktree": "modified" },
       { "path": "internal/status/poll_test.go", "worktree": "untracked" }
     ]
-  },
-  "observed_at": "2026-09-04T14:02:11Z"
+  }
 }</span></code></pre>
             </figure>
           </div>
@@ -186,8 +207,8 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
         <li class="guide-stop" id="import">
           <div class="guide-copy">
             <h2>Import a pull request</h2>
-            <p><code>kwt pr list</code> shows a project's pull requests. <code>kwt pr import</code> creates an inert worktree for one of them and keeps the contributor branch's push destination, so a fix you push goes where the pull request expects. Repository setup and agent commands do not run until you choose to run them.</p>
-            <p>Attach only with <code>kwt pr attach</code>. <code>kwt open</code> and the dashboard refuse imported pull-request worktrees. <code>kwt pr attach</code> rechecks the worktree and its recorded project, then creates or repairs the session on a workspace-specific tmux socket.</p>
+            <p><code>kwt pr list</code> fetches a project's pull requests from GitHub. <code>kwt pr import</code> creates an inert worktree and sets up per-worktree push routing so plain <code>git push</code> targets the contributor's branch. Repository setup and agent commands stay off by default.</p>
+            <p>Attach through <code>kwt pr attach</code>, which runs the PR on its own isolated tmux socket without importing your credential environment variables. <code>kwt open</code> and the dashboard refuse imported pull-request worktrees.</p>
             <p><a href="/docs/reference/pull-requests/">Pull-request automation</a> · <a href="/docs/reference/cli/#kwt-pr">kwt pr</a></p>
           </div>
           <div class="guide-media">
@@ -196,9 +217,9 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
 <span class="ps1">$</span> <span class="cmd">kwt pr import github:github.com/acme/widget#17 \
     --project github.com/acme/widget --json</span>
 <span class="out">{ "workspace": { "path": "~/worktrees/widget-pr-17", … }, … }</span>
+
 <span class="ps1">$</span> <span class="cmd">kwt changes ~/worktrees/widget-pr-17</span>
-<span class="ps1">$</span> <span class="cmd">kwt pr attach ~/worktrees/widget-pr-17</span>
-<span class="cm"># kwt open refuses this path; use kwt pr attach</span></code></pre>
+<span class="ps1">$</span> <span class="cmd">kwt pr attach ~/worktrees/widget-pr-17</span></code></pre>
             </figure>
           </div>
         </li>
@@ -206,8 +227,8 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
         <li class="guide-stop" id="clean">
           <div class="guide-copy">
             <h2>Remove and prune worktrees</h2>
-            <p><code>kwt remove -b</code> removes a worktree and its branch. It refuses when the checkout is dirty or a running process is inside it, and lists the process IDs. <code>kwt prune</code> needs a policy, <code>--expired</code> or <code>--merged</code>, and <code>--dry-run</code> prints every decision first. Merged pruning requires a merged pull request and keeps the local branch.</p>
-            <p><code>kwt doctor</code> finds broken backlinks, stale metadata, and registry drift without changing anything. <code>kwt doctor --fix</code> repairs only findings with one correct repair, rescans, and reports what remains.</p>
+            <p><code>kwt remove -b</code> deletes a worktree and its local branch. It stops if the checkout is dirty, locked by Git (printing Git's lock reason and unlock command), or in use by a live process (listing the blocking PIDs). <code>kwt prune</code> takes an explicit policy (<code>--expired</code> or <code>--merged</code>) and previews every decision with <code>--dry-run</code>.</p>
+            <p><code>kwt doctor</code> reports broken backlinks, stale metadata, and registry drift without modifying anything. <code>kwt doctor --fix</code> applies only unambiguous repairs, rescans, and prints what still needs a decision.</p>
             <p><a href="/docs/workflows/worktree-maintenance/">Worktree lifecycle and maintenance</a> · <a href="/docs/reference/cli/#kwt-doctor">kwt doctor</a> · <a href="/docs/reference/cli/#kwt-prune">kwt prune</a></p>
           </div>
           <div class="guide-media">
@@ -216,12 +237,10 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
 <span class="ps1">$</span> <span class="cmd">kwt remove -b feature/new-ui</span>
 
 <span class="ps1">$</span> <span class="cmd">kwt prune --merged --dry-run</span>
-<span class="out">[<span class="ok">would_remove</span>] pull request #23 is merged; the local branch is preserved</span>
+<span class="out">[<span class="ok">would_remove</span>] pull request #23 is merged; local branch preserved</span>
 <span class="out">  ~/worktrees/widget-feature-search</span>
-<span class="out">Candidates: 1, removed: 0, would remove: 1, skipped: 0</span>
 <span class="ps1">$</span> <span class="cmd">kwt prune --merged</span>
 
-<span class="ps1">$</span> <span class="cmd">kwt doctor</span>
 <span class="ps1">$</span> <span class="cmd">kwt doctor --fix</span></code></pre>
             </figure>
           </div>
@@ -230,8 +249,8 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
         <li class="guide-stop" id="sync">
           <div class="guide-copy">
             <h2>Sync across machines</h2>
-            <p>Enable <code>[fleet]</code>, point each machine at a hub you run, and each machine publishes its worktree manifest. The dashboard marks rows that exist only on another machine, heads that differ between machines, and where dirty files were last seen. Select a remote-only row and press <kbd>s</kbd> to create the same branch locally.</p>
-            <p>Sync is advisory. kwt never transfers files or commits, clones repositories, deletes remote worktrees, or locks a branch on another machine. The hub listens on loopback only. Put a private TLS endpoint in front of it and keep the bearer token in a file, not in <code>config.toml</code>.</p>
+            <p>Turn on <code>[fleet]</code> and point each machine at a hub you run with <code>kwt sync serve</code>. Every machine publishes its local worktree list, and the dashboard marks remote-only branches, differing commits, and where dirty files were last seen. Select a remote-only row and press <kbd>s</kbd> to check out that branch locally.</p>
+            <p>Sync is advisory: kwt never copies files or commits, clones repositories, deletes remote worktrees, or locks branches. The hub binds loopback only; place a private TLS endpoint in front of it and store the bearer token in a separate file.</p>
             <p><a href="/docs/multi-machine-sync/">Multi-machine sync</a> · <a href="/docs/design/multi-machine-sync/">Sync architecture</a></p>
           </div>
           <div class="guide-media">
@@ -254,8 +273,8 @@ token_file = <span class="str">"~/.config/kwt/fleet.token"</span>
         <li class="guide-stop" id="extend">
           <div class="guide-copy">
             <h2>Embed kwt</h2>
-            <p>Start with the CLI and its JSON output. It keeps kwt's behavior and exit codes, and your client does not need to discover the daemon. A Go application can build the inventory, removal, inspection, and SSH services in process from <code>go.kenn.io/kwt</code>. A terminal client that manages its own attachment uses the tmux session endpoint.</p>
-            <p>Ghosthub embeds these services to manage projects, worktrees, pull-request imports, and tmux workspaces on local and SSH-hosted machines. Any client can use the same interfaces.</p>
+            <p>Start with the CLI and its JSON output for scripts, editors, and remote shells. Go applications can call <code>go.kenn.io/kwt</code> for inventory, removal, inspection, and SSH services, or <code>go.kenn.io/kwt/worktree</code> directly for locked Git worktree lifecycle operations.</p>
+            <p>Terminal front ends can attach to tmux endpoints, list and control <a href="/docs/reference/cli/#kwt-rex">Rex</a> windows locally or over the network, and lease reviewed OpenSSH routes including native Win32-OpenSSH and multi-connection pools. Ghosthub embeds these interfaces across local and SSH hosts.</p>
             <p><a href="/docs/integrations/embedding/">Embed and connect kwt</a> · <a href="/docs/design/">Design notes</a> · <a href="https://pkg.go.dev/go.kenn.io/kwt">Go package docs</a></p>
           </div>
           <div class="guide-media">
@@ -272,10 +291,11 @@ token_file = <span class="str">"~/.config/kwt/fleet.token"</span>
             <h2 id="next-title">Documentation</h2>
           </div>
           <div>
-            <p>The documentation has the commands, JSON fields, exit statuses, configuration keys, the threat model, and the design notes. Every page has a Markdown version at the same path with a <code>.md</code> suffix, and <a href="/llms.txt">llms.txt</a> indexes them.</p>
+            <p>The reference docs cover every command, JSON field, exit status, configuration key, threat boundary, and design note. Every page is also available as Markdown with a <code>.md</code> suffix and indexed in <a href="/llms.txt">llms.txt</a>.</p>
             <div class="actions">
               <a class="button primary" href="/docs/">Read the docs</a>
               <a class="button" href="/docs/reference/cli/">CLI reference</a>
+              <a class="button" href="/docs/changelog/">Changelog</a>
             </div>
           </div>
         </div>

@@ -5,6 +5,267 @@ description: Release history for kwt
 
 # Changelog
 
+## 0.10.0
+
+<small>2026-11-29</small>
+
+kwt 0.10.0 adds coding-agent status hooks, reboot-safe tmux and conversation
+recovery for Claude Code, Codex, and Antigravity CLI (`agy`), a terminal bridge
+for Rex, pane mode for `kwt open`, and broader OpenSSH support including native
+Windows OpenSSH without WSL.
+
+### Agent hooks and session recovery
+
+- Run `kwt agent-hook install` to record live agent activity (`working`,
+  `approval`, `input`, or `done`) on tmux panes for supported coding agents that
+  already have a configuration directory. Terminal front ends such as Ghosthub
+  can show which sessions need your attention.
+- Preview hook changes with `kwt agent-hook install --dry-run` or
+  `kwt agent-hook uninstall --dry-run`. Add `--json` to see each agent, its
+  configuration path, and whether it would change.
+- Restore saved tmux windows, pane layouts, and Claude Code, Codex, or
+  Antigravity CLI (`agy`) conversations after a reboot or `tmux kill-server`
+  with `kwt session restore`. Recording conversations requires tmux 3.0 or
+  newer. Opening a workspace with `kwt open` (without `--layout` or
+  `--select-layout`) also restores a matching saved session when the live
+  session is missing.
+- Save and restore conversations found in panes that do not have a kwt hook
+  record. kwt checks running Claude Code processes on Linux and macOS and
+  running Codex processes on Linux, skipping panes with a shell in the
+  foreground.
+- Support Antigravity CLI (`agy`) in `kwt agent-hook install` and
+  `kwt session restore`, recording `working` and `done` status and resuming
+  saved conversations. Omitting `--agent` includes `agy` when its configuration
+  directory exists.
+- Pass `--continue` to `kwt session restore` to ask Codex and Claude Code to
+  pick up turns interrupted when their tmux server stopped. Turns recorded as
+  waiting for approval or input are skipped. Claude Code requires kwt hooks and
+  can also continue a turn stopped with `Esc`.
+- Forget a deliberately closed session by its `tmux -L` socket name with
+  `kwt session forget --socket-name NAME`, even after the server has stopped.
+
+### Workspaces, tmux, and pull requests
+
+- From inside tmux 3.0 or newer, run `kwt open <branch> --pane` to open a login
+  shell in that worktree in a new pane in your current window. Add
+  `--agent <name>` (for example `--agent codex`) to launch a configured agent
+  from global `[agents]` in that pane.
+- Open a registered directory by path with
+  `kwt open <path> --expected-session <name>`. kwt rejects removed
+  registrations or changed session names before creating or repairing a session.
+- List one level of child folders in a local or SSH-hosted directory as JSON
+  without registering them using `kwt workspace browse <absolute-path>`. It
+  skips hidden entries and symlinks and reports `truncated` when bounded.
+- Guard directory unregistration with
+  `kwt workspace remove --if-path <path> -- <name>`, removing the entry only if
+  the name still points to that path.
+- Skip the confirmation prompt on `kwt tmux kill --all --yes`.
+- Set `trusted_merge_drivers` in the global `[pull_request]` table to keep
+  approved Git merge drivers such as `mergiraf` available in newly imported
+  pull-request worktrees. Pull requests can select an approved driver, so list
+  only drivers safe to run on contributor files.
+- Embedding terminals can set `KWT_TMUX_CLIENT_FEATURES` to a comma-separated
+  list of tmux client features for new attachments (requires tmux 3.2 or newer;
+  hyperlink forwarding requires tmux 3.4 or newer).
+
+### Rex terminal bridge
+
+- List Rex terminals with `kwt rex ls --json` and attach from an ordinary
+  terminal with `kwt rex attach BLOCK_ID`. Closing your terminal detaches and
+  leaves the Rex program running.
+- Follow and change a Rex window's layout over one JSON connection with
+  `kwt rex control WINDOW_ID`. Clients can split, resize, focus, zoom, close,
+  and swap panes, and manage floating layers.
+- Open a shell in a new window on a running Rex server with `kwt rex new`,
+  printing its session and window IDs. Use `--session` to join an existing
+  session and `--cwd` to set the shell's starting directory.
+- Point `REX_SERVER` at an `http://` or `https://` URL to run `kwt rex ls`,
+  `attach`, `control`, and `new` against a remote Rex server. Pass an absolute
+  server path to `--cwd` on network servers.
+
+### SSH
+
+- `kwt ssh lease` now works with OpenSSH clients that lack `ControlMaster`
+  multiplexing, including native Win32-OpenSSH without WSL. These leases support
+  host-key review, browser authentication, and SFTP-only accounts when
+  authentication works without an interactive password or passphrase prompt.
+- Lease additional OpenSSH masters on one route with
+  `kwt ssh lease --connection <n>` (1 through 15 for separate masters; 0 for the
+  shared default) to open more concurrent sessions past the server's
+  `MaxSessions` limit. Nonzero indexes require a daemon that supports them.
+- Override SSH agent forwarding per destination with `--forward-agent=yes|no`.
+  Omitting the flag follows OpenSSH configuration.
+
+### Performance and fixes
+
+- `kwt list` and `kwt open` run faster in repositories with many worktrees or
+  live tmux sessions.
+- `kwt open` keeps a new workspace alive during setup when tmux has
+  `destroy-unattached` enabled.
+- `kwt remove` shows Git's lock reason when recorded and prints the command to
+  unlock the worktree before retrying. Locked worktrees stay intact even with
+  `--force`.
+- If a detached daemon exits before it is ready, kwt reports the exit
+  immediately. Startup timeouts now include the last readiness error observed.
+- `kwt open` calls with `--expected-repository` or `--expected-session` no
+  longer hang waiting for a repository config trust prompt.
+- Opening the first workspace on a fresh tmux socket no longer races the
+  shutdown of an empty server (`server exited unexpectedly`).
+- `kwt list` and the dashboard still list worktrees when tmux fails to list
+  sessions, marking those workspaces as not live.
+- SSH clients resumed in the background leave the shell in control of the
+  terminal.
+
+### Dependencies and build
+
+- Require Go 1.27.4 or newer when building from source.
+- Updated `github.com/cenkalti/backoff/v7` to `v7.0.3`,
+  `github.com/shirou/gopsutil/v4` to `v4.26.10`, and `go.kenn.io/kit` to
+  `v0.60.0`.
+- Updated Huma to `v2.41.0`. The daemon's default JSON decoder now rejects
+  duplicate object keys during validation.
+
+### Contributors
+
+Thanks to everyone who contributed to 0.10.0:
+[@cpcloud](https://github.com/cpcloud),
+[@mariusvniekerk](https://github.com/mariusvniekerk),
+[@salmonumbrella](https://github.com/salmonumbrella),
+[@sarcasticbird](https://github.com/sarcasticbird), and
+[@wesm](https://github.com/wesm).
+
+[Compare v0.9.6...v0.10.0](https://github.com/kenn-io/kwt/compare/v0.9.6...v0.10.0)
+
+## 0.9.6
+
+<small>2026-11-04</small>
+
+### Improved
+
+- Canceling a command stops worktree discovery, listing, Git operations, and
+  shell launches that previously kept running.
+- kwt.sh and its documentation paint text in their own fonts from the first
+  frame, preventing visible font swaps on page load.
+
+### Fixed
+
+- `kwt open` works when kwt's tmux server is running with no sessions,
+  including servers kept alive with `exit-empty off`.
+- `kwt remove` exits with status `1` when any selected worktree removal fails
+  or remains incomplete, including when `-b` fails to delete the branch.
+
+### Contributors
+
+Thanks to [@cpcloud](https://github.com/cpcloud),
+[@mariusvniekerk](https://github.com/mariusvniekerk), and
+[@wesm](https://github.com/wesm).
+
+[Compare v0.9.5...v0.9.6](https://github.com/kenn-io/kwt/compare/v0.9.5...v0.9.6)
+
+## 0.9.5
+
+<small>2026-10-23</small>
+
+### Fixed
+
+- Removing a worktree on macOS 27 no longer panics when checking for processes
+  using the directory; kwt reads process state from the macOS kernel and still
+  skips zombie processes.
+- On Windows, background Git commands no longer flash open console windows.
+- When a persistent SSH connection fails to start, kwt stops an OpenSSH control
+  master that bound its socket late instead of leaving it running.
+
+### Contributors
+
+Thanks to [@cpcloud](https://github.com/cpcloud).
+
+[Compare v0.9.4...v0.9.5](https://github.com/kenn-io/kwt/compare/v0.9.4...v0.9.5)
+
+## 0.9.4
+
+<small>2026-10-23</small>
+
+### Security
+
+- Built with Go 1.27.3, whose certificate verification rejects chains through the
+  intermediates distrusted after the eMudhra CA compromise (CVE-2026-111943) on
+  Linux, macOS, and Windows. This covers GitHub API requests and HTTPS fleet
+  connections.
+
+### Fixed
+
+- Applications using `go.kenn.io/kwt/worktree` can again inspect, quarantine,
+  and prune a worktree registration whose checkout has a corrupt `HEAD` under
+  Git 2.56 or newer.
+- Applications using `go.kenn.io/kwt/worktree` can retry creation after a
+  canceled new-branch checkout in a warm worktree, cleaning up the interrupted
+  spare and any unchanged branch it created while preserving checkouts whose
+  move outcome is uncertain.
+
+### Contributors
+
+Thanks to [@mariusvniekerk](https://github.com/mariusvniekerk) and
+[@wesm](https://github.com/wesm).
+
+[Compare v0.9.3...v0.9.4](https://github.com/kenn-io/kwt/compare/v0.9.3...v0.9.4)
+
+## 0.9.3
+
+<small>2026-10-12</small>
+
+- Applications using `go.kenn.io/kwt/worktree` can choose branch names for new
+  workspaces without waiting for another workspace's fetch in the same
+  repository.
+
+[Compare v0.9.2...v0.9.3](https://github.com/kenn-io/kwt/compare/v0.9.2...v0.9.3)
+
+## 0.9.2
+
+<small>2026-10-12</small>
+
+### Fixed
+
+- Reconnecting to a worktree session works after the worktree's branch changes.
+- Opening a worktree with `--expected-session` fails if that session disappears
+  during attachment, without creating a replacement session or running layout
+  commands.
+- Failed opens with `--expected-session` leave remote sources marked as
+  unreviewed.
+
+### Contributors
+
+Thanks to [@fmcmac](https://github.com/fmcmac).
+
+[Compare v0.9.1...v0.9.2](https://github.com/kenn-io/kwt/compare/v0.9.1...v0.9.2)
+
+## 0.9.0 and 0.9.1
+
+<small>2026-10-12</small>
+
+- Keep stray worktree entries from blocking inventory and workspace operations
+  for healthy worktrees (`v0.9.0`).
+- `v0.9.1` updated CI runners with no user-facing changes.
+
+[Compare v0.8.0...v0.9.1](https://github.com/kenn-io/kwt/compare/v0.8.0...v0.9.1)
+
+## 0.8.0
+
+<small>2026-10-11</small>
+
+Other Go applications can now import kwt's Git worktree lifecycle directly.
+kwt's own CLI, TUI, fleet, daemon, and pull-request imports all run on the same
+package.
+
+- Added `go.kenn.io/kwt/worktree` for creating, inspecting, recovering,
+  removing, and preparing warm spare checkouts. Callers choose lock locations,
+  identity markers, and Git execution settings.
+- Reduced workspace creation memory use through Kit v0.35.1's Git output
+  buffering and config-read improvements.
+- Fixed Windows test failures caused by comparing Git's forward-slash paths
+  with native Windows paths.
+
+[Compare v0.7.0...v0.8.0](https://github.com/kenn-io/kwt/compare/v0.7.0...v0.8.0)
+
 ## 0.7.0
 
 <small>2026-10-08</small>
@@ -51,8 +312,8 @@ This release also adds project recovery and SSH connection controls.
 ### Fixed
 
 - See why an SSH connection failed in native clients, including OpenSSH's
-  public-key authentication error, instead of only “SSH connection failed.”
-  Failed SSH commands now include their exit status and diagnostic text.
+  public-key authentication error, with exit status and diagnostic text
+  attached.
 
 [Compare v0.6.0...v0.6.1](https://github.com/kenn-io/kwt/compare/v0.6.0...v0.6.1)
 

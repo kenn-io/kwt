@@ -16,8 +16,8 @@ user or an attacker equivalent code-execution capability outside `kwt`:
   credential helpers, filters, and fsmonitor configuration; and
 - authenticated fleet peers belonging to the same user.
 
-Consequently, ordinary Git inspection after a successful checkout—including
-status, log, diff, ref discovery, and fleet metadata collection—is within the
+Consequently, ordinary Git inspection after a successful checkout, including
+status, log, diff, ref discovery, and fleet metadata collection, is within the
 accepted execution boundary. If trusted Git configuration deliberately invokes
 a helper while performing those operations, `kwt` does not try to provide a
 stronger sandbox than Git. Registry staleness that changes when inspection
