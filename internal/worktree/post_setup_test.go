@@ -184,7 +184,7 @@ func unreviewedSetupFixture(t *testing.T, commands ...string) (*Manager, string)
 
 func TestUnreviewedSetupRunsOptedInCommands(t *testing.T) {
 	m, dir := unreviewedSetupFixture(t,
-		"cat > result <<EOF\n{{.Branch}}\n{{.Path}}\n$KWT_GITHUB_TOKEN\n$CUSTOM_FLEET_TOKEN\nEOF",
+		`printf '%s\n' {{.Branch}} "{{.Path}}" "$KWT_GITHUB_TOKEN" "$CUSTOM_FLEET_TOKEN" > result`,
 		`pwd > cwd`,
 	)
 	t.Setenv("KWT_GITHUB_TOKEN", "secret")
@@ -232,8 +232,9 @@ func TestUnreviewedSetupSkipsUnsafeBranch(t *testing.T) {
 	}
 }
 
-func TestUnreviewedSetupSkipsHereDocDelimiterBranch(t *testing.T) {
+func TestUnreviewedSetupSkipsBranchInHereDocument(t *testing.T) {
 	for _, tc := range []struct{ branch, command string }{
+		{"EOF", "cat > info <<E\\\nOF\n{{.Branch}}\ntouch injected\nEOF"},
 		{"EOF", "cat > info <<EOF\n{{.Branch}}\ntouch injected\nEOF"},
 		{"EOF", "cat > info <<'EOF'\n{{.Branch}}\ntouch injected\nEOF"},
 		{"EOF", "cat > info << \"E\"OF\n{{.Branch}}\ntouch injected\nEOF"},
@@ -252,5 +253,17 @@ func TestUnreviewedSetupSkipsHereDocDelimiterBranch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUnreviewedSetupRunsHereDocumentOpenedWithBranch(t *testing.T) {
+	m, dir := unreviewedSetupFixture(t, "cat > {{.Branch}}.txt <<EOF\nstatic\nEOF")
+	m.RunUnreviewedSetup(t.Context(), "work", dir)
+	got, err := os.ReadFile(filepath.Join(dir, "work.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "static\n" {
+		t.Fatalf("work.txt = %q", got)
 	}
 }

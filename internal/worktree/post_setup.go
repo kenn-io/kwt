@@ -111,11 +111,11 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 // branchSafeCommands drops, with a warning, each command whose rendering
 // depends on the branch-derived Branch or Path values when that rendering could
 // let the branch name change how the shell reads the command: the branch holds
-// shell-special characters, or a line carrying those values matches a
-// here-document delimiter and would end the document early. A command depends
-// on the values when rendering with them changed alters its text; Hash is hex
-// and never unsafe. Commands that fail to render stay so runRenderedSetup
-// reports the template error.
+// shell-special characters, or a line carrying those values follows a
+// here-document operator, where it could end the document early. A command
+// depends on the values when rendering with them changed alters its text; Hash
+// is hex and never unsafe. Commands that fail to render stay so
+// runRenderedSetup reports the template error.
 func branchSafeCommands(commands []string, data *template.TemplateData) []string {
 	// A NUL on both sides differs from every real value, which cannot hold one.
 	altered := *data
@@ -123,15 +123,15 @@ func branchSafeCommands(commands []string, data *template.TemplateData) []string
 	actual, other := template.RenderCommands(commands, data), template.RenderCommands(commands, &altered)
 	safeBranch := shellSafeBranch(data.Branch)
 	kept := make([]string, 0, len(commands))
-	var unsafe, delimiter int
+	var unsafe, hereDocument int
 	for i, cmd := range commands {
 		switch {
 		case actual[i].Err != nil || (other[i].Err == nil && other[i].Rendered == actual[i].Rendered):
 		case !safeBranch:
 			unsafe++
 			continue
-		case endsHereDocument(actual[i].Rendered, other[i].Rendered):
-			delimiter++
+		case valueInHereDocument(actual[i].Rendered, other[i].Rendered):
+			hereDocument++
 			continue
 		}
 		kept = append(kept, cmd)
@@ -139,40 +139,29 @@ func branchSafeCommands(commands []string, data *template.TemplateData) []string
 	if unsafe > 0 {
 		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d setup command(s) that use the branch or path: branch name contains characters unsafe for shell commands\n", unsafe)
 	}
-	if delimiter > 0 {
-		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d setup command(s) where a line using the branch or path matches a here-document delimiter\n", delimiter)
+	if hereDocument > 0 {
+		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d setup command(s) that use the branch or path after a here-document begins\n", hereDocument)
 	}
 	return kept
 }
 
-// endsHereDocument reports whether a line of rendered that carries
-// branch-derived text (it differs from the same line of altered) could close a
-// here-document: with leading tabs removed, it appears in a line that opens one,
-// once quotes and backslashes, which the shell strips from delimiters, are gone.
-func endsHereDocument(rendered, altered string) bool {
-	if !strings.Contains(rendered, "<<") {
+// valueInHereDocument reports whether a line of rendered that carries
+// branch-derived text (it differs from the same line of altered) follows the
+// first line holding a "<<" operator. Only such a line can be read as a
+// here-document's closing delimiter, so a safe branch name like EOF could end
+// the document early there; the opening line itself is plain command text.
+func valueInHereDocument(rendered, altered string) bool {
+	opener := strings.Index(rendered, "<<")
+	if opener < 0 {
 		return false
 	}
 	lines, otherLines := strings.Split(rendered, "\n"), strings.Split(altered, "\n")
 	if len(lines) != len(otherLines) {
 		return true
 	}
-	unquote := strings.NewReplacer(`'`, "", `"`, "", `\`, "")
-	var openers []string
-	for _, line := range lines {
-		if strings.Contains(line, "<<") {
-			openers = append(openers, unquote.Replace(line))
-		}
-	}
-	for i, line := range lines {
-		if line == otherLines[i] {
-			continue
-		}
-		candidate := strings.TrimLeft(line, "\t")
-		for _, opener := range openers {
-			if strings.Contains(opener, candidate) {
-				return true
-			}
+	for i := strings.Count(rendered[:opener], "\n") + 1; i < len(lines); i++ {
+		if lines[i] != otherLines[i] {
+			return true
 		}
 	}
 	return false
