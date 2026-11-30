@@ -3,21 +3,21 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>kwt: Git worktree manager</title>
-    <meta name="description" content="Give every branch its own Git worktree and tmux session. Track coding agents across projects, restore Claude Code, Codex, and Antigravity sessions after a reboot, and automate everything with JSON.">
+    <title>kwt: Workspace engine for local and remote coding agents</title>
+    <meta name="description" content="One Go binary and local daemon for parallel AI-assisted development: isolated Git worktrees and plain folders, tmux and Rex sessions, coding-agent status and reboot recovery, safe PR checkouts, and reviewed OpenSSH leases across machines.">
     <link rel="canonical" href="https://kwt.sh/">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <link rel="alternate" type="text/markdown" href="https://kwt.sh/index.md">
     <link rel="stylesheet" href="/styles/site.css">
     <meta property="og:type" content="website">
-    <meta property="og:title" content="kwt: Git worktree manager">
-    <meta property="og:description" content="Give every branch its own Git worktree and tmux session. Track coding agents across projects, restore Claude Code, Codex, and Antigravity sessions after a reboot, and automate everything with JSON.">
+    <meta property="og:title" content="kwt: Workspace engine for local and remote coding agents">
+    <meta property="og:description" content="One Go binary and local daemon for parallel AI-assisted development: isolated Git worktrees and plain folders, tmux and Rex sessions, coding-agent status and reboot recovery, safe PR checkouts, and reviewed OpenSSH leases across machines.">
     <meta property="og:url" content="https://kwt.sh/">
     <meta property="og:site_name" content="kwt">
     <meta property="og:image" content="https://kwt.sh/docs/assets/og.png">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="kwt: Git worktree manager">
-    <meta name="twitter:description" content="Give every branch its own Git worktree and tmux session. Track coding agents across projects, restore Claude Code, Codex, and Antigravity sessions after a reboot, and automate everything with JSON.">
+    <meta name="twitter:title" content="kwt: Workspace engine for local and remote coding agents">
+    <meta name="twitter:description" content="One Go binary and local daemon for parallel AI-assisted development: isolated Git worktrees and plain folders, tmux and Rex sessions, coding-agent status and reboot recovery, safe PR checkouts, and reviewed OpenSSH leases across machines.">
     <meta name="twitter:image" content="https://kwt.sh/docs/assets/og.png">
   </head>
   <body>
@@ -83,10 +83,10 @@
       <section class="hero" aria-labelledby="hero-title">
         <a class="hero-kicker" href="/docs/changelog/">
           <strong>v0.10.0</strong>
-          <span>Agent hooks, reboot-safe session restore, pane mode, and Rex bridge</span>
+          <span>Agent hooks, reboot-safe session restore, pane mode, Rex bridge, Windows SSH</span>
         </a>
-        <h1 id="hero-title">Isolated Git worktrees for people and coding agents.</h1>
-        <p class="lede">Give each branch its own checkout and tmux session. See every worktree across your repositories in one dashboard, restore Claude Code, Codex, and Antigravity sessions after a reboot, and script the whole lifecycle with JSON.</p>
+        <h1 id="hero-title">A workspace engine for local and remote coding agents.</h1>
+        <p class="lede">One Go binary and local daemon for parallel AI-assisted development: isolated Git worktrees and plain folders, tmux and Rex sessions, live coding-agent status and reboot-safe conversation recovery (Claude Code, Codex, Antigravity), safe pull-request checkouts, and reviewed OpenSSH connections across machines. Use the built-in dashboard and JSON CLI directly, or embed it in front ends and Go tools.</p>
         <figure class="dash">
           <img src="/assets/dashboard.svg" width="849" height="265" alt="The kwt dashboard listing six worktrees across the widget and router repositories, with columns for repo, branch, changes, heads, activity, and workspace. fix/flaky-status has one modified and two untracked files and is one commit ahead; feature/new-ui has a live workspace; contrib/pr-17 is two commits behind.">
         </figure>
@@ -110,27 +110,27 @@
         </div>
       </section>
 
-      <section class="site-section" aria-labelledby="isolation-title">
+      <section class="site-section" aria-labelledby="workspaces-title">
         <div class="section-heading">
-          <h2 id="isolation-title">One worktree and one tmux session per branch</h2>
-          <p>Run five branches or five coding agents in parallel without them touching each other's files. One command creates the branch, the checkout, and its tmux session. The dashboard shows every worktree across every repository you have opened.</p>
+          <h2 id="workspaces-title">Workspaces across branches, folders, and PRs</h2>
+          <p>Run parallel branches and coding agents without them editing the same files. kwt creates isolated Git worktrees, handles bare-container repositories, registers plain non-Git folders as workspaces, and lists every project in one live dashboard.</p>
         </div>
         <figure class="diagram pipeline">
           <img src="/assets/isolation-map.svg" alt="One repository fans out into isolated worktrees, each with its own branch, tmux session, and agent, and one dashboard lists them all">
-          <figcaption class="caption">Worktrees run on kwt's own tmux server (<code>tmux -L kwt</code>), separate from your personal sessions. Imported pull requests stay inert until you review and attach.</figcaption>
+          <figcaption class="caption">Workspaces run on kwt's own tmux server (<code>tmux -L kwt</code>), separate from personal sessions. Imported pull requests stay inert until you review and attach.</figcaption>
         </figure>
         <ul class="interface-list">
           <li><strong>kwt add -b &lt;branch&gt;</strong><span>Creates the branch, worktree, and tmux layout in one step. Pass <code>--no-launch</code> to skip tmux.</span></li>
-          <li><strong>kwt open &lt;branch&gt; --pane</strong><span>Opens a worktree in a new pane in your current tmux window. Add <code>--agent codex</code> to start an agent inside it.</span></li>
-          <li><strong>kwt</strong><span>Run in any Git repo to register it and open the dashboard. Plain folders work too as directory workspaces.</span></li>
-          <li><strong>KWT_HOME</strong><span>Stores config, project registry, saved sessions, and pull-request records in one directory.</span></li>
+          <li><strong>kwt open &lt;branch&gt; --pane</strong><span>Splits your current tmux window into another worktree with a login shell or a configured <code>--agent</code>.</span></li>
+          <li><strong>kwt workspace</strong><span>Registers plain folders as tmux workspaces and browses local or remote folder trees without registering them.</span></li>
+          <li><strong>KWT_HOME</strong><span>Keeps config, project registry, saved sessions, and pull-request provenance in one isolated directory.</span></li>
         </ul>
       </section>
 
       <section class="site-section" aria-labelledby="agents-title">
         <div class="section-heading">
-          <h2 id="agents-title">Keep coding agents visible and reboot-proof</h2>
-          <p>Install kwt's hooks once to track live agent status across tmux panes. When your machine reboots or tmux crashes, <code>kwt session restore</code> brings back your windows, pane layouts, and running Claude Code, Codex, and Antigravity CLI (<code>agy</code>) conversations.</p>
+          <h2 id="agents-title">Agent sessions that survive reboots</h2>
+          <p>Install kwt's hooks once to track live agent status across tmux panes. When a machine reboots or tmux crashes, <code>kwt session restore</code> rebuilds your windows, pane layouts, and running Claude Code, Codex, and Antigravity CLI (<code>agy</code>) conversations.</p>
         </div>
         <figure class="term pipeline" style="max-width: none;">
           <pre><code><span class="ps1">$</span> <span class="cmd">kwt agent-hook install --dry-run</span>
@@ -147,7 +147,7 @@
           <article class="proof">
             <p class="proof-tag">Status badges</p>
             <h3><code>kwt agent-hook install</code></h3>
-            <p>Writes <code>working</code>, <code>approval</code>, <code>input</code>, or <code>done</code> onto each pane so terminal front ends can flag sessions that need you. Preview changes first with <code>--dry-run</code>.</p>
+            <p>Writes <code>working</code>, <code>approval</code>, <code>input</code>, or <code>done</code> onto each pane so terminal front ends flag sessions that need you. Preview config edits first with <code>--dry-run</code>.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Reboot recovery</p>
@@ -157,20 +157,58 @@
           <article class="proof">
             <p class="proof-tag">Resume mid-turn</p>
             <h3><code>--continue</code></h3>
-            <p>Tells Codex and Claude Code to pick up turns cut short when tmux stopped, while skipping turns that were waiting for your approval or answer.</p>
+            <p>Asks Codex and Claude Code to pick up turns interrupted when tmux stopped, skipping turns that were waiting for your approval or input.</p>
           </article>
           <article class="proof">
-            <p class="proof-tag">Quick splits</p>
-            <h3><code>kwt open mybranch --pane</code></h3>
-            <p>Splits your current tmux window directly into another worktree with a login shell or a configured <code>--agent</code>, leaving your window layout intact.</p>
+            <p class="proof-tag">Rex bridge</p>
+            <h3><code>kwt rex</code></h3>
+            <p>Lists Rex terminals, attaches from an ordinary terminal, opens new windows, and controls tiled splits and floating layers locally or over <code>REX_SERVER</code>.</p>
           </article>
         </div>
       </section>
 
-      <section class="site-section" aria-labelledby="automation-title">
+      <section class="site-section" aria-labelledby="remote-title">
         <div class="section-heading">
-          <h2 id="automation-title">Script the full lifecycle with JSON</h2>
-          <p>Agents and scripts never need to scrape the dashboard. Every core command prints stable JSON and structured errors. Each checkout carries a <em>generation</em> ID that changes if the path is recreated, so scripts never act on a stale checkout.</p>
+          <h2 id="remote-title">Remote hosts and multi-machine visibility</h2>
+          <p>Workspaces often live on build boxes, dev servers, and laptops at the same time. kwt resolves OpenSSH configuration into reviewed routes, holds generation-bound connection leases, browses remote folders, and syncs advisory worktree state across machines.</p>
+        </div>
+        <figure class="term pipeline" style="max-width: none;">
+          <pre><code><span class="ps1">$</span> <span class="cmd">kwt ssh resolve build.example.com --json</span>
+<span class="ps1">$</span> <span class="cmd">kwt ssh lease build.example.com --host-key-policy review --connection 2 --json</span>
+<span class="ok">connected</span>  <span class="out">route verified · master #2 leased · prompts streamed as NDJSON</span>
+
+<span class="ps1">$</span> <span class="cmd">kwt ssh exec build.example.com -- kwt list --json</span>
+<span class="ps1">$</span> <span class="cmd">kwt sync status</span>
+<span class="out">widget  fix/flaky-status   laptop (clean) · build-box (ahead 2, modified 1)</span></code></pre>
+        </figure>
+        <div class="proof-grid">
+          <article class="proof">
+            <p class="proof-tag">Reviewed routes</p>
+            <h3><code>kwt ssh resolve</code> and <code>lease</code></h3>
+            <p>Resolves <code>ssh -G</code> routes with direct and <code>ProxyJump</code> hops, streams structured host-key review and Tailscale SSH browser-auth prompts, and runs <code>ssh exec</code> and <code>ssh copy</code>.</p>
+          </article>
+          <article class="proof">
+            <p class="proof-tag">Scale and Windows</p>
+            <h3>Pooled and masterless leases</h3>
+            <p>Pass <code>--connection 1..15</code> to open extra masters past server <code>MaxSessions</code> limits, override <code>--compression</code> or <code>--forward-agent</code>, and lease connections on native Win32-OpenSSH without WSL.</p>
+          </article>
+          <article class="proof">
+            <p class="proof-tag">Fleet awareness</p>
+            <h3><code>kwt sync</code></h3>
+            <p>Runs a loopback hub (<code>kwt sync serve</code>) so the dashboard shows remote-only branches, differing commits, and where dirty files were last seen across your machines.</p>
+          </article>
+          <article class="proof">
+            <p class="proof-tag">Remote discovery</p>
+            <h3><code>kwt workspace browse</code></h3>
+            <p>Lists child folders and Git roots on local or SSH-hosted machines as JSON without registering anything, so front ends can pick projects on remote hosts safely.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="site-section" aria-labelledby="safety-title">
+        <div class="section-heading">
+          <h2 id="safety-title">JSON automation and safety boundaries</h2>
+          <p>Scripts and agents drive every operation over JSON with structured error codes and generation checks. Untrusted branches and contributor pull requests start inert: hooks, filters, file copies, setup commands, and tmux stay off until you review and open them.</p>
         </div>
         <figure class="term pipeline" style="max-width: none;">
           <pre><code><span class="ps1">$</span> <span class="cmd">kwt add -b fix/flaky-status --no-launch</span>
@@ -187,48 +225,29 @@
 <span class="ps1">$</span> <span class="cmd">kwt remove -b fix/flaky-status</span>
 <span class="warn">removal stopped: the worktree has local changes</span>  <span class="cm"># commit first, or pass --force</span></code></pre>
         </figure>
-        <div class="proof-grid">
-          <article class="proof">
-            <p class="proof-tag">Live inventory</p>
-            <h3><code>kwt list --json</code></h3>
-            <p>Returns path, branch, commit, <code>generation</code>, repository slug, and tmux endpoint for every worktree. Reads live state and fails if a refresh cannot complete.</p>
-          </article>
-          <article class="proof">
-            <p class="proof-tag">Exact changes</p>
-            <h3><code>kwt changes --json</code></h3>
-            <p>Separates staged from working-tree files and includes untracked files, renames, deletions, and conflicts. Pass <code>--expected-generation</code> to guard against a replaced checkout.</p>
-          </article>
-          <article class="proof">
-            <p class="proof-tag">Structured errors</p>
-            <h3>Error envelope</h3>
-            <p>Failures print <code>{ "error": { "code", "retryable", "details" } }</code> on stdout and one summary line on stderr, so scripts branch on error codes and exit status.</p>
-          </article>
-          <article class="proof">
-            <p class="proof-tag">Session handoff</p>
-            <h3><code>kwt open --start-session --json</code></h3>
-            <p>Creates the tmux session detached and prints <code>session_name</code>, <code>tmux_socket_name</code>, and <code>tmux_attach_mode</code> for another terminal client to attach.</p>
-          </article>
-        </div>
-      </section>
-
-      <section class="site-section" aria-labelledby="safety-title">
-        <div class="section-heading">
-          <h2 id="safety-title">Untrusted branches start inert</h2>
-          <p>Checking out someone else's branch or importing a pull request should not execute code on your machine. kwt creates those worktrees with hooks, filters, file copies, setup commands, and tmux turned off. Review the files with <code>kwt changes</code>, then open the workspace when you are ready.</p>
-        </div>
         <figure class="diagram pipeline">
           <img src="/assets/safety-gate.svg" alt="A worktree created from an existing branch or pull request starts inert with no hooks, setup, copied files, or tmux; a person reviews it with kwt changes; only an explicit open or protected attach starts the workspace">
         </figure>
-        <div class="choice-grid">
-          <article class="choice">
-            <p class="choice-label">Pull requests</p>
-            <h3><code>kwt pr import</code></h3>
-            <p>Imports a GitHub pull request into an inert worktree and wires <code>git push</code> to the contributor's branch. Attach with <code>kwt pr attach</code> on an isolated tmux socket; <code>kwt open</code> and the dashboard refuse imported PRs.</p>
+        <div class="proof-grid">
+          <article class="proof">
+            <p class="proof-tag">Generation-checked JSON</p>
+            <h3><code>kwt list</code> and <code>kwt changes</code></h3>
+            <p>Every worktree carries a <code>generation</code> ID that changes if the path is recreated. Guard reads and mutations with <code>--expected-generation</code> and branch on structured error codes.</p>
           </article>
-          <article class="choice">
-            <p class="choice-label">Safe cleanup</p>
-            <h3><code>kwt remove</code> and <code>kwt doctor</code></h3>
-            <p><code>kwt remove</code> stops when a checkout is dirty, locked by Git, or still in use by a live shell or agent (and prints the blocking PIDs). <code>kwt doctor --fix</code> repairs broken metadata and stale registrations safely.</p>
+          <article class="proof">
+            <p class="proof-tag">Pull requests</p>
+            <h3><code>kwt pr import</code> and <code>attach</code></h3>
+            <p>Imports a GitHub PR into an inert checkout wired to push back to the contributor's branch. <code>kwt pr attach</code> runs it on a dedicated tmux socket and strips kwt-managed credentials.</p>
+          </article>
+          <article class="proof">
+            <p class="proof-tag">Safe cleanup</p>
+            <h3><code>kwt remove</code> and <code>kwt prune</code></h3>
+            <p>Stops when a checkout is dirty, locked by Git (printing Git's lock reason and unlock command), or in use by a live shell or agent (listing blocking PIDs). Preview policies with <code>--dry-run</code>.</p>
+          </article>
+          <article class="proof">
+            <p class="proof-tag">Self-repair</p>
+            <h3><code>kwt doctor --fix</code></h3>
+            <p>Detects broken Git backlinks, moved repositories, and registry drift without changing anything. <code>--fix</code> applies only unambiguous repairs and rescans.</p>
           </article>
         </div>
       </section>
@@ -236,15 +255,13 @@
       <section class="site-section" aria-labelledby="interfaces-title">
         <div class="interface-layout">
           <div>
-            <h2 id="interfaces-title">Use the dashboard, the CLI, or the Go packages</h2>
-            <p class="lede">A local daemon starts on demand to coordinate inventory, locks, and SSH leases across tools. <a href="https://ghosthub.ai">Ghosthub</a> embeds kwt to manage projects, worktrees, pull requests, and remote workspaces on local and SSH hosts, and any client can build on the same interfaces.</p>
+            <h2 id="interfaces-title">One daemon, four ways in</h2>
+            <p class="lede">An on-demand local daemon coordinates inventory, cross-process locks, repository trust, and SSH leases on each machine. <a href="https://ghosthub.ai">Ghosthub</a> embeds kwt as its workspace backend across local and SSH hosts, and any script, editor, or Go app can build on the same interfaces.</p>
             <ul class="interface-list">
-              <li><strong>Dashboard</strong><span><code>kwt</code> or <code>kwt tui</code>. Browse every registered repo and remote fleet host.</span></li>
-              <li><strong>CLI and JSON</strong><span>Stable JSON output, error codes, and exit statuses for agents and scripts.</span></li>
-              <li><strong>Go packages</strong><span><code>go.kenn.io/kwt</code> for services and <code>go.kenn.io/kwt/worktree</code> for Git worktree lifecycle.</span></li>
-              <li><strong>Local daemon</strong><span>One per-machine owner for shared inventory, locks, and streamed operations.</span></li>
-              <li><strong>tmux and Rex</strong><span>Hand off tmux sessions or list, attach, and control <a href="/docs/reference/cli/#kwt-rex">Rex</a> terminals locally or over the network.</span></li>
-              <li><strong>SSH routes and leases</strong><span>Reviewed OpenSSH routes, multi-connection leases, and native Windows OpenSSH support.</span></li>
+              <li><strong>Terminal dashboard</strong><span><code>kwt</code> or <code>kwt tui</code>. Manage every local repo, folder workspace, and remote fleet host.</span></li>
+              <li><strong>JSON CLI</strong><span>Stable schemas, error envelopes, and exit codes for agents, editors, and shell scripts.</span></li>
+              <li><strong>Go packages</strong><span><code>go.kenn.io/kwt</code> for inventory, removal, inspection, and SSH; <code>go.kenn.io/kwt/worktree</code> for locked Git worktrees and warm spares.</span></li>
+              <li><strong>Terminal and SSH endpoints</strong><span><code>kwt open --start-session</code>, <code>kwt rex control</code>, and <code>kwt ssh lease --json</code> for custom front ends.</span></li>
             </ul>
             <div class="actions">
               <a class="button" href="/docs/integrations/embedding/">Embed and connect kwt</a>
@@ -261,7 +278,7 @@
         <div class="section-heading">
           <h2 id="start-title">Get started</h2>
           <div>
-            <p>Walk through registering a repo, setting up layouts, restoring agent sessions, importing pull requests, and syncing across machines in the guide. Every documentation page is also served as Markdown with a <code>.md</code> URL and indexed in <a href="/llms.txt">llms.txt</a>.</p>
+            <p>Follow the 10-step guide from registering a project to restoring agent sessions, leasing SSH routes, and embedding kwt. Every documentation page is also served as Markdown with a <code>.md</code> URL and indexed in <a href="/llms.txt">llms.txt</a>.</p>
             <div class="actions">
               <a class="button primary" href="/guide/">Read the guide</a>
               <a class="button" href="/docs/">Read the docs</a>

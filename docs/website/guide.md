@@ -109,17 +109,22 @@ See [Worktree lifecycle and maintenance](https://kwt.sh/docs/workflows/worktree-
 [kwt doctor](https://kwt.sh/docs/reference/cli/#kwt-doctor), and
 [kwt prune](https://kwt.sh/docs/reference/cli/#kwt-prune).
 
-## 9. Sync across machines
+## 9. Remote hosts and multi-machine sync
 
-Turn on `[fleet]` and point each machine at a hub running `kwt sync serve`, then
-publish with `kwt sync publish`. The dashboard marks remote-only branches,
-differing commits, and where dirty files were last seen. Press `s` on a
-remote-only row to check out that branch locally. Sync is advisory: kwt never
-copies files or commits, clones repositories, deletes remote worktrees, or locks
-branches.
+Use `kwt ssh resolve` and `kwt ssh lease` to turn system OpenSSH config into
+reviewed routes and pooled connection leases (including native Win32-OpenSSH
+without WSL and Tailscale SSH browser approval), then run remote commands with
+`kwt ssh exec` or browse folders with `kwt workspace browse`.
+
+Turn on `[fleet]` and point each machine at a loopback hub running
+`kwt sync serve`, then publish with `kwt sync publish`. The dashboard marks
+remote-only branches, differing commits, and where dirty files were last seen.
+Press `s` on a remote-only row to check out that branch locally. Sync is
+advisory: kwt never copies files or commits, clones repositories, deletes
+remote worktrees, or locks branches.
 
 See [Multi-machine sync](https://kwt.sh/docs/multi-machine-sync/) and
-[Sync architecture](https://kwt.sh/docs/design/multi-machine-sync/).
+[SSH routes and leases](https://kwt.sh/docs/reference/cli/#ssh-route-resolution).
 
 ## 10. Embed kwt
 

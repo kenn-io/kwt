@@ -4,20 +4,20 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>The kwt guide</title>
-    <meta name="description" content="How to use kwt: register a project, create worktrees, set up layouts, track and restore coding agents, inspect changes, import pull requests, clean up, sync across machines, and embed kwt.">
+    <meta name="description" content="How to use kwt: register projects and folders, create worktrees, configure layouts, track and restore coding agents, inspect changes, import PRs, lease SSH routes, sync machines, and embed kwt.">
     <link rel="canonical" href="https://kwt.sh/guide/">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <link rel="alternate" type="text/markdown" href="https://kwt.sh/guide.md">
     <link rel="stylesheet" href="/styles/site.css">
     <meta property="og:type" content="website">
     <meta property="og:title" content="The kwt guide">
-    <meta property="og:description" content="How to use kwt: register a project, create worktrees, set up layouts, track and restore coding agents, inspect changes, import pull requests, clean up, sync across machines, and embed kwt.">
+    <meta property="og:description" content="How to use kwt: register projects and folders, create worktrees, configure layouts, track and restore coding agents, inspect changes, import PRs, lease SSH routes, sync machines, and embed kwt.">
     <meta property="og:url" content="https://kwt.sh/guide/">
     <meta property="og:site_name" content="kwt">
     <meta property="og:image" content="https://kwt.sh/docs/assets/og.png">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="The kwt guide">
-    <meta name="twitter:description" content="How to use kwt: register a project, create worktrees, set up layouts, track and restore coding agents, inspect changes, import pull requests, clean up, sync across machines, and embed kwt.">
+    <meta name="twitter:description" content="How to use kwt: register projects and folders, create worktrees, configure layouts, track and restore coding agents, inspect changes, import PRs, lease SSH routes, sync machines, and embed kwt.">
     <meta name="twitter:image" content="https://kwt.sh/docs/assets/og.png">
   </head>
   <body>
@@ -60,7 +60,7 @@
           <li><a href="#inspect">6. Inspect changes</a></li>
           <li><a href="#import">7. Import a PR</a></li>
           <li><a href="#clean">8. Remove and prune</a></li>
-          <li><a href="#sync">9. Sync machines</a></li>
+          <li><a href="#sync">9. Remote hosts &amp; sync</a></li>
           <li><a href="#extend">10. Embed kwt</a></li>
         </ol>
       </section>
@@ -248,22 +248,19 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
 
         <li class="guide-stop" id="sync">
           <div class="guide-copy">
-            <h2>Sync across machines</h2>
-            <p>Turn on <code>[fleet]</code> and point each machine at a hub you run with <code>kwt sync serve</code>. Every machine publishes its local worktree list, and the dashboard marks remote-only branches, differing commits, and where dirty files were last seen. Select a remote-only row and press <kbd>s</kbd> to check out that branch locally.</p>
-            <p>Sync is advisory: kwt never copies files or commits, clones repositories, deletes remote worktrees, or locks branches. The hub binds loopback only; place a private TLS endpoint in front of it and store the bearer token in a separate file.</p>
-            <p><a href="/docs/multi-machine-sync/">Multi-machine sync</a> · <a href="/docs/design/multi-machine-sync/">Sync architecture</a></p>
+            <h2>Remote hosts and multi-machine sync</h2>
+            <p>Use <code>kwt ssh resolve</code> and <code>kwt ssh lease</code> to turn system OpenSSH config into reviewed routes and pooled connection leases (including native Win32-OpenSSH without WSL and Tailscale SSH browser approval), then run remote commands with <code>kwt ssh exec</code> or browse folders with <code>kwt workspace browse</code>.</p>
+            <p>Turn on <code>[fleet]</code> and point each machine at a loopback hub running <code>kwt sync serve</code> to see remote-only branches, differing commits, and dirty state across machines in the dashboard. Sync is advisory: kwt never copies files or commits, clones repos, deletes remote worktrees, or locks branches.</p>
+            <p><a href="/docs/multi-machine-sync/">Multi-machine sync</a> · <a href="/docs/reference/cli/#ssh-route-resolution">SSH routes and leases</a></p>
           </div>
           <div class="guide-media">
             <figure class="term">
-              <pre><code><span class="key">[fleet]</span>
-enabled    = true
-host_id    = <span class="str">"laptop"</span>
-hub_url    = <span class="str">"https://desk.tail.example"</span>
-token_file = <span class="str">"~/.config/kwt/fleet.token"</span>
+              <pre><code><span class="cm"># reviewed SSH route and remote command:</span>
+<span class="ps1">$</span> <span class="cmd">kwt ssh resolve build.example.com --json</span>
+<span class="ps1">$</span> <span class="cmd">kwt ssh exec build.example.com -- kwt list --json</span>
 
-<span class="cm"># on the hub machine:</span>
+<span class="cm"># multi-machine fleet hub and client sync:</span>
 <span class="ps1">$</span> <span class="cmd">kwt sync serve</span>
-<span class="cm"># on each client:</span>
 <span class="ps1">$</span> <span class="cmd">kwt sync publish</span>
 <span class="ps1">$</span> <span class="cmd">kwt sync status</span></code></pre>
             </figure>

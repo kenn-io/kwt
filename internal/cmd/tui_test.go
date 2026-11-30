@@ -149,7 +149,8 @@ func TestRootRunPrintsHelpWhenNotInteractive(t *testing.T) {
 	require.NoError(t, runRoot(rootCmd, nil))
 
 	assert.False(t, launched)
-	assert.Contains(t, out.String(), "kwt is a CLI tool")
+	assert.Contains(t, out.String(), "Usage:\n  kwt")
+	assert.Contains(t, out.String(), "Available Commands:")
 }
 
 func TestRootRunLaunchesTUIWhenInteractive(t *testing.T) {

@@ -1,12 +1,17 @@
 # kwt
 
-`kwt` is a Git worktree manager for people and coding agents. It gives each
-branch its own isolated checkout and tmux session, tracks every worktree across
-your repositories in one terminal dashboard, restores Claude Code, Codex, and
-Antigravity CLI sessions after a reboot, and exposes the entire lifecycle as
-commands with JSON output.
+`kwt` is a workspace engine for local and remote coding agents.
 
-Full website and documentation: [kwt.sh](https://kwt.sh) and
+Shipped as a single Go binary with an on-demand local daemon, `kwt` manages the
+stateful plumbing behind parallel AI-assisted development: isolated Git
+worktrees and plain directory workspaces, tmux and Rex sessions, live
+coding-agent status and reboot-safe conversation recovery (Claude Code, Codex,
+and Antigravity CLI), inert pull-request checkouts, reviewed OpenSSH connection
+leases, and multi-machine fleet visibility. Use the built-in terminal dashboard
+and JSON CLI directly, or embed its Go packages and daemon in front ends and
+tools.
+
+Website and documentation: [kwt.sh](https://kwt.sh) and
 [kwt.sh/docs](https://kwt.sh/docs/).
 
 ## Work interactively
@@ -70,7 +75,28 @@ kwt remove -b feature/new-ui
 See [agent workspaces](docs/workflows/agent-workspaces.md) for an automation
 loop, [pull-request automation](docs/reference/pull-requests.md) for inert PR
 imports and isolated attachment, and the [CLI reference](docs/reference/cli.md)
-for commands, JSON schemas, `kwt rex`, and SSH leases.
+for complete JSON contracts.
+
+## Remote hosts, Rex, and multi-machine sync
+
+Manage workspaces and terminal sessions across laptops, build boxes, and remote
+dev servers:
+
+```sh
+kwt ssh resolve build.example.com --json
+kwt ssh lease build.example.com --host-key-policy review --connection 2 --json
+kwt ssh exec build.example.com -- kwt list --json
+kwt rex ls --json
+kwt sync status
+```
+
+`kwt ssh` resolves system OpenSSH routes with host-key review, Tailscale SSH
+browser authentication, pooled masters (`--connection 1..15`), and native
+Win32-OpenSSH leases without WSL. `kwt rex` lists, attaches, creates, and
+controls Rex terminal windows locally or over `REX_SERVER`. `kwt sync` runs an
+optional loopback hub so the dashboard tracks branches and dirty state across
+machines. See [multi-machine sync](docs/multi-machine-sync.md) and the
+[CLI reference](docs/reference/cli.md#ssh-route-resolution).
 
 ## Install
 

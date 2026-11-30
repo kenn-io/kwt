@@ -1,18 +1,19 @@
 ---
 title: kwt documentation
-description: Technical documentation for kwt, a Git worktree manager for people and coding agents.
+description: Technical documentation for kwt, a workspace engine for local and remote coding agents.
 ---
 
 # kwt documentation
 
-kwt is a Git worktree manager for people and coding agents. It gives each
-branch its own checkout and tmux session, tracks worktrees across your
-repositories in one dashboard, restores Claude Code, Codex, and Antigravity CLI
-sessions after a reboot, and exposes every action over a JSON CLI and Go
-packages.
+kwt is a workspace engine for local and remote coding agents. One Go binary and
+on-demand local daemon manage isolated Git worktrees and plain directory
+workspaces, tmux and Rex sessions, live coding-agent status hooks and
+reboot-safe conversation recovery (Claude Code, Codex, and Antigravity CLI),
+inert pull-request checkouts, reviewed OpenSSH connection leases, and
+multi-machine fleet visibility.
 
-This site documents the workflows, commands, JSON contracts, configuration, and
-design notes. For shorter introductions, start with the
+This site documents the workflows, CLI and JSON contracts, Go packages,
+configuration, and design notes. For shorter introductions, start with the
 [product overview](https://kwt.sh/) or the [guide](https://kwt.sh/guide/).
 
 ## Requirements

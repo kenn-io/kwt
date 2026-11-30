@@ -1,10 +1,12 @@
 # kwt
 
-> kwt is a Git worktree manager for people and coding agents. It gives each
-> branch its own isolated checkout and tmux session, tracks worktrees across
-> registered projects in one dashboard, restores Claude Code, Codex, and
-> Antigravity CLI sessions after a reboot, and exposes every action over a JSON
-> CLI and Go packages. Single Go binary; Apache-2.0.
+> kwt is a workspace engine for local and remote coding agents. One Go binary
+> and on-demand local daemon manage isolated Git worktrees and plain directory
+> workspaces, tmux and Rex sessions, live coding-agent status hooks and
+> reboot-safe conversation recovery (Claude Code, Codex, Antigravity CLI),
+> inert pull-request checkouts, reviewed OpenSSH connection leases, and
+> multi-machine fleet visibility. Exposed via terminal dashboard, JSON CLI, and
+> Go packages. Apache-2.0.
 
 Every page is served as HTML and as Markdown at the same path with a .md
 suffix. The Markdown versions are canonical for machine readers.

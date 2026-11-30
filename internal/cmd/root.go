@@ -42,12 +42,13 @@ var (
 // rootCmd represents the base command when called without any subcommands.
 var rootCmd = &cobra.Command{
 	Use:   "kwt",
-	Short: "Git worktree manager",
-	Long: `kwt is a CLI tool for efficiently managing Git worktrees.
+	Short: "Workspace engine for local and remote coding agents",
+	Long: `kwt is a workspace engine for local and remote coding agents.
 
-Like how 'ghq' manages repository clones, kwt provides intuitive 
-operations for creating, switching, and deleting worktrees using 
-a fuzzy finder interface.`,
+It manages isolated Git worktrees, plain directory workspaces, tmux and Rex
+sessions, coding-agent status hooks and reboot-safe conversation recovery,
+pull-request checkouts, reviewed OpenSSH leases, and multi-machine sync behind
+one terminal dashboard, JSON CLI, and local daemon.`,
 	Version:      getVersionString(),
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
