@@ -48,12 +48,12 @@ roborev = "roborev tui"
 auto_launch_on_add = true
 
 [daemon]
-idle_timeout = "2h"        # 0s disables automatic background shutdown
-auto_restart = "newer"     # newer or never
-replacement_grace = "5m"  # must be positive
+idle_timeout = "2h" # 0s disables automatic background shutdown
+auto_restart = "newer" # newer or never
+replacement_grace = "5m" # must be positive
 
 [ssh]
-idle_timeout = "1h"        # 0s tears down after the final lease is released
+idle_timeout = "1h" # 0s tears down after the final lease is released
 
 [[layouts.presets]]
 name = "quad"

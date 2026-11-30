@@ -33,25 +33,25 @@ See [Install](get-started/install.md) for all install options and
 
 ## Where to start
 
-| Goal                                                       | Page                                                      |
-| ---------------------------------------------------------- | --------------------------------------------------------- |
-| Create and open your first worktree interactively          | [Quickstart](get-started/quickstart.md)                   |
-| Run coding agents, install hooks, and restore sessions     | [Agent workspaces](workflows/agent-workspaces.md)         |
-| Inspect, diagnose, prune, and remove worktrees             | [Worktree lifecycle](workflows/worktree-maintenance.md)   |
-| Manage tmux workspaces for non-Git directories             | [Directory workspaces](workflows/directory-workspaces.md) |
-| Import a pull request into an isolated checkout            | [Pull-request automation](reference/pull-requests.md)     |
-| Compare worktree state across machines                     | [Multi-machine sync](multi-machine-sync.md)               |
-| Embed kwt in a Go app, terminal client, or SSH workflow    | [Embed and connect kwt](integrations/embedding.md)        |
+| Goal                                                    | Page                                                      |
+| ------------------------------------------------------- | --------------------------------------------------------- |
+| Create and open your first worktree interactively       | [Quickstart](get-started/quickstart.md)                   |
+| Run coding agents, install hooks, and restore sessions  | [Agent workspaces](workflows/agent-workspaces.md)         |
+| Inspect, diagnose, prune, and remove worktrees          | [Worktree lifecycle](workflows/worktree-maintenance.md)   |
+| Manage tmux workspaces for non-Git directories          | [Directory workspaces](workflows/directory-workspaces.md) |
+| Import a pull request into an isolated checkout         | [Pull-request automation](reference/pull-requests.md)     |
+| Compare worktree state across machines                  | [Multi-machine sync](multi-machine-sync.md)               |
+| Embed kwt in a Go app, terminal client, or SSH workflow | [Embed and connect kwt](integrations/embedding.md)        |
 
 ## Reference and project docs
 
-| Topic                                                        | Page                                        |
-| ------------------------------------------------------------ | ------------------------------------------- |
-| Commands, JSON fields, `kwt rex`, `kwt session`, SSH leases  | [CLI reference](reference/cli.md)           |
-| `config.toml`, `.kwt.toml` trust, layouts, agents, PR setup  | [Configuration](reference/configuration.md) |
-| Trusted local state and untrusted branch boundaries          | [Threat model](development/threat-model.md) |
-| Architecture behind each boundary                            | [Design notes](design/index.md)             |
-| Release history and contributor acknowledgments              | [Changelog](changelog.md)                   |
+| Topic                                                       | Page                                        |
+| ----------------------------------------------------------- | ------------------------------------------- |
+| Commands, JSON fields, `kwt rex`, `kwt session`, SSH leases | [CLI reference](reference/cli.md)           |
+| `config.toml`, `.kwt.toml` trust, layouts, agents, PR setup | [Configuration](reference/configuration.md) |
+| Trusted local state and untrusted branch boundaries         | [Threat model](development/threat-model.md) |
+| Architecture behind each boundary                           | [Design notes](design/index.md)             |
+| Release history and contributor acknowledgments             | [Changelog](changelog.md)                   |
 
 ## State and configuration
 
