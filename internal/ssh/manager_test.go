@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -1459,8 +1460,11 @@ func TestManagerReturnsMasterlessLeaseWhenPersistenceIsUnsupported(t *testing.T)
 					[]byte("Authenticated to deploy@build.internal ([192.0.2.1]:22) using \"publickey\".\n"),
 					0o600,
 				))
-				<-ctx.Done()
-				return 255, ctx.Err()
+				if slices.Contains(args, "-N") {
+					<-ctx.Done()
+					return 255, ctx.Err()
+				}
+				return 0, nil
 			}, nil
 		},
 	})
@@ -1474,8 +1478,9 @@ func TestManagerReturnsMasterlessLeaseWhenPersistenceIsUnsupported(t *testing.T)
 	)
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{
+	expectedArgs := []string{
 		"-o", "ControlMaster=no", "-o", "ControlPersist=no", "-S", "none",
+		"-n",
 		"-N",
 		"-o", "LogLevel=VERBOSE",
 		"-E", probeLogPath,
@@ -1486,7 +1491,12 @@ func TestManagerReturnsMasterlessLeaseWhenPersistenceIsUnsupported(t *testing.T)
 		"-o", "ServerAliveCountMax=3",
 		"-o", "TCPKeepAlive=yes",
 		"-p", "22", "--", "deploy@build.internal",
-	}, probedArgs)
+	}
+	if runtime.GOOS == "windows" {
+		expectedArgs[7] = "-T"
+		expectedArgs = append(expectedArgs, "exit 0")
+	}
+	assert.Equal(t, expectedArgs, probedArgs)
 	assert.NoFileExists(t, probeLogPath)
 	assert.Equal(t, LeaseModeMasterless, lease.Mode())
 	arguments, err := lease.Arguments(t.Context())
@@ -1526,8 +1536,11 @@ func TestManagerMasterlessProbeTimesOutAndReleasesRouteLock(t *testing.T) {
 					[]byte("Authenticated to deploy@build.internal ([192.0.2.1]:22) using \"publickey\".\n"),
 					0o600,
 				))
-				<-ctx.Done()
-				return 255, ctx.Err()
+				if slices.Contains(args, "-N") {
+					<-ctx.Done()
+					return 255, ctx.Err()
+				}
+				return 0, nil
 			}, nil
 		},
 	})
@@ -1573,8 +1586,11 @@ func TestManagerMasterlessProbeCancellationReleasesRouteLock(t *testing.T) {
 					[]byte("Authenticated to deploy@build.internal ([192.0.2.1]:22) using \"publickey\".\n"),
 					0o600,
 				))
-				<-ctx.Done()
-				return 255, ctx.Err()
+				if slices.Contains(args, "-N") {
+					<-ctx.Done()
+					return 255, ctx.Err()
+				}
+				return 0, nil
 			}, nil
 		},
 	})
@@ -1641,6 +1657,55 @@ func TestManagerMasterlessProbePreservesLogDiagnosticsOnFailure(t *testing.T) {
 	assert.True(t, service.IsCode(err, service.SSHConnectionFailed))
 	assert.Contains(t, err.Error(), "Permission denied (publickey).")
 	assert.NoFileExists(t, logPath)
+}
+
+func TestMasterlessProbeArgumentsModes(t *testing.T) {
+	target := openssh.Target{User: "deploy", Hostname: "build.internal", Port: 2222}
+
+	noCommandArgs, err := masterlessProbeArguments(target, true, "/tmp/probe.log", false)
+	require.NoError(t, err)
+	assert.Contains(t, noCommandArgs, "-N")
+	assert.NotContains(t, noCommandArgs, "-T")
+	assert.Equal(t, []string{"-p", "2222", "--", "deploy@build.internal"}, noCommandArgs[len(noCommandArgs)-4:])
+
+	exitCommandArgs, err := masterlessProbeArguments(target, true, `C:\temp\probe.log`, true)
+	require.NoError(t, err)
+	assert.Contains(t, exitCommandArgs, "-T")
+	assert.NotContains(t, exitCommandArgs, "-N")
+	assert.Equal(t, []string{"-p", "2222", "--", "deploy@build.internal", "exit 0"}, exitCommandArgs[len(exitCommandArgs)-5:])
+}
+
+func TestManagerMasterlessProbeAcceptsAuthenticatedSFTPOnlyExit(t *testing.T) {
+	persistent := &fakePersistentManager{connectErr: openssh.ErrPersistentUnsupported}
+	privateDirectory := filepath.Join(t.TempDir(), "private")
+	var logPath string
+	manager := NewManager(ManagerOptions{
+		Persistent:       persistent,
+		PrivateDirectory: privateDirectory,
+		Runner: func(LeaseRequest, ResolvedTarget) (openssh.RunSSH, error) {
+			return func(_ context.Context, args []string) (int, error) {
+				logPath = masterlessProbeLogPath(t, args)
+				require.NoError(t, os.WriteFile(
+					logPath,
+					[]byte("Authenticated to deploy@build.internal ([192.0.2.1]:22) using \"publickey\".\n"),
+					0o600,
+				))
+				return 1, sshProcessError([]byte("This service allows sftp connections only.\n"), 1, errors.New("exit status 1"))
+			}, nil
+		},
+	})
+	snapshot := directSnapshot("route-masterless-sftp-only")
+
+	lease, err := manager.Acquire(
+		t.Context(),
+		LeaseRequest{Snapshot: snapshot},
+		func(context.Context) (RouteSnapshot, error) { return snapshot, nil },
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, lease)
+	assert.NoFileExists(t, logPath)
+	require.NoError(t, lease.Release(t.Context()))
 }
 
 func TestManagerMasterlessLeaseReviewsHostKeyThenLocksClientArguments(t *testing.T) {

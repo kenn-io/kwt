@@ -185,7 +185,7 @@ func runOutput(
 	environment []string,
 	standardInput []byte,
 ) ([]byte, []byte, int, error) {
-	return runOutputWithStderr(ctx, argv, workingDirectory, environment, standardInput, nil)
+	return runOutputWithStderr(ctx, argv, workingDirectory, environment, standardInput, true, nil)
 }
 
 func runOutputWithStderr(
@@ -194,6 +194,7 @@ func runOutputWithStderr(
 	workingDirectory string,
 	environment []string,
 	standardInput []byte,
+	captureStdout bool,
 	observer io.Writer,
 ) ([]byte, []byte, int, error) {
 	if len(argv) == 0 {
@@ -208,10 +209,14 @@ func runOutputWithStderr(
 	command := exec.CommandContext(processContext, executable, argv[1:]...)
 	command.Dir = workingDirectory
 	command.Env = environment
-	command.Stdin = bytes.NewReader(standardInput)
+	if len(standardInput) > 0 {
+		command.Stdin = bytes.NewReader(standardInput)
+	}
 	var stdout, stderr []byte
-	command.Stdout = byteSliceWriter{
-		target: &stdout, limit: resolverOutputLimit, cancel: cancelProcess,
+	if captureStdout {
+		command.Stdout = byteSliceWriter{
+			target: &stdout, limit: resolverOutputLimit, cancel: cancelProcess,
+		}
 	}
 	command.Stderr = byteSliceWriter{
 		target: &stderr, limit: resolverOutputLimit, cancel: cancelProcess,

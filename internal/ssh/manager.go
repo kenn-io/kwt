@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -1190,10 +1191,16 @@ func (m *Manager) verifyMasterlessConnection(
 	}
 	defer func() { _ = cleanupLog() }()
 
+	// Win32-OpenSSH opens its -E log file exclusively until ssh.exe exits,
+	// so Windows uses a short-lived `-T ... "exit 0"` probe and inspects the
+	// log after exit (which also succeeds for SFTP-only accounts whose
+	// ForceCommand rejects shell execution after logging authentication).
+	useExitCommand := runtime.GOOS == "windows"
 	probeArguments, probeArgErr := masterlessProbeArguments(
 		target.EffectiveTarget.openSSH(),
 		allowInteraction,
 		logPath,
+		useExitCommand,
 	)
 	if probeArgErr != nil {
 		return connectionFailed(probeArgErr)
@@ -1206,35 +1213,45 @@ func (m *Manager) verifyMasterlessConnection(
 
 	stopWatch := make(chan struct{})
 	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
-		ticker := time.NewTicker(m.probePollInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopWatch:
-				return
-			case <-runCtx.Done():
-				return
-			case <-ticker.C:
-				if probeLogAuthenticated(logPath) {
-					cancelRun(errMasterlessProbeAuthenticated)
+	if !useExitCommand {
+		go func() {
+			defer close(watchDone)
+			ticker := time.NewTicker(m.probePollInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopWatch:
 					return
+				case <-runCtx.Done():
+					return
+				case <-ticker.C:
+					if probeLogAuthenticated(logPath) {
+						cancelRun(errMasterlessProbeAuthenticated)
+						return
+					}
 				}
 			}
-		}
-	}()
+		}()
+	} else {
+		close(watchDone)
+	}
 
 	exitCode, probeErr := probeRunner(runCtx, probeArguments)
 	close(stopWatch)
 	<-watchDone
 
-	if errors.Is(context.Cause(runCtx), errMasterlessProbeAuthenticated) ||
-		(probeErr == nil && exitCode == 0) ||
-		(probeCtx.Err() == nil && probeLogAuthenticated(logPath)) {
+	if !isNonConnectionServiceError(probeErr) &&
+		(errors.Is(context.Cause(runCtx), errMasterlessProbeAuthenticated) ||
+			(probeErr == nil && exitCode == 0) ||
+			(probeCtx.Err() == nil && probeLogAuthenticated(logPath))) {
 		return nil
 	}
 	return masterlessProbeError(probeCtx, probeErr, exitCode, readProbeDiagnostic(logPath))
+}
+
+func isNonConnectionServiceError(err error) bool {
+	var typed *service.Error
+	return errors.As(err, &typed) && typed.Code != service.SSHConnectionFailed
 }
 
 func createMasterlessProbeLog(privateDirectory string) (string, func() error, error) {
@@ -1310,6 +1327,7 @@ func masterlessProbeArguments(
 	target openssh.Target,
 	allowInteraction bool,
 	logPath string,
+	useExitCommand bool,
 ) ([]string, error) {
 	if err := openssh.ValidateTarget(target); err != nil {
 		return nil, err
@@ -1323,8 +1341,13 @@ func masterlessProbeArguments(
 	if allowInteraction {
 		batchMode = "no"
 	}
+	sessionFlag := "-N"
+	if useExitCommand {
+		sessionFlag = "-T"
+	}
 	arguments = append(arguments,
-		"-N",
+		"-n",
+		sessionFlag,
 		"-o", "LogLevel=VERBOSE",
 		"-E", logPath,
 		"-o", "BatchMode="+batchMode,
@@ -1338,7 +1361,11 @@ func masterlessProbeArguments(
 	if port != 0 {
 		arguments = append(arguments, "-p", strconv.Itoa(port))
 	}
-	return append(arguments, "--", destination), nil
+	arguments = append(arguments, "--", destination)
+	if useExitCommand {
+		arguments = append(arguments, "exit 0")
+	}
+	return arguments, nil
 }
 
 type masterlessLease struct {
