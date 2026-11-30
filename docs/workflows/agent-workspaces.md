@@ -155,10 +155,11 @@ never answers a prompt on your behalf.
 
 Two details make day-to-day recovery smooth:
 
-- **Agents started without hooks:** kwt also checks running processes in panes
+- **Agents started without hooks:** during a save (`kwt session snapshot` or a
+  hook-triggered save on the same server), kwt checks running processes in panes
   that are not sitting at a shell prompt (Claude Code on Linux and macOS; Codex
-  on Linux) so conversations started before hooks were installed can still be
-  saved and restored.
+  on Linux). Save while tmux and those agents are still running so they can be
+  restored after a reboot or server stop.
 - **Automatic restore on open:** running `kwt open <worktree>` without
   `--layout` or `--select-layout` restores a matching saved session when the
   live session is missing.

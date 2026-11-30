@@ -55,9 +55,11 @@ your windows, pane layouts, and agent conversations:
 kwt session restore --all --continue
 ```
 
-kwt can also save and restore running Claude Code and Codex conversations
-started without hooks. See [agent workspaces](docs/workflows/agent-workspaces.md)
-and [`kwt session`](docs/reference/cli.md#kwt-session) for details and limits.
+For Claude Code or Codex panes started without hooks, run
+`kwt session snapshot` while tmux and those agents are still running so kwt
+records their conversations before a reboot or server stop. See
+[agent workspaces](docs/workflows/agent-workspaces.md) and
+[`kwt session`](docs/reference/cli.md#kwt-session) for details and limits.
 
 ## Automate worktrees
 
@@ -94,8 +96,9 @@ kwt sync status
 browser authentication, pooled masters (`--connection 1..15`), and native
 Win32-OpenSSH leases without WSL. `kwt rex` lists, attaches, creates, and
 controls Rex terminal windows locally or over `REX_SERVER`. `kwt sync` runs an
-optional loopback hub so the dashboard tracks branches and dirty state across
-machines. See [multi-machine sync](docs/multi-machine-sync.md) and the
+optional loopback hub (exposed over private HTTPS) so the dashboard tracks
+branches and dirty state across machines. See
+[multi-machine sync](docs/multi-machine-sync.md) and the
 [CLI reference](docs/reference/cli.md#ssh-route-resolution).
 
 ## Install

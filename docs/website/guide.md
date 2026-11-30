@@ -57,11 +57,12 @@ and [kwt open](https://kwt.sh/docs/reference/cli/#kwt-open).
 Run `kwt agent-hook install` to wire up hooks for Claude Code, Codex, and
 Antigravity CLI (`agy`) whenever their config directories exist. Each pane
 records `working`, `approval`, `input`, or `done` and keeps saved session state
-current. After a reboot or `tmux kill-server`, run
-`kwt session restore --all` to rebuild your windows, pane layouts, and agent
-conversations. Add `--continue` to ask Codex and Claude Code to resume turns cut
-short by the shutdown. kwt can also detect running Claude Code and Codex
-conversations started without hooks.
+current. After a reboot or `tmux kill-server`, run `kwt session restore --all` to
+rebuild your saved windows, pane layouts, and agent conversations. Add
+`--continue` to ask Codex and Claude Code to resume turns cut short by the
+shutdown. For Claude Code or Codex panes started without hooks, run
+`kwt session snapshot` while tmux and those agents are still running so kwt
+records them before shutdown.
 
 See [Track agent status with hooks](https://kwt.sh/docs/workflows/agent-workspaces/#track-agent-status-with-hooks),
 [kwt agent-hook](https://kwt.sh/docs/reference/cli/#kwt-agent-hook), and
@@ -116,12 +117,13 @@ reviewed routes and pooled connection leases (including native Win32-OpenSSH
 without WSL and Tailscale SSH browser approval), then run remote commands with
 `kwt ssh exec` or browse folders with `kwt workspace browse`.
 
-Turn on `[fleet]` and point each machine at a loopback hub running
-`kwt sync serve`, then publish with `kwt sync publish`. The dashboard marks
-remote-only branches, differing commits, and where dirty files were last seen.
-Press `s` on a remote-only row to check out that branch locally. Sync is
-advisory: kwt never copies files or commits, clones repositories, deletes
-remote worktrees, or locks branches.
+Turn on `[fleet]`, run `kwt sync serve` on one hub machine (it binds loopback
+only), expose that listener through a private HTTPS endpoint with a bearer
+token file, and point each client's `hub_url` at that HTTPS URL, then publish
+with `kwt sync publish`. The dashboard marks remote-only branches, differing
+commits, and where dirty files were last seen. Press `s` on a remote-only row
+to check out that branch locally. Sync is advisory: kwt never copies files or
+commits, clones repositories, deletes remote worktrees, or locks branches.
 
 See [Multi-machine sync](https://kwt.sh/docs/multi-machine-sync/) and
 [SSH routes and leases](https://kwt.sh/docs/reference/cli/#ssh-route-resolution).

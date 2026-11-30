@@ -152,7 +152,7 @@
           <article class="proof">
             <p class="proof-tag">Reboot recovery</p>
             <h3><code>kwt session restore</code></h3>
-            <p>Rebuilds tmux windows, pane geometry, working directories, and Claude Code, Codex, or <code>agy</code> conversations. Also detects running Claude Code and Codex panes started without hooks.</p>
+            <p>Rebuilds saved tmux windows, pane geometry, working directories, and Claude Code, Codex, or <code>agy</code> conversations. Without hooks, run <code>kwt session snapshot</code> while tmux and the agents are running so kwt records their panes before shutdown.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Resume mid-turn</p>
@@ -195,7 +195,7 @@
           <article class="proof">
             <p class="proof-tag">Fleet awareness</p>
             <h3><code>kwt sync</code></h3>
-            <p>Runs a loopback hub (<code>kwt sync serve</code>) so the dashboard shows remote-only branches, differing commits, and where dirty files were last seen across your machines.</p>
+            <p>Runs a loopback hub (<code>kwt sync serve</code>) that you expose over private HTTPS so the dashboard shows remote-only branches, differing commits, and where dirty files were last seen across your machines.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Remote discovery</p>

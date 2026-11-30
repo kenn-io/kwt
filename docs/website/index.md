@@ -55,9 +55,10 @@ kwt session restore --all --continue
 - `kwt agent-hook install` writes `working`, `approval`, `input`, or `done` onto
   each pane so terminal front ends flag sessions that need you. Preview config
   edits first with `--dry-run`.
-- `kwt session restore` rebuilds tmux windows, pane geometry, working
-  directories, and Claude Code, Codex, or `agy` conversations. Also detects
-  running Claude Code and Codex panes started without hooks.
+- `kwt session restore` rebuilds saved tmux windows, pane geometry, working
+  directories, and Claude Code, Codex, or `agy` conversations. Without hooks,
+  run `kwt session snapshot` while tmux and the agents are running so kwt
+  records their panes before shutdown.
 - `--continue` asks Codex and Claude Code to pick up turns interrupted when
   tmux stopped, skipping turns that were waiting for your approval or input.
 - `kwt rex` lists Rex terminals, attaches from an ordinary terminal, opens new
@@ -84,9 +85,9 @@ kwt sync status
 - Pass `--connection 1..15` to open extra masters past server `MaxSessions`
   limits, override `--compression` or `--forward-agent`, and lease connections
   on native Win32-OpenSSH without WSL.
-- `kwt sync` runs a loopback hub (`kwt sync serve`) so the dashboard shows
-  remote-only branches, differing commits, and where dirty files were last seen
-  across your machines.
+- `kwt sync` runs a loopback hub (`kwt sync serve`) that you expose over
+  private HTTPS so the dashboard shows remote-only branches, differing commits,
+  and where dirty files were last seen across your machines.
 - `kwt workspace browse` lists child folders and Git roots on local or
   SSH-hosted machines as JSON without registering anything.
 
