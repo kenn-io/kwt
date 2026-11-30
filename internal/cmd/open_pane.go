@@ -78,8 +78,10 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 				return err
 			}
 			if agentSet {
-				// Pane options are unavailable in older tmux versions.
-				_, _ = runner.Run(ctx, "set-option", "-p", "-t", strings.TrimSpace(out), tmux.PaneAgentOption, tmux.LiteralArg(agent))
+				newPane := strings.TrimSpace(out)
+				if _, err := runner.Run(ctx, "set-option", "-p", "-t", newPane, tmux.PaneAgentOption, tmux.LiteralArg(agent)); err != nil {
+					return fmt.Errorf("record agent for restore on tmux pane %s: %w", newPane, err)
+				}
 			}
 			return nil
 		})

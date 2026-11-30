@@ -426,18 +426,19 @@ env -u TMUX_TMPDIR tmux -L kwt list-sessions
 Kwt deliberately removes `TMUX_TMPDIR` for the canonical server, so clients
 that attach independently, including remote clients, must do the same.
 
-Inside tmux 2.1 or newer, `kwt open <worktree> --pane` splits the invoking
+Inside tmux 3.0 or newer, `kwt open <worktree> --pane` splits the invoking
 pane and starts a login shell in the Git worktree. tmux selects the new pane.
 `--agent <name>` requires `--pane` and starts the pane's shell with that
 configured agent as its command. When the agent exits, tmux's `remain-on-exit`
 option decides what happens to the pane. With `off`, the pane closes. With
-`on`, it stays open. With `failed`, it stays open only when the agent exits
-with an error. Pane mode creates or repairs no workspace session and applies
-no layout, so it rejects `--layout`, `--select-layout`, `--start-session`,
-`--json`, and `--expected-*`. It opens Git worktrees only. Protected
-pull-request workspaces still require `kwt pr attach`. Credential and VS Code
-launcher variables are removed from the new pane without changing the caller's
-tmux environment.
+`on`, it stays open. With `failed` (tmux 3.2 or newer), it stays open only
+when the agent exits with an error. Pane mode creates or repairs no workspace
+session and applies no layout, so it rejects `--layout`, `--select-layout`,
+`--start-session`, `--json`, and `--expected-*`. It opens Git worktrees only.
+Protected pull-request workspaces still require `kwt pr attach`. Credential and
+VS Code launcher variables are removed from the new pane without changing the
+caller's tmux environment. When VS Code's askpass variables are present,
+`GIT_ASKPASS` goes with them, since VS Code's helper cannot run without them.
 
 An exact worktree-root path is resolved directly from Git before pattern
 matching, including registered primary checkouts and linked worktrees outside

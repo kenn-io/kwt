@@ -189,6 +189,8 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	run, caller, target := f.run, f.caller, f.target
 	// A multiline value can look like a name to show-environment's text parser.
 	run("set-environment", "-g", "DUMMY_MULTILINE", "value\nVSCODE_FAKE;=value")
+	// Without VS Code's askpass inputs, GIT_ASKPASS is the caller's own helper.
+	run("set-environment", "-g", "GIT_ASKPASS", "/usr/libexec/own-askpass")
 	require.NoError(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false))
 	panes := run("list-panes", "-t", caller, "-F", "#{pane_id} #{pane_start_path}")
 	require.Len(t, strings.Split(panes, "\n"), 2)
@@ -197,6 +199,7 @@ func TestOpenPaneUsesCallerWindowAndPlainShell(t *testing.T) {
 	start := run("display-message", "-p", "-t", newPane, "#{pane_start_command}")
 	require.Contains(t, start, "/bin/sh -l")
 	require.Contains(t, start, "VSCODE_FAKE;")
+	require.NotContains(t, start, "GIT_ASKPASS")
 }
 
 func TestOpenPaneMasksEnvironment(t *testing.T) {
@@ -209,8 +212,9 @@ func TestOpenPaneMasksEnvironment(t *testing.T) {
 	run("set-environment", "-t", "fixture", "EDITOR", "session-editor")
 	run("set-environment", "-t", "fixture", "VIRTUAL_ENV", "session-venv")
 	run("set-environment", "-t", "fixture", "VSCODE_GIT_ASKPASS_NODE", "synthetic-launcher")
+	run("set-environment", "-g", "GIT_ASKPASS", "/vscode-server/extensions/git/dist/askpass.sh")
 	agentMarker := filepath.Join(home, "agent-started")
-	cfg := &CommandContext{Config: &models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_SECRET"}, Agents: map[string]string{"demo;": "printf '#{session_name},%s,%s,%s,%s,%s,%s,%s' \"${KWT_GITHUB_TOKEN-unset}\" \"${kwt_fleet_token-unset}\" \"${CuStOm_SeCrEt-unset}\" \"$ORDINARY_VALUE\" \"${EDITOR-unset}\" \"${VIRTUAL_ENV-unset}\" \"${VSCODE_GIT_ASKPASS_NODE-unset}\" > " + agentMarker + "; sleep 30;"}}}
+	cfg := &CommandContext{Config: &models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_SECRET"}, Agents: map[string]string{"demo;": "printf '#{session_name},%s,%s,%s,%s,%s,%s,%s,%s' \"${KWT_GITHUB_TOKEN-unset}\" \"${kwt_fleet_token-unset}\" \"${CuStOm_SeCrEt-unset}\" \"$ORDINARY_VALUE\" \"${EDITOR-unset}\" \"${VIRTUAL_ENV-unset}\" \"${VSCODE_GIT_ASKPASS_NODE-unset}\" \"${GIT_ASKPASS-unset}\" > " + agentMarker + "; sleep 30;"}}}
 	require.NoError(t, runOpenPane(t.Context(), cfg, []string{"feature-branch"}, " demo;", true))
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(agentMarker)
@@ -218,7 +222,7 @@ func TestOpenPaneMasksEnvironment(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond)
 	contents, err := os.ReadFile(agentMarker)
 	require.NoError(t, err)
-	require.Equal(t, "#{session_name},unset,unset,unset,preserved,session-editor,session-venv,unset", string(contents))
+	require.Equal(t, "#{session_name},unset,unset,unset,preserved,session-editor,session-venv,unset,unset", string(contents))
 	require.Contains(t, run("show-environment", "-g", "KWT_GITHUB_TOKEN"), "synthetic-global")
 	require.Contains(t, run("show-environment", "-t", "fixture", "kwt_fleet_token"), "synthetic-session")
 	require.Contains(t, run("show-environment", "-t", "fixture", "CuStOm_SeCrEt"), "synthetic-custom")
@@ -293,4 +297,41 @@ func TestOpenAgentRequiresPane(t *testing.T) {
 	cmd, _, _ := fleetTestCommand()
 	markCommandFlagsChanged(t, cmd, "agent")
 	require.ErrorContains(t, runOpenWithContext(cmd, nil, &CommandContext{Config: &models.Config{}}), "--agent requires --pane")
+}
+
+func TestOpenPaneRejectsWorkspaceFlagsOnlyInPaneMode(t *testing.T) {
+	pane := openCmd.Flags().Lookup("pane")
+	layout := openCmd.Flags().Lookup("layout")
+	t.Cleanup(func() {
+		pane.Changed = false
+		layout.Changed = false
+	})
+	// --pane=false is the default, so it leaves workspace flags available.
+	pane.Changed = true
+	layout.Changed = true
+	require.NoError(t, openCmd.ValidateFlagGroups())
+
+	t.Cleanup(func() { openPaneMode = false })
+	openPaneMode = true
+	cmd, _, _ := fleetTestCommand()
+	markCommandFlagsChanged(t, cmd, "layout")
+	require.ErrorContains(t, runOpenWithContext(cmd, nil, &CommandContext{Config: &models.Config{}}), "--pane cannot be used with --layout")
+}
+
+func TestOpenPaneReportsAgentMarkFailure(t *testing.T) {
+	f := newPaneFixture(t)
+	tmuxPath, err := exec.LookPath("tmux")
+	require.NoError(t, err)
+	// Only marking the new pane fails, so restore would lose its agent.
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\ncase \" $* \" in *\" set-option -p \"*) echo synthetic-refusal >&2; exit 1;; esac\nexec '" + tmuxPath + "' \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "tmux"), []byte(wrapper), 0o700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cfg := &CommandContext{Config: &models.Config{Agents: map[string]string{"demo": "sleep 30"}}}
+	err = runOpenPane(t.Context(), cfg, []string{"feature-branch"}, "demo", true)
+	var tmuxErr *tmuxrestore.CommandError
+	require.ErrorAs(t, err, &tmuxErr)
+	require.Equal(t, "set-option", tmuxErr.Args[0])
+	require.ErrorContains(t, err, "synthetic-refusal")
+	require.Len(t, strings.Split(f.run("list-panes", "-t", f.caller, "-F", "#{pane_id}"), "\n"), 2)
 }

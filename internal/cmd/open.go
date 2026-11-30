@@ -112,12 +112,13 @@ func init() {
 	openCmd.Flags().StringVar(&openExpectedRegistration, "expected-registration", "", "require this project registration fingerprint before opening")
 	openCmd.Flags().StringVar(&openExpectedGeneration, "expected-generation", "", "require this exact worktree generation before opening")
 	openCmd.Flags().StringVar(&openExpectedSession, "expected-session", "", "require this exact tmux session identity before opening")
-	for _, flag := range []string{"layout", "select-layout", "start-session", "json", "expected-repository", "expected-registration", "expected-generation", "expected-session"} {
-		openCmd.MarkFlagsMutuallyExclusive("pane", flag)
-	}
 	openCmd.MarkFlagsMutuallyExclusive("layout", "select-layout")
 	openCmd.MarkFlagsMutuallyExclusive("start-session", "select-layout")
 }
+
+// openPaneWorkspaceFlags configure a workspace session, which pane mode does
+// not create.
+var openPaneWorkspaceFlags = []string{"layout", "select-layout", "start-session", "json", "expected-repository", "expected-registration", "expected-generation", "expected-session"}
 
 func runOpen(cmd *cobra.Command, args []string) error {
 	return ExecuteWithContext(false, func(ctx *CommandContext) error {
@@ -131,7 +132,12 @@ func runOpenWithContext(
 	ctx *CommandContext,
 ) error {
 	if openPaneMode {
-		return runOpenPane(cmd.Context(), ctx, args, openAgent, commandFlagChanged(cmd, "agent"))
+		for _, flag := range openPaneWorkspaceFlags {
+			if commandFlagChanged(cmd, flag) {
+				return fmt.Errorf("--pane cannot be used with --%s", flag)
+			}
+		}
+		return runOpenPane(commandContext(cmd), ctx, args, openAgent, commandFlagChanged(cmd, "agent"))
 	}
 	if commandFlagChanged(cmd, "agent") {
 		return fmt.Errorf("--agent requires --pane")

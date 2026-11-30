@@ -132,7 +132,7 @@ func BuildPaneCommandSequence(paneIDs, panes, agents []string) [][]string {
 			continue
 		}
 		if i < len(agents) && agents[i] != "" {
-			seq = append(seq, []string{"set-option", "-p", "-t", paneIDs[i], PaneAgentOption, agents[i]})
+			seq = append(seq, []string{"set-option", "-p", "-t", paneIDs[i], PaneAgentOption, LiteralArg(agents[i])})
 		}
 		seq = append(seq,
 			[]string{"send-keys", "-t", paneIDs[i], "-l", "--", cmd},

@@ -164,17 +164,24 @@ func (b Builder) MaskedNames(ctx context.Context, target string) ([]string, erro
 
 // PaneMaskedNames lists what a pane added to an existing session must not
 // inherit: credentials and VS Code's launcher inputs, such as its askpass
-// helpers. Other session settings, including EDITOR and VIRTUAL_ENV, are the
-// caller's own and stay.
+// helpers. GIT_ASKPASS goes with VS Code's askpass inputs, since VS Code's
+// helper cannot run without them. Other session settings, including EDITOR and
+// VIRTUAL_ENV, are the caller's own and stay.
 func (b Builder) PaneMaskedNames(ctx context.Context, target string) ([]string, error) {
 	names, err := b.MaskedNames(ctx, target)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(names, func(name string) bool {
+	names = slices.DeleteFunc(names, func(name string) bool {
 		return !strings.HasPrefix(name, "VSCODE_") &&
 			!slices.ContainsFunc(b.Tmux.StripNames, func(s string) bool { return strings.EqualFold(s, name) })
-	}), nil
+	})
+	if slices.ContainsFunc(names, func(name string) bool { return strings.HasPrefix(name, "VSCODE_GIT_ASKPASS_") }) {
+		names = append(names, "GIT_ASKPASS")
+		slices.Sort(names)
+		names = slices.Compact(names)
+	}
+	return names, nil
 }
 
 // Shell returns the command restored panes start with: tmux's default shell
@@ -316,7 +323,7 @@ func (b Builder) fill(ctx context.Context, windowID string, first BuiltPane, w W
 		}
 		if pane.PresetAgent != "" {
 			if _, err := b.Tmux.Run(ctx, "set-option", "-p", "-t", built.Panes[i].ID,
-				kwttmux.PaneAgentOption, pane.PresetAgent); err != nil {
+				kwttmux.PaneAgentOption, kwttmux.LiteralArg(pane.PresetAgent)); err != nil {
 				return built, fmt.Errorf("mark pane %d agent: %w", pane.Index, err)
 			}
 		}

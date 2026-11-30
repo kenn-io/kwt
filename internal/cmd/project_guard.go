@@ -84,7 +84,7 @@ func withCurrentWorktreeSession(
 }
 
 func withCurrentWorktreeIdentity(ctx context.Context, mainPath, worktreePath, expectedGeneration string, operation func() error) error {
-	repo, err := git.New(mainPath).WorktreeRepository(ctx, nil)
+	repo, err := git.NewWithContext(ctx, mainPath).WorktreeRepository(ctx, nil)
 	if err != nil {
 		return err
 	}
