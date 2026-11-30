@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"go.kenn.io/kwt/internal/discovery"
-	"go.kenn.io/kwt/internal/tmux"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -26,15 +26,15 @@ type Handoff struct {
 }
 
 type Row struct {
-	Entry        *discovery.GlobalWorktreeEntry
-	Status       *models.WorktreeStatus
-	Fleet        *FleetInfo
-	Workspace    *WorkspaceInfo
-	SessionName  string
-	SessionLive  bool
-	TmuxEndpoint tmux.SessionEndpoint
-	Creating     bool
-	Removing     bool
+	Entry       *discovery.GlobalWorktreeEntry
+	Status      *models.WorktreeStatus
+	Fleet       *FleetInfo
+	Workspace   *WorkspaceInfo
+	SessionName string
+	SessionLive bool
+	Endpoint    workspaceRuntime.Endpoint
+	Creating    bool
+	Removing    bool
 }
 
 type InventoryScope int
@@ -110,8 +110,12 @@ type Backend interface {
 	RemoveWorktree(ctx context.Context, row Row, force bool) error
 	UnregisterWorkspace(row Row) error
 	KillSession(row Row) error
-	OpenInTmux(ctx context.Context, row Row, layoutName string) (*exec.Cmd, error)
-	OpenExistingInTmux(ctx context.Context, row Row) (*exec.Cmd, error)
+	// OpenResident and OpenExistingResident prepare an attach command the
+	// dashboard runs as a child and returns to when it detaches.
+	OpenResident(ctx context.Context, row Row, layoutName string) (*exec.Cmd, error)
+	OpenExistingResident(ctx context.Context, row Row) (*exec.Cmd, error)
 	LayoutNames() []string
-	InsideTmux() bool
+	// AttachesResident reports whether opening attaches as a resident child,
+	// as inside tmux or with Herdr Core, rather than handing off the terminal.
+	AttachesResident() bool
 }

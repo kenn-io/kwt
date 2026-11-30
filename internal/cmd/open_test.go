@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
@@ -58,16 +59,16 @@ type signalingOpenWorkspaceRunner struct {
 
 func (r *signalingOpenWorkspaceRunner) Establish(
 	context.Context, string, string, models.Layout,
-) (tmux.SessionEndpoint, error) {
+) (workspaceRuntime.Endpoint, error) {
 	r.ensure <- struct{}{}
-	return tmux.SessionEndpoint{}, nil
+	return workspaceRuntime.Endpoint{}, nil
 }
 
 func (r *signalingOpenWorkspaceRunner) EstablishWithGeneration(
 	ctx context.Context,
 	sessionName, workingDirectory, _ string,
 	layout models.Layout,
-) (tmux.SessionEndpoint, error) {
+) (workspaceRuntime.Endpoint, error) {
 	return r.Establish(ctx, sessionName, workingDirectory, layout)
 }
 
@@ -75,11 +76,19 @@ func (r *signalingOpenWorkspaceRunner) EstablishExpectedWithGeneration(
 	ctx context.Context,
 	sessionName, _, workingDirectory, _ string,
 	layout models.Layout,
-) (tmux.SessionEndpoint, error) {
+) (workspaceRuntime.Endpoint, error) {
 	return r.Establish(ctx, sessionName, workingDirectory, layout)
 }
 
-func (r *signalingOpenWorkspaceRunner) Attach(context.Context, tmux.SessionEndpoint) error {
+func (r *signalingOpenWorkspaceRunner) EstablishDirectory(
+	ctx context.Context,
+	sessionName, _, workingDirectory, _ string,
+	layout models.Layout,
+) (workspaceRuntime.Endpoint, error) {
+	return r.Establish(ctx, sessionName, workingDirectory, layout)
+}
+
+func (r *signalingOpenWorkspaceRunner) Attach(context.Context, workspaceRuntime.Endpoint) error {
 	return nil
 }
 
@@ -91,12 +100,12 @@ type recordingOpenWorkspaceRunner struct {
 	workingDirectory string
 	generation       string
 	layout           models.Layout
-	endpoint         tmux.SessionEndpoint
-	attachedEndpoint tmux.SessionEndpoint
+	endpoint         workspaceRuntime.Endpoint
+	attachedEndpoint workspaceRuntime.Endpoint
 }
 
 func TestOpenSessionResultUsesEstablishedEndpoint(t *testing.T) {
-	for _, endpoint := range []tmux.SessionEndpoint{
+	for _, endpoint := range []workspaceRuntime.Endpoint{
 		testCanonicalSessionEndpoint("canonical"),
 		{SessionName: "default-server"},
 	} {
@@ -127,7 +136,7 @@ func markCommandFlagsChanged(t *testing.T, cmd *cobra.Command, names ...string) 
 
 func (r *recordingOpenWorkspaceRunner) Establish(
 	_ context.Context, sessionName, workingDirectory string, layout models.Layout,
-) (tmux.SessionEndpoint, error) {
+) (workspaceRuntime.Endpoint, error) {
 	r.ensured = true
 	r.sessionName = sessionName
 	r.workingDirectory = workingDirectory
@@ -144,7 +153,7 @@ func (r *recordingOpenWorkspaceRunner) EstablishWithGeneration(
 	ctx context.Context,
 	sessionName, workingDirectory, generation string,
 	layout models.Layout,
-) (tmux.SessionEndpoint, error) {
+) (workspaceRuntime.Endpoint, error) {
 	endpoint, err := r.Establish(ctx, sessionName, workingDirectory, layout)
 	r.generation = generation
 	return endpoint, err
@@ -156,21 +165,34 @@ func (r *recordingOpenWorkspaceRunner) EstablishExpectedWithGeneration(
 	ctx context.Context,
 	sessionName, expectedSession, workingDirectory, generation string,
 	layout models.Layout,
-) (tmux.SessionEndpoint, error) {
+) (workspaceRuntime.Endpoint, error) {
 	r.expectedSession = expectedSession
 	resolved := r.endpoint.SessionName
 	if resolved == "" {
 		resolved = sessionName
 	}
 	if resolved != expectedSession {
-		return tmux.SessionEndpoint{}, tmux.ErrWorkspaceSessionChanged
+		return workspaceRuntime.Endpoint{}, workspaceRuntime.ErrSessionChanged
 	}
 	return r.EstablishWithGeneration(ctx, sessionName, workingDirectory, generation, layout)
 }
 
+// EstablishDirectory follows Sessions: without an expected session it
+// establishes directly; otherwise the expected session must match first.
+func (r *recordingOpenWorkspaceRunner) EstablishDirectory(
+	ctx context.Context,
+	sessionName, expectedSession, workingDirectory, _ string,
+	layout models.Layout,
+) (workspaceRuntime.Endpoint, error) {
+	if expectedSession == "" {
+		return r.Establish(ctx, sessionName, workingDirectory, layout)
+	}
+	return r.EstablishExpectedWithGeneration(ctx, sessionName, expectedSession, workingDirectory, "", layout)
+}
+
 func (r *recordingOpenWorkspaceRunner) Attach(
 	_ context.Context,
-	endpoint tmux.SessionEndpoint,
+	endpoint workspaceRuntime.Endpoint,
 ) error {
 	r.attached = true
 	r.attachedEndpoint = endpoint
@@ -250,14 +272,14 @@ func TestOpenSelectedDirectoryWorkspaceEnsuresOrAttaches(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			resetWorkspaceCommandDeps(t)
 			workspace := models.Workspace{Name: "notes", Path: t.TempDir()}
-			resolveDirectorySessions = func(workspaces []models.Workspace) ([]tmux.WorkspaceSession, error) {
+			resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
 				return testDirectorySessions(workspaces, ""), nil
 			}
 			runner := &recordingOpenWorkspaceRunner{}
 			originalRunner := newOpenWorkspaceRunner
 			originalLayout := openLayout
 			originalSelectLayout := openSelectLayout
-			newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner {
+			newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner {
 				return runner
 			}
 			openLayout = tmux.BlankLayoutName
@@ -297,13 +319,13 @@ func TestOpenSelectedDirectoryWorkspaceRequestsCanonicalSession(t *testing.T) {
 	resetWorkspaceCommandDeps(t)
 	workspace := models.Workspace{Name: "renamed", Path: t.TempDir()}
 	liveName := tmux.DirWorkspaceSessionName("old-name", workspace.Path)
-	resolveDirectorySessions = func(workspaces []models.Workspace) ([]tmux.WorkspaceSession, error) {
+	resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
 		return testDirectorySessions(workspaces, liveName), nil
 	}
 	runner := &recordingOpenWorkspaceRunner{}
 	originalRunner := newOpenWorkspaceRunner
 	originalLayout := openLayout
-	newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout = tmux.BlankLayoutName
 	t.Cleanup(func() {
 		newOpenWorkspaceRunner = originalRunner
@@ -343,13 +365,13 @@ func TestOpenRestoresASavedSessionOnlyWhenNoLayoutIsChosen(t *testing.T) {
 			isolateCommandTestHome(t)
 			resetWorkspaceCommandDeps(t)
 			workspace := models.Workspace{Name: "notes", Path: t.TempDir()}
-			resolveDirectorySessions = func(workspaces []models.Workspace) ([]tmux.WorkspaceSession, error) {
+			resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
 				return testDirectorySessions(workspaces, ""), nil
 			}
 			var restore *bool
 			originalRunner := newOpenWorkspaceRunner
 			originalLayout, originalSelectLayout := openLayout, openSelectLayout
-			newOpenWorkspaceRunner = func(_ []string, r bool) openWorkspaceRunner {
+			newOpenWorkspaceRunner = func(_ *models.Config, _ []string, r bool) openWorkspaceRunner {
 				restore = &r
 				return &recordingOpenWorkspaceRunner{}
 			}
@@ -379,17 +401,17 @@ func TestOpenAttachesToEndpointReturnedByEstablishment(t *testing.T) {
 	isolateCommandTestHome(t)
 	resetWorkspaceCommandDeps(t)
 	workspace := models.Workspace{Name: "notes", Path: t.TempDir()}
-	resolveDirectorySessions = func(workspaces []models.Workspace) ([]tmux.WorkspaceSession, error) {
+	resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
 		return testDirectorySessions(workspaces, ""), nil
 	}
-	want := tmux.SessionEndpoint{
+	want := workspaceRuntime.Endpoint{
 		SessionName: tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path),
 		SocketName:  tmux.KWTServerSocketName,
 	}
 	runner := &recordingOpenWorkspaceRunner{endpoint: want}
 	originalRunner := newOpenWorkspaceRunner
 	originalLayout := openLayout
-	newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout = tmux.BlankLayoutName
 	t.Cleanup(func() {
 		newOpenWorkspaceRunner = originalRunner
@@ -413,17 +435,17 @@ func TestOpenStartSessionJSONWritesEstablishedEndpointOnly(t *testing.T) {
 	isolateCommandTestHome(t)
 	resetWorkspaceCommandDeps(t)
 	workspace := models.Workspace{Name: "notes", Path: t.TempDir()}
-	resolveDirectorySessions = func(workspaces []models.Workspace) ([]tmux.WorkspaceSession, error) {
+	resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
 		return testDirectorySessions(workspaces, ""), nil
 	}
-	want := tmux.SessionEndpoint{
+	want := workspaceRuntime.Endpoint{
 		SessionName: tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path),
 		SocketName:  tmux.KWTServerSocketName,
 	}
 	runner := &recordingOpenWorkspaceRunner{endpoint: want}
 	originalRunner := newOpenWorkspaceRunner
 	originalLayout, originalJSON := openLayout, openJSON
-	newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout, openJSON = tmux.BlankLayoutName, true
 	t.Cleanup(func() {
 		newOpenWorkspaceRunner = originalRunner
@@ -469,14 +491,14 @@ func TestOpenSelectedDirectoryWorkspaceUsesDirectoryLayoutDefault(t *testing.T) 
 	)
 	require.NoError(t, err)
 	require.NoError(t, trustStore.Add(resolvedConfigPath, hex.EncodeToString(sum[:])))
-	resolveDirectorySessions = func(workspaces []models.Workspace) ([]tmux.WorkspaceSession, error) {
+	resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
 		return testDirectorySessions(workspaces, ""), nil
 	}
 	runner := &recordingOpenWorkspaceRunner{}
 	originalRunner := newOpenWorkspaceRunner
 	originalLayout := openLayout
 	originalSelectLayout := openSelectLayout
-	newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout = ""
 	openSelectLayout = false
 	t.Cleanup(func() {
@@ -519,7 +541,7 @@ func TestRunOpenWithContextChoosesRegisteredDirectory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			resetWorkspaceCommandDeps(t)
 			workspace := models.Workspace{Name: "notes", Path: t.TempDir()}
-			resolveDirectorySessions = func(workspaces []models.Workspace) ([]tmux.WorkspaceSession, error) {
+			resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
 				return testDirectorySessions(workspaces, ""), nil
 			}
 			runner := &recordingOpenWorkspaceRunner{}
@@ -531,7 +553,7 @@ func TestRunOpenWithContextChoosesRegisteredDirectory(t *testing.T) {
 			originalSelectLayout := openSelectLayout
 			originalStartSession := openStartSession
 			originalExpectedSession := openExpectedSession
-			newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+			newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 			openLayout = tmux.BlankLayoutName
 			openSelectLayout = false
 			openStartSession = tc.startSession
@@ -595,7 +617,7 @@ func TestRunOpenWithContextRejectsSessionOnlyGuardWithoutRegisteredDirectory(t *
 			t.Cleanup(func() {
 				newOpenWorkspaceRunner, discoverOpenWorktree, openExpectedSession = originalRunner, originalDiscover, originalSession
 			})
-			newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+			newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 			projects := []models.Project{{Repository: "github.com/acme/widget", Path: repo}}
 			discoveryCalls := 0
 			var expectedPath string
@@ -679,7 +701,7 @@ func TestRunOpenWithContextRejectsExplicitEmptyExpectedFlags(t *testing.T) {
 			runner := &recordingOpenWorkspaceRunner{}
 			originalRunner, originalSession := newOpenWorkspaceRunner, openExpectedSession
 			t.Cleanup(func() { newOpenWorkspaceRunner, openExpectedSession = originalRunner, originalSession })
-			newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+			newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 			openExpectedSession = ""
 			cmd, _, _ := fleetTestCommand()
 			markCommandFlagsChanged(t, cmd, tc.flags...)
@@ -915,7 +937,7 @@ func TestOpenSelectedWorktreeStartsSessionWithoutAttaching(t *testing.T) {
 		openLayout = oldLayout
 		openSelectLayout = oldSelectLayout
 	})
-	newOpenWorkspaceRunner = func(names []string, _ bool) openWorkspaceRunner {
+	newOpenWorkspaceRunner = func(_ *models.Config, names []string, _ bool) openWorkspaceRunner {
 		protectedNames = append([]string(nil), names...)
 		return runner
 	}
@@ -980,7 +1002,7 @@ func TestOpenSelectedWorktreeUsesBranchObservedInsideLifecycleGuard(t *testing.T
 		openLayout = originalLayout
 		openExpectedRepository = originalExpectedRepository
 	})
-	newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout = tmux.BlankLayoutName
 	openExpectedRepository = ""
 	switched := false
@@ -1055,7 +1077,7 @@ func TestDirectOpenCannotRaceGuardedRemoval(t *testing.T) {
 		openLayout = originalLayout
 		openExpectedRepository = originalExpectedRepository
 	})
-	newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout = tmux.BlankLayoutName
 	openExpectedRepository = ""
 	openDone := make(chan error, 1)
@@ -1148,7 +1170,7 @@ func TestExpectedOpenRejectsReplacementBeforeSessionEnsure(t *testing.T) {
 		openExpectedGeneration = originalExpectedGeneration
 		openExpectedSession = originalExpectedSession
 	})
-	newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout = tmux.BlankLayoutName
 	openExpectedRepository = "github.com/acme/widget"
 	openExpectedRegistration = fingerprint
@@ -1238,7 +1260,7 @@ func TestExpectedOpenRejectsStaleDiscoveryAfterWorktreeReplacement(t *testing.T)
 		openExpectedGeneration = originalExpectedGeneration
 		openExpectedSession = originalExpectedSession
 	})
-	newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	discoverOpenWorktree = func(string, []models.Project) (*discovery.GlobalWorktreeEntry, error) {
 		return entry, nil
 	}
@@ -1292,7 +1314,7 @@ func TestOpenSelectedWorktreeAcknowledgesPersistedRemoteSource(t *testing.T) {
 		openLayout = oldLayout
 		openSelectLayout = oldSelectLayout
 	})
-	newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout = tmux.BlankLayoutName
 	openSelectLayout = false
 
@@ -1341,7 +1363,7 @@ func TestOpenSelectedWorktreeStartSessionDoesNotPromptForTargetTrust(t *testing.
 		openLayout = oldLayout
 		openSelectLayout = oldSelectLayout
 	})
-	newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout = ""
 	openSelectLayout = false
 
@@ -1430,7 +1452,7 @@ func TestOpenSelectedWorktreeGuardedOpenDoesNotPromptForTargetTrust(t *testing.T
 		openExpectedGeneration = oldExpectedGen
 		openExpectedSession = oldExpectedSess
 	})
-	newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout = ""
 	openSelectLayout = false
 	openExpectedRepository = registered.Repository
@@ -1496,7 +1518,7 @@ func TestOpenSelectedDirectoryWorkspaceGuardedOpenDoesNotPromptForTargetTrust(t 
 		[]byte("[layouts]\ndefault = \"focus\"\n"),
 		0o644,
 	))
-	resolveDirectorySessions = func(workspaces []models.Workspace) ([]tmux.WorkspaceSession, error) {
+	resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
 		return testDirectorySessions(workspaces, ""), nil
 	}
 	expectedSession := tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path)
@@ -1513,7 +1535,7 @@ func TestOpenSelectedDirectoryWorkspaceGuardedOpenDoesNotPromptForTargetTrust(t 
 		openSelectLayout = oldSelectLayout
 		openExpectedSession = oldExpectedSess
 	})
-	newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout = ""
 	openSelectLayout = false
 	openExpectedSession = expectedSession
@@ -1640,7 +1662,7 @@ func setupGuardedBranchChangeOpen(t *testing.T) guardedBranchChangeOpen {
 		openExpectedGeneration = originalExpectedGeneration
 		openExpectedSession = originalExpectedSession
 	})
-	newOpenWorkspaceRunner = func([]string, bool) openWorkspaceRunner { return runner }
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout = tmux.BlankLayoutName
 	openSelectLayout = false
 	openExpectedRepository = "github.com/acme/widget"

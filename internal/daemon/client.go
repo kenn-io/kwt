@@ -197,7 +197,7 @@ func validateInventoryAttachModes(result kwt.Result) error {
 	for _, entries := range groups {
 		for index, entry := range entries {
 			switch entry.TmuxAttachMode {
-			case models.TmuxAttachDirect, models.TmuxAttachProtected:
+			case models.TmuxAttachDirect, models.TmuxAttachProtected, models.TmuxAttachNone:
 				continue
 			default:
 				return fmt.Errorf(

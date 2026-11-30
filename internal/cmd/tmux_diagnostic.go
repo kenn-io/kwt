@@ -6,6 +6,8 @@ import (
 	"os"
 
 	"go.kenn.io/kwt/internal/tmux"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
+	"go.kenn.io/kwt/pkg/models"
 )
 
 func tmuxDiagnosticReporter(writer io.Writer) func(error) {
@@ -17,12 +19,7 @@ func tmuxDiagnosticReporter(writer io.Writer) func(error) {
 	}
 }
 
-func newCommandWorkspaceSessions(
-	stripNames []string,
-	stderr io.Writer,
-) *tmux.WorkspaceSessions {
-	return tmux.NewWorkspaceSessions(tmux.WorkspaceSessionsOptions{
-		StripNames:       stripNames,
-		ReportDiagnostic: tmuxDiagnosticReporter(stderr),
-	})
+// newConfiguredWorkspaceSessions runs workspaces on the configured backend.
+func newConfiguredWorkspaceSessions(cfg *models.Config, names []string, stderr io.Writer) *workspaceRuntime.Sessions {
+	return workspaceRuntime.New(cfg, tmux.WorkspaceSessionsOptions{StripNames: names, ReportDiagnostic: tmuxDiagnosticReporter(stderr)})
 }

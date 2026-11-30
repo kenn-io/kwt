@@ -491,7 +491,7 @@ func TestAddExistingLocalBranchDefersWorkspaceLaunchUntilReview(t *testing.T) {
 	runner := &recordingOpenWorkspaceRunner{}
 	oldNewRunner := newAddWorkspaceRunner
 	t.Cleanup(func() { newAddWorkspaceRunner = oldNewRunner })
-	newAddWorkspaceRunner = func([]string) openWorkspaceRunner {
+	newAddWorkspaceRunner = func(*models.Config, []string) openWorkspaceRunner {
 		return runner
 	}
 	worktreePath := filepath.Join(t.TempDir(), "feature-local")
@@ -610,7 +610,7 @@ func TestAddLaunchPassesConfiguredCredentialName(t *testing.T) {
 	var protectedNames []string
 	oldNewRunner := newAddWorkspaceRunner
 	t.Cleanup(func() { newAddWorkspaceRunner = oldNewRunner })
-	newAddWorkspaceRunner = func(names []string) openWorkspaceRunner {
+	newAddWorkspaceRunner = func(_ *models.Config, names []string) openWorkspaceRunner {
 		protectedNames = append([]string(nil), names...)
 		return runner
 	}
@@ -649,7 +649,7 @@ func TestAddLaunchUsesBranchAfterRepositorySetup(t *testing.T) {
 	runner := &recordingOpenWorkspaceRunner{}
 	originalRunner := newAddWorkspaceRunner
 	t.Cleanup(func() { newAddWorkspaceRunner = originalRunner })
-	newAddWorkspaceRunner = func([]string) openWorkspaceRunner { return runner }
+	newAddWorkspaceRunner = func(*models.Config, []string) openWorkspaceRunner { return runner }
 	worktreePath := filepath.Join(t.TempDir(), "setup-branch-launch")
 	cmd, _, _ := fleetTestCommand()
 

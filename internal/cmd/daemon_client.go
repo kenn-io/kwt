@@ -18,6 +18,30 @@ import (
 )
 
 var queryCLIInventory = queryInventoryForCLI
+
+// requireCoreWorkspaceCapability refuses a daemon that predates Core
+// workspace safety while a Core route is configured: it would remove or
+// report worktrees without checking their Core terminals.
+func requireCoreWorkspaceCapability(observation kwtdaemon.Observation, coreConfigured bool) error {
+	if coreConfigured && (observation.Client == nil || !slices.Contains(observation.Status.Capabilities, kwtdaemon.CapabilityCoreWorkspace)) {
+		return service.NewError(service.DaemonIncompatible, "the running kwt daemon does not support Core workspace safety; restart it with the current kwt binary", false, nil, nil)
+	}
+	return nil
+}
+
+// coreWorkspaceConfigured reads the machine's Core route once per daemon call.
+func coreWorkspaceConfigured() (bool, error) {
+	home, err := config.CanonicalHome()
+	if err != nil {
+		return false, err
+	}
+	snapshot, err := config.LoadGlobalSnapshotAt(home)
+	if err != nil {
+		return false, err
+	}
+	return snapshot.Config.Workspace.CoreSocket != "", nil
+}
+
 var removeDaemonWorktree = removeWorktreeThroughDaemon
 var removeWorktreeWithDaemonClient = func(
 	ctx context.Context,
@@ -229,6 +253,10 @@ func removeProjectViaDaemon(
 	if err != nil {
 		return kwt.ProjectRemovalResult{}, err
 	}
+	coreConfigured, err := coreWorkspaceConfigured()
+	if err != nil {
+		return kwt.ProjectRemovalResult{}, err
+	}
 	result, err := backoff.Retry(ctx, func() (kwt.ProjectRemovalResult, error) {
 		observation, err := controller.Start(ctx)
 		if err != nil {
@@ -243,6 +271,9 @@ func removeProjectViaDaemon(
 				"the running kwt daemon does not provide project removal",
 				false, nil, nil,
 			))
+		}
+		if err := requireCoreWorkspaceCapability(observation, coreConfigured); err != nil {
+			return kwt.ProjectRemovalResult{}, backoff.Permanent(err)
 		}
 		result, err := observation.Client.RemoveProject(ctx, request)
 		deadline, draining := inventoryDrainDeadline(err)
@@ -276,6 +307,10 @@ func removeWorktreeThroughDaemon(
 	if err != nil {
 		return kwt.RemovalResult{}, err
 	}
+	coreConfigured, err := coreWorkspaceConfigured()
+	if err != nil {
+		return kwt.RemovalResult{}, err
+	}
 	result, err := backoff.Retry(ctx, func() (kwt.RemovalResult, error) {
 		observation, err := controller.Start(ctx)
 		if err != nil {
@@ -294,6 +329,9 @@ func removeWorktreeThroughDaemon(
 				nil,
 				nil,
 			))
+		}
+		if err := requireCoreWorkspaceCapability(observation, coreConfigured); err != nil {
+			return kwt.RemovalResult{}, backoff.Permanent(err)
 		}
 		result, err := removeWorktreeWithDaemonClient(ctx, observation.Client, request)
 		deadline, draining := inventoryDrainDeadline(err)
@@ -411,12 +449,19 @@ func queryDaemonInventory(
 	request kwt.Request,
 	requireCapability func(kwtdaemon.Observation) error,
 ) (kwt.Result, error) {
+	coreConfigured, err := coreWorkspaceConfigured()
+	if err != nil {
+		return kwt.Result{}, err
+	}
 	result, err := backoff.Retry(ctx, func() (kwt.Result, error) {
 		observation, err := controller.Start(ctx)
 		if err != nil {
 			return kwt.Result{}, backoff.Permanent(err)
 		}
 		if err := requireCapability(observation); err != nil {
+			return kwt.Result{}, backoff.Permanent(err)
+		}
+		if err := requireCoreWorkspaceCapability(observation, coreConfigured); err != nil {
 			return kwt.Result{}, backoff.Permanent(err)
 		}
 		result, err := observation.Client.Inventory(ctx, request)

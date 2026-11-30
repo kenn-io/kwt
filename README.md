@@ -4,7 +4,7 @@
 
 Shipped as a single Go binary with an on-demand local daemon, `kwt` manages the
 stateful plumbing behind parallel AI-assisted development: isolated Git
-worktrees and plain directory workspaces, tmux and Rex sessions, live
+worktrees and plain directory workspaces, tmux, Herdr Core and Rex sessions, live
 coding-agent status and reboot-safe conversation recovery (Claude Code, Codex,
 and Antigravity CLI), inert pull-request checkouts, reviewed OpenSSH connection
 leases, and multi-machine fleet visibility. Use the built-in terminal dashboard
@@ -120,7 +120,9 @@ Requirements:
 - Git 2.20 or newer. `kwt doctor` and `kwt prune` require Git 2.31 or newer.
   `kwt pr import` requires Git 2.42.0 or newer on macOS and Linux, or Git for
   Windows 2.53.0.windows.3 or newer.
-- tmux 2.1 or newer for workspaces and `kwt tmux`; tmux 3.0 or newer for
+- Herdr Core (`hc`) for the optional [Core workspace backend](docs/workflows/agent-workspaces.md#choose-herdr-core)
+  and `kwt herdr` terminal commands.
+- tmux 2.1 or newer for the default workspace backend and `kwt tmux`; tmux 3.0 or newer for
   `kwt open --pane`, `destroy-unattached` handling, and `kwt session`
   conversation saving; tmux 3.2 or newer for `KWT_TMUX_CLIENT_FEATURES` (3.4 or
   newer for hyperlinks). Worktree commands work without tmux.

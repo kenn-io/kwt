@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
+	"go.kenn.io/kwt/internal/herdrcore"
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/utils"
@@ -53,6 +54,7 @@ type protectedEndpoint struct {
 	SessionName string
 	SocketName  string
 	Generation  string
+	Path        string
 }
 
 func NewProjectRemovalService(options ProjectRemovalServiceOptions) ProjectRemover {
@@ -232,6 +234,21 @@ func (s *projectRemovalService) RemoveProject(
 	if err != nil {
 		return result, err
 	}
+	if current.Config.Workspace.CoreSocket != "" && len(endpoints) > 0 {
+		core := herdrcore.NewCore(current.Config.Workspace.CoreSocket, nil)
+		terminals, observeErr := core.List(ctx)
+		if observeErr != nil {
+			return result, incompleteProtectedAuthority(observeErr)
+		}
+		for _, endpoint := range endpoints {
+			for _, terminal := range terminals {
+				if terminal.Context() == herdrcore.ContextProtectedWorkspace && !terminal.Finished() && coreWorkspaceInCheckout(terminal, endpoint.Path, endpoint.Generation) {
+					message := fmt.Sprintf("a protected Core workspace is live; stop it with %s", core.Hint("kill", terminal.Address))
+					return result, projectRemovalError(service.ProtectedSessionLive, message, false, nil, nil)
+				}
+			}
+		}
+	}
 	for _, endpoint := range endpoints {
 		state, probeErr := s.probe(
 			ctx, endpoint.SocketName, endpoint.SessionName, protectedNames,
@@ -350,6 +367,7 @@ func (s *projectRemovalService) loadProtectedEndpoints(
 		}
 		endpoint := protectedEndpoint{
 			SessionName: workspace.SessionName,
+			Path:        workspace.Path,
 			SocketName: tmux.ProtectedWorkspaceSocketName(
 				workspace.SessionName,
 				workspace.Path,

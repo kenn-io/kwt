@@ -9,8 +9,10 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/table"
 	"go.kenn.io/kwt/internal/tmux"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -26,15 +28,19 @@ var (
 
 func resolveRegisteredDirectorySessions(
 	workspaces []models.Workspace,
-) ([]tmux.WorkspaceSession, error) {
-	requests := make([]tmux.WorkspaceEndpointRequest, len(workspaces))
+) ([]workspaceRuntime.Session, error) {
+	requests := make([]workspaceRuntime.Request, len(workspaces))
 	for index, workspace := range workspaces {
-		requests[index] = tmux.WorkspaceEndpointRequest{
+		requests[index] = workspaceRuntime.Request{
 			SessionName:   tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path),
 			WorkspacePath: workspace.Path,
 		}
 	}
-	return newCommandWorkspaceSessions(nil, os.Stderr).ResolveAll(
+	cfg, err := loadWorkspaceConfig()
+	if err != nil {
+		return nil, err
+	}
+	return newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), os.Stderr).ResolveAll(
 		context.Background(),
 		requests,
 	)
@@ -168,10 +174,12 @@ func runWorkspaceRemove(cmd *cobra.Command, args []string) error {
 			sessions,
 		); len(records) == 1 && records[0].SessionLive {
 			record := records[0]
-			killCommand := tmux.KillCommandHint(tmux.SessionEndpoint{
-				SessionName: record.SessionName,
-				SocketName:  record.TmuxSocketName,
-			})
+			endpoint := sessions[0].Endpoint
+			killCommand := workspaceRuntime.KillCommandHint(endpoint)
+			if endpoint.IsCore() {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "its Core workspace %s is still running; stop it with: %s\n", record.SessionName, killCommand)
+				return nil
+			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 				"its tmux session %s is still running; kill it with: %s\n",
 				record.SessionName,

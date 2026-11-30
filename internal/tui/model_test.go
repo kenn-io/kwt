@@ -22,7 +22,7 @@ type fakeBackend struct {
 	fleetRows         []Row
 	fleetWarnings     []string
 	layoutNames       []string
-	insideTmux        bool
+	attachesResident  bool
 	createPath        string
 	createErr         error
 	materializePath   string
@@ -497,7 +497,7 @@ func TestRemovingRowDetailShowsOperationAndPath(t *testing.T) {
 func TestCachedLiveAttachUsesExistingOnlyBackend(t *testing.T) {
 	row := testRow("widget", "topic", "/work/topic")
 	row.SessionLive = true
-	backend := &fakeBackend{rows: []Row{row}, insideTmux: true}
+	backend := &fakeBackend{rows: []Row{row}, attachesResident: true}
 	model := NewModel(backend, "/work")
 	model.rows = backend.rows
 
@@ -795,7 +795,7 @@ func (b *fakeBackend) KillSession(row Row) error {
 	return b.killErr
 }
 
-func (b *fakeBackend) OpenInTmux(
+func (b *fakeBackend) OpenResident(
 	ctx context.Context,
 	row Row,
 	layoutName string,
@@ -804,7 +804,7 @@ func (b *fakeBackend) OpenInTmux(
 	return b.openProcess, b.openErr
 }
 
-func (b *fakeBackend) OpenExistingInTmux(_ context.Context, row Row) (*exec.Cmd, error) {
+func (b *fakeBackend) OpenExistingResident(_ context.Context, row Row) (*exec.Cmd, error) {
 	b.openExistingCalls = append(b.openExistingCalls, rowPath(row))
 	return b.openProcess, b.openErr
 }
@@ -816,7 +816,7 @@ func (b *fakeBackend) UnregisterWorkspace(row Row) error {
 
 func (b *fakeBackend) LayoutNames() []string { return append([]string(nil), b.layoutNames...) }
 
-func (b *fakeBackend) InsideTmux() bool { return b.insideTmux }
+func (b *fakeBackend) AttachesResident() bool { return b.attachesResident }
 
 func press(s string) tea.KeyPressMsg {
 	switch s {
@@ -2312,9 +2312,9 @@ func TestModelSyncKeyDoesNotOpenShellForLocalRow(t *testing.T) {
 	assert.Contains(t, stripANSI(viewContent(model)), "nothing to sync for this row")
 }
 
-func TestModelInsideTmuxAttachRunsResidentAction(t *testing.T) {
+func TestModelResidentAttachRunsResidentAction(t *testing.T) {
 	row := testRow("kwt", "feature", "/w/kwt/feature")
-	backend := &fakeBackend{insideTmux: true, layoutNames: []string{"quad"}}
+	backend := &fakeBackend{attachesResident: true, layoutNames: []string{"quad"}}
 	model := NewModel(backend, "/worktrees")
 	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
 
@@ -2322,7 +2322,7 @@ func TestModelInsideTmuxAttachRunsResidentAction(t *testing.T) {
 	model, cmd := updateModel(t, model, press("enter"))
 	require.NotNil(t, cmd)
 	msg := cmd()
-	ready, ok := msg.(openInTmuxReadyMsg)
+	ready, ok := msg.(openResidentReadyMsg)
 	require.True(t, ok)
 	assert.Nil(t, ready.process)
 	assert.Equal(t, []string{"/w/kwt/feature:quad"}, backend.openCalls)
@@ -2332,13 +2332,13 @@ func TestModelInsideTmuxAttachRunsResidentAction(t *testing.T) {
 func TestModelCrossServerAttachUsesBubbleTeaManagedProcess(t *testing.T) {
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	process := exec.CommandContext(t.Context(), "tmux", "attach-session", "-t", "workspace")
-	backend := &fakeBackend{insideTmux: true, openProcess: process}
+	backend := &fakeBackend{attachesResident: true, openProcess: process}
 	model := NewModel(backend, "/worktrees")
 	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
 
 	model, openCmd := updateModel(t, model, press("enter"))
 	require.NotNil(t, openCmd)
-	ready, ok := openCmd().(openInTmuxReadyMsg)
+	ready, ok := openCmd().(openResidentReadyMsg)
 	require.True(t, ok)
 	assert.Same(t, process, ready.process)
 
@@ -3084,4 +3084,14 @@ func TestInitialAnchorMissFallsBackToCurrentRow(t *testing.T) {
 	require.NotNil(t, model.selectedRow().Entry)
 	assert.Equal(t, "/w/kata/feature", model.selectedRow().Entry.Path,
 		"an unmatched initial anchor must fall back to the current worktree row")
+}
+
+func TestCoreWorkspaceSelectionShowsAddress(t *testing.T) {
+	row := testRow("fixture", "main", "/fixture/repo")
+	row.Endpoint.Runtime = "herdr-core"
+	row.Endpoint.Address = "t91"
+	row.SessionLive = true
+	model := NewModel(&fakeBackend{}, "/fixture")
+	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	assert.Contains(t, stripANSI(viewContent(model)), "Core t91")
 }

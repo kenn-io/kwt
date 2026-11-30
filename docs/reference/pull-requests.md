@@ -1,7 +1,8 @@
 # Pull-request automation
 
 Use kwt to discover a GitHub pull request, import it into an isolated inert
-worktree, inspect the checkout, and attach through its protected tmux boundary.
+worktree, inspect the checkout, and attach through its protected tmux or herdr
+Core boundary.
 kwt preserves the contributor branch's exact push destination while keeping
 repository setup and agent commands stopped until you choose to run them.
 
@@ -35,7 +36,8 @@ kwt pr attach /path/from/import-result
 
 Direct `kwt open` and dashboard attachment refuse imported pull-request
 workspaces. The protected command rechecks the live worktree and its recorded
-project before it creates or repairs the isolated tmux session.
+project before it creates or repairs the isolated session: a protected tmux
+session, or with `workspace.backend = "herdr-core"` a Core terminal.
 
 ## Working with `gh stack`
 
@@ -114,6 +116,17 @@ or create a session from that result. `--start-session` reports a
 `session_start_error` for this state. `kwt pr attach` may resolve the endpoint
 later, but only after it revalidates the live workspace provenance.
 
+With `workspace.backend = "herdr-core"`, `kwt pr list` and `kwt pr import`
+report `workspace_runtime: "herdr-core"` and omit `tmux_socket_name`. They add
+`workspace_address` and `workspace_created_ms` only after a read-only Core
+observation finds one live terminal for the workspace generation whose raw
+`kwt.identifier` label equals the recorded `session_name`. A missing or
+different label, an absent terminal, or an unreachable Core leaves both fields
+absent without a warning; kwt never starts Core for these commands.
+`kwt pr import --start-session` applies the same label check to the live
+terminal it reports; a mismatch is a `session_start_error` and publishes
+neither field.
+
 The socket name selects the endpoint; the attach mode selects Kwt's protected
 attachment policy and must not be inferred from the presence of a named socket.
 `--start-session` creates or repairs the returned `session_name` as a single
@@ -139,6 +152,12 @@ values together:
 | `--expected-session`      | Selected worktree's `session_name` from `kwt list --json`                |
 | `--expected-socket`       | Selected worktree's `tmux_socket_name` from `kwt list --json`            |
 
+For a Core workspace, replace `--expected-socket` with three flags from the same
+inventory entry, supplied together with the first four: `--expected-runtime
+herdr-core`, `--expected-address <workspace.workspace_address>`, and
+`--expected-created-ms <workspace.workspace_created_ms>`. `--expected-socket`
+is rejected in that form.
+
 ```sh
 kwt pr attach <workspace.path> \
   --expected-repository <project.repository> \
@@ -154,6 +173,13 @@ worktree incarnation, session name, or socket returns the retryable
 `registration_changed` error without touching tmux. The five flags are an
 all-or-nothing contract; ordinary interactive use may omit all of them.
 
+The Core form is guarded the same way and attaches only to the exact terminal
+named by the address and creation identity. It never launches a replacement:
+an exited terminal returns `registration_changed`, and a terminal whose raw
+`kwt.identifier` label is missing or differs from `--expected-session` is
+refused. Without guard flags, `kwt pr attach` establishes the Core terminal
+when none exists.
+
 `kwt pr attach` is an interactive exception to the JSON automation contract.
 Validation and session-establishment failures that occur before attachment
 still use the structured error envelope and stable PR exit status. On
@@ -161,9 +187,12 @@ Unix-like systems, a successful handoff replaces `kwt` with tmux; from that
 point onward, tmux owns terminal output, signal handling, and the final exit
 status. An immediate tmux client failure after replacement therefore uses
 tmux's native diagnostic and status rather than a JSON envelope. Windows
-retains a waiting `kwt` parent and can still wrap a returned tmux failure.
+retains a waiting `kwt` parent and can still wrap a returned tmux failure. With
+Core, `kwt` stays the parent of the Core attach client on every platform and
+returns its status.
 
-The attach command resolves the persisted workspace identity, verifies the
+The following describes the tmux backend; the Core form is covered above. The
+attach command resolves the persisted workspace identity, verifies the
 recorded project clone and exact live worktree identity, and creates or repairs
 a single blank shell session on its isolated server before executing
 `attach-session -E` so tmux cannot import client environment variables. It
@@ -209,8 +238,8 @@ present and present the session failure separately. `kwt pr attach
 <workspace.path>` retries session establishment directly; repeating the import
 also converges on `already_imported`.
 
-Kwt runs each protected PR workspace on a deterministic, workspace-specific
-tmux socket rather than the shared dedicated `kwt` server or the
+With the tmux backend, kwt runs each protected PR workspace on a deterministic,
+workspace-specific tmux socket rather than the shared dedicated `kwt` server or the
 default server. Before invoking that server, kwt removes `KWT_GITHUB_TOKEN`,
 `KWT_FLEET_TOKEN`, and the variable
 named by `fleet.token_env` from the subprocess environment. It installs
@@ -429,8 +458,9 @@ explicitly after reviewing the imported files.
 When Kit creates a fork remote, it preserves the project's working push
 authentication transport, including SSH host aliases and explicit ports. KWT
 then verifies the effective push destination and rejects broader push behavior
-before reporting success. Import reports the exact tmux session name a client
-can attach to; it does not launch or manipulate tmux panes.
+before reporting success. Import reports the exact session name a client can
+attach to, plus the Core address and creation identity when they are verified;
+it does not launch or manipulate terminal panes.
 
 Cross-project imports load the selected project's already trusted `.kwt.toml`
 in isolation. They never load configuration from the caller's working

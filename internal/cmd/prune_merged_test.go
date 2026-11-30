@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	managed "go.kenn.io/kit/git/managed"
@@ -152,6 +153,65 @@ type fakePruneMergedProvider struct {
 	forCommit func(string) ([]pullrequest.PullRequest, error)
 	byHead    func(string, string) ([]pullrequest.PullRequest, error)
 	get       func(int) (pullrequest.PullRequest, error)
+}
+
+func TestPruneMergedPreservesProvenanceWhenCoreIsUnreachable(t *testing.T) {
+	resetPruneMergedCommand(t)
+	cfg := configureUnreachableCore(t)
+	candidate := commandMergedCandidate(filepath.Join(t.TempDir(), "worktree"), commandMergedHead)
+	record := commandMergedProvenance(candidate)
+	record.Workspace.Generation = candidate.Policy.Generation
+	candidate.Policy.Provenance = &record
+	candidate.ProvenanceKey = record.PullRequestID
+	store := &fakePruneMergedProvenance{records: map[string]pullrequest.Provenance{record.PullRequestID: record}, removeResult: true}
+	reg := &fakePruneMergedRegistry{removed: true}
+	called := false
+	removePruneMergedWorktree = fakePruneMergedRemoval(func(pruneMergedCandidate) error { called = true; return nil })
+	result, err := removePruneMergedCandidate(t.Context(), cfg, reg, store, candidate, false)
+	require.Error(t, err)
+	assert.False(t, called)
+	assert.False(t, result.worktreeRemoved)
+	assert.Empty(t, store.removedKey)
+}
+
+// configureUnreachableCore points both the loaded and the on-disk global
+// configuration at a Core socket nothing serves.
+func configureUnreachableCore(t *testing.T) *models.Config {
+	t.Helper()
+	socket := filepath.Join(t.TempDir(), "missing.sock")
+	f, err := os.OpenFile(filepath.Join(os.Getenv("KWT_HOME"), "config.toml"), os.O_APPEND|os.O_WRONLY, 0600)
+	require.NoError(t, err)
+	_, err = fmt.Fprintf(f, "\n[workspace]\ncore_socket = %q\n", socket)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	viper.Set("workspace.core_socket", socket)
+	return &models.Config{Workspace: models.WorkspaceConfig{CoreSocket: socket}}
+}
+
+func TestPruneMergedDryRunRefusesUnreachableConfiguredCore(t *testing.T) {
+	for _, dirty := range []bool{false, true} {
+		t.Run(map[bool]string{false: "clean", true: "dirty"}[dirty], func(t *testing.T) {
+			resetPruneMergedCommand(t)
+			cfg := configureUnreachableCore(t)
+			loadPruneMergedConfig = func() (*models.Config, error) { return cfg, nil }
+			pruneDryRun, pruneJSON = true, true
+			candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
+			setPruneMergedInventory(candidate)
+			setPruneMergedProvider(providerForCommandCandidates(candidate))
+			inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return dirty, nil }
+			validatePruneMergedWorktree = func(context.Context, pruneMergedCandidate) error { return nil }
+			validatePruneMergedDirtyWorktree = func(context.Context, pruneMergedCandidate) error { return nil }
+			cmd, stdout, stderr := fleetTestCommand()
+
+			err := runPrune(cmd, nil)
+
+			assertExitCode(t, err, 1)
+			var report prunepolicy.Report
+			require.NoError(t, json.Unmarshal(stdout.Bytes(), &report), "stdout=%s stderr=%s", stdout.String(), stderr.String())
+			require.Len(t, report.Outcomes, 1)
+			assert.Equal(t, prunepolicy.ProtectedEndpointIncomplete, report.Outcomes[0].Reason)
+		})
+	}
 }
 
 func (p *fakePruneMergedProvider) ResolveRepository(
@@ -1875,6 +1935,8 @@ func TestPruneMergedGlobalInventoryDerivesBaseFromEachWorktreeOrigin(t *testing.
 
 func resetPruneMergedCommand(t *testing.T) {
 	t.Helper()
+	// Direct runPrune calls bypass Cobra's configuration initialization.
+	initCommandTestConfig(t, t.TempDir())
 	resetFleetCommandDeps(t)
 	resetPruneCommandFlags(t)
 	resetPruneMergedDeps(t)

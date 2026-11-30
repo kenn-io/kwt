@@ -1,8 +1,82 @@
 # Agent workspaces
 
-Give each coding agent its own branch, worktree, and tmux workspace so parallel
+Give each coding agent its own branch, worktree, and persistent workspace so parallel
 tasks never edit the same checkout. People use the dashboard; agents and
 scripts use the same lifecycle through plain commands and JSON.
+
+## Choose Herdr Core
+
+Workspaces use tmux by default. To use Herdr Core instead, install `hc` on
+`PATH` and add this machine-wide setting to your global configuration:
+
+```toml
+[workspace]
+backend = "herdr-core" # "tmux" is the default
+core_socket = "/absolute/path/to/core.sock"
+```
+
+The selector applies to `kwt add` automatic launch, `kwt open`, registered
+directory workspaces, and the dashboard. Repository `.kwt.toml` files cannot
+change either setting, even when trusted. `core_socket` must be the absolute
+local socket path of the Core instance you use for workspaces. All workspace
+operations use this machine-owned route, including daemon inventory and
+removal; changing ambient `HC_SOCKET` or `HC_SESSION` does not redirect them.
+kwt talks to that socket directly, so inventory, refresh and removal never
+start Core, and workspace terminals have no Core parent. Standalone `kwt herdr`
+commands retain their usual environment-selected route.
+A configured socket that cannot be reached is not proof that no workspace
+survives: inventory and removal fail closed and ask you to start Core explicitly.
+Keep the configured route stable until its workspaces have been stopped and
+cleaned. Existing-branch creation still starts inert.
+
+Core supports a blank login shell (`--layout none`) or one layout command in a
+single terminal. kwt types the command once into the new login shell; its
+completion leaves that shell available. Live reopen reuses the terminal without
+typing the command again. If delivery fails, the shell stays open without it:
+attach to check it, since kwt never types the command a second time. After the shell has finally exited, an explicit
+open can create one new terminal; refresh and cached attachment never launch.
+Finished records remain available for `hc read <address>`.
+
+Core has no pane geometry API. Multi-pane layouts fail explicitly before
+launch, and before checkout creation when launch was requested by `kwt add`.
+Use tmux for those layouts. Core workspaces work without the desktop app.
+Attach through `kwt open`, or use `hc attach -- <address>` for an ordinary
+verified endpoint; Ctrl+\ detaches. The dashboard keeps its usual keys.
+
+`kwt open <path> --start-session --json`, worktree inventory, and directory
+workspace JSON identify Core with `workspace_runtime: "herdr-core"` and an
+immutable local `workspace_address`, with `workspace_created_ms` preserving
+the exact creation identity for cached attachment. These fields are separate from tmux socket
+fields. Respect the attachment policy: imported PR workspaces still require
+`kwt pr attach <path>` and verified provenance. A protected workspace is a
+blank shell started through kwt's helper with every current kwt credential
+name removed before login startup, and with keep recovery off, since recovery
+would replace the helper with an unsanitized shell. kwt refuses a protected
+terminal that no longer meets that policy and asks you to stop it. Ordinary
+workspaces keep running across kwt upgrades and credential-policy changes.
+
+Stop a live Core workspace before removing its worktree. The dashboard kill
+operation stops the terminal while retaining history. Removal refuses while a
+Core workspace runs in the checkout, including on the direct and force paths,
+and names the `hc kill` command for the configured socket. A directory
+workspace inside the checkout counts, including after the checkout moves or
+its path is replaced by a symlink, and so does a terminal whose start is still
+pending. Finished records never block removal: a permitted removal deletes the
+checkout's own finished records and keeps directory workspace history.
+Opening a directory inside a checkout holds that checkout's removal lock while
+the terminal launches, so removal either sees it or finishes first. kwt writes
+no generation marker for a directory workspace. Opening a directory inside
+overlapping linked checkouts is refused because it cannot safely select one
+checkout to guard; register a directory inside only one linked checkout, or
+move the nested checkout out, to recover. Core has no atomic
+freeze-and-delete operation; this check cannot prevent a separate Core client
+from launching work outside kwt's coordination.
+
+If launch, command delivery, or stop has an uncertain result, inspect the
+record and history before taking another action; errors include Core's own
+message and hint. kwt does not retry those mutations. kwt adopts only
+terminals carrying its workspace labels. Standalone `kwt herdr run` terminals
+cannot use the workspace contexts and are never adopted as workspaces.
 
 ## Configure a layout
 
@@ -98,14 +172,15 @@ kwt itself:
 kwt open "$(kwt get fix/flaky-status)" --start-session --json
 ```
 
-Ordinary workspaces run on kwt's dedicated tmux server (`tmux -L kwt`), kept
+With the default backend, ordinary workspaces run on kwt's dedicated tmux server (`tmux -L kwt`), kept
 separate from your personal tmux sessions. During an upgrade, kwt reuses a
 verified matching session already running on the default server. Upgrade
 cooperating clients together so an older client does not start a duplicate
 session there.
 
 The JSON result returns `session_name`, `tmux_socket_name`, and
-`tmux_attach_mode`. Always read all three fields together; see
+`tmux_attach_mode`. Always read all three fields together. Core endpoints add
+`workspace_runtime`, `workspace_address`, and `workspace_created_ms`; see
 [`kwt open`](../reference/cli.md#kwt-open) for the full contract.
 
 ## Track agent status with hooks

@@ -4,16 +4,158 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
 )
+
+// runDirectorySessionEstablishment establishes a Core directory workspace
+// while holding the guards worktree removal takes on the checkout containing
+// it, so removal either sees the new terminal or finishes first. Directory
+// identity stays path-based; establish receives the checkout's generation for
+// the terminal to record, or "" for a checkout without one. kwt never writes a
+// generation marker for a directory workspace.
+func runDirectorySessionEstablishment(ctx context.Context, cfg *models.Config, path string, establish func(string) error) error {
+	if !cfg.Workspace.UsesCore() {
+		return establish("")
+	}
+	resolvedPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	names := credentials.ProtectedNames(cfg)
+	checkout, repo, err := containingCheckout(ctx, resolvedPath, names)
+	if err != nil {
+		return err
+	}
+	if repo == nil {
+		return establish("")
+	}
+	samePath := func() error {
+		current, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+		if current != resolvedPath {
+			return fmt.Errorf("directory workspace path changed before establishment: %s", path)
+		}
+		return nil
+	}
+	// Without a marker the launch runs under the repository lock, so inventory
+	// cannot assign a generation and removal cannot run until it is visible.
+	// No marker is created.
+	generation := ""
+	err = repo.WithLock(ctx, func(scope *shared.Scope) error {
+		var readErr error
+		generation, readErr = scope.ReadIdentity(ctx, checkout, "kwt-generation")
+		if !errors.Is(readErr, shared.ErrWorktreeGenerationNotFound) {
+			return readErr
+		}
+		if err := samePath(); err != nil {
+			return err
+		}
+		return establish("")
+	})
+	if err != nil || generation == "" {
+		return err
+	}
+	return runGuardedWorktreeOperation(ctx, checkout, func(mainPath string, _ []models.Project) error {
+		return withCurrentWorktreeIdentity(ctx, mainPath, checkout, generation, func() error {
+			if err := samePath(); err != nil {
+				return err
+			}
+			return establish(generation)
+		})
+	})
+}
+
+// containingCheckout finds the one linked checkout at or above path, or the
+// checkout rooted at path itself.
+func containingCheckout(ctx context.Context, path string, names []string) (string, *shared.Repository, error) {
+	checkout := ""
+	var repo *shared.Repository
+	for candidate := path; ; {
+		candidateRepo, err := observeDirectoryLinkedCheckout(ctx, candidate, names, candidate == path)
+		if err != nil {
+			return "", nil, err
+		}
+		if candidateRepo != nil {
+			if checkout != "" {
+				return "", nil, fmt.Errorf("directory workspace is inside multiple linked checkouts: %s", path)
+			}
+			checkout, repo = candidate, candidateRepo
+		}
+		parent := filepath.Dir(candidate)
+		if parent == candidate {
+			break
+		}
+		candidate = parent
+	}
+	if checkout != "" {
+		return checkout, repo, nil
+	}
+	// A selected checkout root may be a main or standalone checkout.
+	if _, err := os.Stat(filepath.Join(path, ".git")); errors.Is(err, os.ErrNotExist) {
+		return "", nil, nil
+	} else if err != nil {
+		return "", nil, err
+	}
+	repo, err := git.NewWithContext(ctx, path).WorktreeRepository(ctx, names)
+	if err != nil {
+		return "", nil, err
+	}
+	return path, repo, nil
+}
+
+// observeDirectoryLinkedCheckout is advisory; the selected generation is
+// revalidated under the repository guard before the workspace is established.
+func observeDirectoryLinkedCheckout(ctx context.Context, candidate string, names []string, selected bool) (*shared.Repository, error) {
+	info, err := os.Lstat(filepath.Join(candidate, ".git"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil
+	}
+	backlink, err := shared.ReadWorktreeBacklink(ctx, candidate)
+	// An unreadable ancestor cannot be inventoried for removal either. The
+	// selected root and errors after recognizing a registration remain fatal.
+	if !selected && errors.Is(err, os.ErrPermission) {
+		return nil, nil
+	}
+	if err != nil || backlink == "" {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(backlink, "commondir")); errors.Is(err, os.ErrNotExist) || (!selected && errors.Is(err, os.ErrPermission)) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	repo, err := git.NewWithContext(ctx, candidate).WorktreeRepository(ctx, names)
+	if err != nil {
+		return nil, err
+	}
+	state, err := repo.ObserveRegistration(ctx, candidate, "")
+	if err != nil {
+		return nil, err
+	}
+	if !state.Live {
+		return nil, fmt.Errorf("cannot verify linked checkout registration for %s", candidate)
+	}
+	return repo, nil
+}
 
 func runWorktreeSessionEstablishment(
 	ctx context.Context,

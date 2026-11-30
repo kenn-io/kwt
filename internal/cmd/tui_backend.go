@@ -31,6 +31,7 @@ import (
 	dashboard "go.kenn.io/kwt/internal/tui"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
@@ -42,7 +43,7 @@ type tuiBackend struct {
 	// mutates backend configuration and its derived tmux coordinators.
 	mu                        sync.Mutex
 	cfg                       *models.Config
-	workspaceSessions         *tmux.WorkspaceSessions
+	workspaceSessions         *workspaceRuntime.Sessions
 	protectedNames            []string
 	launchDir                 string
 	launchProjectRegistered   bool
@@ -51,15 +52,15 @@ type tuiBackend struct {
 	discoverProjectWorktrees  func(string) ([]*discovery.GlobalWorktreeEntry, error)
 	discoverLaunchWorktrees   func(string) ([]*discovery.GlobalWorktreeEntry, error)
 	collectStatuses           func(context.Context, string, []*discovery.GlobalWorktreeEntry, []string) (map[string]*models.WorktreeStatus, []string, error)
-	resolveSessions           func(context.Context, []tmux.WorkspaceEndpointRequest) ([]tmux.WorkspaceSession, error)
-	liveEndpoints             func(context.Context, tmux.WorkspaceEndpointRequest) ([]tmux.SessionEndpoint, error)
-	resolveLive               func(context.Context, tmux.WorkspaceEndpointRequest) (tmux.SessionEndpoint, error)
-	ensureWorkspace           func(context.Context, string, string, models.Layout) (tmux.SessionEndpoint, error)
-	ensureWorktree            func(context.Context, string, string, string, models.Layout) (tmux.SessionEndpoint, error)
-	attachSession             func(context.Context, tmux.SessionEndpoint) error
-	prepareResidentAttach     func(context.Context, tmux.SessionEndpoint) (*exec.Cmd, error)
-	cleanupEndpoint           func(context.Context, tmux.SessionEndpoint, tmux.WorkspaceEndpointRequest) error
-	killProtectedEndpoint     func(context.Context, tmux.SessionEndpoint, tmux.WorkspaceEndpointRequest) error
+	resolveSessions           func(context.Context, []workspaceRuntime.Request) ([]workspaceRuntime.Session, error)
+	liveEndpoints             func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error)
+	resolveLive               func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error)
+	ensureDirectory           func(context.Context, string, string, string, models.Layout) (workspaceRuntime.Endpoint, error)
+	ensureWorktree            func(context.Context, string, string, string, models.Layout) (workspaceRuntime.Endpoint, error)
+	attachSession             func(context.Context, workspaceRuntime.Endpoint) error
+	prepareResidentAttach     func(context.Context, workspaceRuntime.Endpoint) (*exec.Cmd, error)
+	cleanupEndpoint           func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
+	killProtectedEndpoint     func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
 	registerProject           func(context.Context, models.Project) error
 	registerWorkspace         func(models.Workspace) (models.Workspace, error)
 	unregisterWorkspace       func(name string) error
@@ -75,19 +76,19 @@ type tuiBackend struct {
 }
 
 type tuiRemovalEndpoint struct {
-	Endpoint  tmux.SessionEndpoint
+	Endpoint  workspaceRuntime.Endpoint
 	Protected bool
 }
 
 type tuiRemovalOperation struct {
 	request               kwt.RemovalRequest
 	row                   dashboard.Row
-	endpointRequest       tmux.WorkspaceEndpointRequest
+	endpointRequest       workspaceRuntime.Request
 	config                *models.Config
 	remove                func(context.Context, kwt.RemovalRequest) (kwt.RemovalResult, error)
-	liveEndpoints         func(context.Context, tmux.WorkspaceEndpointRequest) ([]tmux.SessionEndpoint, error)
-	cleanupEndpoint       func(context.Context, tmux.SessionEndpoint, tmux.WorkspaceEndpointRequest) error
-	killProtectedEndpoint func(context.Context, tmux.SessionEndpoint, tmux.WorkspaceEndpointRequest) error
+	liveEndpoints         func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error)
+	cleanupEndpoint       func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
+	killProtectedEndpoint func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
 }
 
 type removedWorktreeCleanupError struct{ err error }
@@ -113,7 +114,7 @@ func newTUIBackend(cfg *models.Config) *tuiBackend {
 
 func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBackend {
 	protectedNames := credentials.ProtectedNames(cfg)
-	sessions := newCommandWorkspaceSessions(protectedNames, os.Stderr)
+	sessions := newConfiguredWorkspaceSessions(cfg, protectedNames, os.Stderr)
 	backend := &tuiBackend{
 		cfg:               cfg,
 		workspaceSessions: sessions,
@@ -134,7 +135,7 @@ func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBacken
 		),
 		liveEndpoints:           sessions.LiveEndpoints,
 		resolveLive:             sessions.ResolveLive,
-		ensureWorkspace:         sessions.Establish,
+		ensureDirectory:         directoryEstablisher(sessions),
 		ensureWorktree:          sessions.EstablishWithGeneration,
 		attachSession:           sessions.Attach,
 		prepareResidentAttach:   sessions.PrepareResidentAttach,
@@ -206,7 +207,7 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 	}
 	entries := make([]*discovery.GlobalWorktreeEntry, 0, len(result.Snapshot.Entries))
 	for _, entry := range result.Snapshot.Entries {
-		entries = append(entries, dashboardInventoryEntry(entry))
+		entries = append(entries, dashboardInventoryEntry(entry, inventoryCoreSocket(result.Snapshot)))
 	}
 	var repositoryProtectedNames []string
 	if request.Scope == dashboard.InventoryCurrentRepository &&
@@ -222,7 +223,7 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 		}
 		launchEntries := make([]*discovery.GlobalWorktreeEntry, 0, len(result.Snapshot.LaunchEntries))
 		for _, entry := range result.Snapshot.LaunchEntries {
-			launchEntries = append(launchEntries, dashboardInventoryEntry(entry))
+			launchEntries = append(launchEntries, dashboardInventoryEntry(entry, inventoryCoreSocket(result.Snapshot)))
 		}
 		b.registerLaunchProject(ctx, launchEntries)
 		b.registerLaunchWorkspace(launchEntries)
@@ -419,7 +420,7 @@ func (b *tuiBackend) listDaemon(ctx context.Context, includeStatuses bool) ([]da
 	}
 	entries := make([]*discovery.GlobalWorktreeEntry, 0, len(result.Snapshot.Entries))
 	for _, entry := range result.Snapshot.Entries {
-		entries = append(entries, dashboardInventoryEntry(entry))
+		entries = append(entries, dashboardInventoryEntry(entry, inventoryCoreSocket(result.Snapshot)))
 	}
 	renderWorkspaces := result.Snapshot.Workspaces
 	if includeStatuses && result.Freshness == kwt.Fresh {
@@ -428,7 +429,7 @@ func (b *tuiBackend) listDaemon(ctx context.Context, includeStatuses bool) ([]da
 		}
 		launchEntries := make([]*discovery.GlobalWorktreeEntry, 0, len(result.Snapshot.LaunchEntries))
 		for _, entry := range result.Snapshot.LaunchEntries {
-			launchEntries = append(launchEntries, dashboardInventoryEntry(entry))
+			launchEntries = append(launchEntries, dashboardInventoryEntry(entry, inventoryCoreSocket(result.Snapshot)))
 		}
 		b.registerLaunchProject(ctx, launchEntries)
 		b.registerLaunchWorkspace(launchEntries)
@@ -489,7 +490,7 @@ func (b *tuiBackend) applyInventoryConfigLocked(effective *models.Config) error 
 		*b.cfg = *effective
 	}
 	b.protectedNames = credentials.ProtectedNames(b.cfg)
-	b.workspaceSessions = tmux.NewWorkspaceSessions(tmux.WorkspaceSessionsOptions{
+	b.workspaceSessions = workspaceRuntime.New(b.cfg, tmux.WorkspaceSessionsOptions{
 		StripNames:       b.protectedNames,
 		ReportDiagnostic: b.reportTmuxDiagnostic,
 	})
@@ -499,7 +500,7 @@ func (b *tuiBackend) applyInventoryConfigLocked(effective *models.Config) error 
 	)
 	b.liveEndpoints = b.workspaceSessions.LiveEndpoints
 	b.resolveLive = b.workspaceSessions.ResolveLive
-	b.ensureWorkspace = b.workspaceSessions.Establish
+	b.ensureDirectory = directoryEstablisher(b.workspaceSessions)
 	b.ensureWorktree = b.workspaceSessions.EstablishWithGeneration
 	b.attachSession = b.workspaceSessions.Attach
 	b.prepareResidentAttach = b.workspaceSessions.PrepareResidentAttach
@@ -515,7 +516,19 @@ func (b *tuiBackend) reportTmuxDiagnostic(err error) {
 	tmuxDiagnosticReporter(writer)(err)
 }
 
-func dashboardInventoryEntry(entry kwt.Entry) *discovery.GlobalWorktreeEntry {
+// inventoryCoreSocket is the Core route the inventory observed, so dashboard
+// rows built from it reach the same Core and a later route change is caught.
+func inventoryCoreSocket(snapshot kwt.Snapshot) string {
+	if snapshot.Config == nil || !snapshot.Config.Workspace.UsesCore() {
+		return ""
+	}
+	return snapshot.Config.Workspace.CoreSocket
+}
+
+func dashboardInventoryEntry(entry kwt.Entry, coreSocket string) *discovery.GlobalWorktreeEntry {
+	if entry.WorkspaceRuntime != models.WorkspaceBackendHerdrCore {
+		coreSocket = ""
+	}
 	var info *url.RepositoryInfo
 	if entry.Repository.FullPath != "" {
 		info = &url.RepositoryInfo{
@@ -527,7 +540,11 @@ func dashboardInventoryEntry(entry kwt.Entry) *discovery.GlobalWorktreeEntry {
 		RepositoryURL: entry.Repository.URL, RepositoryInfo: info,
 		Path: entry.Path, Branch: entry.Branch, CommitHash: entry.CommitHash,
 		IsMain: entry.IsMain, CreatedAt: entry.CreatedAt, Generation: entry.Generation,
-		TmuxEndpoint: tmux.SessionEndpoint{
+		Endpoint: workspaceRuntime.Endpoint{
+			Runtime: entry.WorkspaceRuntime, CoreSocket: coreSocket,
+			Address: entry.WorkspaceAddress, CreatedMS: entry.WorkspaceCreatedMS,
+			WorkspacePath: entry.Path, WorkspaceGeneration: entry.Generation,
+			Protected:   entry.TmuxAttachMode == models.TmuxAttachProtected,
 			SessionName: entry.SessionName,
 			SocketName:  entry.TmuxSocketName,
 		},
@@ -541,34 +558,34 @@ func (b *tuiBackend) resolveDashboardSessions(
 	ctx context.Context,
 	entries []*discovery.GlobalWorktreeEntry,
 	workspaces []models.Workspace,
-) ([]tmux.WorkspaceSession, []tmux.WorkspaceSession, error) {
+) ([]workspaceRuntime.Session, []workspaceRuntime.Session, error) {
 	return resolveDashboardSessionsWith(ctx, b.resolveSessions, entries, workspaces)
 }
 
 func resolveDashboardSessionsWith(
 	ctx context.Context,
-	resolveSessions func(context.Context, []tmux.WorkspaceEndpointRequest) ([]tmux.WorkspaceSession, error),
+	resolveSessions func(context.Context, []workspaceRuntime.Request) ([]workspaceRuntime.Session, error),
 	entries []*discovery.GlobalWorktreeEntry,
 	workspaces []models.Workspace,
-) ([]tmux.WorkspaceSession, []tmux.WorkspaceSession, error) {
-	requests := make([]tmux.WorkspaceEndpointRequest, 0, len(entries)+len(workspaces))
+) ([]workspaceRuntime.Session, []workspaceRuntime.Session, error) {
+	requests := make([]workspaceRuntime.Request, 0, len(entries)+len(workspaces))
 	entryIndexes := make([]int, 0, len(entries))
-	worktreeSessions := make([]tmux.WorkspaceSession, len(entries))
+	worktreeSessions := make([]workspaceRuntime.Session, len(entries))
 	for index, entry := range entries {
 		if entry.TmuxResolved {
-			worktreeSessions[index] = tmux.WorkspaceSession{
-				Endpoint: entry.TmuxEndpoint,
+			worktreeSessions[index] = workspaceRuntime.Session{
+				Endpoint: entry.Endpoint,
 				Live:     entry.TmuxSessionLive,
 			}
 			continue
 		}
 		if entry.Protected {
-			worktreeSessions[index] = tmux.WorkspaceSession{
-				Endpoint: entry.TmuxEndpoint,
+			worktreeSessions[index] = workspaceRuntime.Session{
+				Endpoint: entry.Endpoint,
 			}
 			continue
 		}
-		sessionName := entry.TmuxEndpoint.SessionName
+		sessionName := entry.Endpoint.SessionName
 		if entry.RepositoryInfo != nil {
 			sessionName = tmux.WorkspaceSessionName(
 				entry.RepositoryInfo,
@@ -577,7 +594,7 @@ func resolveDashboardSessionsWith(
 			)
 		}
 		entryIndexes = append(entryIndexes, index)
-		requests = append(requests, tmux.WorkspaceEndpointRequest{
+		requests = append(requests, workspaceRuntime.Request{
 			SessionName:         sessionName,
 			WorkspacePath:       entry.Path,
 			WorkspaceGeneration: entry.Generation,
@@ -585,7 +602,7 @@ func resolveDashboardSessionsWith(
 	}
 	directoryOffset := len(requests)
 	for _, workspace := range workspaces {
-		requests = append(requests, tmux.WorkspaceEndpointRequest{
+		requests = append(requests, workspaceRuntime.Request{
 			SessionName:   tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path),
 			WorkspacePath: workspace.Path,
 		})
@@ -605,7 +622,7 @@ func resolveDashboardSessionsWith(
 		worktreeSessions[index] = resolved[offset]
 	}
 	directorySessions := append(
-		[]tmux.WorkspaceSession(nil),
+		[]workspaceRuntime.Session(nil),
 		resolved[directoryOffset:]...,
 	)
 	return worktreeSessions, directorySessions, nil
@@ -614,19 +631,19 @@ func resolveDashboardSessionsWith(
 func bestEffortDashboardSessionResolver(
 	resolve func(
 		context.Context,
-		[]tmux.WorkspaceEndpointRequest,
-	) ([]tmux.WorkspaceSessionResolution, error),
+		[]workspaceRuntime.Request,
+	) ([]workspaceRuntime.Resolution, error),
 	reportDiagnostic func(error),
-) func(context.Context, []tmux.WorkspaceEndpointRequest) ([]tmux.WorkspaceSession, error) {
+) func(context.Context, []workspaceRuntime.Request) ([]workspaceRuntime.Session, error) {
 	return func(
 		ctx context.Context,
-		requests []tmux.WorkspaceEndpointRequest,
-	) ([]tmux.WorkspaceSession, error) {
+		requests []workspaceRuntime.Request,
+	) ([]workspaceRuntime.Session, error) {
 		resolutions, err := resolve(ctx, requests)
 		if err != nil {
 			return nil, err
 		}
-		sessions := make([]tmux.WorkspaceSession, len(resolutions))
+		sessions := make([]workspaceRuntime.Session, len(resolutions))
 		for index, resolution := range resolutions {
 			sessions[index] = resolution.Session
 			if resolution.Err != nil && reportDiagnostic != nil {
@@ -836,7 +853,7 @@ func (b *tuiBackend) registerLaunchProject(
 	b.upsertProject(project)
 }
 
-func workspaceRows(workspaces []models.Workspace, sessions []tmux.WorkspaceSession) []dashboard.Row {
+func workspaceRows(workspaces []models.Workspace, sessions []workspaceRuntime.Session) []dashboard.Row {
 	rows := make([]dashboard.Row, 0, len(workspaces))
 	for index, workspace := range workspaces {
 		if index >= len(sessions) {
@@ -848,9 +865,9 @@ func workspaceRows(workspaces []models.Workspace, sessions []tmux.WorkspaceSessi
 				Name: workspace.Name,
 				Path: workspace.Path,
 			},
-			SessionName:  session.Endpoint.SessionName,
-			SessionLive:  session.Live,
-			TmuxEndpoint: session.Endpoint,
+			SessionName: session.Endpoint.SessionName,
+			SessionLive: session.Live,
+			Endpoint:    session.Endpoint,
 		})
 	}
 	return rows
@@ -1266,14 +1283,14 @@ func tuiStatusCollectorOptions(baseDir string, protectedNames []string) status.S
 func buildTUIRow(
 	entry *discovery.GlobalWorktreeEntry,
 	st *models.WorktreeStatus,
-	session tmux.WorkspaceSession,
+	session workspaceRuntime.Session,
 ) dashboard.Row {
 	return dashboard.Row{
-		Entry:        entry,
-		Status:       st,
-		SessionName:  session.Endpoint.SessionName,
-		SessionLive:  session.Live,
-		TmuxEndpoint: session.Endpoint,
+		Entry:       entry,
+		Status:      st,
+		SessionName: session.Endpoint.SessionName,
+		SessionLive: session.Live,
+		Endpoint:    session.Endpoint,
 	}
 }
 
@@ -1829,15 +1846,15 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 	return joinedErr
 }
 
-func removalEndpointRequest(row dashboard.Row) tmux.WorkspaceEndpointRequest {
+func removalEndpointRequest(row dashboard.Row) workspaceRuntime.Request {
 	sessionName := strings.TrimSpace(row.SessionName)
 	if sessionName == "" {
-		sessionName = strings.TrimSpace(row.TmuxEndpoint.SessionName)
+		sessionName = strings.TrimSpace(row.Endpoint.SessionName)
 	}
 	if sessionName == "" && row.Entry != nil {
-		sessionName = strings.TrimSpace(row.Entry.TmuxEndpoint.SessionName)
+		sessionName = strings.TrimSpace(row.Entry.Endpoint.SessionName)
 	}
-	return tmux.WorkspaceEndpointRequest{
+	return workspaceRuntime.Request{
 		SessionName:         sessionName,
 		WorkspacePath:       row.Entry.Path,
 		WorkspaceGeneration: row.Entry.Generation,
@@ -1847,11 +1864,11 @@ func removalEndpointRequest(row dashboard.Row) tmux.WorkspaceEndpointRequest {
 func removalEndpointsWith(
 	ctx context.Context,
 	row dashboard.Row,
-	request tmux.WorkspaceEndpointRequest,
-	liveEndpoints func(context.Context, tmux.WorkspaceEndpointRequest) ([]tmux.SessionEndpoint, error),
+	request workspaceRuntime.Request,
+	liveEndpoints func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error),
 ) ([]tuiRemovalEndpoint, error) {
 	removalEndpoints := make([]tuiRemovalEndpoint, 0, 3)
-	protectedEndpoint := row.TmuxEndpoint
+	protectedEndpoint := row.Endpoint
 	if row.Entry.Protected &&
 		strings.TrimSpace(protectedEndpoint.SocketName) != "" &&
 		strings.TrimSpace(protectedEndpoint.SessionName) != "" {
@@ -1874,8 +1891,8 @@ func removalEndpointsWith(
 
 func (b *tuiBackend) killProtectedTUIEndpoint(
 	ctx context.Context,
-	endpoint tmux.SessionEndpoint,
-	request tmux.WorkspaceEndpointRequest,
+	endpoint workspaceRuntime.Endpoint,
+	request workspaceRuntime.Request,
 ) error {
 	b.mu.Lock()
 	protectedNames := append([]string(nil), b.protectedNames...)
@@ -1886,7 +1903,7 @@ func (b *tuiBackend) killProtectedTUIEndpoint(
 		endpoint.SocketName,
 		protectedNames,
 		os.Getenv("TMUX_TMPDIR"),
-		request,
+		request.Tmux(),
 	)
 	if errors.Is(err, exec.ErrNotFound) {
 		return nil
@@ -2048,7 +2065,7 @@ func (b *tuiBackend) KillSession(row dashboard.Row) error {
 	if err != nil {
 		return err
 	}
-	endpoint := row.TmuxEndpoint
+	endpoint := row.Endpoint
 	if endpoint.SessionName == "" {
 		endpoint.SessionName = request.SessionName
 	}
@@ -2058,15 +2075,15 @@ func (b *tuiBackend) KillSession(row dashboard.Row) error {
 	return cleanupEndpoint(context.Background(), endpoint, request)
 }
 
-func killEndpointRequest(row dashboard.Row) (tmux.WorkspaceEndpointRequest, error) {
+func killEndpointRequest(row dashboard.Row) (workspaceRuntime.Request, error) {
 	sessionName := strings.TrimSpace(row.SessionName)
 	if sessionName == "" {
-		sessionName = strings.TrimSpace(row.TmuxEndpoint.SessionName)
+		sessionName = strings.TrimSpace(row.Endpoint.SessionName)
 	}
 	if sessionName == "" {
-		return tmux.WorkspaceEndpointRequest{}, fmt.Errorf("no live workspace")
+		return workspaceRuntime.Request{}, fmt.Errorf("no live workspace")
 	}
-	request := tmux.WorkspaceEndpointRequest{SessionName: sessionName}
+	request := workspaceRuntime.Request{SessionName: sessionName}
 	switch {
 	case row.Entry != nil:
 		request.WorkspacePath = row.Entry.Path
@@ -2074,12 +2091,12 @@ func killEndpointRequest(row dashboard.Row) (tmux.WorkspaceEndpointRequest, erro
 	case row.Workspace != nil:
 		request.WorkspacePath = row.Workspace.Path
 	default:
-		return tmux.WorkspaceEndpointRequest{}, fmt.Errorf("no worktree selected")
+		return workspaceRuntime.Request{}, fmt.Errorf("no worktree selected")
 	}
 	return request, nil
 }
 
-func (b *tuiBackend) OpenInTmux(
+func (b *tuiBackend) OpenResident(
 	ctx context.Context,
 	row dashboard.Row,
 	layoutName string,
@@ -2093,7 +2110,7 @@ func (b *tuiBackend) OpenInTmux(
 	return b.prepareResidentAttach(ctx, endpoint)
 }
 
-func (b *tuiBackend) OpenExistingInTmux(
+func (b *tuiBackend) OpenExistingResident(
 	ctx context.Context,
 	row dashboard.Row,
 ) (*exec.Cmd, error) {
@@ -2131,11 +2148,11 @@ func (b *tuiBackend) AttachExistingOutsideTmux(ctx context.Context, row dashboar
 func resolveExistingWorkspaceEndpoint(
 	ctx context.Context,
 	row dashboard.Row,
-	resolveLive func(context.Context, tmux.WorkspaceEndpointRequest) (tmux.SessionEndpoint, error),
+	resolveLive func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error),
 	acknowledge func(string) error,
-) (tmux.SessionEndpoint, error) {
+) (workspaceRuntime.Endpoint, error) {
 	if row.Entry == nil && row.Workspace == nil {
-		return tmux.SessionEndpoint{}, fmt.Errorf("no worktree selected")
+		return workspaceRuntime.Endpoint{}, fmt.Errorf("no worktree selected")
 	}
 	generation := ""
 	if row.Entry != nil {
@@ -2143,24 +2160,31 @@ func resolveExistingWorkspaceEndpoint(
 	}
 	workspacePath := rowPaneRoot(row)
 	if err := rejectProtectedWorkspaceOpen(ctx, workspacePath, generation); err != nil {
-		return tmux.SessionEndpoint{}, err
+		return workspaceRuntime.Endpoint{}, err
 	}
 	if acknowledge != nil {
 		if err := acknowledge(workspacePath); err != nil {
-			return tmux.SessionEndpoint{}, err
+			return workspaceRuntime.Endpoint{}, err
 		}
 	}
 	if row.SessionName == "" {
-		return tmux.SessionEndpoint{}, fmt.Errorf("cached workspace has no session name")
+		return workspaceRuntime.Endpoint{}, fmt.Errorf("cached workspace has no session name")
 	}
 	if resolveLive == nil {
-		return tmux.SessionEndpoint{}, fmt.Errorf("live workspace resolver is unavailable")
+		return workspaceRuntime.Endpoint{}, fmt.Errorf("live workspace resolver is unavailable")
 	}
-	return resolveLive(ctx, tmux.WorkspaceEndpointRequest{
+	endpoint, err := resolveLive(ctx, workspaceRuntime.Request{
 		SessionName:         row.SessionName,
 		WorkspacePath:       workspacePath,
 		WorkspaceGeneration: generation,
 	})
+	if err != nil {
+		return workspaceRuntime.Endpoint{}, err
+	}
+	if row.Endpoint.IsCore() && (!endpoint.IsCore() || endpoint.Address != row.Endpoint.Address || endpoint.CreatedMS != row.Endpoint.CreatedMS) {
+		return workspaceRuntime.Endpoint{}, fmt.Errorf("cached Core workspace was replaced; refresh before attaching")
+	}
+	return endpoint, nil
 }
 
 // LayoutNames returns the names the TUI layout cycler offers: the reserved
@@ -2176,8 +2200,10 @@ func (b *tuiBackend) LayoutNames() []string {
 	return names
 }
 
-func (b *tuiBackend) InsideTmux() bool {
-	return os.Getenv("TMUX") != ""
+func (b *tuiBackend) AttachesResident() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.cfg.Workspace.UsesCore() || os.Getenv("TMUX") != ""
 }
 
 func (b *tuiBackend) attachWorkspace(
@@ -2198,36 +2224,44 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 	row dashboard.Row,
 	layoutName string,
 	interactive bool,
-) (tmux.SessionEndpoint, error) {
+) (workspaceRuntime.Endpoint, error) {
 	if row.Entry == nil && row.Workspace == nil {
-		return tmux.SessionEndpoint{}, fmt.Errorf("no worktree selected")
+		return workspaceRuntime.Endpoint{}, fmt.Errorf("no worktree selected")
 	}
 	generation := ""
 	if row.Entry != nil {
 		generation = row.Entry.Generation
 	}
 	if err := rejectProtectedWorkspaceOpen(ctx, rowPaneRoot(row), generation); err != nil {
-		return tmux.SessionEndpoint{}, err
+		return workspaceRuntime.Endpoint{}, err
 	}
 	if err := b.acknowledgeRemoteSource(rowPaneRoot(row)); err != nil {
-		return tmux.SessionEndpoint{}, err
+		return workspaceRuntime.Endpoint{}, err
 	}
 	layout, err := b.resolveLayout(row, layoutName, interactive)
 	if err != nil {
-		return tmux.SessionEndpoint{}, err
+		return workspaceRuntime.Endpoint{}, err
+	}
+	if err := workspaceRuntime.ValidateLayout(b.cfg, layout); err != nil {
+		return workspaceRuntime.Endpoint{}, err
 	}
 	if row.Entry == nil {
 		sessionName, err := b.sessionName(row)
 		if err != nil {
-			return tmux.SessionEndpoint{}, err
+			return workspaceRuntime.Endpoint{}, err
 		}
-		endpoint, err := b.ensureWorkspace(ctx, sessionName, rowPaneRoot(row), layout)
+		var endpoint workspaceRuntime.Endpoint
+		err = runDirectorySessionEstablishment(ctx, b.cfg, rowPaneRoot(row), func(containingGeneration string) error {
+			var establishErr error
+			endpoint, establishErr = b.ensureDirectory(ctx, sessionName, rowPaneRoot(row), containingGeneration, layout)
+			return establishErr
+		})
 		if err != nil {
-			return tmux.SessionEndpoint{}, err
+			return workspaceRuntime.Endpoint{}, err
 		}
 		return endpoint, nil
 	}
-	var endpoint tmux.SessionEndpoint
+	var endpoint workspaceRuntime.Endpoint
 	_, err = runWorktreeSessionEstablishment(
 		ctx,
 		row.Entry.Path,
@@ -2242,9 +2276,15 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 		},
 	)
 	if err != nil {
-		return tmux.SessionEndpoint{}, err
+		return workspaceRuntime.Endpoint{}, err
 	}
 	return endpoint, nil
+}
+
+func directoryEstablisher(sessions *workspaceRuntime.Sessions) func(context.Context, string, string, string, models.Layout) (workspaceRuntime.Endpoint, error) {
+	return func(ctx context.Context, name, path, containingGeneration string, layout models.Layout) (workspaceRuntime.Endpoint, error) {
+		return sessions.EstablishDirectory(ctx, name, "", path, containingGeneration, layout)
+	}
 }
 
 func rowPaneRoot(row dashboard.Row) string {

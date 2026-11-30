@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/tmux"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -86,7 +87,7 @@ func TestWorkspaceListShowsLiveState(t *testing.T) {
 			{Name: "scratch", Path: "/Users/me/scratch"},
 		}}, nil
 	}
-	resolveDirectorySessions = func(workspaces []models.Workspace) ([]tmux.WorkspaceSession, error) {
+	resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
 		return testDirectorySessions(
 			workspaces,
 			tmuxDirSessionNameForTest("notes", "/Users/me/notes"),
@@ -116,7 +117,7 @@ func TestWorkspaceListJSONReportsCanonicalAndEffectiveSessions(t *testing.T) {
 		return &models.Config{Workspaces: workspaces}, nil
 	}
 	oldLiveName := tmux.DirWorkspaceSessionName("old-name", workspaces[0].Path)
-	resolveDirectorySessions = func(got []models.Workspace) ([]tmux.WorkspaceSession, error) {
+	resolveDirectorySessions = func(got []models.Workspace) ([]workspaceRuntime.Session, error) {
 		return testDirectorySessions(got, oldLiveName), nil
 	}
 
@@ -152,8 +153,8 @@ func TestDirectoryWorkspaceRecordsRetainResolvedLiveEndpoint(t *testing.T) {
 
 	records := directoryWorkspaceRecordsFromSessions(
 		[]models.Workspace{workspace},
-		[]tmux.WorkspaceSession{{
-			Endpoint: tmux.SessionEndpoint{
+		[]workspaceRuntime.Session{{
+			Endpoint: workspaceRuntime.Endpoint{
 				SessionName: liveName,
 			},
 			Live: true,
@@ -173,8 +174,8 @@ func TestDirectoryWorkspaceRecordsUseResolvedStoppedSession(t *testing.T) {
 
 	records := directoryWorkspaceRecordsFromSessions(
 		[]models.Workspace{workspace},
-		[]tmux.WorkspaceSession{{
-			Endpoint: tmux.SessionEndpoint{
+		[]workspaceRuntime.Session{{
+			Endpoint: workspaceRuntime.Endpoint{
 				SessionName: liveName,
 				SocketName:  tmux.KWTServerSocketName,
 			},
@@ -225,7 +226,7 @@ func TestWorkspaceRemoveReportsLiveSession(t *testing.T) {
 	loadWorkspaceConfig = func() (*models.Config, error) {
 		return &models.Config{Workspaces: []models.Workspace{{Name: "notes", Path: "/Users/me/notes"}}}, nil
 	}
-	resolveDirectorySessions = func(workspaces []models.Workspace) ([]tmux.WorkspaceSession, error) {
+	resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
 		return testDirectorySessions(
 			workspaces,
 			tmuxDirSessionNameForTest("notes", "/Users/me/notes"),
@@ -242,6 +243,22 @@ func TestWorkspaceRemoveReportsLiveSession(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, stdout.String(), "still running")
 	assert.Contains(t, stdout.String(), "tmux -L kwt kill-session")
+}
+
+func TestWorkspaceRemoveReportsCoreEndpoint(t *testing.T) {
+	resetWorkspaceCommandDeps(t)
+	loadWorkspaceConfig = func() (*models.Config, error) {
+		return &models.Config{Workspaces: []models.Workspace{{Name: "notes", Path: "/fixture/notes"}}}, nil
+	}
+	resolveDirectorySessions = func([]models.Workspace) ([]workspaceRuntime.Session, error) {
+		return []workspaceRuntime.Session{{Live: true, Endpoint: workspaceRuntime.Endpoint{Runtime: models.WorkspaceBackendHerdrCore, SessionName: "notes", CoreSocket: "/fixture/core socket", Address: "t91"}}}, nil
+	}
+	unregisterWorkspace = func(string) error { return nil }
+	cmd, stdout, _ := fleetTestCommand()
+	require.NoError(t, runWorkspaceRemove(cmd, []string{"notes"}))
+	assert.Contains(t, stdout.String(), "Core workspace notes is still running")
+	assert.Contains(t, stdout.String(), "HC_SOCKET='/fixture/core socket' hc kill -- 't91'")
+	assert.NotContains(t, stdout.String(), "tmux")
 }
 
 func TestWorkspaceRemoveIfPath(t *testing.T) {
@@ -313,7 +330,7 @@ func TestWorkspaceRemoveReportsLiveSessionCaseInsensitive(t *testing.T) {
 	loadWorkspaceConfig = func() (*models.Config, error) {
 		return &models.Config{Workspaces: []models.Workspace{{Name: "Notes", Path: "/Users/me/notes"}}}, nil
 	}
-	resolveDirectorySessions = func(workspaces []models.Workspace) ([]tmux.WorkspaceSession, error) {
+	resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
 		return testDirectorySessions(
 			workspaces,
 			tmuxDirSessionNameForTest("Notes", "/Users/me/notes"),
@@ -335,8 +352,8 @@ func tmuxDirSessionNameForTest(name, path string) string {
 	return tmux.DirWorkspaceSessionName(name, path)
 }
 
-func testCanonicalSessionEndpoint(name string) tmux.SessionEndpoint {
-	return tmux.SessionEndpoint{
+func testCanonicalSessionEndpoint(name string) workspaceRuntime.Endpoint {
+	return workspaceRuntime.Endpoint{
 		SessionName: name,
 		SocketName:  tmux.KWTServerSocketName,
 	}
@@ -345,10 +362,10 @@ func testCanonicalSessionEndpoint(name string) tmux.SessionEndpoint {
 func testDirectorySessions(
 	workspaces []models.Workspace,
 	liveName string,
-) []tmux.WorkspaceSession {
-	sessions := make([]tmux.WorkspaceSession, len(workspaces))
+) []workspaceRuntime.Session {
+	sessions := make([]workspaceRuntime.Session, len(workspaces))
 	for index, workspace := range workspaces {
-		sessions[index] = tmux.WorkspaceSession{Endpoint: testCanonicalSessionEndpoint(
+		sessions[index] = workspaceRuntime.Session{Endpoint: testCanonicalSessionEndpoint(
 			tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path),
 		)}
 	}
@@ -377,7 +394,7 @@ func TestWorkspaceListPropagatesSessionError(t *testing.T) {
 	loadWorkspaceConfig = func() (*models.Config, error) {
 		return &models.Config{Workspaces: []models.Workspace{{Name: "notes", Path: "/Users/me/notes"}}}, nil
 	}
-	resolveDirectorySessions = func([]models.Workspace) ([]tmux.WorkspaceSession, error) {
+	resolveDirectorySessions = func([]models.Workspace) ([]workspaceRuntime.Session, error) {
 		return nil, errors.New("tmux: no such file or directory")
 	}
 
@@ -393,7 +410,7 @@ func TestWorkspaceRemoveWarnsOnSessionCheckError(t *testing.T) {
 	loadWorkspaceConfig = func() (*models.Config, error) {
 		return &models.Config{Workspaces: []models.Workspace{{Name: "notes", Path: "/Users/me/notes"}}}, nil
 	}
-	resolveDirectorySessions = func([]models.Workspace) ([]tmux.WorkspaceSession, error) {
+	resolveDirectorySessions = func([]models.Workspace) ([]workspaceRuntime.Session, error) {
 		return nil, errors.New("tmux: no such file or directory")
 	}
 	unregisterWorkspace = func(name string) error {

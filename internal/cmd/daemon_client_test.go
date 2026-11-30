@@ -15,6 +15,14 @@ import (
 	"go.kenn.io/kwt/service"
 )
 
+func TestCoreWorkspaceCapabilityRejectsOlderDaemon(t *testing.T) {
+	observation := kwtdaemon.Observation{Client: &kwtdaemon.Client{}}
+	assert.True(t, service.IsCode(requireCoreWorkspaceCapability(observation, true), service.DaemonIncompatible))
+	observation.Status.Capabilities = []string{kwtdaemon.CapabilityCoreWorkspace}
+	assert.NoError(t, requireCoreWorkspaceCapability(observation, true))
+	assert.NoError(t, requireCoreWorkspaceCapability(kwtdaemon.Observation{}, false))
+}
+
 func TestAcquireSSHLeaseDoesNotRetryDrainAfterExposingOperation(t *testing.T) {
 	for _, kind := range []service.OperationEventKind{
 		service.OperationEventProgress,

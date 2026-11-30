@@ -1,0 +1,186 @@
+package herdrcore
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+)
+
+// RPCError is an error Core returned for one call. Kind is Core's stable
+// error kind, such as not_found, name_taken or live.
+type RPCError struct {
+	Method  string
+	Code    int
+	Message string
+	Kind    string
+	Hint    string
+}
+
+func (e *RPCError) Error() string {
+	message := fmt.Sprintf("herdr Core %s: %s", e.Method, e.Message)
+	if e.Kind != "" {
+		message += " (" + e.Kind + ")"
+	}
+	if e.Hint != "" {
+		message += "; " + e.Hint
+	}
+	return message
+}
+
+// IsKind reports whether err carries Core's error kind.
+func IsKind(err error, kind string) bool {
+	failure, ok := errors.AsType[*RPCError](err)
+	return ok && failure.Kind == kind
+}
+
+// session is one JSON-RPC conversation with Core, over its socket or
+// hc connect. Core answers each newline-delimited request in order.
+type session struct {
+	scanner *bufio.Scanner
+	writer  io.Writer
+	closer  func() error
+	id      int
+}
+
+const protocolGeneration = 1
+
+func newSession(ctx context.Context, reader io.Reader, writer io.Writer, closer func() error) (*session, error) {
+	s := &session{scanner: bufio.NewScanner(reader), writer: writer, closer: closer}
+	s.scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	var hello struct {
+		Generation int  `json:"generation"`
+		Framed     bool `json:"framed"`
+	}
+	if err := s.call(ctx, "hello", map[string]any{"generation": protocolGeneration}, &hello); err != nil {
+		_ = s.close()
+		return nil, err
+	}
+	if hello.Generation != protocolGeneration || hello.Framed {
+		_ = s.close()
+		return nil, fmt.Errorf("herdr Core speaks protocol generation %d; kwt requires %d", hello.Generation, protocolGeneration)
+	}
+	return s, nil
+}
+
+func (s *session) close() error { return s.closer() }
+
+// call sends one request and decodes its result. The caller's context bounds
+// the whole session: its cancellation closes the transport.
+func (s *session) call(ctx context.Context, method string, params, result any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.id++
+	request, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": s.id, "method": method, "params": params})
+	if err != nil {
+		return err
+	}
+	if _, err := s.writer.Write(append(request, '\n')); err != nil {
+		return fmt.Errorf("herdr Core %s: %w", method, contextOr(ctx, err))
+	}
+	if !s.scanner.Scan() {
+		err := s.scanner.Err()
+		if err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+		return fmt.Errorf("herdr Core %s: connection closed: %w", method, contextOr(ctx, err))
+	}
+	var reply struct {
+		ID     int             `json:"id"`
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Data    struct {
+				Kind string `json:"kind"`
+				Hint string `json:"hint"`
+			} `json:"data"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(s.scanner.Bytes(), &reply); err != nil {
+		return fmt.Errorf("herdr Core %s: decode reply: %w", method, err)
+	}
+	if reply.ID != s.id {
+		return fmt.Errorf("herdr Core %s: reply id %d does not match request %d", method, reply.ID, s.id)
+	}
+	if reply.Error != nil {
+		return &RPCError{Method: method, Code: reply.Error.Code, Message: reply.Error.Message, Kind: reply.Error.Data.Kind, Hint: reply.Error.Data.Hint}
+	}
+	if result == nil {
+		return nil
+	}
+	if err := json.Unmarshal(reply.Result, result); err != nil {
+		return fmt.Errorf("herdr Core %s: decode result: %w", method, err)
+	}
+	return nil
+}
+
+// contextOr reports the context's error when cancellation closed the transport.
+func contextOr(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
+}
+
+type terminalList struct {
+	Terminals []Terminal `json:"terminals"`
+}
+
+// managed lists kwt-managed terminals on this machine, finished ones included.
+// Core also lists connected machines' terminals as machine/tN; kwt owns none.
+func (s *session) managed(ctx context.Context) ([]Terminal, error) {
+	var list terminalList
+	if err := s.call(ctx, "terminal.list", map[string]any{"all": true, "labels": map[string]string{labelManaged: "true"}}, &list); err != nil {
+		return nil, err
+	}
+	result := make([]Terminal, 0, len(list.Terminals))
+	for _, terminal := range list.Terminals {
+		if terminal.Labels[labelManaged] != "true" || !ValidAddress(terminal.Address) {
+			continue
+		}
+		result = append(result, terminal)
+	}
+	return result, nil
+}
+
+func (s *session) get(ctx context.Context, address string) (*Terminal, error) {
+	if !ValidAddress(address) {
+		return nil, fmt.Errorf("a local Core terminal address is required")
+	}
+	var terminal Terminal
+	if err := s.call(ctx, "terminal.get", map[string]string{"terminal": address}, &terminal); err != nil {
+		return nil, err
+	}
+	if terminal.Address != address {
+		return nil, fmt.Errorf("herdr Core returned terminal %q for %q", terminal.Address, address)
+	}
+	return &terminal, nil
+}
+
+func (s *session) run(ctx context.Context, params map[string]any) (*Terminal, error) {
+	var terminal Terminal
+	if err := s.call(ctx, "terminal.run", params, &terminal); err != nil {
+		return nil, err
+	}
+	if !ValidAddress(terminal.Address) {
+		return nil, fmt.Errorf("herdr Core returned an invalid launch record")
+	}
+	return &terminal, nil
+}
+
+func (s *session) kill(ctx context.Context, address string) error {
+	return s.call(ctx, "terminal.kill", map[string]string{"terminal": address}, nil)
+}
+
+// remove deletes a finished record. A record already gone is not an error.
+func (s *session) remove(ctx context.Context, address string) error {
+	err := s.call(ctx, "terminal.rm", map[string]string{"terminal": address}, nil)
+	if IsKind(err, "not_found") {
+		return nil
+	}
+	return err
+}

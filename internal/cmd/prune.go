@@ -9,10 +9,13 @@ import (
 	"sort"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/prunepolicy"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/utils"
+	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
 
@@ -23,6 +26,7 @@ type pruneExpiredRegistry interface {
 }
 
 var (
+	loadPruneExpiredConfig   = config.Load
 	openPruneExpiredRegistry = func() (pruneExpiredRegistry, error) {
 		return registry.New()
 	}
@@ -129,6 +133,11 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 	progress := newMaintenanceProgress(cmd, true)
 	defer progress.Close()
 	progress.Phase("load candidates", 0)
+	cfg, err := loadPruneExpiredConfig()
+	if err != nil {
+		progress.Pause()
+		return writeMaintenanceError(cmd, "prune", "inspection_failed", fmt.Sprintf("load configuration: %v", err), 2, pruneJSON)
+	}
 	reg, err := openPruneExpiredRegistry()
 	if err != nil {
 		progress.Pause()
@@ -209,6 +218,10 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 					candidate.outcome = expirationPolicyChangedOutcome(entry)
 					break
 				}
+				if err := checkCoreWorkspaceRemoval(cmd.Context(), cfg, entry.Path, entry.Generation); err != nil {
+					candidate.outcome = pruneOutcomeForError(entry.Path, entry.Branch, err)
+					break
+				}
 				candidate.outcome.Reason = prunepolicy.WouldRemove
 				candidate.outcome.Message = "expired worktree satisfies removal preconditions"
 				break
@@ -230,9 +243,13 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 					cmd.Context(), candidate.git, entry.Path, pruneForce, candidate.conditions,
 					func(remove func() (shared.RemovalResult, error)) (bool, error) {
 						return reg.RemoveIfMatchAfter(entry.Path, entry, func() error {
+							cleanup, guardErr := lifecycle.PrepareCoreWorkspaceRemoval(cmd.Context(), cfg, entry.Path, entry.Generation)
+							if guardErr != nil {
+								return guardErr
+							}
 							effects, err := remove()
 							if effects.RegistrationRemoved {
-								residualWarning = err
+								residualWarning = errors.Join(err, cleanup())
 								return nil
 							}
 							return err
@@ -501,4 +518,11 @@ func inspectPruneRemoval(ctx context.Context, g *git.Git, path string, condition
 		return &shared.ConditionError{Reason: shared.ReasonDirty, Path: path}
 	}
 	return nil
+}
+
+// checkCoreWorkspaceRemoval previews removal's Core check for a dry run. It
+// runs without the removal lock, so the locked check stays authoritative.
+func checkCoreWorkspaceRemoval(ctx context.Context, cfg *models.Config, path, generation string) error {
+	_, err := lifecycle.PrepareCoreWorkspaceRemoval(ctx, cfg, path, generation)
+	return err
 }

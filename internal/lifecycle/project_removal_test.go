@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/herdrcore"
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/service"
@@ -126,6 +127,43 @@ func TestProjectRemovalRequiresObservedRegistrationFingerprint(t *testing.T) {
 		}
 	}
 
+	remaining, err := configSnapshot(fixture.home, fixture.expansion)
+	require.NoError(t, err)
+	require.Len(t, remaining.Projects, 1)
+}
+
+func TestProjectRemovalRejectsUnreachableConfiguredCoreWithProtectedProvenance(t *testing.T) {
+	fixture := newProjectRemovalFixture(t, filepath.Join(t.TempDir(), "repo"), "github.com/acme/widget")
+	fixture.writeProvenance()
+	configPath := filepath.Join(fixture.home, "config.toml")
+	file, err := os.OpenFile(configPath, os.O_APPEND|os.O_WRONLY, 0600)
+	require.NoError(t, err)
+	_, err = file.WriteString("\n[workspace]\ncore_socket = '" + filepath.Join(fixture.home, "missing.sock") + "'\n")
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	_, err = fixture.service.RemoveProject(t.Context(), fixture.request())
+	assert.True(t, service.IsCode(err, service.ProtectedEndpointInventoryIncomplete), "%v", err)
+	remaining, err := configSnapshot(fixture.home, fixture.expansion)
+	require.NoError(t, err)
+	require.Len(t, remaining.Projects, 1)
+}
+
+func TestProjectRemovalRejectsLiveProtectedCoreWorkspace(t *testing.T) {
+	fake := herdrcore.StartFakeCore(t)
+	fixture := newProjectRemovalFixture(t, filepath.Join(t.TempDir(), "repo"), "github.com/acme/widget")
+	fixture.writeProvenance()
+	_, err := herdrcore.NewCore(fake.Socket(), nil).Establish(t.Context(), herdrcore.Workspace{
+		Directory: filepath.Join(filepath.Dir(fixture.path), "worktree"), Generation: testProjectGeneration, Identifier: "widget-pr-1", Protected: true,
+	}, "")
+	require.NoError(t, err)
+	configPath := filepath.Join(fixture.home, "config.toml")
+	file, err := os.OpenFile(configPath, os.O_APPEND|os.O_WRONLY, 0600)
+	require.NoError(t, err)
+	_, err = file.WriteString("\n[workspace]\ncore_socket = '" + fake.Socket() + "'\n")
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	_, err = fixture.service.RemoveProject(t.Context(), fixture.request())
+	assert.True(t, service.IsCode(err, service.ProtectedSessionLive), "%v", err)
 	remaining, err := configSnapshot(fixture.home, fixture.expansion)
 	require.NoError(t, err)
 	require.Len(t, remaining.Projects, 1)

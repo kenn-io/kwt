@@ -32,6 +32,7 @@ import (
 	dashboard "go.kenn.io/kwt/internal/tui"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
@@ -40,11 +41,11 @@ import (
 
 func resolveStoppedWorkspaceSessions(
 	_ context.Context,
-	requests []tmux.WorkspaceEndpointRequest,
-) ([]tmux.WorkspaceSession, error) {
-	sessions := make([]tmux.WorkspaceSession, len(requests))
+	requests []workspaceRuntime.Request,
+) ([]workspaceRuntime.Session, error) {
+	sessions := make([]workspaceRuntime.Session, len(requests))
 	for index, request := range requests {
-		sessions[index] = tmux.WorkspaceSession{
+		sessions[index] = workspaceRuntime.Session{
 			Endpoint: testCanonicalSessionEndpoint(request.SessionName),
 		}
 	}
@@ -180,7 +181,7 @@ func TestBuildTUIRowSkipsSessionNameWhenRepositoryInfoMissing(t *testing.T) {
 	}
 	status := &models.WorktreeStatus{Path: entry.Path, Branch: entry.Branch}
 
-	row := buildTUIRow(entry, status, tmux.WorkspaceSession{})
+	row := buildTUIRow(entry, status, workspaceRuntime.Session{})
 
 	assert.Equal(t, entry, row.Entry)
 	assert.Equal(t, status, row.Status)
@@ -199,12 +200,12 @@ func TestBuildTUIRowMarksLiveSessionWhenRepositoryInfoPresent(t *testing.T) {
 	endpoint := testCanonicalSessionEndpoint(
 		tmux.WorkspaceSessionName(entry.RepositoryInfo, entry.Branch, entry.Path),
 	)
-	row := buildTUIRow(entry, status, tmux.WorkspaceSession{Endpoint: endpoint})
+	row := buildTUIRow(entry, status, workspaceRuntime.Session{Endpoint: endpoint})
 
 	assert.NotEmpty(t, row.SessionName)
 	assert.False(t, row.SessionLive)
 
-	row = buildTUIRow(entry, status, tmux.WorkspaceSession{
+	row = buildTUIRow(entry, status, workspaceRuntime.Session{
 		Endpoint: endpoint,
 		Live:     true,
 	})
@@ -1821,8 +1822,8 @@ func TestTUIBackendRemoveWorktreeDelegatesToDaemon(t *testing.T) {
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	backend.liveEndpoints = func(
 		context.Context,
-		tmux.WorkspaceEndpointRequest,
-	) ([]tmux.SessionEndpoint, error) {
+		workspaceRuntime.Request,
+	) ([]workspaceRuntime.Endpoint, error) {
 		return nil, nil
 	}
 	var request kwt.RemovalRequest
@@ -1870,8 +1871,8 @@ func TestTUIBackendRemoveWorktreeDoesNotGateMutationOnCleanupInspection(t *testi
 	}
 	backend.liveEndpoints = func(
 		context.Context,
-		tmux.WorkspaceEndpointRequest,
-	) ([]tmux.SessionEndpoint, error) {
+		workspaceRuntime.Request,
+	) ([]workspaceRuntime.Endpoint, error) {
 		return nil, errors.New("tmux inventory unavailable")
 	}
 
@@ -1888,15 +1889,15 @@ func TestTUIBackendDashboardKeepsRowsWhenOneSessionIsUnsafe(t *testing.T) {
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	backend.resolveSessions = bestEffortDashboardSessionResolver(func(
 		context.Context,
-		[]tmux.WorkspaceEndpointRequest,
-	) ([]tmux.WorkspaceSessionResolution, error) {
-		return []tmux.WorkspaceSessionResolution{
+		[]workspaceRuntime.Request,
+	) ([]workspaceRuntime.Resolution, error) {
+		return []workspaceRuntime.Resolution{
 			{
-				Session: tmux.WorkspaceSession{Endpoint: testCanonicalSessionEndpoint("stale")},
+				Session: workspaceRuntime.Session{Endpoint: testCanonicalSessionEndpoint("stale")},
 				Err:     errors.New("session belongs to a different worktree generation"),
 			},
 			{
-				Session: tmux.WorkspaceSession{
+				Session: workspaceRuntime.Session{
 					Endpoint: testCanonicalSessionEndpoint("live"),
 					Live:     true,
 				},
@@ -1904,8 +1905,8 @@ func TestTUIBackendDashboardKeepsRowsWhenOneSessionIsUnsafe(t *testing.T) {
 		}, nil
 	}, nil)
 	entries := []*discovery.GlobalWorktreeEntry{
-		{Path: "/work/stale", TmuxEndpoint: tmux.SessionEndpoint{SessionName: "stale"}},
-		{Path: "/work/live", TmuxEndpoint: tmux.SessionEndpoint{SessionName: "live"}},
+		{Path: "/work/stale", Endpoint: workspaceRuntime.Endpoint{SessionName: "stale"}},
+		{Path: "/work/live", Endpoint: workspaceRuntime.Endpoint{SessionName: "live"}},
 	}
 
 	sessions, _, err := backend.resolveDashboardSessions(t.Context(), entries, nil)
@@ -1928,21 +1929,21 @@ func TestTUIBackendRemoveWorktreeKillsEveryMatchingEndpointAfterRemoval(t *testi
 		Entry: &discovery.GlobalWorktreeEntry{
 			Path: worktreePath, Branch: "duplicate-session-remove", Generation: generation,
 		},
-		SessionName:  sessionName,
-		SessionLive:  true,
-		TmuxEndpoint: testCanonicalSessionEndpoint(sessionName),
+		SessionName: sessionName,
+		SessionLive: true,
+		Endpoint:    testCanonicalSessionEndpoint(sessionName),
 	}
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	removed := false
 	backend.liveEndpoints = func(
 		_ context.Context,
-		request tmux.WorkspaceEndpointRequest,
-	) ([]tmux.SessionEndpoint, error) {
+		request workspaceRuntime.Request,
+	) ([]workspaceRuntime.Endpoint, error) {
 		assert.True(t, removed, "cleanup discovery must not gate removal")
 		assert.Equal(t, sessionName, request.SessionName)
 		assert.Equal(t, worktreePath, request.WorkspacePath)
 		assert.Equal(t, generation, request.WorkspaceGeneration)
-		return []tmux.SessionEndpoint{
+		return []workspaceRuntime.Endpoint{
 			testCanonicalSessionEndpoint(sessionName),
 			{SessionName: sessionName},
 		}, nil
@@ -1954,11 +1955,11 @@ func TestTUIBackendRemoveWorktreeKillsEveryMatchingEndpointAfterRemoval(t *testi
 		removed = true
 		return kwt.RemovalResult{Path: request.Path, WorktreeRemoved: true}, nil
 	}
-	var killed []tmux.SessionEndpoint
+	var killed []workspaceRuntime.Endpoint
 	backend.cleanupEndpoint = func(
 		_ context.Context,
-		endpoint tmux.SessionEndpoint,
-		request tmux.WorkspaceEndpointRequest,
+		endpoint workspaceRuntime.Endpoint,
+		request workspaceRuntime.Request,
 	) error {
 		assert.True(t, removed, "sessions must remain live until removal succeeds")
 		assert.Equal(t, worktreePath, request.WorkspacePath)
@@ -1969,7 +1970,7 @@ func TestTUIBackendRemoveWorktreeKillsEveryMatchingEndpointAfterRemoval(t *testi
 	err := backend.RemoveWorktree(t.Context(), row, false)
 
 	require.NoError(t, err)
-	assert.Equal(t, []tmux.SessionEndpoint{
+	assert.Equal(t, []workspaceRuntime.Endpoint{
 		testCanonicalSessionEndpoint(sessionName),
 		{SessionName: sessionName},
 	}, killed)
@@ -1986,25 +1987,25 @@ func TestTUIBackendRemoveWorktreeSweepsSessionsCreatedDuringRemoval(t *testing.T
 		Entry: &discovery.GlobalWorktreeEntry{
 			Path: worktreePath, Branch: "racing-session-remove", Generation: generation,
 		},
-		SessionName:  sessionName,
-		SessionLive:  true,
-		TmuxEndpoint: testCanonicalSessionEndpoint(sessionName),
+		SessionName: sessionName,
+		SessionLive: true,
+		Endpoint:    testCanonicalSessionEndpoint(sessionName),
 	}
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	removed := false
 	inspections := 0
 	backend.liveEndpoints = func(
 		_ context.Context,
-		request tmux.WorkspaceEndpointRequest,
-	) ([]tmux.SessionEndpoint, error) {
+		request workspaceRuntime.Request,
+	) ([]workspaceRuntime.Endpoint, error) {
 		inspections++
 		assert.Equal(t, sessionName, request.SessionName)
 		assert.Equal(t, worktreePath, request.WorkspacePath)
 		assert.Equal(t, generation, request.WorkspaceGeneration)
 		if !removed {
-			return []tmux.SessionEndpoint{testCanonicalSessionEndpoint(sessionName)}, nil
+			return []workspaceRuntime.Endpoint{testCanonicalSessionEndpoint(sessionName)}, nil
 		}
-		return []tmux.SessionEndpoint{
+		return []workspaceRuntime.Endpoint{
 			testCanonicalSessionEndpoint(sessionName),
 			{SessionName: lateSessionName},
 		}, nil
@@ -2016,11 +2017,11 @@ func TestTUIBackendRemoveWorktreeSweepsSessionsCreatedDuringRemoval(t *testing.T
 		removed = true
 		return kwt.RemovalResult{Path: request.Path, WorktreeRemoved: true}, nil
 	}
-	var killed []tmux.SessionEndpoint
+	var killed []workspaceRuntime.Endpoint
 	backend.cleanupEndpoint = func(
 		_ context.Context,
-		endpoint tmux.SessionEndpoint,
-		_ tmux.WorkspaceEndpointRequest,
+		endpoint workspaceRuntime.Endpoint,
+		_ workspaceRuntime.Request,
 	) error {
 		killed = append(killed, endpoint)
 		return nil
@@ -2030,7 +2031,7 @@ func TestTUIBackendRemoveWorktreeSweepsSessionsCreatedDuringRemoval(t *testing.T
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, inspections)
-	assert.Equal(t, []tmux.SessionEndpoint{
+	assert.Equal(t, []workspaceRuntime.Endpoint{
 		testCanonicalSessionEndpoint(sessionName),
 		{SessionName: lateSessionName},
 	}, killed)
@@ -2041,27 +2042,27 @@ func TestTUIBackendRemoveWorktreeCleansProtectedEndpointWithoutSharedLiveness(t 
 	worktreePath := filepath.Join(t.TempDir(), "protected-session-remove")
 	runTUITestGit(t, repoPath, "worktree", "add", "-b", "protected-session-remove", worktreePath)
 	generation := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
-	protectedEndpoint := tmux.SessionEndpoint{
+	protectedEndpoint := workspaceRuntime.Endpoint{
 		SessionName: "kwt-wt-widget-protected-01234567",
 		SocketName:  "kwt-pr-protected-01234567",
 	}
 	row := dashboard.Row{
 		Entry: &discovery.GlobalWorktreeEntry{
-			Path:         worktreePath,
-			Branch:       "protected-session-remove",
-			Generation:   generation,
-			Protected:    true,
-			TmuxEndpoint: protectedEndpoint,
+			Path:       worktreePath,
+			Branch:     "protected-session-remove",
+			Generation: generation,
+			Protected:  true,
+			Endpoint:   protectedEndpoint,
 		},
-		SessionName:  protectedEndpoint.SessionName,
-		SessionLive:  false,
-		TmuxEndpoint: protectedEndpoint,
+		SessionName: protectedEndpoint.SessionName,
+		SessionLive: false,
+		Endpoint:    protectedEndpoint,
 	}
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	backend.liveEndpoints = func(
 		context.Context,
-		tmux.WorkspaceEndpointRequest,
-	) ([]tmux.SessionEndpoint, error) {
+		workspaceRuntime.Request,
+	) ([]workspaceRuntime.Endpoint, error) {
 		return nil, nil
 	}
 	removed := false
@@ -2074,17 +2075,17 @@ func TestTUIBackendRemoveWorktreeCleansProtectedEndpointWithoutSharedLiveness(t 
 	}
 	backend.cleanupEndpoint = func(
 		_ context.Context,
-		endpoint tmux.SessionEndpoint,
-		_ tmux.WorkspaceEndpointRequest,
+		endpoint workspaceRuntime.Endpoint,
+		_ workspaceRuntime.Request,
 	) error {
 		t.Fatalf("protected endpoint routed through ordinary cleanup: %+v", endpoint)
 		return nil
 	}
-	var killed []tmux.SessionEndpoint
+	var killed []workspaceRuntime.Endpoint
 	backend.killProtectedEndpoint = func(
 		_ context.Context,
-		endpoint tmux.SessionEndpoint,
-		request tmux.WorkspaceEndpointRequest,
+		endpoint workspaceRuntime.Endpoint,
+		request workspaceRuntime.Request,
 	) error {
 		assert.True(t, removed)
 		assert.Equal(t, worktreePath, request.WorkspacePath)
@@ -2096,7 +2097,7 @@ func TestTUIBackendRemoveWorktreeCleansProtectedEndpointWithoutSharedLiveness(t 
 	err := backend.RemoveWorktree(t.Context(), row, false)
 
 	require.NoError(t, err)
-	assert.Equal(t, []tmux.SessionEndpoint{protectedEndpoint}, killed)
+	assert.Equal(t, []workspaceRuntime.Endpoint{protectedEndpoint}, killed)
 }
 
 func TestTUIBackendProtectedCleanupIgnoresMissingTmuxAfterRemoval(t *testing.T) {
@@ -2105,11 +2106,11 @@ func TestTUIBackendProtectedCleanupIgnoresMissingTmuxAfterRemoval(t *testing.T) 
 
 	err := backend.killProtectedTUIEndpoint(
 		t.Context(),
-		tmux.SessionEndpoint{
+		workspaceRuntime.Endpoint{
 			SessionName: "kwt-wt-widget-protected-01234567",
 			SocketName:  "kwt-pr-protected-01234567",
 		},
-		tmux.WorkspaceEndpointRequest{
+		workspaceRuntime.Request{
 			SessionName:         "kwt-wt-widget-protected-01234567",
 			WorkspacePath:       "/work/widget",
 			WorkspaceGeneration: "0123456789abcdef0123456789abcdef",
@@ -2163,11 +2164,11 @@ func TestTUIBackendProtectedCleanupTerminatesCanonicalAndLegacySessions(t *testi
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	err = backend.killProtectedTUIEndpoint(
 		ctx,
-		tmux.SessionEndpoint{
+		workspaceRuntime.Endpoint{
 			SessionName: sessionName,
 			SocketName:  socketName,
 		},
-		tmux.WorkspaceEndpointRequest{
+		workspaceRuntime.Request{
 			SessionName:         sessionName,
 			WorkspaceGeneration: generation,
 		},
@@ -2189,20 +2190,20 @@ func TestTUIBackendRemoveWorktreeSkipsUnresolvedProtectedEndpoint(t *testing.T) 
 			Branch:     "unresolved-protected-remove",
 			Generation: generation,
 			Protected:  true,
-			TmuxEndpoint: tmux.SessionEndpoint{
+			Endpoint: workspaceRuntime.Endpoint{
 				SessionName: "kwt-wt-widget-unverified-01234567",
 			},
 		},
 		SessionName: "kwt-wt-widget-unverified-01234567",
-		TmuxEndpoint: tmux.SessionEndpoint{
+		Endpoint: workspaceRuntime.Endpoint{
 			SessionName: "kwt-wt-widget-unverified-01234567",
 		},
 	}
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	backend.liveEndpoints = func(
 		context.Context,
-		tmux.WorkspaceEndpointRequest,
-	) ([]tmux.SessionEndpoint, error) {
+		workspaceRuntime.Request,
+	) ([]workspaceRuntime.Endpoint, error) {
 		return nil, nil
 	}
 	backend.removeWorktree = func(
@@ -2213,16 +2214,16 @@ func TestTUIBackendRemoveWorktreeSkipsUnresolvedProtectedEndpoint(t *testing.T) 
 	}
 	backend.cleanupEndpoint = func(
 		_ context.Context,
-		endpoint tmux.SessionEndpoint,
-		_ tmux.WorkspaceEndpointRequest,
+		endpoint workspaceRuntime.Endpoint,
+		_ workspaceRuntime.Request,
 	) error {
 		t.Fatalf("unresolved protected row routed through ordinary cleanup: %+v", endpoint)
 		return nil
 	}
 	backend.killProtectedEndpoint = func(
 		_ context.Context,
-		endpoint tmux.SessionEndpoint,
-		_ tmux.WorkspaceEndpointRequest,
+		endpoint workspaceRuntime.Endpoint,
+		_ workspaceRuntime.Request,
 	) error {
 		t.Fatalf("unresolved protected row routed through protected cleanup: %+v", endpoint)
 		return nil
@@ -2239,8 +2240,8 @@ func useInProcessTUIRemoval(t *testing.T, backend *tuiBackend) {
 	require.NoError(t, err)
 	backend.liveEndpoints = func(
 		context.Context,
-		tmux.WorkspaceEndpointRequest,
-	) ([]tmux.SessionEndpoint, error) {
+		workspaceRuntime.Request,
+	) ([]workspaceRuntime.Endpoint, error) {
 		return nil, nil
 	}
 	backend.removeWorktree = kwt.NewRemovalService(
@@ -3861,10 +3862,10 @@ func TestTUIBackendListIncludesWorkspaceRows(t *testing.T) {
 	liveSession := tmux.DirWorkspaceSessionName("old-name", dir)
 	backend.resolveSessions = func(
 		_ context.Context,
-		requests []tmux.WorkspaceEndpointRequest,
-	) ([]tmux.WorkspaceSession, error) {
+		requests []workspaceRuntime.Request,
+	) ([]workspaceRuntime.Session, error) {
 		require.Len(t, requests, 1)
-		return []tmux.WorkspaceSession{{
+		return []workspaceRuntime.Session{{
 			Endpoint: testCanonicalSessionEndpoint(liveSession),
 			Live:     true,
 		}}, nil
@@ -4124,16 +4125,16 @@ func TestTUIBackendAttachWorkspaceGuardRejectsEmptyRow(t *testing.T) {
 }
 
 func TestTUIKillSessionUsesContextMatchedEndpoint(t *testing.T) {
-	want := tmux.SessionEndpoint{
+	want := workspaceRuntime.Endpoint{
 		SessionName: "workspace",
 	}
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
-	var killed tmux.SessionEndpoint
-	var request tmux.WorkspaceEndpointRequest
+	var killed workspaceRuntime.Endpoint
+	var request workspaceRuntime.Request
 	backend.cleanupEndpoint = func(
 		_ context.Context,
-		endpoint tmux.SessionEndpoint,
-		got tmux.WorkspaceEndpointRequest,
+		endpoint workspaceRuntime.Endpoint,
+		got workspaceRuntime.Request,
 	) error {
 		killed = endpoint
 		request = got
@@ -4144,14 +4145,14 @@ func TestTUIKillSessionUsesContextMatchedEndpoint(t *testing.T) {
 			Path:       "/work/widget",
 			Generation: "11111111111111111111111111111111",
 		},
-		SessionName:  "workspace",
-		SessionLive:  true,
-		TmuxEndpoint: want,
+		SessionName: "workspace",
+		SessionLive: true,
+		Endpoint:    want,
 	})
 
 	require.NoError(t, err)
 	assert.Equal(t, want, killed)
-	assert.Equal(t, tmux.WorkspaceEndpointRequest{
+	assert.Equal(t, workspaceRuntime.Request{
 		SessionName:         "workspace",
 		WorkspacePath:       "/work/widget",
 		WorkspaceGeneration: "11111111111111111111111111111111",
@@ -4183,10 +4184,10 @@ func TestDashboardInventoryEntryClassifiesProtectionFromWireMode(t *testing.T) {
 				SessionName:    "workspace",
 				TmuxSocketName: test.socketName,
 				TmuxAttachMode: test.attachMode,
-			})
+			}, "")
 
 			assert.Equal(t, test.protected, entry.Protected)
-			assert.Equal(t, test.socketName, entry.TmuxEndpoint.SocketName)
+			assert.Equal(t, test.socketName, entry.Endpoint.SocketName)
 		})
 	}
 }
@@ -4199,17 +4200,17 @@ func TestDashboardInventoryRowRetainsAdoptedEndpoint(t *testing.T) {
 	}
 
 	row := buildTUIRow(
-		dashboardInventoryEntry(entry),
+		dashboardInventoryEntry(entry, ""),
 		&models.WorktreeStatus{},
-		tmux.WorkspaceSession{
-			Endpoint: tmux.SessionEndpoint{
+		workspaceRuntime.Session{
+			Endpoint: workspaceRuntime.Endpoint{
 				SessionName: "workspace",
 			},
 			Live: true,
 		},
 	)
 
-	assert.Empty(t, row.TmuxEndpoint.SocketName)
+	assert.Empty(t, row.Endpoint.SocketName)
 	assert.True(t, row.SessionLive)
 }
 
@@ -4263,11 +4264,11 @@ func TestTUIWorktreeAttachCannotRaceGuardedRemoval(t *testing.T) {
 	attachCalled := make(chan struct{}, 1)
 	backend.ensureWorktree = func(
 		_ context.Context, session string, _ string, _ string, _ models.Layout,
-	) (tmux.SessionEndpoint, error) {
+	) (workspaceRuntime.Endpoint, error) {
 		ensureCalled <- struct{}{}
 		return testCanonicalSessionEndpoint(session), nil
 	}
-	backend.attachSession = func(context.Context, tmux.SessionEndpoint) error {
+	backend.attachSession = func(context.Context, workspaceRuntime.Endpoint) error {
 		attachCalled <- struct{}{}
 		return nil
 	}
@@ -4319,11 +4320,11 @@ func TestTUIWorktreeAttachUsesBranchObservedInsideLifecycleGuard(t *testing.T) {
 	var attachedSession string
 	backend.ensureWorktree = func(
 		_ context.Context, session string, _, _ string, _ models.Layout,
-	) (tmux.SessionEndpoint, error) {
+	) (workspaceRuntime.Endpoint, error) {
 		ensuredSession = session
 		return testCanonicalSessionEndpoint(session), nil
 	}
-	backend.attachSession = func(_ context.Context, endpoint tmux.SessionEndpoint) error {
+	backend.attachSession = func(_ context.Context, endpoint workspaceRuntime.Endpoint) error {
 		attachedSession = endpoint.SessionName
 		return nil
 	}
@@ -4364,17 +4365,18 @@ func TestTUIBackendAttachAcknowledgesRemoteSourceBeforeWorkspaceLaunch(t *testin
 		return nil
 	}
 	launched := false
-	backend.ensureWorkspace = func(
+	backend.ensureDirectory = func(
 		_ context.Context,
 		session string,
 		_ string,
+		_ string,
 		_ models.Layout,
-	) (tmux.SessionEndpoint, error) {
+	) (workspaceRuntime.Endpoint, error) {
 		launched = true
 		assert.Equal(t, workspacePath, acknowledged)
 		return testCanonicalSessionEndpoint(session), nil
 	}
-	backend.attachSession = func(context.Context, tmux.SessionEndpoint) error { return nil }
+	backend.attachSession = func(context.Context, workspaceRuntime.Endpoint) error { return nil }
 
 	err := backend.attachWorkspace(
 		t.Context(),
@@ -4407,14 +4409,15 @@ func TestTUIBackendRefusesProtectedPullRequestWorkspace(t *testing.T) {
 	))
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	called := false
-	backend.ensureWorkspace = func(
+	backend.ensureDirectory = func(
 		context.Context,
 		string,
 		string,
+		string,
 		models.Layout,
-	) (tmux.SessionEndpoint, error) {
+	) (workspaceRuntime.Endpoint, error) {
 		called = true
-		return tmux.SessionEndpoint{}, nil
+		return workspaceRuntime.Endpoint{}, nil
 	}
 
 	err := backend.attachWorkspace(
@@ -4452,17 +4455,18 @@ func TestTUIBackendAttachWorkspacePassesWorkspaceRowToRunner(t *testing.T) {
 
 	var gotSession, gotRoot string
 	var gotLayout models.Layout
-	backend.ensureWorkspace = func(
+	backend.ensureDirectory = func(
 		_ context.Context,
 		session, root string,
+		_ string,
 		layout models.Layout,
-	) (tmux.SessionEndpoint, error) {
+	) (workspaceRuntime.Endpoint, error) {
 		requireTUIBackendStateLocked(t, backend)
 		gotSession, gotRoot = session, root
 		gotLayout = layout
 		return testCanonicalSessionEndpoint(session), nil
 	}
-	backend.attachSession = func(context.Context, tmux.SessionEndpoint) error { return nil }
+	backend.attachSession = func(context.Context, workspaceRuntime.Endpoint) error { return nil }
 
 	err := backend.AttachOutsideTmux(t.Context(), row, tmux.BlankLayoutName)
 
@@ -4474,7 +4478,7 @@ func TestTUIBackendAttachWorkspacePassesWorkspaceRowToRunner(t *testing.T) {
 		"the stubbed command-layer test must not add default-server tmux sessions")
 }
 
-func TestTUIBackendOpenInTmuxPreparesResidentAttach(t *testing.T) {
+func TestTUIBackendOpenResidentPreparesResidentAttach(t *testing.T) {
 	isolateCommandTestHome(t)
 	row := dashboard.Row{
 		Workspace: &dashboard.WorkspaceInfo{Name: "notes", Path: t.TempDir()},
@@ -4482,27 +4486,28 @@ func TestTUIBackendOpenInTmuxPreparesResidentAttach(t *testing.T) {
 	endpoint := testCanonicalSessionEndpoint("workspace")
 	wantProcess := exec.CommandContext(t.Context(), "tmux", "attach-session", "-t", endpoint.SessionName)
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
-	backend.ensureWorkspace = func(
+	backend.ensureDirectory = func(
 		context.Context,
 		string,
 		string,
+		string,
 		models.Layout,
-	) (tmux.SessionEndpoint, error) {
+	) (workspaceRuntime.Endpoint, error) {
 		return endpoint, nil
 	}
-	backend.attachSession = func(context.Context, tmux.SessionEndpoint) error {
+	backend.attachSession = func(context.Context, workspaceRuntime.Endpoint) error {
 		t.Fatal("resident attach must not replace the Bubble Tea process")
 		return nil
 	}
 	backend.prepareResidentAttach = func(
 		_ context.Context,
-		got tmux.SessionEndpoint,
+		got workspaceRuntime.Endpoint,
 	) (*exec.Cmd, error) {
 		assert.Equal(t, endpoint, got)
 		return wantProcess, nil
 	}
 
-	process, err := backend.OpenInTmux(
+	process, err := backend.OpenResident(
 		t.Context(), row, tmux.BlankLayoutName,
 	)
 
@@ -4513,25 +4518,25 @@ func TestTUIBackendOpenInTmuxPreparesResidentAttach(t *testing.T) {
 func TestCachedLiveAttachNeverEstablishes(t *testing.T) {
 	isolateCommandTestHome(t)
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
-	endpoint := tmux.SessionEndpoint{SessionName: "topic", SocketName: tmux.KWTServerSocketName}
-	backend.resolveLive = func(context.Context, tmux.WorkspaceEndpointRequest) (tmux.SessionEndpoint, error) {
+	endpoint := workspaceRuntime.Endpoint{SessionName: "topic", SocketName: tmux.KWTServerSocketName}
+	backend.resolveLive = func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
 		return endpoint, nil
 	}
 	wantProcess := &exec.Cmd{}
-	backend.prepareResidentAttach = func(context.Context, tmux.SessionEndpoint) (*exec.Cmd, error) {
+	backend.prepareResidentAttach = func(context.Context, workspaceRuntime.Endpoint) (*exec.Cmd, error) {
 		return wantProcess, nil
 	}
 	var ensured bool
-	backend.ensureWorktree = func(context.Context, string, string, string, models.Layout) (tmux.SessionEndpoint, error) {
+	backend.ensureWorktree = func(context.Context, string, string, string, models.Layout) (workspaceRuntime.Endpoint, error) {
 		ensured = true
-		return tmux.SessionEndpoint{}, nil
+		return workspaceRuntime.Endpoint{}, nil
 	}
 	row := dashboard.Row{
 		Entry:       &discovery.GlobalWorktreeEntry{Path: "/work/topic", Branch: "topic", Generation: "0123456789abcdef0123456789abcdef"},
-		SessionName: "topic", SessionLive: true, TmuxEndpoint: endpoint,
+		SessionName: "topic", SessionLive: true, Endpoint: endpoint,
 	}
 
-	process, err := backend.OpenExistingInTmux(t.Context(), row)
+	process, err := backend.OpenExistingResident(t.Context(), row)
 
 	require.NoError(t, err)
 	assert.Same(t, wantProcess, process)
@@ -4548,7 +4553,7 @@ func TestTUIBackendRemovalDoesNotBlockInventoryConfiguration(t *testing.T) {
 	runTUITestGit(t, repository, "worktree", "add", worktreePath, "topic")
 	generation := tuiTestWorktreeGeneration(t, repository, worktreePath)
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, repository)
-	backend.liveEndpoints = func(context.Context, tmux.WorkspaceEndpointRequest) ([]tmux.SessionEndpoint, error) { return nil, nil }
+	backend.liveEndpoints = func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error) { return nil, nil }
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	backend.removeWorktree = func(context.Context, kwt.RemovalRequest) (kwt.RemovalResult, error) {
@@ -4589,7 +4594,7 @@ func TestTUIBackendRemovalPreparationDoesNotBlockInventoryConfiguration(t *testi
 		<-release
 		return "/repo", nil
 	}
-	backend.liveEndpoints = func(context.Context, tmux.WorkspaceEndpointRequest) ([]tmux.SessionEndpoint, error) {
+	backend.liveEndpoints = func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error) {
 		return nil, nil
 	}
 	backend.removeWorktree = func(context.Context, kwt.RemovalRequest) (kwt.RemovalResult, error) {
