@@ -1,34 +1,41 @@
 # Install kwt
 
-Choose a Go install, a release archive, or a source build. kwt supports:
+Choose a Go install, a prebuilt release archive, or a source build.
 
-- macOS 13 or newer, Linux, and Windows;
-- Git 2.20 or newer;
-- Git 2.42.0 or newer on macOS and Linux, or Git for Windows 2.53.0.windows.3
-  or newer, for `kwt pr import`;
+## Requirements
+
+- macOS 13 or newer, Linux, or Windows.
+- Git 2.20 or newer.
 - Git 2.31 or newer for `kwt doctor`, `kwt prune --expired`, and
-  `kwt prune --merged`;
-- tmux 2.1 or newer for workspace launch and `kwt tmux`; and
-- Go 1.27 or newer for `go install` and source builds.
+  `kwt prune --merged`.
+- Git 2.42.0 or newer on macOS and Linux, or Git for Windows
+  2.53.0.windows.3 or newer, for `kwt pr import`.
+- tmux 2.1 or newer for workspace launch and `kwt tmux`.
+- tmux 3.0 or newer for `kwt open --pane`, `destroy-unattached` handling, and
+  `kwt session` conversation saving.
+- tmux 3.2 or newer for `KWT_TMUX_CLIENT_FEATURES` (3.4 or newer for hyperlink
+  forwarding).
+- Go 1.27.4 or newer for `go install` and source builds.
 
-The worktree-oriented CLI can still be used without tmux.
+Worktree commands (`add --no-launch`, `list`, `status`, `changes`, `exec`,
+`remove`, `doctor`, `prune`) work without tmux.
 
 ## Install with Go
 
-Install v0.7.0 with:
+Install v0.10.0:
 
 ```sh
-go install go.kenn.io/kwt/cmd/kwt@v0.7.0
+go install go.kenn.io/kwt/cmd/kwt@v0.10.0
 ```
 
 Go places the binary in `$(go env GOPATH)/bin` by default. Make sure that
-directory is on `PATH`, then confirm the installation:
+directory is on your `PATH`, then verify:
 
 ```sh
 kwt version
 ```
 
-Use `@latest` when you want Go to select the newest tagged release:
+Use `@latest` to pick up the newest tagged release:
 
 ```sh
 go install go.kenn.io/kwt/cmd/kwt@latest
@@ -37,15 +44,15 @@ go install go.kenn.io/kwt/cmd/kwt@latest
 ## Download a release archive
 
 The [GitHub Releases](https://github.com/kenn-io/kwt/releases) page provides
-v0.7.0 archives for:
+v0.10.0 archives for:
 
-- macOS 13 or later on Apple silicon and Intel;
-- Linux on ARM64 and AMD64; and
-- Windows on ARM64 and AMD64.
+- macOS 13 or newer on Apple silicon and Intel
+- Linux on ARM64 and AMD64
+- Windows on ARM64 and AMD64
 
-Use the checksum file attached to the release to verify the archive before
-extracting it, then place `kwt` (or `kwt.exe`) somewhere on `PATH`. The older `v0.3.0` tag
-predates packaged release artifacts and remains available through `go install`.
+Verify the archive against the attached checksum file before extracting it,
+then put `kwt` (or `kwt.exe`) on your `PATH`. The older `v0.3.0` tag predates
+packaged archives and remains installable with `go install`.
 
 ## Build from source
 
@@ -56,8 +63,8 @@ make build
 ./kwt version
 ```
 
-Use `make install` to install the current checkout into the first directory in
-`GOPATH`. Set `INSTALL_DIR` to choose another location:
+Run `make install` to install into the first directory in `GOPATH`, or set
+`INSTALL_DIR` to pick another directory:
 
 ```sh
 make INSTALL_DIR="$HOME/.local/bin" install
@@ -65,7 +72,7 @@ make INSTALL_DIR="$HOME/.local/bin" install
 
 ## Add shell integration
 
-kwt can generate completions for Bash, Zsh, Fish, and PowerShell. For example:
+kwt generates completions for Bash, Zsh, Fish, and PowerShell:
 
 === "Zsh"
 
@@ -91,8 +98,8 @@ kwt can generate completions for Bash, Zsh, Fish, and PowerShell. For example:
     kwt completion powershell | Out-String | Invoke-Expression
     ```
 
-When `cd.launch_shell = false`, the same generated script also installs the
-wrapper that lets `kwt cd` change the current shell's directory.
+When `cd.launch_shell = false`, the same completion script installs the shell
+wrapper that lets `kwt cd` change your current shell's working directory.
 
 Continue with the [quickstart](quickstart.md) to create and open your first
 workspace.

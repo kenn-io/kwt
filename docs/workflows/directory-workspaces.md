@@ -1,8 +1,8 @@
 # Directory workspaces
 
-Use a directory workspace when you want a managed tmux environment for notes,
-scratch space, or a non-Git project. Directory workspaces appear beside Git
-worktrees in the dashboard but never gain Git-specific behavior.
+Use a directory workspace when you want a managed tmux session for notes,
+scratch space, or a non-Git project. Directory workspaces show up alongside Git
+worktrees in the dashboard without any Git behavior.
 
 ## Register a directory
 
@@ -11,14 +11,28 @@ kwt workspace add ~/notes
 kwt workspace add ~/scratch/protos --name protos
 ```
 
-Names default to the directory's base name and must be unique. Re-adding the
-same directory updates its name. Paths cannot contain `#`, which tmux reserves
-for format expansion.
+Names default to the folder's base name and must be unique. Re-adding the same
+directory updates its name. Paths cannot contain `#`, which tmux reserves for
+format expansion.
 
-Running `kwt` from a plain directory also registers and selects it automatically,
-except for your home directory.
+Running `kwt` from inside a plain directory also registers and selects it
+automatically (except for your home directory).
 
-## Open it
+## Browse folders before registering
+
+Front ends and scripts can inspect one level of child folders without
+registering anything:
+
+```sh
+kwt workspace browse /home/alice/code
+```
+
+`workspace browse` prints JSON with the resolved `path`, an `entries` array
+(`name`, `path`, and an optional `project_path` for entries that are Git
+checkouts), and a `truncated` flag. It skips hidden entries and symlinks,
+checks at most 10,000 entries, and lists at most 1,000 folders.
+
+## Open a directory workspace
 
 Open a registered directory by its exact path:
 
@@ -26,15 +40,18 @@ Open a registered directory by its exact path:
 kwt open ~/notes
 ```
 
-In the dashboard, select the directory row and press `enter`. Directory rows
-show the workspace name, path, and session state; Git-specific columns show
-`-`. Use `K` to stop its live session.
+Automation clients can guard the open with `--expected-session <name>` from
+`kwt workspace list --json`. kwt rejects removed registrations or changed
+session names before creating or repairing a session.
+
+In the dashboard, select the directory row and press `enter`. Git-specific
+columns show `-`. Press `K` to stop its live session.
 
 ## Choose a layout
 
 Directory workspaces use the same layouts as worktrees. They start with one
-blank pane unless you select a layout or configure a default. A trusted
-`.kwt.toml` inside the directory can choose its local default:
+blank pane unless you pick a layout or configure a default. A trusted
+`.kwt.toml` inside the directory can set its own default:
 
 ```toml
 [layouts]
@@ -42,11 +59,11 @@ default = "stack"
 ```
 
 See [Agent workspaces](agent-workspaces.md#configure-a-layout) for global agent
-and layout configuration.
+and layout setup.
 
 ## Use structured inventory
 
-List directory workspaces for a person or another tool:
+List directory workspaces as a table or JSON:
 
 ```sh
 kwt workspace list
@@ -57,21 +74,20 @@ JSON returns each workspace's `name`, canonical absolute `path`, effective
 `session_name`, `session_live`, `tmux_socket_name`, and `tmux_attach_mode`. An
 empty registry returns `[]`.
 
-You do not need to start tmux first. When no tmux server is running, workspace
-listing reports `session_live: false`, and `open --start-session` starts the
-server and creates the workspace session automatically.
+You do not need a running tmux server first. When no server is running,
+`workspace list` reports `session_live: false`, and `open --start-session`
+starts the server and creates the session automatically.
 
-Another tmux client can ask kwt to establish the workspace without attaching:
+To start the workspace detached for another terminal client:
 
 ```sh
 kwt open ~/notes --start-session --json
 ```
 
-New sessions use kwt's dedicated tmux server. A verified matching session on
-the default server can be reused during an upgrade. Treat the endpoint in this
-result as one observation for the immediate attachment; use all three session
-endpoint fields together. The [embedding guide](../integrations/embedding.md)
-explains when to use this boundary.
+New sessions run on kwt's dedicated tmux server (`tmux -L kwt`). A verified
+matching session on the default server is reused during an upgrade. Read all
+three endpoint fields together; see
+[Embed and connect kwt](../integrations/embedding.md) for the client contract.
 
 ## Remove the registration
 
@@ -79,12 +95,18 @@ explains when to use this boundary.
 kwt workspace remove protos
 ```
 
-Removal unregisters the workspace. It never deletes the directory. A live tmux
-session is left running, and kwt reports how to stop it. In the dashboard, `d`
-performs the same unregister action after confirmation.
+Scripts can guard removal so a renamed or re-pointed entry stays untouched:
 
-Directory workspaces are machine-level configuration and are not published by
-[multi-machine sync](../multi-machine-sync.md). Repository-local configuration
-cannot add them. See the
+```sh
+kwt workspace remove --if-path /home/alice/scratch/protos -- protos
+```
+
+Removal only unregisters the workspace. It never deletes files on disk or kills
+a running tmux session, and kwt prints how to stop the session if it is live.
+In the dashboard, `d` performs the same unregister action after confirmation.
+
+Directory workspaces are machine-local settings: repository `.kwt.toml` files
+cannot add them, and [multi-machine sync](../multi-machine-sync.md) never
+publishes them. See the
 [configuration reference](../reference/configuration.md#directory-workspaces)
-for the `[[workspaces]]` format.
+for the `[[workspaces]]` schema.

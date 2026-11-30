@@ -1,8 +1,8 @@
 # Worktree lifecycle and maintenance
 
-Use kwt's everyday commands to create, inspect, diagnose, and remove worktrees.
-The inspection commands are read-only. Commands that can remove data show the
-exact target or support a preview before they change anything.
+Use kwt's core commands to create, inspect, repair, prune, and remove
+worktrees. Inspection commands are read-only. Commands that remove data either
+confirm the exact target or support `--dry-run` previews first.
 
 ## Create or import a worktree
 
@@ -12,154 +12,149 @@ Create a new branch and worktree together:
 kwt add -b feature/new-ui
 ```
 
-Create a worktree from a branch that already exists:
+Check out a branch that already exists locally or on a remote:
 
 ```sh
 kwt add --from origin/feature/review feature/review
 ```
 
-Existing-branch worktrees start inert. kwt skips repository setup and workspace
-launch until you inspect the checkout and open it explicitly:
+Existing-branch worktrees start inert: kwt skips repository setup, file copies,
+and workspace launch until you inspect the checkout and open it explicitly:
 
 ```sh
 kwt changes "$(kwt get feature/review)"
 kwt open "$(kwt get feature/review)"
 ```
 
-`kwt pr import` creates the same kind of inert checkout for a GitHub pull
-request, with extra push-routing and protected-session rules. See
+`kwt pr import` creates the same inert checkout for a GitHub pull request, with
+exact push routing and an isolated tmux socket. See
 [Pull-request automation](../reference/pull-requests.md) before automating that
 workflow.
 
 ## Inspect current state
 
-Use `kwt status` for a cross-project summary of branch, dirty, ahead, behind,
-activity, and optional multi-machine state:
+Use `kwt status` for a cross-project summary of branch, dirty files, ahead and
+behind counts, recent activity, and optional multi-machine state:
 
 ```sh
 kwt status
 ```
 
-Use `kwt changes` when you need the exact changed files in one registered
-worktree:
+Use `kwt changes` to list the exact changed files in one registered worktree:
 
 ```sh
 kwt changes /path/to/worktree
 kwt changes /path/to/worktree --json
 ```
 
-The result separates staged and working-tree changes and includes untracked
-files, renames, copies, deletions, and conflicts. kwt verifies that it inspected
-the same worktree generation from start to finish instead of returning a stale
-result for a replacement checkout.
+The output separates staged changes from working-tree edits and includes
+untracked files, renames, copies, deletions, and conflicts. kwt checks the
+worktree's `generation` before and after reading status so a replaced checkout
+never produces a stale snapshot.
 
-Both commands are read-only. Use `kwt list --json` when automation needs the
-current worktree inventory as well as status details.
+Both commands are read-only. Use `kwt list --json` when scripts need current
+inventory alongside session endpoints.
 
 ## Diagnose structural problems
 
-Run doctor when a repository moved, a directory was deleted outside kwt, or Git
-and kwt disagree about a worktree:
+Run `kwt doctor` when a repository moved, a directory was deleted outside kwt,
+or Git and kwt disagree about a worktree:
 
 ```sh
 kwt doctor
 ```
 
-Doctor reports broken Git backlinks, stale metadata, and project or registry
-drift without changing anything. Review the **Ready to fix** and **Needs
-review** groups before applying repairs:
+Doctor checks broken Git backlinks, stale metadata, and registry drift without
+changing anything. Review the **Ready to fix** and **Needs review** groups
+before applying repairs:
 
 ```sh
 kwt doctor --fix
 ```
 
-`--fix` repairs only findings that kwt can prove have one safe answer. It then
-scans again and reports anything that still needs a person to choose. Use
-`--json` for a versioned report or `--quiet` when a script needs only the exit
-status. Doctor requires Git 2.31 or newer.
+`--fix` applies only repairs with one safe answer, then rescans and prints
+anything that still needs your decision. Use `--json` for a versioned report or
+`--quiet` when a script only checks the exit status. Doctor requires Git 2.31
+or newer.
 
 ## Remove merged or expired worktrees
 
-Prune requires one explicit policy and Git 2.31 or newer. Preview the complete
-decision set first:
+`kwt prune` requires an explicit policy and Git 2.31 or newer. Preview every
+decision first:
 
 ```sh
 kwt prune --expired --dry-run
 kwt prune --merged --dry-run
 ```
 
-Then run the policy without `--dry-run` to remove eligible worktrees:
+Then run without `--dry-run` to remove eligible worktrees:
 
 ```sh
 kwt prune --expired
 kwt prune --merged
 ```
 
-Expiration pruning applies only to live worktrees whose configured expiration
-has passed. `--force` can remove a dirty expired worktree, but it does not bypass
-kwt's identity checks.
+Expiration pruning targets live worktrees whose configured expiration time has
+passed. `--force` allows removing a dirty expired worktree while still
+enforcing kwt's generation checks.
 
-Merged pruning requires an exact GitHub pull request with a confirmed merged
-result. It preserves the local branch. In an interactive terminal, kwt asks
-before removing a confirmed merged worktree that still has files or changes;
-the prompt defaults to no. JSON and other unattended runs report
-`confirmation_required` instead of prompting. Merged pruning has no `--force`
-mode.
+Merged pruning requires a confirmed merged GitHub pull request whose head SHA
+matches the worktree's `HEAD`, and it preserves the local branch. In an
+interactive terminal, kwt prompts (defaulting to no) before removing a merged
+worktree that still contains local files. JSON and unattended runs report
+`confirmation_required` and skip removal. Merged pruning has no `--force`
+flag.
 
-Bare `kwt prune` is a usage error. Structural cleanup belongs to
-`kwt doctor --fix`, not to an implicit prune policy.
+Bare `kwt prune` exits with a usage error; use `kwt doctor --fix` for
+structural metadata cleanup.
 
 ## Remove one worktree directly
 
-Preview one direct removal when you want to confirm pattern matching:
+Preview pattern matching before deleting anything:
 
 ```sh
 kwt remove --dry-run feature/old
 ```
 
-Remove only the worktree, or remove its local branch too:
+Remove the worktree alone, or remove its local branch too:
 
 ```sh
 kwt remove feature/old
 kwt remove -b feature/old
 ```
 
-Direct removal refuses a dirty worktree and a worktree used as the current
-directory of a live process. The error lists visible blocking process IDs.
-`--force` bypasses those two checks; inspect the worktree and stop the process
-before using it. Deleting an unmerged branch is a separate decision and
-requires `--force-delete-branch` with `-b`.
+Direct removal refuses dirty worktrees and checkouts used as the working
+directory of a live process, listing the blocking PIDs. `--force` overrides
+those two checks; inspect the files and stop running processes before using it.
+Deleting an unmerged branch is separate and requires `--force-delete-branch`
+alongside `-b`.
 
-A Git-locked worktree cannot be removed, even with `--force`. The error shows
-Git's lock reason when available and a quoted `git worktree unlock` command.
-Check why the worktree was locked before running that command from its
-repository, then retry removal. kwt never unlocks it automatically.
+A Git-locked worktree stays intact even with `--force`. The error prints Git's
+lock reason when recorded and gives you the quoted `git worktree unlock`
+command. Check why the worktree was locked before unlocking it from its
+repository and retrying.
 
-Automation can bind removal to the `generation` and tmux endpoint returned by
-current JSON inventory. See [`kwt remove`](../reference/cli.md#kwt-remove) for
-those guarded flags.
+Automation can bind removal to the `generation` and tmux endpoint from
+`kwt list --json`. See [`kwt remove`](../reference/cli.md#kwt-remove) for those
+flags.
 
 ## Understand safety stops
 
-kwt reports a specific outcome when it declines or cannot fully finish a
-mutation:
+When kwt declines or cannot finish a mutation, it reports a specific outcome:
 
-- `doctor_required` means the path or metadata needs structural inspection.
-  This commonly appears when a prune candidate's directory is already absent.
-  Run `kwt doctor`, review its evidence, and use `kwt doctor --fix` only for the
-  findings marked safe to repair.
-- `cleanup_incomplete` means Git removed the worktree from its inventory, but
-  files remain at the reported path. kwt completes guarded registry, session,
-  and publication bookkeeping. Inspect and remove only the residual files you
-  recognize.
-- A dirty-worktree result preserves local changes. Commit, move, or discard
-  them before retrying, unless the documented force or confirmation path is
-  what you intend.
-- A live-process result protects a shell, agent, or other process whose current
-  directory is inside the worktree. Stop the listed process before retrying.
-- A stale-generation, registration, or session result means the workspace
-  changed after it was displayed. Refresh inventory and make a new decision
-  instead of retrying with the old guard values.
+- `doctor_required` means the path or metadata needs structural inspection,
+  commonly because a prune candidate's directory is already gone. Run
+  `kwt doctor`, review the report, and use `kwt doctor --fix` for safe repairs.
+- `cleanup_incomplete` means Git deregistered the worktree, but files remain at
+  the reported path. kwt completes guarded registry, session, and fleet
+  bookkeeping; inspect and remove only the remaining files you recognize.
+- A dirty-worktree stop preserves local edits. Commit, move, or discard them
+  before retrying unless you intend to use the force or confirmation path.
+- A live-process stop protects a shell, agent, or tool whose working directory
+  is inside the checkout. Stop the listed PIDs before retrying.
+- A stale-generation, registration, or session error means the workspace
+  changed after you listed it. Refresh inventory and decide again with the new
+  values.
 
-For exhaustive outcomes, JSON fields, and exit statuses, use the
+For exact JSON fields, error codes, and exit statuses, see the
 [CLI reference](../reference/cli.md).

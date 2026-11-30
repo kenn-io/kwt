@@ -1,87 +1,147 @@
 # kwt
 
-`kwt` is a Git worktree manager with a terminal dashboard for people and a
-scriptable CLI for agents and other tools. It creates isolated checkouts, opens
-their tmux workspaces, shows their current state, and cleans them up safely
-across all your projects.
+`kwt` is a workspace engine for local and remote coding agents.
+
+Shipped as a single Go binary with an on-demand local daemon, `kwt` manages the
+stateful plumbing behind parallel AI-assisted development: isolated Git
+worktrees and plain directory workspaces, tmux and Rex sessions, live
+coding-agent status and reboot-safe conversation recovery (Claude Code, Codex,
+and Antigravity CLI), inert pull-request checkouts, reviewed OpenSSH connection
+leases, and multi-machine fleet visibility. Use the built-in terminal dashboard
+and JSON CLI directly, or embed its Go packages and daemon in front ends and
+tools.
+
+Website and documentation: [kwt.sh](https://kwt.sh) and
+[kwt.sh/docs](https://kwt.sh/docs/).
 
 ## Work interactively
 
-Run `kwt` inside a repository to register the project and open the dashboard:
+Run `kwt` inside any Git repository to register it and open the dashboard:
 
 ```sh
 kwt
 ```
 
-The dashboard shows known projects and worktrees in one place. Create a branch
-and worktree with `n`, search existing branches with `b`, attach to the selected
-workspace with `enter`, and remove a worktree with `d`.
+The dashboard lists every worktree across your registered repositories. Press
+`n` to create a branch and worktree, `b` to check out an existing branch,
+`enter` to attach, `L` to pick a tmux layout, and `d` to remove a worktree.
+
+Already inside tmux? Open another worktree right in a split pane in your
+current window:
+
+```sh
+kwt open mybranch --pane --agent codex
+```
 
 See the [quickstart](docs/get-started/quickstart.md) for the complete first-use
-path. Ordinary directories can also become
+walkthrough. Plain directories work too as
 [directory workspaces](docs/workflows/directory-workspaces.md).
+
+## Track coding agents and survive reboots
+
+Install kwt's hooks once to record live agent state (`working`, `approval`,
+`input`, or `done`) on tmux panes for Claude Code, Codex, and Antigravity CLI
+(`agy`):
+
+```sh
+kwt agent-hook install --dry-run
+kwt agent-hook install
+```
+
+When your machine reboots or `tmux kill-server` stops your server, bring back
+your windows, pane layouts, and agent conversations:
+
+```sh
+kwt session restore --all --continue
+```
+
+For Claude Code or Codex panes started without hooks, run
+`kwt session snapshot` while tmux and those agents are still running so kwt
+records their conversations before a reboot or server stop. See
+[agent workspaces](docs/workflows/agent-workspaces.md) and
+[`kwt session`](docs/reference/cli.md#kwt-session) for details and limits.
 
 ## Automate worktrees
 
-Agents and other tools can use plain commands and stable JSON for the same
-lifecycle:
+Agents and scripts use the same lifecycle through plain commands and stable
+JSON:
 
 ```sh
-kwt add -b feature/new-ui
+kwt add -b feature/new-ui --no-launch
 kwt exec feature/new-ui -- make test
 kwt changes --json
+kwt list --json
 kwt remove -b feature/new-ui
 ```
 
-Use [agent workspaces](docs/workflows/agent-workspaces.md) for a complete
-automation loop, [pull-request automation](docs/reference/pull-requests.md) for
-inert imports and protected attachment, and the
-[CLI reference](docs/reference/cli.md) for commands and machine contracts.
+See [agent workspaces](docs/workflows/agent-workspaces.md) for an automation
+loop, [pull-request automation](docs/reference/pull-requests.md) for inert PR
+imports and isolated attachment, and the [CLI reference](docs/reference/cli.md)
+for complete JSON contracts.
+
+## Remote hosts, Rex, and multi-machine sync
+
+Manage workspaces and terminal sessions across laptops, build boxes, and remote
+dev servers:
+
+```sh
+kwt ssh resolve build.example.com --json
+kwt ssh lease build.example.com --host-key-policy review --connection 2 --json
+kwt ssh exec build.example.com -- kwt list --json
+kwt rex ls --json
+kwt sync status
+```
+
+`kwt ssh` resolves system OpenSSH routes with host-key review, Tailscale SSH
+browser authentication, pooled masters (`--connection 1..15`), and native
+Win32-OpenSSH leases without WSL. `kwt rex` lists, attaches, creates, and
+controls Rex terminal windows locally or over `REX_SERVER`. `kwt sync` runs an
+optional loopback hub (exposed over private HTTPS) so the dashboard tracks
+branches and dirty state across machines. See
+[multi-machine sync](docs/multi-machine-sync.md) and the
+[CLI reference](docs/reference/cli.md#ssh-route-resolution).
 
 ## Install
 
-Install the current release with Go:
+Install v0.10.0 with Go:
 
 ```sh
-go install go.kenn.io/kwt/cmd/kwt@v0.7.0
+go install go.kenn.io/kwt/cmd/kwt@v0.10.0
 ```
 
-Prebuilt macOS, Linux, and Windows archives and checksums are available from
+Prebuilt macOS, Linux, and Windows archives with checksums are on
 [GitHub Releases](https://github.com/kenn-io/kwt/releases). See the
-[installation guide](docs/get-started/install.md) for archive and source-build
-instructions.
+[installation guide](docs/get-started/install.md) for archive, source-build,
+and shell-completion instructions.
 
 Requirements:
 
-- Git 2.20 or newer. `kwt pr import` requires Git 2.42.0 or newer on macOS
-  and Linux, or Git for Windows 2.53.0.windows.3 or newer. `kwt doctor`,
-  `kwt prune --expired`, and `kwt prune --merged` require Git 2.31 or newer.
-- tmux 2.1 or newer for workspace launch and `kwt tmux`.
-- Go 1.27.4 or newer when installing or building from source.
 - macOS 13 or newer, Linux, or Windows.
+- Git 2.20 or newer. `kwt doctor` and `kwt prune` require Git 2.31 or newer.
+  `kwt pr import` requires Git 2.42.0 or newer on macOS and Linux, or Git for
+  Windows 2.53.0.windows.3 or newer.
+- tmux 2.1 or newer for workspaces and `kwt tmux`; tmux 3.0 or newer for
+  `kwt open --pane`, `destroy-unattached` handling, and `kwt session`
+  conversation saving; tmux 3.2 or newer for `KWT_TMUX_CLIENT_FEATURES` (3.4 or
+  newer for hyperlinks). Worktree commands work without tmux.
+- Go 1.27.4 or newer when installing or building from source.
 
 ## Safety boundaries
 
-Worktrees created from existing local or remote branches start inert. kwt does
-not run repository setup, copy configured files, or launch a workspace until
-you review the checkout and open it explicitly. A repository setting with
+Worktrees created from existing local or remote branches start inert. kwt skips
+repository hooks, setup commands, file copies, and tmux launch until you review
+the checkout and open it explicitly. A repository setting with
 `setup_unreviewed_checkouts = true` opts in to running its `setup_commands`
-once at creation. Pull-request imports use a protected session boundary and
-preserve exact push routing. Multi-machine sync is opt-in and reports advisory
-state; follow the [multi-machine guide](docs/multi-machine-sync.md) before
+once at creation. Pull-request imports use an isolated tmux socket and wire
+`git push` to the contributor's branch. Multi-machine sync is opt-in and
+advisory; read the [multi-machine guide](docs/multi-machine-sync.md) before
 enabling it.
 
-## Used by Ghosthub
+## Go packages and embedders
 
-[Ghosthub](https://ghosthub.ai) bundles kwt to manage project registration,
-linked worktrees, pull-request imports, and tmux workspaces across local and
-SSH-hosted machines. Ghosthub is one consumer of the same services available to
-other kwt clients and embedders.
-
-## Go package
-
-Applications can construct kwt's transport-neutral inventory, removal, and
-generation-safe change-inspection services directly:
+[Ghosthub](https://ghosthub.ai) bundles kwt to manage projects, worktrees, pull
+requests, and tmux or Rex workspaces across local and SSH-hosted machines. Any
+application can use the same Go packages and daemon interfaces:
 
 ```go
 import kwt "go.kenn.io/kwt"
@@ -93,43 +153,54 @@ inspections := kwt.NewInspectionService(kwt.InspectionServiceOptions{
 })
 ```
 
-The CLI and terminal dashboard use the same core services through kwt's local
-daemon. The [package documentation](https://pkg.go.dev/go.kenn.io/kwt) contains
-the public Go API. See [Embed and connect kwt](docs/integrations/embedding.md)
-to choose between direct Go services, the local daemon or CLI, and a tmux
-session endpoint.
+Applications that need only locked Git worktree creation, inspection, recovery,
+and warm spares can import [`go.kenn.io/kwt/worktree`](https://pkg.go.dev/go.kenn.io/kwt/worktree)
+directly. See the [package documentation](https://pkg.go.dev/go.kenn.io/kwt)
+and [Embed and connect kwt](docs/integrations/embedding.md) to pick between the
+CLI, Go packages, local daemon, tmux endpoints, Rex bridge, and SSH leases.
 
 ## Configuration
 
 Global configuration lives at `~/.config/kwt/config.toml`, or
 `$KWT_HOME/config.toml` when `KWT_HOME` is set. Repository-local `.kwt.toml`
-settings are trust-gated before use. `KWT_HOME` also holds `registry.json` and
-`pull-requests.json`, so it isolates kwt's persistent state as a unit.
+files require explicit trust before use. `KWT_HOME` also holds `registry.json`,
+`pull-requests.json`, and saved tmux sessions under `tmux/`, isolating kwt's
+state in one directory.
 
-The [configuration reference](docs/reference/configuration.md) covers worktree
-paths, layouts, agents, repository setup, trust, daemon and SSH policy, and
-optional multi-machine settings.
+See the [configuration reference](docs/reference/configuration.md) for paths,
+layouts, agents, repository setup, trusted PR merge drivers, daemon and SSH
+policy, and optional fleet settings.
 
 ## Documentation and releases
 
-The maintained documentation lives at [kwt.sh/docs](https://kwt.sh/docs/). Start with:
+Start with:
 
 - [Quickstart](docs/get-started/quickstart.md)
+- [Agent workspaces](docs/workflows/agent-workspaces.md)
 - [CLI reference](docs/reference/cli.md)
 - [Configuration](docs/reference/configuration.md)
 - [Changelog](docs/changelog.md)
 
-kwt uses semantic-version tags and publishes platform archives plus checksums
-on GitHub Releases. See the [release checklist](docs/development/releasing.md)
-for the maintainer workflow.
-
-To build the documentation locally:
+To build and check the documentation locally:
 
 ```sh
 make docs-install
-make docs-build
-make docs-serve
+make docs-check
+make docs-preview
 ```
+
+## Contributors
+
+Thanks to everyone who has contributed code, fixes, and docs to kwt, including
+[@cpcloud](https://github.com/cpcloud),
+[@fmcmac](https://github.com/fmcmac),
+[@mariusvniekerk](https://github.com/mariusvniekerk),
+[@rodboev](https://github.com/rodboev),
+[@salmonumbrella](https://github.com/salmonumbrella),
+[@sarcasticbird](https://github.com/sarcasticbird), and
+[@wesm](https://github.com/wesm). See the
+[changelog](docs/changelog.md) for per-release acknowledgments and the
+[contributing guide](docs/development/contributing.md) to get involved.
 
 ## License
 

@@ -5,24 +5,28 @@ verified with the repo's commands.
 
 ## Repository layout
 
-| Path                   | Responsibility                                               |
-| ---------------------- | ------------------------------------------------------------ |
-| `cmd/kwt`              | Main package.                                                |
-| `kwt.go`, `ssh.go`     | Public embeddable service surface.                           |
-| `service`              | Shared operation and typed-error contracts.                  |
-| `internal/cmd`         | Cobra command wiring and real backend integration.           |
-| `internal/daemon`      | Same-machine service host and client.                        |
-| `internal/lifecycle`   | Inventory and guarded lifecycle services.                    |
-| `internal/ssh`         | OpenSSH route, prompt, and lease ownership.                  |
-| `internal/tui`         | Bubble Tea dashboard model, rendering, and pure TUI helpers. |
-| `internal/config`      | Global and local config loading, trust, and persistence.     |
-| `internal/discovery`   | Worktree discovery.                                          |
-| `internal/status`      | Git status collection and worktree change inspection.        |
-| `internal/tmux`        | tmux session, layout, and runner behavior.                   |
-| `internal/worktree`    | Worktree creation, setup commands, and copied files.         |
-| `internal/testharness` | Isolated Go test runner.                                     |
-| `pkg/models`           | Shared data models.                                          |
-| `docs`                 | Zensical docs and maintained design notes.                   |
+| Path                   | Responsibility                                                     |
+| ---------------------- | ------------------------------------------------------------------ |
+| `cmd/kwt`              | Main package.                                                      |
+| `kwt.go`, `ssh.go`     | Public embeddable service surface.                                 |
+| `worktree`             | Public Git worktree lifecycle package (`go.kenn.io/kwt/worktree`). |
+| `service`              | Shared operation and typed-error contracts.                        |
+| `internal/cmd`         | Cobra command wiring and real backend integration.                 |
+| `internal/agentstate`  | Coding-agent hook installation and pane status markers.            |
+| `internal/daemon`      | Same-machine service host and client.                              |
+| `internal/lifecycle`   | Inventory and guarded lifecycle services.                          |
+| `internal/rex`         | Rex terminal listing, attachment, and layout control bridge.       |
+| `internal/ssh`         | OpenSSH route, prompt, and lease ownership.                        |
+| `internal/tmux`        | tmux session, layout, and runner behavior.                         |
+| `internal/tmuxrestore` | Saved tmux session and agent conversation recovery.                |
+| `internal/tui`         | Bubble Tea dashboard model, rendering, and pure TUI helpers.       |
+| `internal/config`      | Global and local config loading, trust, and persistence.           |
+| `internal/discovery`   | Worktree discovery.                                                |
+| `internal/status`      | Git status collection and worktree change inspection.              |
+| `internal/worktree`    | Worktree creation, setup commands, and copied files.               |
+| `internal/testharness` | Isolated Go test runner.                                           |
+| `pkg/models`           | Shared data models.                                                |
+| `docs`                 | Website tier (`docs/website`) and Zensical docs.                   |
 
 ## Local installation
 

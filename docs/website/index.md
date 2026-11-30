@@ -1,9 +1,14 @@
-# kwt: Git worktree manager
+# kwt: Workspace engine for local and remote coding agents
 
-kwt is a Git worktree manager for people and coding agents. It creates one
-isolated checkout per branch, opens a tmux workspace in it, shows the state of
-every worktree across your projects, and removes worktrees safely. People use
-the dashboard. Agents and scripts use the command line, which prints JSON.
+One Go binary and local daemon for parallel AI-assisted development: isolated
+Git worktrees and plain folders, tmux and Rex sessions, live coding-agent
+status and reboot-safe conversation recovery (Claude Code, Codex, Antigravity),
+safe pull-request checkouts, and reviewed OpenSSH connections across machines.
+Use the built-in dashboard and JSON CLI directly, or embed it in front ends and
+Go tools.
+
+Latest release: [v0.10.0](https://kwt.sh/docs/changelog/) (agent hooks,
+reboot-safe session restore, pane mode, Rex bridge, Windows SSH).
 
 ```sh
 go install go.kenn.io/kwt/cmd/kwt@latest
@@ -11,32 +16,87 @@ cd your-repo
 kwt          # registers the project and opens the dashboard
 ```
 
-One Go binary. Prebuilt macOS, Linux, and Windows archives with checksums are
-on [GitHub Releases](https://github.com/kenn-io/kwt/releases). Workspaces need
-Git 2.20 and tmux 2.1 or newer. See
+Single Go binary. Prebuilt macOS, Linux, and Windows archives with checksums are
+on [GitHub Releases](https://github.com/kenn-io/kwt/releases). Needs Git 2.20+
+and tmux 2.1+ (tmux 3.0+ for pane mode and conversation restore). See
 [all install options](https://kwt.sh/docs/get-started/install/).
 
-## One worktree and one tmux session per branch
+## Workspaces across branches, folders, and PRs
 
-Each branch gets its own checkout and its own tmux session, created by one
-command. Parallel work never shares a working directory. The dashboard lists
-every worktree in every repository you have registered.
+Run parallel branches and coding agents without them editing the same files.
+kwt creates isolated Git worktrees, handles bare-container repositories,
+registers plain non-Git folders as workspaces, and lists every project in one
+live dashboard.
 
-- `kwt add -b <branch>` creates the branch, the worktree, and the workspace.
-  `--no-launch` skips tmux.
-- `kwt` in any repository registers it. A directory that is not a repository
-  can be registered as a tmux workspace.
-- A local daemon starts on demand to own the shared inventory and exits when
-  idle.
-- `KWT_HOME` holds the config, the project registry, and pull-request records,
-  so kwt's state can be isolated or backed up as one directory.
+- `kwt add -b <branch>` creates the branch, worktree, and tmux layout in one
+  step. Pass `--no-launch` to skip tmux.
+- `kwt open <branch> --pane` splits your current tmux window into another
+  worktree with a login shell or a configured `--agent`.
+- `kwt workspace` registers plain folders as tmux workspaces and browses local
+  or remote folder trees without registering them.
+- `KWT_HOME` keeps config, project registry, saved sessions, and pull-request
+  provenance in one isolated directory.
 
-## Every action is a command with JSON output
+## Agent sessions that survive reboots
 
-Agents do not need the dashboard. Create a worktree, resolve its path, run a
-command in it, list what changed, and remove it, each with a documented
-result. Results carry the worktree's generation, so a snapshot of a checkout
-that was replaced during inspection is rejected rather than returned.
+Install kwt's hooks once to track live agent status across tmux panes. When a
+machine reboots or tmux crashes, `kwt session restore` rebuilds your windows,
+pane layouts, and running Claude Code, Codex, and Antigravity CLI (`agy`)
+conversations.
+
+```sh
+kwt agent-hook install --dry-run
+kwt agent-hook install
+
+# after a reboot or tmux kill-server:
+kwt session restore --all --continue
+```
+
+- `kwt agent-hook install` writes `working`, `approval`, `input`, or `done` onto
+  each pane so terminal front ends flag sessions that need you. Preview config
+  edits first with `--dry-run`.
+- `kwt session restore` rebuilds saved tmux windows, pane geometry, working
+  directories, and Claude Code, Codex, or `agy` conversations. Without hooks,
+  run `kwt session snapshot` while tmux and the agents are running so kwt
+  records their panes before shutdown.
+- `--continue` asks Codex and Claude Code to pick up turns interrupted when
+  tmux stopped, skipping turns that were waiting for your approval or input.
+- `kwt rex` lists Rex terminals, attaches from an ordinary terminal, opens new
+  windows, and controls tiled splits and floating layers locally or over
+  `REX_SERVER`.
+
+## Remote hosts and multi-machine visibility
+
+Workspaces often live on build boxes, dev servers, and laptops at the same
+time. kwt resolves OpenSSH configuration into reviewed routes, holds
+generation-bound connection leases, browses remote folders, and syncs advisory
+worktree state across machines.
+
+```sh
+kwt ssh resolve build.example.com --json
+kwt ssh lease build.example.com --host-key-policy review --connection 2 --json
+kwt ssh exec build.example.com -- kwt list --json
+kwt sync status
+```
+
+- `kwt ssh resolve` and `lease` resolve `ssh -G` routes with direct and
+  `ProxyJump` hops, stream structured host-key review and Tailscale SSH
+  browser-auth prompts, and power `ssh exec` and `ssh copy`.
+- Pass `--connection 1..15` to open extra masters past server `MaxSessions`
+  limits, override `--compression` or `--forward-agent`, and lease connections
+  on native Win32-OpenSSH without WSL.
+- `kwt sync` runs a loopback hub (`kwt sync serve`) that you expose over
+  private HTTPS so the dashboard shows remote-only branches, differing commits,
+  and where dirty files were last seen across your machines.
+- `kwt workspace browse` lists child folders and Git roots on local or
+  SSH-hosted machines as JSON without registering anything.
+
+## JSON automation and safety boundaries
+
+Scripts and agents drive every operation over JSON with structured error codes
+and generation checks. Untrusted branches and contributor pull requests start
+inert: hooks, filters, file copies, setup commands, and tmux stay off until you
+review and open them.
 
 ```sh
 kwt add -b fix/flaky-status --no-launch
@@ -46,48 +106,42 @@ kwt list --json
 kwt remove -b fix/flaky-status
 ```
 
-- `kwt list --json` returns path, branch, commit, `generation`, repository
-  slug, and the tmux session endpoint for each worktree. It reads live state
-  and fails rather than print cached data.
-- `kwt changes --json` separates staged from working-tree changes and includes
-  untracked files, renames, deletions, and conflicts. `--expected-generation`
-  ties the result to the checkout you reviewed.
-- Failures write `{ "error": { "code", "retryable", "details" } }` to stdout
-  and one line to stderr. Scripts should branch on the code and exit status,
-  not the message text.
-- `kwt open <path> --start-session --json` creates the tmux session without
-  attaching and reports `session_name`, `tmux_socket_name`, and
-  `tmux_attach_mode` so another terminal client can attach.
+- `kwt list` and `kwt changes`: every worktree carries a `generation` ID that
+  changes if the path is recreated. Guard reads and mutations with
+  `--expected-generation` and branch on structured error codes.
+- `kwt pr import` and `kwt pr attach`: imports a GitHub PR into an inert
+  checkout wired to push back to the contributor's branch. `kwt pr attach` runs
+  it on a dedicated tmux socket and strips kwt-managed credentials.
+- `kwt remove` and `kwt prune`: stops when a checkout is dirty, locked by Git
+  (printing Git's lock reason and unlock command), or in use by a live shell or
+  agent (listing blocking PIDs). Preview policies with `--dry-run`.
+- `kwt doctor --fix`: detects broken Git backlinks, moved repositories, and
+  registry drift without changing anything, applies only unambiguous repairs,
+  and rescans.
 
-## Checkouts of existing branches start inert
+## One daemon, four ways in
 
-When kwt checks out an existing local or remote branch, or imports a pull
-request, it runs no repository hooks, setup commands, or file copies, and
-starts no tmux session or agent. You review the checkout with `kwt changes`.
-Only an explicit `kwt open` starts the workspace.
+An on-demand local daemon coordinates inventory, cross-process locks,
+repository trust, and SSH leases on each machine.
+[Ghosthub](https://ghosthub.ai) embeds kwt as its workspace backend across
+local and SSH hosts, and any script, editor, or Go app can build on the same
+interfaces.
 
-- `kwt pr import` creates an inert checkout that keeps the contributor
-  branch's push destination. The only way to attach is `kwt pr attach`.
-  `kwt open` and the dashboard refuse imported pull-request worktrees.
-- `kwt remove` refuses a worktree with uncommitted changes, and refuses a
-  worktree that a running process has as its working directory, listing the
-  process IDs. `--force` overrides both checks.
-
-## Dashboard, CLI, Go package, daemon, tmux, and SSH
-
-A local daemon owns the shared inventory and serializes changes to it. The
-dashboard (`kwt`, `kwt tui`), the CLI with JSON output, the `go.kenn.io/kwt`
-Go package, the tmux session endpoint for terminal clients, and reviewed SSH
-routes all use the same registry and the same safety rules.
-[Ghosthub](https://ghosthub.ai) embeds these services. Nothing in them is
-specific to Ghosthub.
+- Terminal dashboard (`kwt`, `kwt tui`): manage every local repo, folder
+  workspace, and remote fleet host.
+- JSON CLI: stable schemas, error envelopes, and exit codes for agents,
+  editors, and shell scripts.
+- Go packages: `go.kenn.io/kwt` for inventory, removal, inspection, and SSH;
+  `go.kenn.io/kwt/worktree` for locked Git worktrees and warm spares.
+- Terminal and SSH endpoints: `kwt open --start-session`, `kwt rex control`,
+  and `kwt ssh lease --json` for custom front ends.
 
 ## Get started
 
-- [The guide](https://kwt.sh/guide.md): registering a project, creating
-  worktrees, layouts, inspection, pull-request import, cleanup, multi-machine
-  sync, and embedding kwt.
+- [The guide](https://kwt.sh/guide.md): ten-step walkthrough from registering a
+  project to restoring agent sessions, leasing SSH routes, and embedding kwt.
 - [Documentation](https://kwt.sh/docs/): commands, JSON fields, configuration
   keys, and design notes. Every page is also served as Markdown.
+- [Changelog](https://kwt.sh/docs/changelog.md): release notes and contributors.
 - [GitHub](https://github.com/kenn-io/kwt): source, issues, releases.
   Apache-2.0.

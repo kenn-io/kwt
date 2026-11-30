@@ -48,12 +48,12 @@ roborev = "roborev tui"
 auto_launch_on_add = true
 
 [daemon]
-idle_timeout = "2h"        # 0s disables automatic background shutdown
-auto_restart = "newer"     # newer or never
-replacement_grace = "5m"  # must be positive
+idle_timeout = "2h" # 0s disables automatic background shutdown
+auto_restart = "newer" # newer or never
+replacement_grace = "5m" # must be positive
 
 [ssh]
-idle_timeout = "1h"        # 0s tears down after the final lease is released
+idle_timeout = "1h" # 0s tears down after the final lease is released
 
 [[layouts.presets]]
 name = "quad"
@@ -100,8 +100,8 @@ registering a workspace.
 Pane entries are shell commands. `agent:<name>` expands through the `[agents]`
 table before tmux starts, so command flags live in one local config file.
 
-`layouts.default` is optional. When it is unset — or set to the reserved name
-`none` — workspaces launch as a blank single-pane session in the worktree
+`layouts.default` is optional. When it is unset or set to the reserved name
+`none`, workspaces launch as a blank single-pane session in the worktree
 directory. Repository-local `.kwt.toml` files may also set
 `layouts.default = "none"` to opt a single project back into blank sessions
 when the global config names a preset.

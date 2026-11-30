@@ -2,15 +2,15 @@
 
 ## Before you start
 
-[Install kwt](install.md), then confirm that `kwt`, Git, and tmux are available
-in your terminal. You do not need to edit configuration before the first run.
+[Install kwt](install.md) and confirm `kwt`, Git, and tmux are on your `PATH`.
+No configuration is needed before your first run.
 
-Kwt commands require Git 2.20 or newer. `kwt pr import` additionally requires
-Git 2.42.0 or newer on macOS and Linux, or Git for Windows 2.53.0.windows.3 or
-newer. `kwt doctor` and the `kwt prune --expired` or `--merged` policies require
-Git 2.31 or newer.
+kwt requires Git 2.20 or newer (`2.31+` for `kwt doctor` and `kwt prune`;
+`2.42.0+` on macOS/Linux or `2.53.0.windows.3+` on Windows for `kwt pr import`)
+and tmux 2.1 or newer (`3.0+` for `kwt open --pane` and `kwt session`
+conversation saving).
 
-Start from a Git repository that you want kwt to manage:
+Move into a Git repository you want to manage:
 
 ```sh
 cd /path/to/repository
@@ -24,16 +24,15 @@ Open the terminal dashboard:
 kwt
 ```
 
-Running kwt inside the repository opens its primary checkout and linked
-worktrees, with the checkout you launched from selected. Other projects refresh
-in the background, so their inventory does not block work in this repository.
-Press `Escape` to show all projects.
+Running `kwt` registers the repository automatically and opens directly on its
+primary checkout and linked worktrees. Your other registered projects refresh
+in the background. Press `Escape` to view all projects together.
 
-Create a worktree with `n`, enter a branch name such as `feature/new-ui`, and
-confirm. kwt creates the isolated checkout and starts its tmux workspace with
-the current layout choice. Press `enter` on the row to attach again later.
+Press `n`, type a branch name such as `feature/new-ui`, and confirm. kwt
+creates the isolated checkout and launches its tmux workspace. Press `enter` on
+any row to attach again later.
 
-These keys cover the first workflow:
+Essential keys:
 
 | Key     | Action                                     |
 | ------- | ------------------------------------------ |
@@ -42,16 +41,23 @@ These keys cover the first workflow:
 | `enter` | Open or attach to the selected workspace.  |
 | `L`     | Choose the workspace's tmux layout.        |
 | `d`     | Remove the selected worktree.              |
-| `?`     | Show the complete dashboard key reference. |
+| `?`     | Show the full dashboard key reference.     |
 | `q`     | Quit the dashboard.                        |
 
-When you finish, select the new worktree and press `d`. kwt confirms the exact
-checkout before removing it. Primary checkouts cannot be removed from the
+When you are done with a branch, select it and press `d`. kwt confirms the
+exact checkout before deleting it. Primary checkouts cannot be removed from the
 dashboard.
+
+Already inside tmux? Open another worktree in a new pane in your current window:
+
+```sh
+kwt open feature/new-ui --pane
+kwt open feature/new-ui --pane --agent codex
+```
 
 ## Automate a worktree
 
-The CLI exposes the same lifecycle without opening the dashboard:
+The CLI runs the same lifecycle without the dashboard:
 
 ```sh
 kwt add -b feature/new-ui
@@ -62,30 +68,42 @@ kwt list --json
 kwt remove -b feature/new-ui
 ```
 
-`kwt add -b` creates a new branch and starts its workspace. Use `--no-launch`
-when an agent needs the checkout but not tmux. `kwt get` prints the matching
-path, and `kwt exec` runs a command with that worktree as its current directory.
-The two JSON commands return current inventory and an exact changed-file
-snapshot without requiring screen parsing.
+`kwt add -b` creates a branch, checkout, and workspace. Pass `--no-launch` when
+a script needs only the directory. `kwt get` prints the matching path, and
+`kwt exec` runs a command inside it. `kwt list --json` and `kwt changes --json`
+return structured inventory and exact changed files.
 
-`kwt remove -b` removes the worktree and its branch. Removal stops when the
-worktree is dirty or a live process is using its directory. Inspect the
-reported conflict before deciding whether an explicit `--force` is appropriate.
+`kwt remove -b` deletes the worktree and its local branch. It stops if the
+checkout is dirty, locked by Git, or still used by a running process. Review
+the reported reason before passing `--force`.
 
-Worktrees created from an existing local or remote branch start inert. kwt does
-not run repository setup or launch a workspace until you review the checkout
-and open it explicitly. See [Agent workspaces](../workflows/agent-workspaces.md)
-for that loop and for tmux layouts.
+Worktrees created from an existing local or remote branch start inert: kwt
+skips repository setup and tmux launch until you inspect the checkout and open
+it with `kwt open`.
+
+## Optional: track coding agents and restore after reboots
+
+If you run Claude Code, Codex, or Antigravity CLI (`agy`) in tmux panes, wire
+up kwt's hooks once:
+
+```sh
+kwt agent-hook install --dry-run
+kwt agent-hook install
+```
+
+kwt records each agent's live state on its pane and saves session layouts and
+conversations. After a reboot or `tmux kill-server`, run
+`kwt session restore --all` (add `--continue` to resume interrupted turns).
 
 ## What to read next
 
-- [Worktree lifecycle and maintenance](../workflows/worktree-maintenance.md)
-  explains status, change inspection, doctor, pruning, and removal.
-- [Agent workspaces](../workflows/agent-workspaces.md) covers repeatable tmux
-  layouts and noninteractive work.
-- [Directory workspaces](../workflows/directory-workspaces.md) manages tmux
-  workspaces that are not Git repositories.
-- [Pull-request automation](../reference/pull-requests.md) covers inert imports
-  and protected attachment.
-- [CLI reference](../reference/cli.md) defines commands, JSON, exit status, and
-  guarded-operation contracts.
+- [Agent workspaces](../workflows/agent-workspaces.md): tmux layouts, pane
+  mode, agent hooks, and reboot recovery.
+- [Worktree lifecycle and maintenance](../workflows/worktree-maintenance.md):
+  status, change inspection, doctor, pruning, and removal.
+- [Directory workspaces](../workflows/directory-workspaces.md): tmux workspaces
+  for folders that are not Git repositories.
+- [Pull-request automation](../reference/pull-requests.md): inert PR imports
+  and isolated attachment.
+- [CLI reference](../reference/cli.md): commands, JSON contracts, `kwt rex`,
+  and SSH leases.

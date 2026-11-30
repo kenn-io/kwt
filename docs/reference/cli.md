@@ -1,57 +1,62 @@
-# CLI Reference
+# CLI reference
 
 Use this page for stable command behavior, JSON fields, exit status, and guarded
-automation contracts. Run `kwt <command> --help` for the complete flags on the
+automation contracts. Run `kwt <command> --help` for the complete flags on your
 installed version.
 
-Command failures print the error without appending the full usage text. Use
+Command failures print the error without appending the full usage text. Run
 `kwt <command> --help` to see usage and flags.
 
-For task-first guidance, start with the [quickstart](../get-started/quickstart.md)
+For task-first guides, start with the [quickstart](../get-started/quickstart.md)
 or [worktree lifecycle](../workflows/worktree-maintenance.md). Agent and terminal
-clients should read [Agent workspaces](../workflows/agent-workspaces.md) before
-using session endpoints. Applications choosing between the Go package, daemon,
-CLI, tmux, and SSH boundaries should start with
+clients should read [Agent workspaces](../workflows/agent-workspaces.md) for
+layouts, hooks, and session restore. Applications choosing between the CLI, Go
+packages, local daemon, tmux or Rex endpoints, and SSH leases should start with
 [Embed and connect kwt](../integrations/embedding.md). Pull-request imports have
-their own [protected automation contract](pull-requests.md).
+their own [automation contract](pull-requests.md).
 
-Kwt requires Git 2.20 or newer. `kwt pr import` requires Git 2.42.0 or newer on
+kwt requires Git 2.20 or newer. `kwt pr import` requires Git 2.42.0 or newer on
 macOS and Linux, or Git for Windows 2.53.0.windows.3 or newer. `kwt doctor` and
 the `kwt prune --expired` or `--merged` policies require Git 2.31 or newer:
 maintenance inventory relies on `git worktree list --expire`, and structural
 repair uses `git worktree repair`.
-Workspace attachment requires tmux 2.1 or newer. Kwt identifies the current
-client's server with tmux's `#{pid}` format; it does not run a separate version
-preflight. A non-numeric PID response blocks attachment with tmux 2.1 guidance.
-Other PID lookup failures report the underlying tmux error.
+Workspace attachment requires tmux 2.1 or newer. `kwt open --pane`,
+`destroy-unattached` handling, and `kwt session` conversation saving require
+tmux 3.0 or newer. `KWT_TMUX_CLIENT_FEATURES` requires tmux 3.2 or newer (3.4
+or newer for hyperlinks). kwt identifies the current client's server with tmux's
+`#{pid}` format without a separate version preflight. A non-numeric PID response
+blocks attachment with tmux 2.1 guidance. Other PID lookup failures report the
+underlying tmux error.
 
-| Command          | Purpose                                                |
-| ---------------- | ------------------------------------------------------ |
-| `kwt`, `kwt tui` | Open the cross-project and multi-machine dashboard.    |
-| `kwt add`        | Create a worktree and optionally launch its workspace. |
-| `kwt branches`   | List branches available for a new worktree.            |
-| `kwt open`       | Open or establish a workspace session.                 |
-| `kwt list`       | List worktrees.                                        |
-| `kwt status`     | Show Git status, sync state, and activity.             |
-| `kwt changes`    | Inspect changed files in one exact worktree.           |
-| `kwt projects`   | List registered project repositories.                  |
-| `kwt pr`         | Discover and import pull requests through JSON.        |
-| `kwt get`        | Print a matching worktree path.                        |
-| `kwt cd`         | Open a shell in a matching worktree.                   |
-| `kwt exec`       | Run a command in a matching worktree.                  |
-| `kwt remove`     | Delete a worktree, optionally its branch.              |
-| `kwt doctor`     | Inspect or repair structural worktree consistency.     |
-| `kwt prune`      | Remove live worktrees by an explicit policy.           |
-| `kwt sync`       | Publish and inspect multi-machine sync state.          |
-| `kwt ssh`        | Resolve, hold, and use reviewed OpenSSH routes.        |
-| `kwt tmux`       | Manage standalone tmux sessions.                       |
-| `kwt session`    | Save and restore tmux sessions across reboots.         |
-| `kwt workspace`  | Manage directory workspaces.                           |
-| `kwt config`     | Read and write config values.                          |
-| `kwt daemon`     | Manage the background local service daemon.            |
-| `kwt serve`      | Run the local service daemon in the foreground.        |
-| `kwt completion` | Generate shell completion and integration.             |
-| `kwt version`    | Show version and build information.                    |
+| Command          | Purpose                                                      |
+| ---------------- | ------------------------------------------------------------ |
+| `kwt`, `kwt tui` | Open the cross-project and multi-machine dashboard.          |
+| `kwt add`        | Create a worktree and optionally launch its workspace.       |
+| `kwt branches`   | List branches available for a new worktree.                  |
+| `kwt open`       | Open a workspace session or split a tmux pane into it.       |
+| `kwt list`       | List worktrees.                                              |
+| `kwt status`     | Show Git status, sync state, and activity.                   |
+| `kwt changes`    | Inspect changed files in one exact worktree.                 |
+| `kwt projects`   | List, add, recover, or remove registered project repos.      |
+| `kwt pr`         | Discover, import, and attach to GitHub pull requests.        |
+| `kwt get`        | Print a matching worktree path.                              |
+| `kwt cd`         | Open a shell in a matching worktree.                         |
+| `kwt exec`       | Run a command in a matching worktree.                        |
+| `kwt remove`     | Delete a worktree, optionally its branch.                    |
+| `kwt doctor`     | Inspect or repair structural worktree consistency.           |
+| `kwt prune`      | Remove live worktrees by an explicit policy.                 |
+| `kwt agent-hook` | Install, inspect, or remove coding-agent status hooks.       |
+| `kwt session`    | Save and restore tmux sessions and agent conversations.      |
+| `kwt rex`        | List, attach, create, and control Rex terminals and windows. |
+| `kwt sync`       | Publish and inspect multi-machine sync state.                |
+| `kwt ssh`        | Resolve, lease, and use reviewed OpenSSH routes.             |
+| `kwt tmux`       | Manage standalone tmux sessions.                             |
+| `kwt workspace`  | Browse, add, list, and remove directory workspaces.          |
+| `kwt config`     | Read and write config values.                                |
+| `kwt daemon`     | Manage the background local service daemon.                  |
+| `kwt serve`      | Run the local service daemon in the foreground.              |
+| `kwt completion` | Generate shell completion and integration.                   |
+| `kwt version`    | Show version and build information.                          |
 
 ## Examples
 
@@ -60,7 +65,11 @@ kwt add -b fix/parser-race
 kwt add --from origin/fix/review fix/review
 kwt branches --json
 kwt open parser
+kwt open parser --pane --agent codex
 kwt open /path/to/worktree --start-session
+kwt agent-hook install --dry-run
+kwt session restore --all --continue
+kwt rex ls --json
 kwt status
 kwt changes --json
 kwt changes /path/to/worktree \
@@ -210,8 +219,8 @@ positive directive set is:
 
 Path-bearing authentication values and `SetEnv` are represented only as
 owner-private ephemeral configuration lines, not argv or diagnostics. Every
-unlisted directive—including forwards, commands, and user ControlMaster
-settings—still changes route identity but is never replayed for execution.
+unlisted directive, including forwards, commands, and user ControlMaster
+settings, still changes route identity and is never replayed for execution.
 
 Policy v2 preserves the user's `Compression` setting. The shared
 `--compression=yes|no` flag on `ssh resolve`, `lease`, `exec`, and `copy`
@@ -311,7 +320,7 @@ browser launcher fails, kwt leaves the link visible and continues waiting for
 approval. Text clients acknowledge display automatically; no Enter is required.
 `kwt ssh lease --json` clients still send their matching prompt response, even
 when they request browser opening. `kwt ssh exec` and `kwt ssh copy` carry no
-prompt channel—their `--json` flag only formats kwt failures—so they always
+prompt channel (their `--json` flag formats only kwt failures), so they always
 print the URL to stderr and acknowledge it themselves, with or without
 `--open-browser`.
 
@@ -365,8 +374,8 @@ kwt ssh copy build.example.com ./kwt /tmp/kwt.incoming
 run one system OpenSSH client through that generation-bound master, hold the
 lease through an authenticated owner stream while it runs, and release the
 lease afterward. The owner stream remains live when job control suspends the
-foreground CLI, but closes automatically if that process exits. Kwt—not its
-caller—constructs the SSH or SFTP invocation,
+foreground CLI, and closes automatically if that process exits. kwt constructs
+the SSH or SFTP invocation itself,
 including ProxyJump transport, port grammar, private projection files, and
 fail-closed control-socket behavior. Remote stdout and stderr are streamed as
 they arrive; connection progress is streamed to stderr unless `--quiet` is
@@ -389,6 +398,8 @@ literal path, escapes SFTP batch metacharacters in both paths, and never embeds
 the destination in a remote shell command. It translates the reviewed SSH
 projection into SFTP's option grammar internally, so consumers never handle
 control-path quoting or the SSH/SFTP `-p` versus `-P` distinction.
+
+## `kwt add` and `kwt branches`
 
 When `kwt add -b` creates a branch, it fetches `origin` and starts from its
 default branch. If that remote base is unavailable, it falls back to local
@@ -541,7 +552,7 @@ conventional `.bare/` plus `main/` layout, the `main/` checkout retains
 `--json` emits an array of objects with `path`, `branch`, `commit_hash`,
 `is_main`, `created_at` (worktree directory mtime), `generation` (the durable
 identity for conditional removal), `repository` (the `host/owner/name` slug,
-or a `local/<path>` fallback for a repository without a usable remote — see
+or a `local/<path>` fallback for a repository without a usable remote, described
 below), `session_name`, `tmux_socket_name`, and `tmux_attach_mode`.
 When a branch is switched or renamed while its session remains live,
 `session_name` reports that verified live name even though its branch component
@@ -1476,8 +1487,9 @@ path, branch, and repository identity.
 A repository's `repository` slug is derived from its origin remote
 (`host/owner/name`). A repository with no usable remote instead gets a
 deterministic path-based fallback of the form `local/<absolute-path>` (path
-separators normalized to `/`). Every surface that reports repository identity —
-`kwt list --json`, `kwt list -g --json` discovery, and `kwt projects --json` —
+separators normalized to `/`). Every surface that reports repository identity,
+including `kwt list --json`, `kwt list -g --json` discovery, and
+`kwt projects --json`,
 resolves it through the same code, so the fallback is identical across all
 three and the surfaces remain joinable even for local-only repositories.
 
@@ -1516,16 +1528,16 @@ placeholder with `<resolved-shell> -l`. Only after that respawn does it create
 the remaining panes. Thus every real shell starts after launcher state has been
 masked, and the first pane's startup files run exactly once.
 
-kwt treats a canonical set of variables as launcher state — scoped to the
-terminal, shell, or tool that launched kwt, not to the workspace session tmux
-hosts — and applies it in two places that share a single definition, with one
-explicit, documented exception, so they cannot silently drift apart:
+kwt treats a canonical set of variables as launcher state, scoped to the
+terminal, shell, or tool that launched kwt rather than the workspace session
+tmux hosts, and applies it in two places that share a single definition with
+one documented exception so they cannot drift apart:
 
 - **Exec-time sanitization.** Every tmux invocation kwt makes execs tmux with
   these variables removed from its own environment, EXCEPT `EDITOR` and
   `VISUAL`. If no tmux server is running yet, the invocation that starts one
   is what seeds that server's GLOBAL environment table; sanitizing at exec
-  time keeps launcher state out of that table in the first place, rather than
+  time keeps launcher state out of that table in the first place instead of
   only masking it later per session. (`PWD`/`OLDPWD`/`SHLVL`/`_` are included
   even though they aren't terminal-integration variables: worktree
   directories are passed to tmux via `-c`, and shells re-derive these on
@@ -1534,8 +1546,8 @@ explicit, documented exception, so they cannot silently drift apart:
   vi vs. emacs), and a user's `tmux.conf` may consult them too; stripping
   them from the server's own exec environment would silently flip that
   behavior for every kwt-started server.
-- **Session remove-markers.** The same variables — including `EDITOR` and
-  `VISUAL`, with no exception — are also removed from each session with a
+- **Session remove-markers.** The same variables, including `EDITOR` and
+  `VISUAL` with no exception, are also removed from each session with a
   session-scoped remove-marker (`set-environment -r`), which masks the
   global/server value for that session only without touching other sessions
   or the server-wide environment. This covers sessions created against an
@@ -1565,9 +1577,9 @@ pane applications resolving tmux's own `TERM`.
 ### Attaching from other tools
 
 kwt applies this bootstrap when it _creates_ a session. A session that some
-other tool created — for example with `tmux new-session -A -s <session_name>`,
-which attaches if the session exists but otherwise creates it bare — starts
-without the `default-command` and remove-markers, so its windows would not
+other tool created, for example with `tmux new-session -A -s <session_name>`,
+which attaches if the session exists or creates it bare, starts
+without the `default-command` and remove-markers, so its windows do not
 match kwt's until repaired.
 
 Two rules keep external tools consistent with kwt:
@@ -1575,7 +1587,7 @@ Two rules keep external tools consistent with kwt:
 - **When the session already exists, attach only:** for the canonical direct
   endpoint on POSIX, unset `TMUX_TMPDIR`, then run
   `tmux -L kwt attach-session -t <session_name>`.
-  Use the empty/default endpoint only when the immediately preceding Kwt JSON
+  Use the empty/default endpoint only when the immediately preceding kwt JSON
   result returned `tmux_attach_mode: "direct"` with an empty
   `tmux_socket_name`. A protected result with an empty socket is unresolved and
   must not be attached. From a client
@@ -1584,16 +1596,16 @@ Two rules keep external tools consistent with kwt:
   repair.
 - **If your tool creates the session itself, apply the equivalent bootstrap:**
   set `default-command` to `""` and add a session-scoped remove-marker
-  (`set-environment -r <name>`) for each launcher variable listed above
-  (including `EDITOR`/`VISUAL` — the exec-time exception above applies only to
-  how the tmux server process itself was started, not to the session
-  remove-markers). To keep the first pane clean as well, create it with an
+  (`set-environment -r <name>`) for each launcher variable listed above,
+  including `EDITOR` and `VISUAL` (the exec-time exception above applies only to
+  how the tmux server process itself starts, not to session remove-markers).
+  To keep the first pane clean as well, create it with an
   inert direct-argv placeholder, install the markers, resolve the session's
   `default-shell`, and respawn that pane with the resolved shell and `-l`.
 
 kwt is also self-healing here: the next time it attaches to a session it finds
 already running, it re-applies the safe bootstrap subset (`default-command`
-plus the remove-markers — never construction or pane commands), so a session
+plus the remove-markers, never construction or pane commands), so a session
 another tool created bare converges on consistent behavior for windows opened
 after that attach.
 

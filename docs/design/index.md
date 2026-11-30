@@ -1,4 +1,4 @@
-# Design Notes
+# Design notes
 
 These notes preserve the design intent and architecture behind kwt after a
 feature ships. They explain why a contract has its current boundary; they are

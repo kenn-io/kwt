@@ -1,52 +1,59 @@
 # kwt
 
-> kwt is a Git worktree manager for people and coding agents. It creates one
-> isolated checkout per branch, opens a tmux workspace in it, shows the state
-> of every worktree across registered projects, and removes worktrees safely.
-> The dashboard is for people; the CLI prints JSON for agents and scripts.
-> One Go binary; Apache-2.0.
+> kwt is a workspace engine for local and remote coding agents. One Go binary
+> and on-demand local daemon manage isolated Git worktrees and plain directory
+> workspaces, tmux and Rex sessions, live coding-agent status hooks and
+> reboot-safe conversation recovery (Claude Code, Codex, Antigravity CLI),
+> inert pull-request checkouts, reviewed OpenSSH connection leases, and
+> multi-machine fleet visibility. Exposed via terminal dashboard, JSON CLI, and
+> Go packages. Apache-2.0.
 
 Every page is served as HTML and as Markdown at the same path with a .md
 suffix. The Markdown versions are canonical for machine readers.
 
 ## Product
 
-- [Product overview](https://kwt.sh/index.md): what kwt does; isolation,
-  JSON automation, inert checkouts, interfaces
-- [The kwt guide](https://kwt.sh/guide.md): register a project, create
-  worktrees, layouts, commands, inspection, pull requests, cleanup, sync,
-  embedding
+- [Product overview](https://kwt.sh/index.md): what kwt does, agent hooks and
+  session restore, JSON automation, inert checkouts, and embeddable interfaces
+- [The kwt guide](https://kwt.sh/guide.md): ten-step walkthrough from project
+  registration and layouts to agent hooks, session restore, pull requests,
+  cleanup, sync, and embedding kwt
 
 ## Docs
 
-- [Documentation index](https://kwt.sh/docs/index.md): what kwt does and where
-  each contract is documented
+- [Documentation index](https://kwt.sh/docs/index.md): overview, requirements,
+  and where each contract lives
 - [Install](https://kwt.sh/docs/get-started/install.md): Go install, release
-  archives, source build, shell integration, requirements
+  archives, source build, shell completion, and requirements
 - [Quickstart](https://kwt.sh/docs/get-started/quickstart.md): first
-  interactive session and first automated worktree
+  interactive dashboard session, pane mode, agent hooks, and first automated
+  worktree
 - [Worktree lifecycle and maintenance](https://kwt.sh/docs/workflows/worktree-maintenance.md):
-  create, inspect, doctor, prune, remove, and the named safety stops
+  create, inspect, doctor, prune, remove, and safety stops
 - [Agent workspaces](https://kwt.sh/docs/workflows/agent-workspaces.md):
-  layouts, isolated worktrees, exec, inspection, attachment, cleanup
+  layouts, pane mode, agent hooks, reboot-safe session restore, exec,
+  inspection, and cleanup
 - [Directory workspaces](https://kwt.sh/docs/workflows/directory-workspaces.md):
-  tmux workspaces for directories that are not Git repositories
+  tmux workspaces for non-Git directories, folder browsing, and guarded removal
 - [Multi-machine sync](https://kwt.sh/docs/multi-machine-sync.md): advisory
-  worktree state across machines through a hub
+  worktree state across machines through a loopback hub
 - [Embed and connect kwt](https://kwt.sh/docs/integrations/embedding.md):
-  choosing between CLI, Go services, the local daemon, and the tmux endpoint
-- [CLI reference](https://kwt.sh/docs/reference/cli.md): commands, JSON
-  fields, exit status, and guarded automation contracts
+  choosing between the CLI, `go.kenn.io/kwt`, `go.kenn.io/kwt/worktree`, local
+  daemon, tmux endpoints, Rex bridge, and SSH leases
+- [CLI reference](https://kwt.sh/docs/reference/cli.md): commands, JSON fields,
+  exit status, `kwt agent-hook`, `kwt session`, `kwt rex`, and SSH leases
 - [Pull-request automation](https://kwt.sh/docs/reference/pull-requests.md):
-  discover, import, inspect, and attach through the protected boundary
+  discover, import, inspect, and attach through the isolated PR boundary
 - [Configuration](https://kwt.sh/docs/reference/configuration.md):
-  config.toml, .kwt.toml trust, layouts, agents, setup, daemon, SSH, fleet
-- [Releases](https://kwt.sh/docs/releases.md): versioning and artifacts
-- [Changelog](https://kwt.sh/docs/changelog.md): release history
+  config.toml, .kwt.toml trust, layouts, agents, trusted PR merge drivers,
+  setup, daemon, SSH, and fleet settings
+- [Releases](https://kwt.sh/docs/releases.md): versioning and release artifacts
+- [Changelog](https://kwt.sh/docs/changelog.md): release history through
+  v0.10.0 and contributor acknowledgments
 - [Contributing](https://kwt.sh/docs/development/contributing.md): repository
-  layout and verification commands
+  layout, test runner, and docs build commands
 - [Threat model](https://kwt.sh/docs/development/threat-model.md): trusted
-  local state versus untrusted branch data
+  local state and untrusted branch boundaries
 - [Releasing kwt](https://kwt.sh/docs/development/releasing.md): maintainer
   tagging checklist
 
@@ -69,5 +76,5 @@ suffix. The Markdown versions are canonical for machine readers.
 
 - [GitHub repository](https://github.com/kenn-io/kwt): source, issues,
   releases
-- [Go package documentation](https://pkg.go.dev/go.kenn.io/kwt): the public
-  embeddable API
+- [Go package documentation](https://pkg.go.dev/go.kenn.io/kwt): public Go
+  services and `go.kenn.io/kwt/worktree`
