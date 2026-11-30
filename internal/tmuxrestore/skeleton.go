@@ -54,10 +54,6 @@ type BuiltWindow struct {
 	LayoutDiffers bool
 }
 
-// literalDir escapes dir for tmux, which expands formats such as #(command)
-// in start directories.
-func literalDir(dir string) string { return strings.ReplaceAll(dir, "#", "##") }
-
 // resolveDir returns dir, or home with false when dir no longer exists.
 func resolveDir(dir, home string) (string, bool) {
 	if dir != "" {
@@ -79,7 +75,7 @@ func (b Builder) CreateSession(ctx context.Context, s Session, first Window) (Cr
 		paneDir, paneOK = resolveDir(first.Panes[0].Dir, b.Home)
 	}
 	args := []string{"new-session", "-d", "-P", "-F",
-		"#{session_id}\t#{window_id}\t#{window_index}\t#{pane_id}", "-s", s.Name, "-c", literalDir(path)}
+		"#{session_id}\t#{window_id}\t#{window_index}\t#{pane_id}", "-s", s.Name, "-c", kwttmux.LiteralDirectory(path)}
 	if !first.AutoRename && first.Name != "" {
 		args = append(args, "-n", first.Name)
 	}
@@ -102,7 +98,8 @@ func (b Builder) CreateSession(ctx context.Context, s Session, first Window) (Cr
 	// A server started outside kwt can hold launcher state and configured
 	// credentials; the session masks them before any shell starts, as kwt's
 	// workspace sessions do.
-	for _, name := range b.maskedNames(ctx) {
+	masked, _ := b.MaskedNames(ctx, "")
+	for _, name := range masked {
 		args = append(args, ";", "set-environment", "-t", "="+s.Name, "-r", name)
 	}
 	// A reboot empties /tmp, and tmux given a socket path does not create
@@ -128,41 +125,70 @@ func (b Builder) CreateSession(ctx context.Context, s Session, first Window) (Cr
 	}
 	// The session directory is where later windows open; the first pane
 	// starts its shell in its own saved directory.
-	shell, err := b.shell(ctx, created.PaneID)
+	shell, err := b.Shell(ctx, created.PaneID)
 	if err != nil {
 		return created, err
 	}
-	respawn := append([]string{"respawn-pane", "-k", "-c", literalDir(paneDir), "-t", created.PaneID}, shell...)
+	respawn := append([]string{"respawn-pane", "-k", "-c", kwttmux.LiteralDirectory(paneDir), "-t", created.PaneID}, shell...)
 	if _, err := b.Tmux.Run(ctx, respawn...); err != nil {
 		return created, fmt.Errorf("start first pane of %q: %w", s.Name, err)
 	}
 	return created, nil
 }
 
-// maskedNames lists the variables a restored session hides from its panes:
-// kwt's launcher-state names and the configured credentials, spelled as the
-// server spells them when it has them. Masking a name the server lacks does
-// nothing, so a server that cannot be read still gets every known name.
-func (b Builder) maskedNames(ctx context.Context) []string {
+// MaskedNames lists launcher state and credentials hidden from panes. An empty
+// target preserves restore's best-effort global environment lookup; pane
+// launches require both the global and target environments to be readable.
+func (b Builder) MaskedNames(ctx context.Context, target string) ([]string, error) {
 	names := append(kwttmux.CanonicalStripExactNames(), b.Tmux.StripNames...)
-	if out, err := b.Tmux.Run(ctx, "show-environment", "-g"); err == nil {
-		server := kwttmux.ParseServerEnvNames(out)
-		names = append(names, kwttmux.CanonicalStripNames(server)...)
-		for _, name := range server {
-			if slices.ContainsFunc(b.Tmux.StripNames, func(s string) bool { return strings.EqualFold(s, name) }) {
-				names = append(names, name)
+	queries := [][]string{{"show-environment", "-g"}}
+	if target != "" {
+		queries = append(queries, []string{"show-environment", "-t", target})
+	}
+	for _, query := range queries {
+		out, err := b.Tmux.Run(ctx, query...)
+		if err != nil {
+			if target == "" {
+				continue
 			}
+			if query[1] == "-t" {
+				return nil, fmt.Errorf("read tmux environment for invoking tmux pane %s: %w", target, err)
+			}
+			return nil, fmt.Errorf("read tmux environment: %w", err)
 		}
+		names = append(names, kwttmux.ObservedStripNames(kwttmux.ParseServerEnvNames(out), b.Tmux.StripNames)...)
 	}
 	slices.Sort(names)
-	return slices.Compact(names)
+	return slices.Compact(names), nil
 }
 
-// shell returns the command restored panes start with: tmux's default shell
+// PaneMaskedNames lists what a pane added to an existing session must not
+// inherit: credentials and VS Code's launcher inputs, such as its askpass
+// helpers. GIT_ASKPASS goes with VS Code's askpass inputs, since VS Code's
+// helper cannot run without them. Other session settings, including EDITOR and
+// VIRTUAL_ENV, are the caller's own and stay.
+func (b Builder) PaneMaskedNames(ctx context.Context, target string) ([]string, error) {
+	names, err := b.MaskedNames(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	names = slices.DeleteFunc(names, func(name string) bool {
+		return !strings.HasPrefix(name, "VSCODE_") &&
+			!slices.ContainsFunc(b.Tmux.StripNames, func(s string) bool { return strings.EqualFold(s, name) })
+	})
+	if slices.ContainsFunc(names, func(name string) bool { return strings.HasPrefix(name, "VSCODE_GIT_ASKPASS_") }) {
+		names = append(names, "GIT_ASKPASS")
+		slices.Sort(names)
+		names = slices.Compact(names)
+	}
+	return names, nil
+}
+
+// Shell returns the command restored panes start with: tmux's default shell
 // for target, as a login shell. tmux would run default-command instead, and
 // that may start a program before the layout is ready or one that receives
 // the launch restore types for a shell.
-func (b Builder) shell(ctx context.Context, target string) ([]string, error) {
+func (b Builder) Shell(ctx context.Context, target string) ([]string, error) {
 	out, err := b.Tmux.Run(ctx, "display-message", "-p", "-t", target, "#{default-shell}")
 	if err != nil {
 		return nil, fmt.Errorf("read default shell: %w", err)
@@ -205,7 +231,7 @@ func (b Builder) Adopt(ctx context.Context, paneID string, first Window) (Create
 	if ok && dir != f[3] {
 		// Respawning without a command reruns kwt's login shell in the
 		// saved directory.
-		if _, err := b.Tmux.Run(ctx, "respawn-pane", "-k", "-c", literalDir(dir), "-t", paneID); err != nil {
+		if _, err := b.Tmux.Run(ctx, "respawn-pane", "-k", "-c", kwttmux.LiteralDirectory(dir), "-t", paneID); err != nil {
 			return created, fmt.Errorf("move first pane: %w", err)
 		}
 	}
@@ -232,11 +258,11 @@ func (b Builder) BuildWindow(ctx context.Context, sessionID string, index int, w
 		dir, ok = resolveDir(w.Panes[0].Dir, b.Home)
 	}
 	args := []string{"new-window", "-d", "-P", "-F", "#{window_id}\t#{pane_id}",
-		"-t", fmt.Sprintf("%s:%d", sessionID, index), "-c", literalDir(dir)}
+		"-t", fmt.Sprintf("%s:%d", sessionID, index), "-c", kwttmux.LiteralDirectory(dir)}
 	if !w.AutoRename && w.Name != "" {
 		args = append(args, "-n", w.Name)
 	}
-	shell, err := b.shell(ctx, sessionID)
+	shell, err := b.Shell(ctx, sessionID)
 	if err != nil {
 		return BuiltWindow{}, err
 	}
@@ -269,14 +295,14 @@ func (b Builder) fill(ctx context.Context, windowID string, first BuiltPane, w W
 		"-x", fmt.Sprint(max(w.Width, room)), "-y", fmt.Sprint(max(w.Height, room))); err != nil {
 		return built, fmt.Errorf("size window: %w", err)
 	}
-	shell, err := b.shell(ctx, windowID)
+	shell, err := b.Shell(ctx, windowID)
 	if err != nil {
 		return built, err
 	}
 	newest := first.ID
 	for _, pane := range w.Panes[1:] {
 		dir, ok := resolveDir(pane.Dir, b.Home)
-		split := append([]string{"split-window", "-d", "-P", "-F", "#{pane_id}", "-c", literalDir(dir), "-t", newest}, shell...)
+		split := append([]string{"split-window", "-d", "-P", "-F", "#{pane_id}", "-c", kwttmux.LiteralDirectory(dir), "-t", newest}, shell...)
 		out, err := b.Tmux.Run(ctx, append(split, ";", "select-layout", "-t", windowID, "even-vertical")...)
 		if err != nil {
 			return built, fmt.Errorf("split pane %d: %w", pane.Index, err)
@@ -297,7 +323,7 @@ func (b Builder) fill(ctx context.Context, windowID string, first BuiltPane, w W
 		}
 		if pane.PresetAgent != "" {
 			if _, err := b.Tmux.Run(ctx, "set-option", "-p", "-t", built.Panes[i].ID,
-				kwttmux.PaneAgentOption, pane.PresetAgent); err != nil {
+				kwttmux.PaneAgentOption, kwttmux.LiteralArg(pane.PresetAgent)); err != nil {
 				return built, fmt.Errorf("mark pane %d agent: %w", pane.Index, err)
 			}
 		}

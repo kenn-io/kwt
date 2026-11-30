@@ -139,7 +139,7 @@ func init() {
 // configuration.
 func sessionSkipsConfig(cmd *cobra.Command) bool {
 	switch cmd {
-	case sessionSnapshotCmd, sessionDismissCmd, sessionForgetCmd, sessionExecCmd:
+	case sessionSnapshotCmd, sessionDismissCmd, sessionForgetCmd, sessionExecCmd, sessionPaneShellCmd:
 		return true
 	}
 	return false

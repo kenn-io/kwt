@@ -384,6 +384,23 @@ func (r *WorkspaceRunner) AttachProtected(
 	return r.tmux.AttachSessionWithoutEnvironment(ctx, session)
 }
 
+// LiteralArg protects data ending in a semicolon from tmux's command parser.
+func LiteralArg(arg string) string {
+	if strings.HasSuffix(arg, ";") {
+		return strings.TrimSuffix(arg, ";") + `\;`
+	}
+	return arg
+}
+
+// LiteralDirectory protects a start directory from tmux format and command parsing.
+func LiteralDirectory(dir string) string {
+	dir = strings.ReplaceAll(dir, "#", "##")
+	if strings.HasSuffix(dir, ";") {
+		dir += "/."
+	}
+	return dir
+}
+
 // ValidateStartDirectory rejects paths tmux would interpret as format syntax
 // when they are passed as pane and window start directories.
 func ValidateStartDirectory(worktreeDir string) error {
@@ -533,20 +550,14 @@ func deriveSessionStripNames(
 	var serverDerived, sessionDerived []string
 	if output, err := environment.GlobalEnvironmentContext(ctx); err == nil {
 		serverNames := ParseServerEnvNames(output)
-		serverDerived = append(
-			CanonicalStripNames(serverNames),
-			matchingProtectedNames(serverNames, extraStripNames)...,
-		)
+		serverDerived = ObservedStripNames(serverNames, extraStripNames)
 	} else if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
 	if sessionExists {
 		if output, err := environment.SessionEnvironmentContext(ctx, session); err == nil {
 			sessionNames := ParseServerEnvNames(output)
-			sessionDerived = append(
-				CanonicalStripNames(sessionNames),
-				matchingProtectedNames(sessionNames, extraStripNames)...,
-			)
+			sessionDerived = ObservedStripNames(sessionNames, extraStripNames)
 		} else if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
@@ -584,6 +595,11 @@ func matchingProtectedNames(names, protectedNames []string) []string {
 		}
 	}
 	return matched
+}
+
+// ObservedStripNames applies the canonical and protected-name policy to observed names.
+func ObservedStripNames(names, protectedNames []string) []string {
+	return append(CanonicalStripNames(names), matchingProtectedNames(names, protectedNames)...)
 }
 
 // create spawns the first pane as an inert placeholder (it spawns before the

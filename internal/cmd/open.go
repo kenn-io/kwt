@@ -22,6 +22,8 @@ import (
 )
 
 var (
+	openPaneMode             bool
+	openAgent                string
 	openLayout               string
 	openSelectLayout         bool
 	openStartSession         bool
@@ -61,7 +63,8 @@ var openCmd = &cobra.Command{
 directory and attach to its tmux workspace, creating the workspace with the
 resolved layout if it does not yet exist. A pattern filters the worktree list.
 An exact worktree path or registered directory workspace path resolves directly.
-Add --start-session to create or repair the workspace without attaching.`,
+Add --start-session to create or repair the workspace without attaching.
+Add --pane inside tmux to split the current pane and open a shell in the worktree.`,
 	Example: `  # Pick a worktree and open its workspace
   kwt open
 
@@ -73,6 +76,9 @@ Add --start-session to create or repair the workspace without attaching.`,
 
   # Open a registered directory workspace
   kwt open /path/to/directory-workspace
+
+  # Open a worktree in a new tmux pane running a configured agent
+  kwt open mybranch --pane --agent codex
 
   # Force a specific layout
   kwt open --layout focus
@@ -89,6 +95,9 @@ Add --start-session to create or repair the workspace without attaching.`,
 
 func init() {
 	rootCmd.AddCommand(openCmd)
+	openCmd.Flags().BoolVar(&openPaneMode, "pane", false, "open a worktree in a new tmux pane")
+	openCmd.Flags().StringVar(&openAgent, "agent", "", "run a configured agent in the new pane")
+
 	openCmd.Flags().StringVar(&openLayout, "layout", "", "Workspace layout preset to launch (\"none\" = blank session)")
 	openCmd.Flags().BoolVarP(&openSelectLayout, "select-layout", "L", false,
 		"Fuzzy-pick a workspace layout")
@@ -107,6 +116,10 @@ func init() {
 	openCmd.MarkFlagsMutuallyExclusive("start-session", "select-layout")
 }
 
+// openPaneWorkspaceFlags configure a workspace session, which pane mode does
+// not create.
+var openPaneWorkspaceFlags = []string{"layout", "select-layout", "start-session", "json", "expected-repository", "expected-registration", "expected-generation", "expected-session"}
+
 func runOpen(cmd *cobra.Command, args []string) error {
 	return ExecuteWithContext(false, func(ctx *CommandContext) error {
 		return runOpenWithContext(cmd, args, ctx)
@@ -118,6 +131,17 @@ func runOpenWithContext(
 	args []string,
 	ctx *CommandContext,
 ) error {
+	if openPaneMode {
+		for _, flag := range openPaneWorkspaceFlags {
+			if commandFlagChanged(cmd, flag) {
+				return fmt.Errorf("--pane cannot be used with --%s", flag)
+			}
+		}
+		return runOpenPane(commandContext(cmd), ctx, args, openAgent, commandFlagChanged(cmd, "agent"))
+	}
+	if commandFlagChanged(cmd, "agent") {
+		return fmt.Errorf("--agent requires --pane")
+	}
 	guardedOpen, err := validateExpectedOpenFlags(cmd, args)
 	if err != nil {
 		return err

@@ -131,19 +131,21 @@ func TestBuildMarksPanesWhereAPresetStartedAnAgent(t *testing.T) {
 	tm := privateSocket(t)
 	startServer(t, tm, "-s", "src")
 	mustRun(t, tm, "split-window", "-t", "src")
+	mustRun(t, tm, "split-window", "-t", "src")
 	mustRun(t, tm, "set-option", "-p", "-t", "src:.1", kwttmux.PaneAgentOption, "roborev")
+	mustRun(t, tm, "set-option", "-p", "-t", "src:.2", kwttmux.PaneAgentOption, kwttmux.LiteralArg("demo;"))
 	snap, err := ReadSnapshot(t.Context(), tm)
 	require.NoError(t, err)
 
 	_, built := rebuild(t, Builder{Tmux: tm, Token: "tok", Home: t.TempDir()}, snap, "src", "copy")
 
-	require.Len(t, built[0].Panes, 2)
+	require.Len(t, built[0].Panes, 3)
 	marks := []string{}
 	for _, pane := range built[0].Panes {
 		marks = append(marks, strings.TrimSpace(mustRun(t, tm, "display", "-p", "-t", pane.ID,
 			"#{"+kwttmux.PaneAgentOption+"}")))
 	}
-	assert.Equal(t, []string{"", "roborev"}, marks)
+	assert.Equal(t, []string{"", "roborev", "demo;"}, marks)
 }
 
 func TestFinishRestoresActiveWindowPaneAndZoom(t *testing.T) {
