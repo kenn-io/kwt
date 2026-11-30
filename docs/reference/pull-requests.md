@@ -218,12 +218,15 @@ matching session remove-markers before any imported-workspace shell starts.
 Because tmux options are mutable by processes with socket access, filtering
 `update-environment` is defense in depth; the protected attach command always
 passes `-E` and never relies on that option for enforcement. Operational state
-such as `KWT_HOME` remains available inside the workspace.
+such as `KWT_HOME` remains available inside the workspace. Filtering applies
+only to kwt-managed credential variables; ordinary exported credentials remain
+the user's responsibility (see the
+[threat model](../development/threat-model.md#secrets-and-machine-level-policy)).
 
 Kwt reuses an existing session on that isolated socket only when the session
 carries the matching workspace marker and both its server and session
-environments are credential-free. A rejected protected session must be
-removed before retrying.
+environments are free of kwt-managed credentials. A rejected protected session
+must be removed before retrying.
 
 `kwt list --json` reads the same provenance store before it labels worktrees
 with `tmux_socket_name` and `tmux_attach_mode`. If that store cannot be read or

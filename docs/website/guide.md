@@ -86,8 +86,11 @@ See [Inspect current state](https://kwt.sh/docs/workflows/worktree-maintenance/#
 `kwt pr import <id> --project <slug> --json` creates an inert worktree and sets
 up per-worktree push routing so plain `git push` targets the contributor's
 branch. Attach through `kwt pr attach <path>`, which runs the PR on its own
-isolated tmux socket. `kwt open` and the dashboard refuse imported pull-request
-worktrees.
+tmux socket, strips [kwt's own credential variables](https://kwt.sh/docs/reference/pull-requests/#automation-contract),
+and disables tmux client-environment updates on attach. Ordinary exported
+credentials remain your responsibility (see the
+[threat model](https://kwt.sh/docs/development/threat-model/#secrets-and-machine-level-policy)).
+`kwt open` and the dashboard refuse imported pull-request worktrees.
 
 See [Pull-request automation](https://kwt.sh/docs/reference/pull-requests/) and
 [kwt pr](https://kwt.sh/docs/reference/cli/#kwt-pr).

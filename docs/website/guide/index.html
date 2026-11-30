@@ -208,7 +208,7 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
           <div class="guide-copy">
             <h2>Import a pull request</h2>
             <p><code>kwt pr list</code> fetches a project's pull requests from GitHub. <code>kwt pr import</code> creates an inert worktree and sets up per-worktree push routing so plain <code>git push</code> targets the contributor's branch. Repository setup and agent commands stay off by default.</p>
-            <p>Attach through <code>kwt pr attach</code>, which runs the PR on its own isolated tmux socket without importing your credential environment variables. <code>kwt open</code> and the dashboard refuse imported pull-request worktrees.</p>
+            <p>Attach through <code>kwt pr attach</code>, which runs the PR on its own tmux socket, strips <a href="/docs/reference/pull-requests/#automation-contract">kwt's own credential variables</a>, and disables tmux client-environment updates on attach. Ordinary exported credentials remain your responsibility (see the <a href="/docs/development/threat-model/#secrets-and-machine-level-policy">threat model</a>). <code>kwt open</code> and the dashboard refuse imported pull-request worktrees.</p>
             <p><a href="/docs/reference/pull-requests/">Pull-request automation</a> · <a href="/docs/reference/cli/#kwt-pr">kwt pr</a></p>
           </div>
           <div class="guide-media">
