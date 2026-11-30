@@ -24,6 +24,7 @@ import (
 type fakeDaemonSSHLease struct {
 	mu         sync.Mutex
 	mode       kwt.SSHLeaseMode
+	arguments  []string
 	touches    int
 	releases   int
 	touchErr   error
@@ -59,7 +60,10 @@ func (l *fakeDaemonSSHLease) Mode() kwt.SSHLeaseMode {
 	return l.mode
 }
 func (*fakeDaemonSSHLease) Generation() uint64 { return 17 }
-func (*fakeDaemonSSHLease) Arguments(context.Context) ([]string, error) {
+func (l *fakeDaemonSSHLease) Arguments(context.Context) ([]string, error) {
+	if len(l.arguments) > 0 {
+		return append([]string(nil), l.arguments...), nil
+	}
 	return []string{"-S", "/private/control"}, nil
 }
 func (l *fakeDaemonSSHLease) Touch() error {
@@ -226,10 +230,18 @@ func TestServerAcquiresTouchesAndReleasesSSHLease(t *testing.T) {
 	lease.mu.Unlock()
 }
 
-func TestServerRejectsMasterlessSSHLease(t *testing.T) {
+func TestServerAcquiresTouchesAndReleasesMasterlessSSHLease(t *testing.T) {
 	hub := NewOperationHub(t.Context(), OperationHubOptions{})
 	gate := NewGate(time.Now())
-	lease := &fakeDaemonSSHLease{mode: kwt.SSHLeaseModeMasterless}
+	lease := &fakeDaemonSSHLease{
+		mode: kwt.SSHLeaseModeMasterless,
+		arguments: []string{
+			"-F", "/private/config",
+			"-o", "StrictHostKeyChecking=yes",
+			"-o", "ControlMaster=no", "-o", "ControlPersist=no", "-S", "none",
+			"-o", "BatchMode=yes",
+		},
+	}
 	handler := NewServer(ServerOptions{
 		Token: "secret", ExpectedHost: "127.0.0.1:43210",
 		Status:     &testStatusProvider{status: Status{State: StateReady}},
@@ -250,6 +262,62 @@ func TestServerRejectsMasterlessSSHLease(t *testing.T) {
 	response := serveSSHRequest(t, handler, http.MethodPost, sshLeaseRoute, requestBody)
 	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
 	subscription, err := hub.Subscribe("masterless-operation", 0)
+	require.NoError(t, err)
+	defer subscription.Close()
+	var result SSHLeaseResult
+	for retained := range subscription.Events() {
+		var event service.OperationEvent
+		require.NoError(t, json.Unmarshal([]byte(retained.encoded), &event))
+		if event.Kind == service.OperationEventComplete {
+			require.Nil(t, event.Failure)
+			require.NoError(t, json.Unmarshal(event.Result, &result))
+			break
+		}
+	}
+	assert.NotEmpty(t, result.LeaseID)
+	assert.Equal(t, kwt.SSHLeaseModeMasterless, result.Mode)
+	assert.Equal(t, lease.arguments, result.Arguments)
+	assert.Equal(t, 1, gate.Snapshot().ActiveLeases)
+
+	response = serveSSHRequest(
+		t, handler, http.MethodPost, "/api/v1/ssh/leases/"+result.LeaseID+"/touch", nil,
+	)
+	assert.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
+	response = serveSSHRequest(
+		t, handler, http.MethodDelete, "/api/v1/ssh/leases/"+result.LeaseID, nil,
+	)
+	assert.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
+	assert.Equal(t, 0, gate.Snapshot().ActiveLeases)
+	lease.mu.Lock()
+	assert.Equal(t, 1, lease.touches)
+	assert.Equal(t, 1, lease.releases)
+	lease.mu.Unlock()
+}
+
+func TestServerRejectsUnsupportedSSHLeaseMode(t *testing.T) {
+	hub := NewOperationHub(t.Context(), OperationHubOptions{})
+	gate := NewGate(time.Now())
+	lease := &fakeDaemonSSHLease{mode: kwt.SSHLeaseMode("unexpected")}
+	handler := NewServer(ServerOptions{
+		Token: "secret", ExpectedHost: "127.0.0.1:43210",
+		Status:     &testStatusProvider{status: Status{State: StateReady}},
+		Operations: hub, Gate: gate,
+		SSHLifecycle: &fakeDaemonSSHLifecycle{lease: lease},
+	})
+	requestBody, err := json.Marshal(SSHLeaseOperationRequest{
+		OperationID: "unsupported-mode-operation",
+		Lease: kwt.SSHLeaseRequest{
+			Snapshot: kwt.SSHRouteSnapshot{
+				LogicalTarget: kwt.SSHTarget{Hostname: "build.example.test"},
+				RouteIdentity: "route-one", ProjectionPolicy: kwt.SSHProjectionPolicyV2,
+			},
+			WorkingDirectory: "/workspace", Environment: []string{"PATH=/usr/bin"},
+		},
+	})
+	require.NoError(t, err)
+	response := serveSSHRequest(t, handler, http.MethodPost, sshLeaseRoute, requestBody)
+	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
+	subscription, err := hub.Subscribe("unsupported-mode-operation", 0)
 	require.NoError(t, err)
 	defer subscription.Close()
 	var failure *service.Descriptor

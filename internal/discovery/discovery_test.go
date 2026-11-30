@@ -90,6 +90,8 @@ func ensureDiscoveryRepoTemplate(t *testing.T) string {
 	require.NoError(t, err)
 	repo := &TestRepository{Path: dir}
 	require.NoError(t, repo.run("init", "-b", "main"))
+	// Keep background maintenance from changing files while tests copy this repository.
+	require.NoError(t, repo.run("config", "maintenance.auto", "false"))
 	require.NoError(t, repo.run("config", "user.name", "Test User"))
 	require.NoError(t, repo.run("config", "user.email", "test@example.com"))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Test Repository\n"), 0o644))

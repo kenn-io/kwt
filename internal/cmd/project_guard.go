@@ -22,41 +22,39 @@ func runWorktreeSessionEstablishment(
 	protectedNames []string,
 	establish func(string) error,
 ) (string, error) {
+	var sessionName string
+	err := runGuardedWorktreeOperation(ctx, worktreePath, func(mainPath string, projects []models.Project) error {
+		var establishErr error
+		sessionName, establishErr = withCurrentWorktreeSession(ctx, mainPath, worktreePath, expectedGeneration, projects, protectedNames, establish)
+		return establishErr
+	})
+	return sessionName, err
+}
+
+func runGuardedWorktreeOperation(ctx context.Context, worktreePath string, operation func(string, []models.Project) error) error {
 	mainPath, err := git.NewWithContext(ctx, worktreePath).GetMainRepositoryPath()
 	if err != nil {
-		return "", fmt.Errorf("resolve selected repository root: %w", err)
+		return fmt.Errorf("resolve selected repository root: %w", err)
 	}
 	home, err := config.CanonicalHome()
 	if err != nil {
-		return "", err
+		return err
 	}
 	expansion, err := kwt.CaptureExpansionContext()
 	if err != nil {
-		return "", err
+		return err
 	}
 	guard, err := observeGuardedProjectOperation(ctx, home, mainPath, expansion)
 	if err != nil {
-		return "", err
+		return err
 	}
 	projects := []models.Project(nil)
 	if guard.claim != nil {
 		projects = []models.Project{guard.claim.Registration.Effective}
 	}
-	var sessionName string
-	err = guard.run(ctx, func() error {
-		var establishErr error
-		sessionName, establishErr = withCurrentWorktreeSession(
-			ctx,
-			mainPath,
-			worktreePath,
-			expectedGeneration,
-			projects,
-			protectedNames,
-			establish,
-		)
-		return establishErr
+	return guard.run(ctx, func() error {
+		return operation(mainPath, projects)
 	})
-	return sessionName, err
 }
 
 func withCurrentWorktreeSession(
@@ -69,11 +67,7 @@ func withCurrentWorktreeSession(
 	establish func(string) error,
 ) (string, error) {
 	var sessionName string
-	repo, err := git.New(mainPath).WorktreeRepository(ctx, nil)
-	if err != nil {
-		return "", err
-	}
-	err = repo.WithIdentity(ctx, worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Value: expectedGeneration}, func(*shared.Scope) error {
+	err := withCurrentWorktreeIdentity(ctx, mainPath, worktreePath, expectedGeneration, func() error {
 		var err error
 		sessionName, _, err = lifecycle.ResolveCurrentWorktreeSessionIdentity(
 			ctx,
@@ -85,9 +79,18 @@ func withCurrentWorktreeSession(
 			return err
 		}
 		return establish(sessionName)
-	},
-	)
+	})
 	return sessionName, err
+}
+
+func withCurrentWorktreeIdentity(ctx context.Context, mainPath, worktreePath, expectedGeneration string, operation func() error) error {
+	repo, err := git.NewWithContext(ctx, mainPath).WorktreeRepository(ctx, nil)
+	if err != nil {
+		return err
+	}
+	return repo.WithIdentity(ctx, worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Value: expectedGeneration}, func(*shared.Scope) error {
+		return operation()
+	})
 }
 
 func commandFlagChanged(cmd *cobra.Command, name string) bool {

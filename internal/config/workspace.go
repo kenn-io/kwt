@@ -74,7 +74,18 @@ func RegisterWorkspace(workspace models.Workspace) (models.Workspace, error) {
 // UnregisterWorkspace removes a directory workspace from the global config by
 // name. The directory itself is never touched.
 func UnregisterWorkspace(name string) error {
-	name = strings.TrimSpace(name)
+	return unregisterWorkspace(strings.TrimSpace(name), "")
+}
+
+// UnregisterWorkspaceIfPath removes only the confirmed name and absolute path.
+func UnregisterWorkspaceIfPath(name, expectedPath string) error {
+	if !filepath.IsAbs(expectedPath) || strings.ContainsRune(expectedPath, 0) {
+		return fmt.Errorf("expected an absolute workspace path")
+	}
+	return unregisterWorkspace(name, expectedPath)
+}
+
+func unregisterWorkspace(name, expectedPath string) error {
 	var workspaces []models.Workspace
 	configPath := filepath.Join(getConfigDir(), configName+"."+configType)
 	if _, err := (globalConfigStore{path: configPath}).mutate(
@@ -85,13 +96,26 @@ func UnregisterWorkspace(name string) error {
 			kept := workspaces[:0]
 			removed := false
 			for _, workspace := range workspaces {
-				if strings.EqualFold(workspace.Name, name) {
+				matches := workspace.Name == name
+				if expectedPath == "" {
+					matches = strings.EqualFold(workspace.Name, name)
+				} else if matches {
+					path, err := normalizeProjectPath(workspace.Path)
+					if err != nil {
+						return false, err
+					}
+					matches = path == expectedPath
+				}
+				if matches {
 					removed = true
 					continue
 				}
 				kept = append(kept, workspace)
 			}
 			if !removed {
+				if expectedPath != "" {
+					return false, fmt.Errorf("workspace registration changed for %q; confirm the current path", name)
+				}
 				if len(workspaces) == 0 {
 					return false, fmt.Errorf("no workspace named %q; no workspaces registered", name)
 				}

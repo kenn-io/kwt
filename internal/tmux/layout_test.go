@@ -65,6 +65,11 @@ func TestBuildPaneCommandSequenceMarksPresetAgents(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
+func TestBuildPaneCommandSequenceKeepsAgentSemicolonLiteral(t *testing.T) {
+	got := BuildPaneCommandSequence([]string{"%1"}, []string{"demo"}, []string{"demo;"})
+	assert.Equal(t, []string{"set-option", "-p", "-t", "%1", PaneAgentOption, `demo\;`}, got[0])
+}
+
 func TestValidateLayouts(t *testing.T) {
 	tests := []struct {
 		name        string

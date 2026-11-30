@@ -122,8 +122,9 @@ func TestScopedImportFinalizesGenerationWithoutRelocking(t *testing.T) {
 	clone := filepath.Join(t.TempDir(), "clone")
 	git(t, origin, "clone", origin, clone)
 	repo := open(t, clone, kwtPolicy())
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
+	// Import starts many Git processes, which can exceed a short deadline on
+	// Windows. Let the test runner bound deadlocks without timing normal work.
+	ctx := t.Context()
 	var created worktree.CreateResult
 	require.NoError(t, repo.WithLock(ctx, func(scope *worktree.Scope) error {
 		var err error

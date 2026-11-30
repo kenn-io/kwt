@@ -334,11 +334,16 @@ Multiplexed-client arguments reapply the final target's reviewed
 `SetEnv` values remain in daemon-owned ephemeral configuration rather than
 appearing in argv.
 
-The daemon lease bridge requires a persistent OpenSSH master. A platform that
-cannot provide multiplexing returns `ssh_route_unreviewable` instead of
-publishing direct-connect arguments outside the daemon's prompt and trust
-boundary. The embeddable Go API may still return a masterless lease to an
-in-process owner that provides that direct execution boundary itself.
+On platforms where OpenSSH does not support persistent multiplexing (such as
+Windows), `kwt ssh lease` runs a connect-time verification probe through the
+daemon's forced askpass channel so host-key review still happens before the
+lease completes. Interactive password and passphrase prompts are rejected with
+`ssh_interaction_required` because no persistent master exists to hold them
+across follow-up commands; use an SSH key, the OpenSSH agent, or browser
+authentication instead. Published masterless lease arguments lock
+`StrictHostKeyChecking=yes`, `ControlMaster=no`, `ControlPersist=no`,
+`-S none`, and `BatchMode=yes`, while the daemon retains and cleans up any
+private projection file on release or expiry.
 
 The daemon expires a lease after thirty seconds without a successful touch.
 Release and expiry cleanup are bounded; a timed-out cleanup retains the lease
@@ -429,6 +434,20 @@ env -u TMUX_TMPDIR tmux -L kwt list-sessions
 Kwt deliberately removes `TMUX_TMPDIR` for the canonical server, so clients
 that attach independently, including remote clients, must do the same.
 
+Inside tmux 3.0 or newer, `kwt open <worktree> --pane` splits the invoking
+pane and starts a login shell in the Git worktree. tmux selects the new pane.
+`--agent <name>` requires `--pane` and starts the pane's shell with that
+configured agent as its command. When the agent exits, tmux's `remain-on-exit`
+option decides what happens to the pane. With `off`, the pane closes. With
+`on`, it stays open. With `failed` (tmux 3.2 or newer), it stays open only
+when the agent exits with an error. Pane mode creates or repairs no workspace
+session and applies no layout, so it rejects `--layout`, `--select-layout`,
+`--start-session`, `--json`, and `--expected-*`. It opens Git worktrees only.
+Protected pull-request workspaces still require `kwt pr attach`. Credential and
+VS Code launcher variables are removed from the new pane without changing the
+caller's tmux environment. When VS Code's askpass variables are present,
+`GIT_ASKPASS` goes with them, since VS Code's helper cannot run without them.
+
 An exact worktree-root path is resolved directly from Git before pattern
 matching, including registered primary checkouts and linked worktrees outside
 the configured global worktree base.
@@ -494,6 +513,10 @@ and browsing never creates or changes kwt settings.
 command accepts its name and unregisters it without deleting the directory or
 killing a live tmux session. `workspace list` reports registered directories
 and session state.
+
+Use `workspace remove --if-path <path> -- <name>` with the exact name and
+absolute path reported by `workspace list --json`. Kwt checks both under the
+registry lock and leaves the registration in place if either has changed.
 
 `workspace list --json` emits an array of objects with `name`, canonical
 absolute `path`, effective `session_name`, and boolean `session_live`. An empty
@@ -765,6 +788,8 @@ sessions have an agent waiting for you.
 ```sh
 kwt agent-hook install                  # every agent set up on this host
 kwt agent-hook install --agent codex
+kwt agent-hook install --dry-run        # preview changes
+kwt agent-hook uninstall --dry-run --json # list hooks that would be removed
 kwt agent-hook status --json
 kwt agent-hook uninstall
 ```
@@ -775,6 +800,13 @@ agent whose config directory is missing is an error. Reinstalling replaces
 kwt's earlier hooks, including ones that point at a different kwt path, and
 keeps hooks owned by other tools. Codex asks you to trust new hooks once
 through `/hooks`.
+
+Use `--dry-run` with `install` or `uninstall` to preview config changes
+without writing files, running hooks, or granting trust. Preview JSON includes
+`dry_run: true`. With `--json`, install
+lists each agent checked, its config path, and whether it would change;
+uninstall lists agents with kwt hooks to remove. An uninstall preview with
+nothing to remove prints no text, or an empty agents list with `--json`.
 
 Each hook writes the tmux pane option `@kwt_agent` on the pane the agent
 runs in:

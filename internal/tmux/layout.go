@@ -132,7 +132,7 @@ func BuildPaneCommandSequence(paneIDs, panes, agents []string) [][]string {
 			continue
 		}
 		if i < len(agents) && agents[i] != "" {
-			seq = append(seq, []string{"set-option", "-p", "-t", paneIDs[i], PaneAgentOption, agents[i]})
+			seq = append(seq, []string{"set-option", "-p", "-t", paneIDs[i], PaneAgentOption, LiteralArg(agents[i])})
 		}
 		seq = append(seq,
 			[]string{"send-keys", "-t", paneIDs[i], "-l", "--", cmd},
@@ -185,12 +185,8 @@ func validatePaneCommand(layoutName string, pane string, agents map[string]strin
 	if agent == "" {
 		return fmt.Errorf("layout %q has empty agent reference", layoutName)
 	}
-	command, ok := agents[agent]
-	if !ok {
-		return fmt.Errorf("layout %q references unknown agent %q", layoutName, agent)
-	}
-	if strings.TrimSpace(command) == "" {
-		return fmt.Errorf("layout %q references agent %q with empty command", layoutName, agent)
+	if _, err := ResolveAgentCommand(agent, agents); err != nil {
+		return fmt.Errorf("layout %q references %w", layoutName, err)
 	}
 	return nil
 }
@@ -211,16 +207,25 @@ func ResolvePaneCommands(layout models.Layout, agents map[string]string) (models
 			resolved.Agents = make([]string, len(resolved.Panes))
 		}
 		resolved.Agents[i] = agent
-		command, ok := agents[agent]
-		if !ok {
-			return models.Layout{}, fmt.Errorf("layout %q references unknown agent %q", layout.Name, agent)
-		}
-		if strings.TrimSpace(command) == "" {
-			return models.Layout{}, fmt.Errorf("layout %q references agent %q with empty command", layout.Name, agent)
+		command, err := ResolveAgentCommand(agent, agents)
+		if err != nil {
+			return models.Layout{}, fmt.Errorf("layout %q references %w", layout.Name, err)
 		}
 		resolved.Panes[i] = command
 	}
 	return resolved, nil
+}
+
+// ResolveAgentCommand validates and resolves a configured agent name.
+func ResolveAgentCommand(agent string, agents map[string]string) (string, error) {
+	command, ok := agents[agent]
+	if !ok {
+		return "", fmt.Errorf("unknown agent %q", agent)
+	}
+	if strings.TrimSpace(command) == "" {
+		return "", fmt.Errorf("agent %q with empty command", agent)
+	}
+	return command, nil
 }
 
 func agentReference(pane string) (string, bool) {

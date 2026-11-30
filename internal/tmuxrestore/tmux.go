@@ -128,6 +128,10 @@ func (e *CommandError) Error() string {
 	if i := slices.Index(args, ResumeOption); i >= 0 && i+1 < len(args) {
 		args[i+1] = "<record>"
 	}
+	// Pane agent commands are passed to an interactive shell as one argument.
+	if len(args) >= 4 && args[0] == "split-window" && args[len(args)-3] == "-i" && args[len(args)-2] == "-c" {
+		args[len(args)-1] = "<command>"
+	}
 	return fmt.Sprintf("tmux %s: %v: %s", strings.Join(args, " "), e.Err, e.Stderr)
 }
 
