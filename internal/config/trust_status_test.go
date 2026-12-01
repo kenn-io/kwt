@@ -130,3 +130,52 @@ func TestTrustTargetConfigMissing(t *testing.T) {
 type declinePrompter struct{}
 
 func (declinePrompter) PromptTrust(string, []byte) (bool, error) { return false, nil }
+
+// A link to an already-trusted file must still be skipped, while a linked
+// parent directory keeps working.
+func TestTargetConfigTrustMatchesLoaderForLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	t.Setenv("KWT_HOME", t.TempDir())
+	trustedDir := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(trustedDir, ".kwt.toml"),
+		[]byte("[layouts]\ndefault = \"review\"\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TrustTargetConfig(DefaultTrustStorePath(), trustedDir, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("linked config file", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Symlink(
+			filepath.Join(trustedDir, ".kwt.toml"),
+			filepath.Join(dir, ".kwt.toml"),
+		); err != nil {
+			t.Fatal(err)
+		}
+		if got := TargetConfigTrust(DefaultTrustStorePath(), dir); got != ConfigUnsafe {
+			t.Fatalf("TargetConfigTrust() = %q, want unsafe", got)
+		}
+		if layout, err := LoadRepoLayoutDefault(dir, false); err != nil || layout != "" {
+			t.Fatalf("load through linked file = (%q, %v), want skipped", layout, err)
+		}
+	})
+
+	t.Run("linked parent directory", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "repo")
+		if err := os.Symlink(trustedDir, link); err != nil {
+			t.Fatal(err)
+		}
+		if got := TargetConfigTrust(DefaultTrustStorePath(), link); got != ConfigTrusted {
+			t.Fatalf("TargetConfigTrust() = %q, want trusted", got)
+		}
+		if layout, err := LoadRepoLayoutDefault(link, false); err != nil || layout != "review" {
+			t.Fatalf("load through linked parent = (%q, %v), want review", layout, err)
+		}
+	})
+}
