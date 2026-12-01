@@ -128,7 +128,7 @@ func getLocalConfigPath() string {
 //     machine-level credentials, endpoints, and process authority.
 //
 // For repository_settings, merging is done by the `repository` field as the key.
-func mergeLocalConfig(store *TrustStore, prompter trustPrompter, interactive bool) error {
+func mergeLocalConfig(store *TrustStore, prompter TrustPrompter, interactive bool) error {
 	viper.Set(cwdLocalNamingTemplateMarker, false)
 	viper.Set(cwdLocalNamingSanitizeMarker, false)
 	rawPath := getLocalConfigPath()
@@ -436,16 +436,16 @@ func MergeCwdLocal() error {
 
 // LoadRepoLayoutDefault reads <repoRoot>/.kwt.toml (trust-gated, in isolation)
 // and returns its layouts.default. Returns "" when the file is absent,
-// untrusted in a non-interactive session, declined, or has no default. It does
-// not touch the global viper singleton, so it is safe for cross-project use by
-// `open`.
+// untrusted in a non-interactive session, declined, a symlink or not a regular
+// file, or has no default. It does not touch the global viper singleton, so it
+// is safe for cross-project use by `open`.
 func LoadRepoLayoutDefault(repoRoot string, interactive bool) (string, error) {
 	path := filepath.Join(repoRoot, localConfigName+"."+configType)
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
 
-	absPath, err := normalizeConfigPath(path)
+	absPath, err := normalizeTargetConfigPath(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "kwt: skipping target config: %v\n", err)
 		return "", nil

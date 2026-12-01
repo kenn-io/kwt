@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/tmux"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
@@ -424,4 +425,38 @@ func TestWorkspaceRemoveWarnsOnSessionCheckError(t *testing.T) {
 	require.NoError(t, err, "the session check is advisory; it must not fail the remove")
 	assert.Contains(t, stdout.String(), "unregistered workspace notes")
 	assert.Contains(t, stderr.String(), "warning: could not check for a live session")
+}
+
+func TestWorkspaceListJSONReportsConfigTrust(t *testing.T) {
+	resetWorkspaceCommandDeps(t)
+	t.Setenv("KWT_HOME", t.TempDir())
+	workspaceJSON = true
+	t.Cleanup(func() { workspaceJSON = false })
+	plain, untrusted, trusted := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, dir := range []string{untrusted, trusted} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".kwt.toml"), []byte("[naming]\n"), 0o600))
+	}
+	_, err := config.TrustTargetConfig(config.DefaultTrustStorePath(), trusted, nil)
+	require.NoError(t, err)
+	workspaces := []models.Workspace{
+		{Name: "plain", Path: plain},
+		{Name: "untrusted", Path: untrusted},
+		{Name: "trusted", Path: trusted},
+	}
+	loadWorkspaceConfig = func() (*models.Config, error) {
+		return &models.Config{Workspaces: workspaces}, nil
+	}
+	resolveDirectorySessions = func(got []models.Workspace) ([]workspaceRuntime.Session, error) {
+		return testDirectorySessions(got, ""), nil
+	}
+
+	cmd, stdout, _ := fleetTestCommand()
+	require.NoError(t, runWorkspaceList(cmd, nil))
+
+	var got []map[string]any
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+	require.Len(t, got, 3)
+	assert.NotContains(t, got[0], "config_trust")
+	assert.Equal(t, "untrusted", got[1]["config_trust"])
+	assert.Equal(t, "trusted", got[2]["config_trust"])
 }

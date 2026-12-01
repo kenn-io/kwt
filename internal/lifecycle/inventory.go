@@ -219,6 +219,9 @@ type InventoryProject struct {
 	LastTouched             string `json:"last_touched"`
 	RegistrationFingerprint string `json:"registration_fingerprint"`
 	PathIssue               string `json:"path_issue,omitempty"`
+	// ConfigTrust is "trusted", "untrusted", or "unsafe" when the project
+	// root has a .kwt.toml; see config.ConfigTrust.
+	ConfigTrust string `json:"config_trust,omitempty"`
 }
 
 type Snapshot struct {

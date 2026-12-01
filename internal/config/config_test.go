@@ -30,7 +30,7 @@ func changeDir(t *testing.T, dir string) {
 	}
 }
 
-// stubPrompter is a trustPrompter for tests. response controls what PromptTrust
+// stubPrompter is a TrustPrompter for tests. response controls what PromptTrust
 // returns; callCount records how many times it was invoked.
 type stubPrompter struct {
 	response  bool
@@ -42,7 +42,7 @@ func (s *stubPrompter) PromptTrust(string, []byte) (bool, error) {
 	return s.response, nil
 }
 
-func trustingPrompter() trustPrompter {
+func trustingPrompter() TrustPrompter {
 	return &stubPrompter{response: true}
 }
 

@@ -27,7 +27,7 @@ func TestPublishedProjectRegistrationsStopsWhenContextIsCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, err := publishedProjectRegistrations(ctx, []config.ProjectRegistration{{
+	_, err := publishedProjectRegistrations(ctx, "", []config.ProjectRegistration{{
 		Persisted: models.Project{Path: t.TempDir()},
 	}})
 

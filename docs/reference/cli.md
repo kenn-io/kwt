@@ -91,6 +91,7 @@ kwt workspace list --json
 kwt open ~/notes --start-session
 kwt config get layouts.default
 kwt config set --local layouts.default stack
+kwt config trust ~/code/widget
 kwt daemon start
 kwt daemon status
 kwt daemon status --json
@@ -541,7 +542,8 @@ session remained live, `session_name` reports that matching live session so
 clients can attach to it; otherwise it reports the canonical name kwt will use
 when establishing the session. Core records also carry the separate
 `workspace_runtime`, `workspace_address`, and `workspace_created_ms` fields,
-and report `tmux_attach_mode: "none"`.
+and report `tmux_attach_mode: "none"`. A workspace with a `.kwt.toml` carries
+`config_trust`; see [Repository config trust](configuration.md#repository-config-trust).
 
 ## `kwt list`
 
@@ -1362,6 +1364,10 @@ Accessible directories omit `path_issue`; worktree inventory still verifies
 their Git contents. Listing does not relocate projects. Running kwt in the
 checkout's new location, or using `kwt projects add <new-path>`, updates the
 existing record by repository identity.
+
+A project whose root has a `.kwt.toml` carries `config_trust`: `trusted`,
+`untrusted`, or `unsafe`. Projects without the file omit it. See
+[Repository config trust](configuration.md#repository-config-trust).
 
 `kwt projects recover <exact-registered-path>` looks for a moved checkout in
 the repositories already known to kwt, using the same inspection as doctor.

@@ -64,13 +64,38 @@ var configGetCmd = &cobra.Command{
 
 var configSetLocal bool
 
+var configTrustYes bool
+
+// configTrustCmd records trust for one target's .kwt.toml. It skips the root
+// pre-run so a .kwt.toml in the caller's directory is not prompted for first.
+var configTrustCmd = &cobra.Command{
+	Use:   "trust [path]",
+	Short: "Trust a repository or workspace .kwt.toml",
+	Long: `Show a repository's or directory workspace's .kwt.toml and trust its
+current contents.
+
+kwt ignores a .kwt.toml until you trust it, and again after the file changes.
+The path is the directory or the .kwt.toml file. It defaults to the current
+directory.`,
+	Example: `  # Review and trust the current repository's .kwt.toml
+  kwt config trust
+
+  # Trust a workspace's .kwt.toml without the review prompt
+  kwt config trust ~/notes --yes`,
+	Args:              cobra.MaximumNArgs(1),
+	PersistentPreRunE: globalOnlyPreRun,
+	RunE:              runConfigTrust,
+}
+
 func init() {
 	rootCmd.AddCommand(configCmd)
 	configCmd.AddCommand(configListCmd)
 	configCmd.AddCommand(configSetCmd)
 	configCmd.AddCommand(configGetCmd)
+	configCmd.AddCommand(configTrustCmd)
 
 	configSetCmd.Flags().BoolVar(&configSetLocal, "local", false, "Write to local config (.kwt.toml) instead of global")
+	configTrustCmd.Flags().BoolVar(&configTrustYes, "yes", false, "Trust without showing the file and asking")
 }
 
 func runConfigList(cmd *cobra.Command, args []string) error {
@@ -150,5 +175,29 @@ func runConfigGet(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Println(value)
+	return nil
+}
+
+func runConfigTrust(cmd *cobra.Command, args []string) error {
+	path := "."
+	if len(args) == 1 {
+		path = args[0]
+	}
+	var prompter config.TrustPrompter
+	if !configTrustYes {
+		if !config.StdinInteractive() {
+			return fmt.Errorf("kwt config trust shows the file for review in a terminal; pass --yes to trust it without review")
+		}
+		prompter = config.NewStdioTrustPrompter()
+	}
+	trusted, err := config.TrustTargetConfig(config.DefaultTrustStorePath(), path, prompter)
+	if err != nil {
+		return err
+	}
+	if !trusted {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "kwt: left the file untrusted")
+		return nil
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "trusted the current .kwt.toml in %s\n", path)
 	return nil
 }

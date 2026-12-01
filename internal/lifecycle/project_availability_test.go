@@ -22,13 +22,13 @@ func TestProjectInventoryRetainsRenamedDirectoryAndClearsIssueWhenRestored(t *te
 	snapshot, err := config.LoadGlobalSnapshotAt(home)
 	require.NoError(t, err)
 	registration := snapshot.Projects[0]
-	before, err := publishedProjectRegistrations(t.Context(), []config.ProjectRegistration{registration})
+	before, err := publishedProjectRegistrations(t.Context(), "", []config.ProjectRegistration{registration})
 	require.NoError(t, err)
 	require.Len(t, before, 1)
 	assert.Empty(t, before[0].PathIssue)
 
 	require.NoError(t, os.Rename(oldPath, newPath))
-	missing, err := publishedProjectRegistrations(t.Context(), []config.ProjectRegistration{registration})
+	missing, err := publishedProjectRegistrations(t.Context(), "", []config.ProjectRegistration{registration})
 	require.NoError(t, err)
 	require.Len(t, missing, 1)
 	assert.Equal(t, "missing", missing[0].PathIssue)
@@ -36,7 +36,33 @@ func TestProjectInventoryRetainsRenamedDirectoryAndClearsIssueWhenRestored(t *te
 	assert.Equal(t, oldPath, missing[0].Path)
 
 	require.NoError(t, os.Rename(newPath, oldPath))
-	restored, err := publishedProjectRegistrations(t.Context(), []config.ProjectRegistration{registration})
+	restored, err := publishedProjectRegistrations(t.Context(), "", []config.ProjectRegistration{registration})
 	require.NoError(t, err)
 	assert.Equal(t, before, restored)
+}
+
+func TestProjectInventoryReportsConfigTrust(t *testing.T) {
+	checkout := t.TempDir()
+	home := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(fmt.Sprintf(
+		"[[projects]]\nrepository = 'github.com/acme/widget'\nname = 'Widget'\npath = %q\n", checkout,
+	)), 0o600))
+	snapshot, err := config.LoadGlobalSnapshotAt(home)
+	require.NoError(t, err)
+	registrations := snapshot.Projects
+	storePath := config.TrustStorePath(home)
+	publish := func() InventoryProject {
+		t.Helper()
+		projects, err := publishedProjectRegistrations(t.Context(), storePath, registrations)
+		require.NoError(t, err)
+		require.Len(t, projects, 1)
+		return projects[0]
+	}
+
+	assert.Empty(t, publish().ConfigTrust)
+	require.NoError(t, os.WriteFile(filepath.Join(checkout, ".kwt.toml"), []byte("[naming]\n"), 0o600))
+	assert.Equal(t, "untrusted", publish().ConfigTrust)
+	_, err = config.TrustTargetConfig(storePath, checkout, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "trusted", publish().ConfigTrust)
 }
