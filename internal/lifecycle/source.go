@@ -80,7 +80,7 @@ func (s *currentSource) Load(ctx context.Context, request Request) (result Resul
 	}}
 	protectedNames := credentials.ProtectedNames(snapshot.Config)
 	result.Snapshot.Projects, err = publishedProjectRegistrations(
-		ctx, snapshot.Projects, protectedNames...,
+		ctx, config.TrustStorePath(s.home), snapshot.Projects, protectedNames...,
 	)
 	if err != nil {
 		return Result{}, inventorySourceFailure("inspect registered projects", err)
@@ -559,6 +559,7 @@ func modelEntry(worktree models.Worktree, repositoryURL string, info *repository
 
 func publishedProjectRegistrations(
 	ctx context.Context,
+	trustStorePath string,
 	registrations []config.ProjectRegistration,
 	protectedNames ...string,
 ) ([]InventoryProject, error) {
@@ -585,6 +586,9 @@ func publishedProjectRegistrations(
 			LastTouched:             registration.Persisted.LastTouched,
 			RegistrationFingerprint: fingerprint,
 			PathIssue:               ProjectPathIssue(registration.Effective.Path),
+			ConfigTrust: string(config.TargetConfigTrust(
+				trustStorePath, registration.Effective.Path,
+			)),
 		})
 	}
 	return result, ctx.Err()

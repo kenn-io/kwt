@@ -17,6 +17,9 @@ type directoryWorkspaceRecord struct {
 	SessionLive    bool                  `json:"session_live"`
 	TmuxSocketName string                `json:"tmux_socket_name,omitempty"`
 	TmuxAttachMode models.TmuxAttachMode `json:"tmux_attach_mode"`
+	// ConfigTrust is "trusted", "untrusted", or "unsafe" when the
+	// directory has a .kwt.toml; see config.ConfigTrust.
+	ConfigTrust string `json:"config_trust,omitempty"`
 }
 
 func directoryWorkspaceRecordsFromSessions(

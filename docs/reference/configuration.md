@@ -177,6 +177,31 @@ never published over multi-machine sync. Manage entries with
 `kwt workspace add|list|remove` rather than editing the file; see
 [Directory workspaces](../workflows/directory-workspaces.md) for the workflow.
 
+## Repository config trust
+
+kwt ignores a repository's or directory workspace's `.kwt.toml` until you trust
+its current contents. Trust is stored by file path and SHA-256 in
+`trusted_configs.json` in the kwt config directory, so editing the file makes
+it untrusted again. In a terminal, `kwt open` shows the file and asks. Guarded
+and `--start-session` opens never ask; they skip an untrusted file.
+
+`kwt config trust [path]` shows the file and records trust if you agree. The
+path is the repository or workspace directory, or the `.kwt.toml` itself, and
+defaults to the current directory. `--yes` records trust without showing the
+file. Without a terminal, the command requires `--yes`.
+
+`kwt projects --json` and `kwt workspace list --json` report each entry's
+`config_trust`:
+
+| Value       | Meaning                                                    |
+| ----------- | ---------------------------------------------------------- |
+| `trusted`   | kwt applies the file as it is now.                         |
+| `untrusted` | kwt skips the file until its current contents are trusted. |
+| `unsafe`    | The path is a symlink or not a regular file; kwt skips it. |
+
+Entries without a `.kwt.toml` omit the field. Reading the status never prompts
+or changes trust.
+
 ## Repository setup
 
 Optional repository settings can copy files or run commands when `kwt add -b`

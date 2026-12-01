@@ -128,7 +128,7 @@ func getLocalConfigPath() string {
 //     machine-level credentials, endpoints, and process authority.
 //
 // For repository_settings, merging is done by the `repository` field as the key.
-func mergeLocalConfig(store *TrustStore, prompter trustPrompter, interactive bool) error {
+func mergeLocalConfig(store *TrustStore, prompter TrustPrompter, interactive bool) error {
 	viper.Set(cwdLocalNamingTemplateMarker, false)
 	viper.Set(cwdLocalNamingSanitizeMarker, false)
 	rawPath := getLocalConfigPath()

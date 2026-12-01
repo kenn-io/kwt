@@ -123,6 +123,12 @@ func runWorkspaceList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to list tmux sessions: %w", err)
 	}
 	records := directoryWorkspaceRecordsFromSessions(cfg.Workspaces, sessions)
+	trustStorePath := config.DefaultTrustStorePath()
+	for index := range records {
+		records[index].ConfigTrust = string(
+			config.TargetConfigTrust(trustStorePath, records[index].Path),
+		)
+	}
 	if workspaceJSON {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(records)
 	}

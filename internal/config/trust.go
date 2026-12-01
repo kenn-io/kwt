@@ -23,8 +23,8 @@ const (
 	promptPreviewLimit = 4096 // Cap prompt file preview at 4 KiB to avoid flooding the terminal with a hostile or accidentally-large .kwt.toml, which could scroll the [y/N] prompt off-screen.
 )
 
-// trustPrompter asks the user whether to trust an untrusted local config.
-type trustPrompter interface {
+// TrustPrompter asks a person whether to trust a config file.
+type TrustPrompter interface {
 	PromptTrust(absPath string, content []byte) (bool, error)
 }
 
