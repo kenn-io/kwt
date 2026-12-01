@@ -196,6 +196,12 @@ func runWith(
 		return 1
 	}
 
+	tmux, err := startPrivateTmux(environment)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%v\n", err)
+		_ = cleanup()
+		return 1
+	}
 	exitCode := runPrepared(
 		ctx,
 		args,
@@ -204,8 +210,13 @@ func runWith(
 		environment,
 		protectedNames,
 		scratch,
+		tmux,
 		execute,
 	)
+	if err = tmux.stop(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "%v\n", err)
+		exitCode = 1
+	}
 	if err = cleanup(); err != nil {
 		_, _ = fmt.Fprintf(stderr, "remove test scratch directory: %v\n", err)
 		return 1
@@ -221,6 +232,7 @@ func runPrepared(
 	environment []string,
 	protectedNames []string,
 	scratch string,
+	tmux *privateTmux,
 	execute commandExecutor,
 ) int {
 	preparationEnv := preparationEnvironment(environment, protectedNames, scratch)
@@ -243,7 +255,7 @@ func runPrepared(
 		_, _ = fmt.Fprintf(stderr, "start outbound deny proxy: %v\n", err)
 		return 1
 	}
-	testEnv := isolatedEnvironment(environment, protectedNames, scratch, proxy.Address())
+	testEnv := tmux.environment(isolatedEnvironment(environment, protectedNames, scratch, proxy.Address()))
 	_, testErr := execute(ctx, testEnv, stdout, stderr, "go", testCommand(args)...)
 	closeErr := proxy.Close()
 	requests := proxy.Requests()

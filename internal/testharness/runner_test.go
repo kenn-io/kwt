@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -502,5 +504,103 @@ func assertUniqueEnvironmentKeys(t *testing.T, environment []string) {
 			t.Fatalf("environment key %q appears more than once", key)
 		}
 		seen[key] = struct{}{}
+	}
+}
+
+func TestRunKeepsTmuxSocketsInPrivateDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("kwt's tests use tmux only on POSIX hosts")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(bin, "tmux"),
+		[]byte("#!/bin/sh\nprintf '%s' \"$TMUX_TMPDIR\"\n"),
+		0o700,
+	); err != nil {
+		t.Fatal(err)
+	}
+	var socketDir string
+	execute := func(
+		ctx context.Context,
+		environment []string,
+		_, _ io.Writer,
+		name string,
+		args ...string,
+	) (string, error) {
+		if name == "git" {
+			return "git version 2.55.0", nil
+		}
+		if name != "go" || args[0] != "test" {
+			return "", nil
+		}
+		assertEnvironmentMissing(t, environment, "TMUX")
+		// kwt clears TMUX_TMPDIR for its named servers.
+		command := exec.CommandContext(ctx, "/bin/sh", "-c", "env -u TMUX_TMPDIR tmux")
+		command.Env = environment
+		output, err := command.Output()
+		if err != nil {
+			t.Fatalf("run tmux through the test PATH: %v", err)
+		}
+		socketDir = string(output)
+		if info, err := os.Stat(socketDir); err != nil || !info.IsDir() {
+			t.Fatalf("tmux socket directory %q is not a directory: %v", socketDir, err)
+		}
+		return "", nil
+	}
+	var stderr bytes.Buffer
+
+	exitCode := runWith(
+		t.Context(),
+		[]string{"./internal/example"},
+		io.Discard,
+		&stderr,
+		[]string{"PATH=" + bin + ":/usr/bin:/bin", "TMUX=/tmp/tmux-0/default,1,0"},
+		nil,
+		execute,
+	)
+
+	if exitCode != 0 {
+		t.Fatalf("runWith exit code = %d, stderr = %q", exitCode, stderr.String())
+	}
+	if !strings.HasPrefix(socketDir, "/tmp/kwt-tmux-") {
+		t.Fatalf("tmux socket directory = %q, want a private directory under /tmp", socketDir)
+	}
+	if _, err := os.Stat(socketDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("private tmux directory remains after the run: %v", err)
+	}
+}
+
+func TestRunLeavesPathAloneWithoutTmux(t *testing.T) {
+	execute := func(
+		_ context.Context,
+		environment []string,
+		_, _ io.Writer,
+		name string,
+		args ...string,
+	) (string, error) {
+		if name == "git" {
+			return "git version 2.55.0", nil
+		}
+		if name == "go" && args[0] == "test" {
+			// Tests that need tmux skip when it is missing.
+			assertEnvironmentValue(t, environment, "PATH", "/nonexistent")
+			assertEnvironmentMissing(t, environment, "TMUX_TMPDIR")
+		}
+		return "", nil
+	}
+	var stderr bytes.Buffer
+
+	exitCode := runWith(
+		t.Context(),
+		[]string{"./internal/example"},
+		io.Discard,
+		&stderr,
+		[]string{"PATH=/nonexistent"},
+		nil,
+		execute,
+	)
+
+	if exitCode != 0 {
+		t.Fatalf("runWith exit code = %d, stderr = %q", exitCode, stderr.String())
 	}
 }
