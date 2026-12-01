@@ -11,7 +11,8 @@ Latest release: [v0.10.0](https://kwt.sh/docs/changelog/) (agent hooks,
 reboot-safe session restore, pane mode, Rex bridge, Windows SSH).
 
 ```sh
-go install go.kenn.io/kwt/cmd/kwt@latest
+brew install kenn-io/tap/kwt               # macOS and Linux
+go install go.kenn.io/kwt/cmd/kwt@latest   # or with Go
 cd your-repo
 kwt          # registers the project and opens the dashboard
 ```

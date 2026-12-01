@@ -1,6 +1,6 @@
 # Install kwt
 
-Choose a Go install, a prebuilt release archive, or a source build.
+Choose Homebrew, a Go install, a prebuilt release archive, or a source build.
 
 ## Requirements
 
@@ -19,6 +19,21 @@ Choose a Go install, a prebuilt release archive, or a source build.
 
 Worktree commands (`add --no-launch`, `list`, `status`, `changes`, `exec`,
 `remove`, `doctor`, `prune`) work without tmux.
+
+## Install with Homebrew
+
+On macOS and Linux, install kwt from the `kenn-io/tap` Homebrew tap:
+
+```sh
+brew install kenn-io/tap/kwt
+```
+
+Homebrew installs a prebuilt kwt binary and tmux. The tap picks up each new
+kwt release, so `brew upgrade kwt` keeps it current. Check the install:
+
+```sh
+kwt version
+```
 
 ## Install with Go
 

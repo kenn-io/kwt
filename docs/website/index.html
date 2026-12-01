@@ -91,8 +91,13 @@
           <img src="/assets/dashboard.svg" width="849" height="265" alt="The kwt dashboard listing six worktrees across the widget and router repositories, with columns for repo, branch, changes, heads, activity, and workspace. fix/flaky-status has one modified and two untracked files and is one commit ahead; feature/new-ui has a live workspace; contrib/pr-17 is two commits behind.">
         </figure>
         <div class="install-matrix">
+          <div class="install-row" data-install-command data-command="brew install kenn-io/tap/kwt">
+            <span class="install-label">Homebrew</span>
+            <code>brew install kenn-io/tap/kwt</code>
+            <button class="button install-copy" type="button" data-install-copy>Copy</button>
+          </div>
           <div class="install-row" data-install-command data-command="go install go.kenn.io/kwt/cmd/kwt@latest">
-            <span class="install-label">Install</span>
+            <span class="install-label">Go</span>
             <code>go install go.kenn.io/kwt/cmd/kwt@latest</code>
             <button class="button install-copy" type="button" data-install-copy>Copy</button>
           </div>
