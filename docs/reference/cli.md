@@ -955,7 +955,8 @@ for a kwt worktree session, and `state` (`pending`, `creating`, or
   counts as interrupted when its rollout records the turn's start and neither
   its completion nor its abort, unless its hook last recorded it waiting for
   your approval or answer. A Claude Code turn counts when its hook last
-  recorded `working`. Hooks save each change of activity at once, and an
+  recorded `working`, unless its transcript ends with you stopping the turn
+  with Esc. Hooks save each change of activity at once, and an
   agent that a shutdown ends before tmux stops keeps its saved activity.
   Agents that finished, were waiting on you, or that kwt cannot read resume
   without the message, as does `agy`. Without `--continue`, no conversation
@@ -1040,10 +1041,10 @@ Known limits:
 - A Codex `/model` change made after the last turn started is lost, as is
   any change in a compressed rollout file.
 - `--continue` reads Claude Code's state from its hooks, so a Claude Code
-  pane without kwt's hooks is never continued. A Claude Code turn that ended
-  without a hook, such as one the person interrupted with Esc, still reads
-  as `working` and is continued. Sessions that `kwt open` restores are never
-  continued.
+  pane without kwt's hooks is never continued. A Claude Code turn the person
+  stopped with Esc before any reply, or whose stop was followed by another
+  entry in the conversation, such as a local command, still reads as `working`
+  and is continued. Sessions that `kwt open` restores are never continued.
 - kwt does not confirm that the agent started or found its conversation. A
   launch that fails right after its handoff can still be reported as
   `started`. The pane shows the error.

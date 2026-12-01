@@ -19,6 +19,13 @@ func claudePrompt(text string) string {
 	return `{"isSidechain":false,"type":"user","message":{"role":"user","content":"` + text + `"},"uuid":"u"}` + "\n"
 }
 
+// claudeInterrupt is the entry Claude Code writes when the person stops a
+// turn with Esc. interruptedMessageId names the reply it stopped.
+func claudeInterrupt(text string) string {
+	return `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"` + text +
+		`"}]},"interruptedMessageId":"msg_1","uuid":"u"}` + "\n"
+}
+
 func writeTranscript(t *testing.T, lines ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "c-1.jsonl")
@@ -74,4 +81,56 @@ func TestLatestTurnReadsTheClaudeTranscript(t *testing.T) {
 
 	assert.Equal(t, PresenceFound, presence)
 	assert.Equal(t, "claude-b", turn.Model)
+}
+
+func TestClaudeTurnStoppedByThePerson(t *testing.T) {
+	const esc = "[Request interrupted by user]"
+	toolUse := strings.Replace(claudeReply("claude-b"), `{"type":"text","text":"done"}`, `{"type":"tool_use","id":"t","name":"Bash"}`, 1)
+	toolResult := `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Exit code 137"}]}}` + "\n"
+	bookkeeping := `{"type":"last-prompt","lastPrompt":"p"}` + "\n" + `{"type":"cost-state"}` + "\n"
+	sidechain := strings.Replace(claudeReply("claude-small"), `"isSidechain":false`, `"isSidechain":true`, 1)
+	cases := []struct {
+		name  string
+		lines []string
+		want  bool
+	}{
+		{"Esc while replying", []string{claudePrompt("go"), claudeReply("claude-b"), claudeInterrupt(esc)}, true},
+		{"Esc during a tool", []string{toolUse, toolResult, claudeInterrupt("[Request interrupted by user for tool use]")}, true},
+		{"entries that are not the conversation follow", []string{claudeReply("claude-b"), claudeInterrupt(esc), bookkeeping, sidechain}, true},
+		{"a new prompt follows Esc", []string{claudeReply("claude-b"), claudeInterrupt(esc), claudePrompt("go on")}, false},
+		{"a reply follows Esc", []string{claudeInterrupt(esc), claudePrompt("go on"), claudeReply("claude-b")}, false},
+		{
+			"a prompt too long to read follows Esc",
+			[]string{claudeReply("claude-b"), claudeInterrupt(esc), claudePrompt(strings.Repeat("y", 3*turnLineLimit))},
+			false,
+		},
+		{"the server was lost while replying", []string{claudePrompt("go"), claudeReply("claude-b")}, false},
+		{"the server was lost during a tool", []string{claudePrompt("go"), toolUse, toolResult}, false},
+		{"a prompt quotes the interruption", []string{claudeReply("claude-b"), claudePrompt(esc + ` \"interruptedMessageId\":\"msg_1\"`)}, false},
+		{"a subagent was interrupted", []string{
+			claudeReply("claude-b"),
+			strings.Replace(claudeInterrupt(esc), `"isSidechain":false`, `"isSidechain":true`, 1),
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ClaudeTurn(writeTranscript(t, tc.lines...)).Stopped)
+		})
+	}
+}
+
+func TestClaudeTurnReadsTheModelBehindAnInterruption(t *testing.T) {
+	turn := ClaudeTurn(writeTranscript(t, claudeReply("claude-b"), claudeInterrupt("[Request interrupted by user]")))
+
+	assert.Equal(t, Turn{Model: "claude-b", Stopped: true}, turn)
+}
+
+func TestCutShortSkipsAClaudeTurnThePersonStopped(t *testing.T) {
+	pane := Pane{
+		Resume:   &Record{Agent: "claude"},
+		Activity: &Activity{State: "working", Agent: "claude"},
+	}
+
+	assert.True(t, cutShort(pane, Turn{}), "the server's loss ended the turn")
+	assert.False(t, cutShort(pane, Turn{Stopped: true}), "Esc ended the turn first")
 }
