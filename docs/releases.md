@@ -18,6 +18,13 @@ publish a release. `v0.4.0` was the first release produced by the automated
 artifact pipeline; `v0.3.0` was the first versioned tag and predates packaged
 archives.
 
+The `kenn-io/tap` Homebrew formula follows each release, so Homebrew users
+upgrade with:
+
+```sh
+brew upgrade kwt
+```
+
 To install the newest tagged release through the Go module proxy:
 
 ```sh

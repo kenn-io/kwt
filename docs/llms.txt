@@ -23,8 +23,8 @@ suffix. The Markdown versions are canonical for machine readers.
 
 - [Documentation index](https://kwt.sh/docs/index.md): overview, requirements,
   and where each contract lives
-- [Install](https://kwt.sh/docs/get-started/install.md): Go install, release
-  archives, source build, shell completion, and requirements
+- [Install](https://kwt.sh/docs/get-started/install.md): Homebrew, Go install,
+  release archives, source build, shell completion, and requirements
 - [Quickstart](https://kwt.sh/docs/get-started/quickstart.md): first
   interactive dashboard session, pane mode, agent hooks, and first automated
   worktree

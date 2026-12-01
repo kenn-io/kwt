@@ -103,7 +103,13 @@ branches and dirty state across machines. See
 
 ## Install
 
-Install v0.10.0 with Go:
+On macOS and Linux, install with Homebrew:
+
+```sh
+brew install kenn-io/tap/kwt
+```
+
+Or install v0.10.0 with Go:
 
 ```sh
 go install go.kenn.io/kwt/cmd/kwt@v0.10.0
