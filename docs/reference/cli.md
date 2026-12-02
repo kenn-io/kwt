@@ -1042,9 +1042,9 @@ Known limits:
   any change in a compressed rollout file.
 - `--continue` reads Claude Code's state from its hooks, so a Claude Code
   pane without kwt's hooks is never continued. A Claude Code turn the person
-  stopped with Esc before any reply, or whose stop was followed by another
-  entry in the conversation, such as a local command, still reads as `working`
-  and is continued. Sessions that `kwt open` restores are never continued.
+  stopped with Esc before any reply, which newer Claude Code versions do not
+  record, or whose stop was followed by another entry in the conversation,
+  such as a local command, still reads as `working` and is continued. Sessions that `kwt open` restores are never continued.
 - kwt does not confirm that the agent started or found its conversation. A
   launch that fails right after its handoff can still be reported as
   `started`. The pane shows the error.

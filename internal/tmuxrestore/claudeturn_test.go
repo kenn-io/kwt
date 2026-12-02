@@ -26,6 +26,12 @@ func claudeInterrupt(text string) string {
 		`"}]},"interruptedMessageId":"msg_1","uuid":"u"}` + "\n"
 }
 
+// claudeBareInterrupt is the Esc entry as Claude Code also writes it, without
+// naming the reply it stopped.
+func claudeBareInterrupt(text string) string {
+	return strings.Replace(claudeInterrupt(text), `,"interruptedMessageId":"msg_1"`, "", 1)
+}
+
 func writeTranscript(t *testing.T, lines ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "c-1.jsonl")
@@ -89,6 +95,10 @@ func TestClaudeTurnStoppedByThePerson(t *testing.T) {
 	toolResult := `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"Exit code 137"}]}}` + "\n"
 	bookkeeping := `{"type":"last-prompt","lastPrompt":"p"}` + "\n" + `{"type":"cost-state"}` + "\n"
 	sidechain := strings.Replace(claudeReply("claude-small"), `"isSidechain":false`, `"isSidechain":true`, 1)
+	thinking := strings.Replace(claudeReply("claude-b"), `{"type":"text","text":"done"}`, `{"type":"thinking","thinking":"hm"}`, 1)
+	rejected := `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"The user doesn't want to proceed with this tool use.","is_error":true}]}}` + "\n"
+	withImage := `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"` + esc +
+		`"},{"type":"image","source":{}}]}}` + "\n"
 	cases := []struct {
 		name  string
 		lines []string
@@ -106,7 +116,12 @@ func TestClaudeTurnStoppedByThePerson(t *testing.T) {
 		},
 		{"the server was lost while replying", []string{claudePrompt("go"), claudeReply("claude-b")}, false},
 		{"the server was lost during a tool", []string{claudePrompt("go"), toolUse, toolResult}, false},
+		{"Esc while thinking, without the reply's id", []string{claudePrompt("go"), thinking, claudeBareInterrupt(esc)}, true},
+		{"Esc on a tool, without the reply's id", []string{toolUse, rejected, claudeBareInterrupt("[Request interrupted by user for tool use]")}, true},
+		{"Esc before any reply, without the reply's id", []string{claudePrompt("go"), claudeBareInterrupt(esc)}, true},
 		{"a prompt quotes the interruption", []string{claudeReply("claude-b"), claudePrompt(esc + ` \"interruptedMessageId\":\"msg_1\"`)}, false},
+		{"a prompt is the interruption's text", []string{claudeReply("claude-b"), claudePrompt(esc)}, false},
+		{"a prompt with an image is the interruption's text", []string{claudeReply("claude-b"), withImage}, false},
 		{"a subagent was interrupted", []string{
 			claudeReply("claude-b"),
 			strings.Replace(claudeInterrupt(esc), `"isSidechain":false`, `"isSidechain":true`, 1),

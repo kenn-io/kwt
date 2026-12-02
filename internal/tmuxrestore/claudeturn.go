@@ -48,12 +48,32 @@ func parseClaudeEnd(line []byte) (stopped, entry bool) {
 		Type                 string `json:"type"`
 		IsSidechain          bool   `json:"isSidechain"`
 		InterruptedMessageID string `json:"interruptedMessageId"`
+		Message              struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
 	}
 	if json.Unmarshal(line, &parsed) != nil || parsed.IsSidechain ||
 		(parsed.Type != "user" && parsed.Type != "assistant") {
 		return false, false
 	}
-	return parsed.Type == "user" && parsed.InterruptedMessageID != "", true
+	return parsed.Type == "user" &&
+		(parsed.InterruptedMessageID != "" || isClaudeInterruption(parsed.Message.Content)), true
+}
+
+// isClaudeInterruption reports whether a user entry's content is the notice
+// Claude Code writes on Esc. It does not always name the reply it stopped, so
+// the content itself counts: a single text block, which a typed prompt, saved
+// as a string, never is.
+func isClaudeInterruption(content json.RawMessage) bool {
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(content, &blocks) != nil || len(blocks) != 1 || blocks[0].Type != "text" {
+		return false
+	}
+	return blocks[0].Text == "[Request interrupted by user]" ||
+		blocks[0].Text == "[Request interrupted by user for tool use]"
 }
 
 // parseClaudeReply returns the model of a transcript line that is a main
