@@ -13,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -673,4 +675,81 @@ func TestRunResolvesRelativeTmuxPathEntry(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Interrupting a run cancels its context. Detached tmux servers do not get
+// the terminal's signal, so the harness must still stop them and remove the
+// private directory.
+func TestRunStopsTmuxServersWhenCanceled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("kwt's tests use tmux only on POSIX hosts")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not found in PATH")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var serverPID int
+	var socketDir string
+	execute := func(
+		ctx context.Context,
+		environment []string,
+		_, _ io.Writer,
+		name string,
+		args ...string,
+	) (string, error) {
+		if name == "git" {
+			return "git version 2.55.0", nil
+		}
+		if name != "go" || args[0] != "test" {
+			return "", nil
+		}
+		socketDir = environmentValue(t, environment, "TMUX_TMPDIR")
+		command := exec.CommandContext(ctx, "/bin/sh", "-c",
+			"env -u TMUX_TMPDIR tmux -f /dev/null -L kwt-canceltest new-session -d -P -F '#{pid}' 'sleep 60'")
+		command.Env = environment
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Errorf("start detached tmux server: %v: %s", err, output)
+			return "", err
+		}
+		serverPID, err = strconv.Atoi(strings.TrimSpace(string(output)))
+		if err != nil {
+			t.Errorf("parse tmux server pid %q: %v", output, err)
+		}
+		cancel()
+		return "", ctx.Err()
+	}
+	var stderr bytes.Buffer
+
+	exitCode := runWith(ctx, []string{"./internal/example"}, io.Discard, &stderr,
+		[]string{"PATH=" + os.Getenv("PATH")}, nil, execute)
+
+	if exitCode == 0 {
+		t.Fatal("canceled run reported success")
+	}
+	if serverPID == 0 {
+		t.Fatal("tmux server did not start")
+	}
+	if !strings.HasPrefix(socketDir, "/tmp/kwt-tmux-") {
+		t.Fatalf("tmux socket directory = %q, want a private directory under /tmp", socketDir)
+	}
+	if _, err := os.Stat(filepath.Dir(socketDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("private tmux directory remains after a canceled run: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for processExists(serverPID) {
+		if time.Now().After(deadline) {
+			if process, err := os.FindProcess(serverPID); err == nil {
+				_ = process.Kill()
+			}
+			t.Fatalf("tmux server %d still runs after a canceled run", serverPID)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func processExists(pid int) bool {
+	process, err := os.FindProcess(pid)
+	return err == nil && process.Signal(syscall.Signal(0)) == nil
 }
