@@ -314,6 +314,8 @@ func executeCommand(
 	command := exec.CommandContext(ctx, name, args...)
 	command.Env = environment
 	command.Stderr = stderr
+	startProcessGroup(command)
+	defer endProcessGroup(command)
 	if name == "git" && len(args) == 1 && args[0] == "version" {
 		output, err := command.Output()
 		return string(output), err
