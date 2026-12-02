@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRequireGitVersion(t *testing.T) {
@@ -602,5 +603,74 @@ func TestRunLeavesPathAloneWithoutTmux(t *testing.T) {
 
 	if exitCode != 0 {
 		t.Fatalf("runWith exit code = %d, stderr = %q", exitCode, stderr.String())
+	}
+}
+
+// A relative PATH entry names a directory relative to the harness, not to
+// each test's package directory, and "." must not make the wrapper run itself.
+func TestRunResolvesRelativeTmuxPathEntry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("kwt's tests use tmux only on POSIX hosts")
+	}
+	for _, entry := range []string{"bin", "."} {
+		t.Run(entry, func(t *testing.T) {
+			harnessDir := t.TempDir()
+			t.Chdir(harnessDir)
+			if err := os.MkdirAll(filepath.Join(harnessDir, entry), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(
+				filepath.Join(harnessDir, entry, "tmux"),
+				[]byte("#!/bin/sh\nprintf 'real tmux'\n"),
+				0o700,
+			); err != nil {
+				t.Fatal(err)
+			}
+			var output string
+			execute := func(
+				ctx context.Context,
+				environment []string,
+				_, _ io.Writer,
+				name string,
+				args ...string,
+			) (string, error) {
+				if name == "git" {
+					return "git version 2.55.0", nil
+				}
+				if name != "go" || args[0] != "test" {
+					return "", nil
+				}
+				// Tests run tmux from their own package directory.
+				command := exec.CommandContext(ctx, "/bin/sh", "-c", "env -u TMUX_TMPDIR tmux")
+				command.Dir = t.TempDir()
+				command.Env = environment
+				result, err := command.CombinedOutput()
+				if err != nil {
+					t.Errorf("run tmux from another directory: %v: %s", err, result)
+				}
+				output = string(result)
+				return "", nil
+			}
+			var stderr bytes.Buffer
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			exitCode := runWith(
+				ctx,
+				[]string{"./internal/example"},
+				io.Discard,
+				&stderr,
+				[]string{"PATH=" + entry + ":/usr/bin:/bin"},
+				nil,
+				execute,
+			)
+
+			if exitCode != 0 {
+				t.Fatalf("runWith exit code = %d, stderr = %q", exitCode, stderr.String())
+			}
+			if output != "real tmux" {
+				t.Fatalf("tmux output = %q, want the real tmux", output)
+			}
+		})
 	}
 }

@@ -123,12 +123,17 @@ func environmentLookup(environment []string, name string) string {
 
 // lookPath finds an executable on an explicit PATH. exec.LookPath reads only
 // the process PATH, but the harness resolves tmux for the test environment.
+// The result is absolute: the wrapper runs from each test's package
+// directory, and a relative "." result would find the wrapper itself.
 func lookPath(path, name string) string {
 	for _, dir := range filepath.SplitList(path) {
 		if dir == "" {
 			continue
 		}
-		candidate := filepath.Join(dir, name)
+		candidate, err := filepath.Abs(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
 		info, err := os.Stat(candidate)
 		if err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
 			return candidate
