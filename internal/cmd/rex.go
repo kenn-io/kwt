@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -282,15 +283,47 @@ func runRexAttach(ctx context.Context, endpoint, blockID string) error {
 		_ = term.Restore(stdin, state)
 	}()
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	input := make(chan []byte)
+	inputErr := make(chan error, 1)
+	go func() {
+		defer close(input)
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := os.Stdin.Read(buf)
+			if n > 0 {
+				select {
+				case input <- slices.Clone(buf[:n]):
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err != nil {
+				inputErr <- err
+				return
+			}
+		}
+	}()
 	sizes, stop := watchTerminalSize(ctx, stdin)
 	defer stop()
 	_, err = rex.Attach(ctx, endpoint, rex.AttachOptions{
 		BlockID: blockID,
-		In:      os.Stdin,
+		In:      input,
 		Out:     os.Stdout,
 		Size:    rex.Size{Columns: columns, Rows: rows},
 		Sizes:   sizes,
 	})
+	if err == nil {
+		select {
+		case readErr := <-inputErr:
+			if !errors.Is(readErr, io.EOF) {
+				err = readErr
+			}
+		default:
+		}
+	}
+
 	if err != nil {
 		// Leave the error on its own line below the terminal's contents.
 		_, _ = io.WriteString(os.Stdout, "\r\n")

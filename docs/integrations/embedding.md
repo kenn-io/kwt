@@ -19,10 +19,10 @@ Start with the CLI unless process startup overhead or in-process composition
 forces a tighter boundary. The CLI keeps kwt's command behavior, JSON schemas,
 and exit statuses without requiring your client to implement daemon discovery.
 
-Go clients can use `go.kenn.io/kwt/rex` to create and attach to a shell.
+Go clients can use [the Rex package](https://pkg.go.dev/go.kenn.io/kwt/rex) to create and attach to a shell.
 Pass a stable `IdempotencyKey` to `NewWindow` when retrying a create request.
 Save the returned session and block IDs and pass them to `Attach` on reconnect.
-Closing the attachment leaves the shell running.
+Cancel the attach context or close its input channel to detach and leave the shell running.
 
 ## Use the Go packages in process
 

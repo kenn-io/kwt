@@ -23,7 +23,8 @@ type NewWindowOptions struct {
 	// directory unless absolute. A server reached at a network address
 	// needs an absolute path on its own machine. Empty lets Rex choose.
 	Cwd string
-	// IdempotencyKey lets Rex recognize retries of this create request.
+	// IdempotencyKey lets Rex replay a recent result for the same method and
+	// caller. Use at most 128 bytes and a new key for each distinct request.
 	IdempotencyKey string
 }
 
@@ -49,7 +50,8 @@ func (w createdWindow) inSession(session string) Created {
 }
 
 // NewWindow creates a window with one shell in it, in a new session unless
-// options name one. A window added to a session becomes its active window.
+// options name one. Adding a window attaches client to that session and
+// focuses the window. Close the client or detach when done receiving events.
 func NewWindow(ctx context.Context, client *Client, options NewWindowOptions) (Created, error) {
 	block := map[string]any{"flavor": shellFlavor}
 	if cwd := options.Cwd; cwd != "" {

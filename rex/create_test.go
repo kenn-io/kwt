@@ -134,15 +134,15 @@ func TestNewWindowAddsAWindowToASession(t *testing.T) {
 	defer client.Close()
 
 	created, err := NewWindow(t.Context(), client, NewWindowOptions{
-		SessionID: "session:a", Label: "logs", Cwd: "/srv",
+		SessionID: "session:a", Label: "logs", Cwd: "/srv", IdempotencyKey: "add-window-1",
 	})
 
 	require.NoError(t, err)
 	assert.Equal(t, Created{SessionID: "session:a", WindowID: "window:2", BlockID: "block:9"}, created)
 	assert.Equal(t, map[string]any{
 		"session_id":   "session:a",
-		"window_label": "logs",
-		"focus":        true,
+		"window_label": "logs", "idempotency_key": "add-window-1",
+		"focus": true,
 		"layout": map[string]any{"block": map[string]any{
 			"flavor":  "com.superlogical.terminal.shell",
 			"options": map[string]any{"cwd": "/srv"},

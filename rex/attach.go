@@ -44,8 +44,9 @@ type AttachOptions struct {
 	// SessionID is the terminal's session. Empty looks it up from BlockID.
 	SessionID string
 	BlockID   string
-	In        io.Reader
-	Out       io.Writer
+	// In delivers terminal input. Closing it detaches. A nil channel is read-only.
+	In  <-chan []byte
+	Out io.Writer
 	// Size is the local terminal's size when the attach starts.
 	Size Size
 	// Sizes delivers later sizes of the local terminal.
@@ -90,14 +91,13 @@ func Attach(ctx context.Context, endpoint string, opts AttachOptions) (*int, err
 	}
 	// Output must be finished before Attach returns, so the caller's
 	// terminal cleanup is the last thing written.
-	streamDone := make(chan struct{})
-	go func() {
-		defer close(streamDone)
+	var workers sync.WaitGroup
+	workers.Go(func() {
 		finish(a.stream(ctx, data, nonce, opts.Out))
-	}()
-	go func() { finish(nil, a.typeInput(ctx, opts.In)) }()
+	})
+	workers.Go(func() { finish(nil, a.typeInput(ctx, opts.In)) })
 	if opts.Sizes != nil {
-		go func() {
+		workers.Go(func() {
 			for {
 				select {
 				case <-ctx.Done():
@@ -112,7 +112,7 @@ func Attach(ctx context.Context, endpoint string, opts AttachOptions) (*int, err
 					}
 				}
 			}
-		}()
+		})
 	}
 	var r result
 	select {
@@ -122,7 +122,7 @@ func Attach(ctx context.Context, endpoint string, opts AttachOptions) (*int, err
 	interrupted := ctx.Err() != nil
 	cancel()
 	_ = data.CloseNow()
-	<-streamDone
+	workers.Wait()
 	if errors.Is(r.err, context.Canceled) && interrupted {
 		return r.exit, nil
 	}
@@ -284,13 +284,21 @@ func (a *attachment) paint(ctx context.Context, out io.Writer) error {
 
 // typeInput types what in delivers until in closes. A character split
 // across reads waits for its remaining bytes.
-func (a *attachment) typeInput(ctx context.Context, in io.Reader) error {
-	buf := make([]byte, 32<<10)
+func (a *attachment) typeInput(ctx context.Context, in <-chan []byte) error {
 	var pending []byte
 	for {
-		n, err := in.Read(buf)
+		var chunk []byte
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case next, open := <-in:
+			if !open {
+				return nil
+			}
+			chunk = next
+		}
 		var text string
-		text, pending = completeUTF8(append(pending, buf[:n]...))
+		text, pending = completeUTF8(append(pending, chunk...))
 		if text != "" {
 			a.mu.Lock()
 			stale := time.Since(a.takenAt) > retakeInterval
@@ -303,12 +311,6 @@ func (a *attachment) typeInput(ctx context.Context, in io.Reader) error {
 			if err := a.client.BlockCall(ctx, a.session, a.block, "write", map[string]string{"data": text}, nil); err != nil {
 				return err
 			}
-		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
 		}
 	}
 }
