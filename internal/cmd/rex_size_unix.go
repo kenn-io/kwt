@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"go.kenn.io/kwt/internal/rex"
+	"go.kenn.io/kwt/rex"
 	"golang.org/x/term"
 )
 

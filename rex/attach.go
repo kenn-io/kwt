@@ -102,7 +102,10 @@ func Attach(ctx context.Context, endpoint string, opts AttachOptions) (*int, err
 				select {
 				case <-ctx.Done():
 					return
-				case size := <-opts.Sizes:
+				case size, open := <-opts.Sizes:
+					if !open {
+						return
+					}
 					if err := a.resize(ctx, size); err != nil {
 						finish(nil, err)
 						return

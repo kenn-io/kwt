@@ -11,7 +11,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/kwt/internal/rex"
+	"go.kenn.io/kwt/rex"
 	"golang.org/x/term"
 )
 
@@ -160,7 +160,7 @@ func runRexNew(ctx context.Context, options rex.NewWindowOptions, executables []
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(out).Encode(created)
+	return json.NewEncoder(out).Encode(map[string]string{"session_id": created.SessionID, "window_id": created.WindowID})
 }
 
 // dialRexServer connects to the account's running Rex server.

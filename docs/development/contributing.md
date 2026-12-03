@@ -15,7 +15,7 @@ verified with the repo's commands.
 | `internal/agentstate`  | Coding-agent hook installation and pane status markers.            |
 | `internal/daemon`      | Same-machine service host and client.                              |
 | `internal/lifecycle`   | Inventory and guarded lifecycle services.                          |
-| `internal/rex`         | Rex terminal listing, attachment, and layout control bridge.       |
+| `rex`                  | Rex terminal listing, attachment, and layout control bridge.       |
 | `internal/ssh`         | OpenSSH route, prompt, and lease ownership.                        |
 | `internal/tmux`        | tmux session, layout, and runner behavior.                         |
 | `internal/tmuxrestore` | Saved tmux session and agent conversation recovery.                |

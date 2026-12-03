@@ -31,12 +31,12 @@ func TestNewWindowCreatesASessionWithAShell(t *testing.T) {
 	require.NoError(t, err)
 	defer client.Close()
 
-	created, err := NewWindow(t.Context(), client, NewWindowOptions{Label: "work", Cwd: "/home/user-a/src"})
+	created, err := NewWindow(t.Context(), client, NewWindowOptions{Label: "work", Cwd: "/home/user-a/src", IdempotencyKey: "create-1"})
 
 	require.NoError(t, err)
-	assert.Equal(t, Created{SessionID: "session:new", WindowID: "window:new"}, created)
+	assert.Equal(t, Created{SessionID: "session:new", WindowID: "window:new", BlockID: "block:1"}, created)
 	assert.Equal(t, map[string]any{
-		"label": "work",
+		"label": "work", "idempotency_key": "create-1",
 		"initial_windows": []any{map[string]any{"layout": map[string]any{"block": map[string]any{
 			"flavor":  "com.superlogical.terminal.shell",
 			"options": map[string]any{"cwd": "/home/user-a/src"},
@@ -138,7 +138,7 @@ func TestNewWindowAddsAWindowToASession(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	assert.Equal(t, Created{SessionID: "session:a", WindowID: "window:2"}, created)
+	assert.Equal(t, Created{SessionID: "session:a", WindowID: "window:2", BlockID: "block:9"}, created)
 	assert.Equal(t, map[string]any{
 		"session_id":   "session:a",
 		"window_label": "logs",

@@ -5,7 +5,7 @@ package cmd
 import (
 	"context"
 
-	"go.kenn.io/kwt/internal/rex"
+	"go.kenn.io/kwt/rex"
 )
 
 // Windows consoles send no SIGWINCH. Rex servers do not run on Windows yet,
