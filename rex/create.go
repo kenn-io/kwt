@@ -23,6 +23,10 @@ type NewWindowOptions struct {
 	// Label names the new session, or the new window when SessionID is
 	// set. Empty lets Rex choose.
 	Label string
+	// BlockLabel names the shell independently of its window or session.
+	BlockLabel string
+	// Background keeps the current window focused when adding to a session.
+	Background bool
 	// Cwd is the shell's working directory, relative to this process's
 	// directory unless absolute. A server reached at a network address
 	// needs an absolute path on its own machine. Empty lets Rex choose.
@@ -54,7 +58,7 @@ func (w createdWindow) inSession(session string) Created {
 }
 
 // NewWindow creates a window with one shell in it, in a new session unless
-// options name one. Adding a window focuses it. The control connection closes
+// options name one. Adding a window focuses it unless Background is set. The control connection closes
 // when this call returns. Keyed requests require Rex 1.0.1 (API revision 31).
 func NewWindow(ctx context.Context, endpoint string, options NewWindowOptions) (Created, error) {
 	revision := apiRevision
@@ -69,6 +73,9 @@ func NewWindow(ctx context.Context, endpoint string, options NewWindowOptions) (
 	defer client.Close()
 
 	block := map[string]any{"flavor": shellFlavor}
+	if options.BlockLabel != "" {
+		block["label"] = options.BlockLabel
+	}
 	if cwd := options.Cwd; cwd != "" {
 		switch {
 		case client.network && !path.IsAbs(cwd):
@@ -88,7 +95,7 @@ func NewWindow(ctx context.Context, endpoint string, options NewWindowOptions) (
 	layout := map[string]any{"block": block}
 
 	if options.SessionID != "" {
-		request := map[string]any{"session_id": options.SessionID, "layout": layout, "focus": true}
+		request := map[string]any{"session_id": options.SessionID, "layout": layout, "focus": !options.Background}
 		if options.IdempotencyKey != "" {
 			request["idempotency_key"] = options.IdempotencyKey
 		}

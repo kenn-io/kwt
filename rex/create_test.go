@@ -29,14 +29,14 @@ func TestNewWindowCreatesASessionWithAShell(t *testing.T) {
 		},
 	})
 
-	created, err := NewWindow(t.Context(), server.endpoint, NewWindowOptions{Label: "work", Cwd: "/home/user-a/src", IdempotencyKey: "create-1"})
+	created, err := NewWindow(t.Context(), server.endpoint, NewWindowOptions{Label: "work", BlockLabel: "build", Cwd: "/home/user-a/src", IdempotencyKey: "create-1"})
 
 	require.NoError(t, err)
 	assert.Equal(t, Created{SessionID: "session:new", WindowID: "window:new", BlockID: "block:1"}, created)
 	assert.Equal(t, map[string]any{
 		"label": "work", "idempotency_key": "create-1",
 		"initial_windows": []any{map[string]any{"layout": map[string]any{"block": map[string]any{
-			"flavor":  "com.superlogical.terminal.shell",
+			"flavor": "com.superlogical.terminal.shell", "label": "build",
 			"options": map[string]any{"cwd": "/home/user-a/src"},
 		}}}},
 	}, sentPayload(t, server, "session.create"))
@@ -120,7 +120,7 @@ func TestNewWindowAddsAWindowToASession(t *testing.T) {
 	})
 
 	created, err := NewWindow(t.Context(), server.endpoint, NewWindowOptions{
-		SessionID: "session:a", Label: "logs", Cwd: "/srv", IdempotencyKey: "add-window-1",
+		SessionID: "session:a", Label: "logs", Background: true, Cwd: "/srv", IdempotencyKey: "add-window-1",
 	})
 
 	require.NoError(t, err)
@@ -128,7 +128,7 @@ func TestNewWindowAddsAWindowToASession(t *testing.T) {
 	assert.Equal(t, map[string]any{
 		"session_id":   "session:a",
 		"window_label": "logs", "idempotency_key": "add-window-1",
-		"focus": true,
+		"focus": false,
 		"layout": map[string]any{"block": map[string]any{
 			"flavor":  "com.superlogical.terminal.shell",
 			"options": map[string]any{"cwd": "/srv"},
