@@ -140,6 +140,9 @@ func (c *controller) run(ctx context.Context, view json.RawMessage, in io.Reader
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if err := c.writeView(ctx, view); err != nil {
+		if IsCode(err, "session_not_found") {
+			return c.write(map[string]any{"type": "ended"})
+		}
 		return err
 	}
 

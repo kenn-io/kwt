@@ -20,8 +20,10 @@ description: Release history for kwt
 - Pass `--session SESSION_ID` to `kwt rex attach` to skip scanning every
   session when the owning session is already known.
 - Add one-shot lifecycle commands `kwt rex rename`, `kwt rex close`, and
-  `kwt rex kill`, supporting `--json` output and exiting with status `3` when
-  the target session or window does not exist.
+  `kwt rex kill`, supporting `--json` output (returning Rex's effective stored
+  label on `rename`), exiting with status `3` when the target session or window
+  does not exist, and exiting with status `4` when `kill` loses the connection
+  after dispatching `session.destroy`.
 - `kwt agent-hook` now emits OSC 7501 child Program Status records (`id=kwt`)
   when an agent runs directly inside a Rex pane (without disturbing the pane's
   root record or nested tmux behavior).

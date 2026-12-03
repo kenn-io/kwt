@@ -15,7 +15,10 @@ import (
 	"golang.org/x/term"
 )
 
-const rexNotFoundExitCode = 3
+const (
+	rexNotFoundExitCode  = 3
+	rexUncertainExitCode = 4
+)
 
 type rexExitError struct {
 	code  int
@@ -26,11 +29,15 @@ func (e *rexExitError) Error() string { return e.cause.Error() }
 func (e *rexExitError) Unwrap() error { return e.cause }
 func (e *rexExitError) ExitCode() int { return e.code }
 
-func wrapRexNotFound(err error) error {
-	if errors.Is(err, rex.ErrSessionNotFound) || errors.Is(err, rex.ErrWindowNotFound) {
+func wrapRexError(err error) error {
+	switch {
+	case errors.Is(err, rex.ErrSessionNotFound), errors.Is(err, rex.ErrWindowNotFound):
 		return &rexExitError{code: rexNotFoundExitCode, cause: err}
+	case errors.Is(err, rex.ErrKillOutcomeUncertain):
+		return &rexExitError{code: rexUncertainExitCode, cause: err}
+	default:
+		return err
 	}
-	return err
 }
 
 var rexCmd = &cobra.Command{
@@ -227,8 +234,9 @@ var rexKillCmd = &cobra.Command{
 	Use:   "kill SESSION_ID",
 	Short: "Kill a Rex session and all of its windows",
 	Long: `Destroy one Rex session by explicit session ID, ending every window and
-program in that session. Exits with status 3 when the session does not exist.
-Never starts a Rex server.`,
+program in that session. Exits with status 3 when the session does not exist,
+or status 4 when session.destroy was sent but the server connection dropped
+before replying. Never starts a Rex server.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runRexKill(commandContext(cmd), args[0], rexKillJSON, rex.Executables(), cmd.OutOrStdout())
@@ -331,15 +339,15 @@ func runRexRename(ctx context.Context, opts rexRenameOptions, args []string, exe
 			return err
 		}
 		defer client.Close()
-		resolvedSessionID, err := rex.RenameWindow(ctx, client, opts.sessionID, opts.windowID, label)
+		resolvedSessionID, effectiveLabel, err := rex.RenameWindow(ctx, client, opts.sessionID, opts.windowID, label)
 		if err != nil {
-			return wrapRexNotFound(err)
+			return wrapRexError(err)
 		}
 		if opts.asJSON {
 			return json.NewEncoder(out).Encode(rexRenameOutput{
 				SessionID: resolvedSessionID,
 				WindowID:  opts.windowID,
-				Label:     label,
+				Label:     effectiveLabel,
 			})
 		}
 		_, err = fmt.Fprintf(out, "Renamed Rex window %s\n", opts.windowID)
@@ -361,13 +369,14 @@ func runRexRename(ctx context.Context, opts rexRenameOptions, args []string, exe
 		return err
 	}
 	defer client.Close()
-	if err := rex.RenameSession(ctx, client, sessionID, label); err != nil {
-		return wrapRexNotFound(err)
+	effectiveLabel, err := rex.RenameSession(ctx, client, sessionID, label)
+	if err != nil {
+		return wrapRexError(err)
 	}
 	if opts.asJSON {
 		return json.NewEncoder(out).Encode(rexRenameOutput{
 			SessionID: sessionID,
-			Label:     label,
+			Label:     effectiveLabel,
 		})
 	}
 	_, err = fmt.Fprintf(out, "Renamed Rex session %s\n", sessionID)
@@ -393,7 +402,7 @@ func runRexClose(ctx context.Context, windowID, sessionID string, asJSON bool, e
 	defer client.Close()
 	resolvedSessionID, err := rex.CloseWindow(ctx, client, sessionID, windowID)
 	if err != nil {
-		return wrapRexNotFound(err)
+		return wrapRexError(err)
 	}
 	if asJSON {
 		return json.NewEncoder(out).Encode(rexCloseOutput{
@@ -419,7 +428,7 @@ func runRexKill(ctx context.Context, sessionID string, asJSON bool, executables 
 	}
 	defer client.Close()
 	if err := rex.KillSession(ctx, client, sessionID); err != nil {
-		return wrapRexNotFound(err)
+		return wrapRexError(err)
 	}
 	if asJSON {
 		return json.NewEncoder(out).Encode(rexKillOutput{SessionID: sessionID})

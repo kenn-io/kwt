@@ -246,11 +246,19 @@ func TestControlSessionAllowlistAndExplicitCloseWindowValidation(t *testing.T) {
 			"session_id": "session:a", "label": "work", "revision": 1,
 		}}, nil
 	})
+	server.answer("session.new_window", func(p json.RawMessage) (any, *Error) {
+		var req struct {
+			Layout map[string]any `json:"layout"`
+		}
+		if err := json.Unmarshal(p, &req); err != nil || len(req.Layout) == 0 {
+			return nil, &Error{Code: "bad_request", Message: "missing layout"}
+		}
+		return map[string]any{"revision": 2}, nil
+	})
 	for _, method := range []string{
 		"session.focus_window",
 		"session.focus_next_window",
 		"session.focus_previous_window",
-		"session.new_window",
 		"session.close_window",
 		"session.set_window_label",
 		"session.set_label",
@@ -269,7 +277,7 @@ func TestControlSessionAllowlistAndExplicitCloseWindowValidation(t *testing.T) {
 	assert.Nil(t, run.next()["error"])
 	run.send(`{"id":3,"method":"session.focus_previous_window","params":{"wrap":true}}`)
 	assert.Nil(t, run.next()["error"])
-	run.send(`{"id":4,"method":"session.new_window","params":{"focus":true}}`)
+	run.send(`{"id":4,"method":"session.new_window","params":{"focus":true,"layout":{"block":{"flavor":"com.superlogical.terminal.shell"}}}}`)
 	assert.Nil(t, run.next()["error"])
 	run.send(`{"id":5,"method":"session.set_window_label","params":{"window_id":"window:2","label":"logs"}}`)
 	assert.Nil(t, run.next()["error"])
@@ -307,8 +315,43 @@ func TestWindowControlStillRejectsSessionLifecycleMethods(t *testing.T) {
 
 func TestLifecycleOneShotVerbsAttachAndMutateAndMapNotFound(t *testing.T) {
 	server := layoutServer(t)
-	server.answerValue("session.set_label", map[string]any{"revision": 5})
-	server.answerValue("session.set_window_label", map[string]any{"revision": 6})
+	sessionLabel := "work"
+	windowLabel := "editor"
+	server.answer("session.set_label", func(p json.RawMessage) (any, *Error) {
+		var req struct {
+			Label string `json:"label"`
+		}
+		_ = json.Unmarshal(p, &req)
+		trimmed := strings.TrimSpace(req.Label)
+		if trimmed == "" {
+			sessionLabel = "quiet-meadow"
+		} else {
+			sessionLabel = trimmed
+		}
+		return map[string]any{"revision": 5}, nil
+	})
+	server.answer("session.set_window_label", func(p json.RawMessage) (any, *Error) {
+		var req struct {
+			Label string `json:"label"`
+		}
+		_ = json.Unmarshal(p, &req)
+		trimmed := strings.TrimSpace(req.Label)
+		if trimmed == "" {
+			windowLabel = "Window 00000001"
+		} else {
+			windowLabel = trimmed
+		}
+		return map[string]any{"revision": 6}, nil
+	})
+	server.answer("session.view", func(json.RawMessage) (any, *Error) {
+		return map[string]any{
+			"session_id": "session:a",
+			"label":      sessionLabel,
+			"windows": []map[string]any{
+				{"window_id": "window:1", "label": windowLabel},
+			},
+		}, nil
+	})
 	server.answerValue("session.close_window", map[string]any{"revision": 7})
 	server.answer("session.destroy", func(p json.RawMessage) (any, *Error) {
 		var req struct {
@@ -336,12 +379,19 @@ func TestLifecycleOneShotVerbsAttachAndMutateAndMapNotFound(t *testing.T) {
 	require.NoError(t, err)
 	defer client.Close()
 
-	require.NoError(t, RenameSession(t.Context(), client, "session:a", "new-name"))
+	effective, err := RenameSession(t.Context(), client, "session:a", "  new-name  ")
+	require.NoError(t, err)
+	assert.Equal(t, "new-name", effective)
 	assert.Len(t, server.callsTo("session.set_label"), 1)
 
-	sid, err := RenameWindow(t.Context(), client, "", "window:1", "editor2")
+	effective, err = RenameSession(t.Context(), client, "session:a", "")
+	require.NoError(t, err)
+	assert.Equal(t, "quiet-meadow", effective)
+
+	sid, winEffective, err := RenameWindow(t.Context(), client, "", "window:1", "  editor2  ")
 	require.NoError(t, err)
 	assert.Equal(t, "session:a", sid)
+	assert.Equal(t, "editor2", winEffective)
 	assert.Len(t, server.callsTo("session.set_window_label"), 1)
 
 	sid, err = CloseWindow(t.Context(), client, "session:a", "window:1")
@@ -361,9 +411,123 @@ func TestLifecycleOneShotVerbsAttachAndMutateAndMapNotFound(t *testing.T) {
 	require.ErrorIs(t, err, ErrWindowNotFound)
 }
 
+func TestInventorySkipsSessionWhenDetachReportsNotFound(t *testing.T) {
+	server := newFakeServer(t)
+	server.answerValue("session.list", map[string]any{
+		"sessions": []map[string]any{
+			{"session_id": "session:vanished-empty"},
+			{"session_id": "session:vanished-with-pane"},
+			{"session_id": "session:kept"},
+		},
+	})
+	server.answer("session.attach", func(p json.RawMessage) (any, *Error) {
+		var req struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(p, &req)
+		switch req.SessionID {
+		case "session:vanished-empty":
+			return map[string]any{"view": map[string]any{"session_id": "session:vanished-empty", "label": "empty"}}, nil
+		case "session:vanished-with-pane":
+			return map[string]any{"view": map[string]any{
+				"session_id": "session:vanished-with-pane",
+				"label":      "gone",
+				"windows": []map[string]any{{
+					"window_id": "window:gone",
+					"label":     "w",
+					"layers": []map[string]any{{
+						"blocks": []map[string]any{{
+							"block_id": "block:gone", "creator_name": terminalCreator, "label": "shell",
+						}},
+					}},
+				}},
+			}}, nil
+		default:
+			return map[string]any{"view": map[string]any{"session_id": "session:kept", "label": "kept"}}, nil
+		}
+	})
+	server.answerValue(terminalCreator+".info", map[string]any{"title": "zsh"})
+	server.answerValue(terminalCreator+".program_status", map[string]any{"records": []any{}})
+	server.answer("session.detach", func(p json.RawMessage) (any, *Error) {
+		var req struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(p, &req)
+		if req.SessionID != "session:kept" {
+			return nil, &Error{Code: "session_not_found", Message: "already gone"}
+		}
+		return map[string]any{}, nil
+	})
+
+	client, err := Dial(t.Context(), server.endpoint)
+	require.NoError(t, err)
+	defer client.Close()
+
+	inv, err := client.Inventory(t.Context())
+	require.NoError(t, err)
+	require.Len(t, inv.Sessions, 1)
+	assert.Equal(t, "session:kept", inv.Sessions[0].SessionID)
+	assert.Empty(t, inv.Terminals)
+}
+
+func TestControlSessionInitialReadSessionNotFoundEmitsEnded(t *testing.T) {
+	server := newFakeServer(t)
+	server.answer("session.attach", func(json.RawMessage) (any, *Error) {
+		return map[string]any{"view": map[string]any{
+			"session_id": "session:a",
+			"label":      "work",
+			"revision":   1,
+			"windows": []map[string]any{{
+				"window_id": "window:1",
+				"label":     "main",
+				"layers": []map[string]any{{
+					"blocks": []map[string]any{{
+						"block_id": "block:1", "creator_name": terminalCreator, "label": "shell",
+					}},
+				}},
+			}},
+		}}, nil
+	})
+	server.answerValue(terminalCreator+".info", map[string]any{"title": "zsh"})
+	server.answer(terminalCreator+".program_status", func(json.RawMessage) (any, *Error) {
+		return nil, &Error{Code: "session_not_found", Message: "destroyed mid-snapshot"}
+	})
+
+	client, err := Dial(t.Context(), server.endpoint)
+	require.NoError(t, err)
+	defer client.Close()
+
+	var out strings.Builder
+	err = ControlSession(t.Context(), client, "session:a", strings.NewReader(""), &out)
+	require.NoError(t, err)
+	assert.Equal(t, "{\"type\":\"ended\"}\n", out.String())
+}
+
+func TestKillSessionDisconnectAfterDispatchReturnsUncertain(t *testing.T) {
+	server := newFakeServer(t)
+	server.answer("session.attach", func(json.RawMessage) (any, *Error) {
+		return map[string]any{"view": map[string]any{"session_id": "session:a"}}, nil
+	})
+	server.answer("session.destroy", func(json.RawMessage) (any, *Error) {
+		server.closeControls()
+		return nil, nil
+	})
+
+	client, err := Dial(t.Context(), server.endpoint)
+	require.NoError(t, err)
+	defer client.Close()
+
+	err = KillSession(t.Context(), client, "session:a")
+	require.ErrorIs(t, err, ErrKillOutcomeUncertain)
+	require.ErrorIs(t, err, ErrDisconnected)
+}
+
 func TestGARexContractLive(t *testing.T) {
 	rexBin := os.Getenv("KWT_TEST_REX_BINARY")
 	if rexBin == "" {
+		if os.Getenv("KWT_TEST_REX_REQUIRED") == "1" {
+			t.Fatal("KWT_TEST_REX_REQUIRED=1 but KWT_TEST_REX_BINARY is unset")
+		}
 		t.Skip("set KWT_TEST_REX_BINARY to run against a real Rex server")
 	}
 	dir, err := os.MkdirTemp("", "kwt-rex-ga-")
@@ -379,7 +543,10 @@ func TestGARexContractLive(t *testing.T) {
 		"--state-dir", filepath.Join(dir, "state"),
 		"--restore=false",
 	)
+	srv.Dir = dir
 	srv.Env = append(os.Environ(),
+		"SHELL=/bin/sh",
+		"ZDOTDIR="+dir,
 		"XDG_DATA_DIRS="+filepath.Join(dir, "data"),
 		"XDG_DATA_HOME="+filepath.Join(dir, "data"),
 		"XDG_CONFIG_HOME="+filepath.Join(dir, "config"),
@@ -444,9 +611,12 @@ func TestGARexContractLive(t *testing.T) {
 	assert.Equal(t, "permission", st["kwt"].Kind)
 	assert.NotEmpty(t, st["kwt"].UpdatedAt)
 
-	require.NoError(t, RenameSession(t.Context(), client, alphaID, "alpha-2"))
-	_, err = RenameWindow(t.Context(), client, alphaID, alphaWinID, "main-tab")
+	effectiveSessionLabel, err := RenameSession(t.Context(), client, alphaID, "  alpha-2  ")
 	require.NoError(t, err)
+	assert.Equal(t, "alpha-2", effectiveSessionLabel)
+	_, effectiveWindowLabel, err := RenameWindow(t.Context(), client, alphaID, alphaWinID, "  main-tab  ")
+	require.NoError(t, err)
+	assert.Equal(t, "main-tab", effectiveWindowLabel)
 	_, err = CloseWindow(t.Context(), client, alphaID, alphaWinID)
 	require.NoError(t, err)
 
@@ -462,6 +632,57 @@ func TestGARexContractLive(t *testing.T) {
 		}
 	}
 	assert.True(t, foundAlpha)
+
+	// Drive session.new_window over ControlSession from the windowless session
+	// against real GA Rex to verify the full shell layout contract.
+	ctrlClient, err := Dial(t.Context(), endpoint)
+	require.NoError(t, err)
+	defer ctrlClient.Close()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	ctrlDone := make(chan error, 1)
+	go func() {
+		defer outW.Close()
+		ctrlDone <- ControlSession(t.Context(), ctrlClient, alphaID, inR, outW)
+	}()
+	dec := json.NewDecoder(outR)
+	var msg map[string]any
+	require.NoError(t, dec.Decode(&msg))
+	assert.Equal(t, "view", msg["type"])
+
+	newWinReq, err := json.Marshal(map[string]any{
+		"id":     1,
+		"method": "session.new_window",
+		"params": map[string]any{
+			"focus": true,
+			"layout": map[string]any{
+				"block": map[string]any{
+					"flavor":  "com.superlogical.terminal.shell",
+					"options": map[string]any{"cwd": dir},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	_, err = io.WriteString(inW, string(newWinReq)+"\n")
+	require.NoError(t, err)
+	var sawReply, sawNewWindow bool
+	for !sawReply || !sawNewWindow {
+		var next map[string]any
+		require.NoError(t, dec.Decode(&next))
+		switch next["type"] {
+		case "reply":
+			assert.Nil(t, next["error"])
+			sawReply = true
+		case "view":
+			viewMap := next["view"].(map[string]any)
+			if wins, ok := viewMap["windows"].([]any); ok && len(wins) == 1 {
+				sawNewWindow = true
+			}
+		}
+	}
+	require.NoError(t, inW.Close())
+	require.NoError(t, <-ctrlDone)
 
 	require.NoError(t, KillSession(t.Context(), client, alphaID))
 	require.ErrorIs(t, KillSession(t.Context(), client, alphaID), ErrSessionNotFound)

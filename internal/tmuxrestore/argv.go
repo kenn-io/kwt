@@ -174,25 +174,6 @@ func agentArgsStart(argv []string, agent string) int {
 	return 2
 }
 
-// codexSubcommand returns the first argument of a Codex command line that is
-// neither a flag nor a flag's value, such as "app-server" or "resume".
-func codexSubcommand(args []string) string {
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			return ""
-		}
-		if !strings.HasPrefix(arg, "-") || arg == "-" {
-			return arg
-		}
-		name, _, inline := strings.Cut(arg, "=")
-		if spec, ok := codexFlags[name]; ok && !inline && spec.arity != argNone {
-			i++
-		}
-	}
-	return ""
-}
-
 // BuildLaunch returns the command that resumes rec's conversation. It
 // replays only recognized settings from the recorded arguments, then adds
 // the agent's resume arguments. configured is kwt's configured command for

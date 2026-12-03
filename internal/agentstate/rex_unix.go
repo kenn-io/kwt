@@ -4,6 +4,7 @@ package agentstate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,17 +14,24 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/shirou/gopsutil/v4/process"
 )
 
 type procInfo struct {
 	ppid int
 	tty  string
 	comm string
+	name string
+	argv []string
 }
 
 var validTTYPattern = regexp.MustCompile(`^[A-Za-z0-9/_-]+$`)
 
-const maxAncestorHops = 32
+const (
+	maxAncestorHops  = 32
+	maxWriteAttempts = 8
+)
 
 func validTTYName(tty string) bool {
 	if tty == "" || tty == "?" || tty == "??" || strings.Contains(tty, "..") || strings.HasPrefix(tty, "/") {
@@ -34,8 +42,10 @@ func validTTYName(tty string) bool {
 
 // resolveRexPaneTTY walks ancestors from pid to find the controlling TTY of
 // the pane running beneath the rex server process. It refuses to return any
-// TTY unless a rex server process is strictly above the TTY holder, and never
-// uses the rex server's own TTY.
+// TTY unless a rex server process is strictly above the TTY holder, never uses
+// the rex server's own TTY, and rejects hooks spawned beneath Codex's shared
+// app-server daemon (which can serve other panes while remaining a child of
+// the pane that launched it).
 func resolveRexPaneTTY(
 	ctx context.Context,
 	pid int,
@@ -48,6 +58,9 @@ func resolveRexPaneTTY(
 		}
 		info, err := lookup(ctx, pid)
 		if err != nil {
+			return "", false
+		}
+		if IsCodexAppServer(info.name, info.argv) {
 			return "", false
 		}
 		if filepath.Base(strings.TrimSpace(info.comm)) == "rex" {
@@ -103,7 +116,18 @@ func lookupProcess(ctx context.Context, pid int) (procInfo, error) {
 	if err != nil {
 		return procInfo{}, err
 	}
-	return parsePSLine(string(out))
+	info, err := parsePSLine(string(out))
+	if err != nil {
+		return procInfo{}, err
+	}
+	if proc, procErr := process.NewProcessWithContext(ctx, int32(pid)); procErr == nil { //nolint:gosec // PID fits in int32 on Unix.
+		info.name, _ = proc.NameWithContext(ctx)
+		info.argv, _ = proc.CmdlineSliceWithContext(ctx)
+	}
+	if info.name == "" {
+		info.name = filepath.Base(info.comm)
+	}
+	return info, nil
 }
 
 func writeRexPaneTTY(ctx context.Context, seq string) error {
@@ -111,22 +135,50 @@ func writeRexPaneTTY(ctx context.Context, seq string) error {
 	if !ok {
 		return nil
 	}
-	f, err := os.OpenFile(ttyPath, os.O_WRONLY|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0) //nolint:gosec // Validated /dev/<tty> verified as same-UID char device below.
+	return writeTTYNonBlocking(ttyPath, []byte(seq))
+}
+
+// writeTTYNonBlocking writes seq to a verified same-UID character device using
+// raw nonblocking syscalls so Go's runtime netpoller never parks the hook on a
+// backpressured PTY until the agent kills it. Backpressure (EAGAIN/EWOULDBLOCK)
+// drops the best-effort report immediately.
+func writeTTYNonBlocking(ttyPath string, data []byte) error {
+	fd, err := syscall.Open(ttyPath, syscall.O_WRONLY|syscall.O_NOCTTY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
+	defer func() { _ = syscall.Close(fd) }()
+
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeCharDevice == 0 {
+	if st.Mode&syscall.S_IFMT != syscall.S_IFCHR {
 		return nil
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat.Uid != uint32(os.Geteuid()) { //nolint:gosec // Effective UID fits in uint32 on Unix.
+	if st.Uid != uint32(os.Geteuid()) { //nolint:gosec // Effective UID fits in uint32 on Unix.
 		return nil
 	}
-	_, err = f.WriteString(seq)
-	return err
+
+	remaining := data
+	for attempts := 0; len(remaining) > 0 && attempts < maxWriteAttempts; attempts++ {
+		n, writeErr := syscall.Write(fd, remaining)
+		if n > 0 {
+			remaining = remaining[n:]
+		}
+		if writeErr == nil {
+			if n == 0 {
+				return nil
+			}
+			continue
+		}
+		if errors.Is(writeErr, syscall.EINTR) {
+			continue
+		}
+		if errors.Is(writeErr, syscall.EAGAIN) || errors.Is(writeErr, syscall.EWOULDBLOCK) {
+			return nil
+		}
+		return writeErr
+	}
+	return nil
 }

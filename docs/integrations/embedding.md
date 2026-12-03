@@ -138,7 +138,9 @@ Additional hooks for embedding terminal front ends:
   `kwt rex kill` to inspect, attach to, control, and manage
   [Rex](https://www.superlogical.com/rex/docs) sessions locally or over the
   network via `REX_SERVER`. Missing targets on `rename`, `close`, and `kill`
-  exit with status `3`. See [`kwt rex`](../reference/cli.md#kwt-rex).
+  exit with status `3`; `kwt rex kill` exits with status `4` when the
+  connection drops after sending `session.destroy`. See
+  [`kwt rex`](../reference/cli.md#kwt-rex).
 
 ## Resolve and hold SSH connections
 

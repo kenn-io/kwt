@@ -289,3 +289,15 @@ func (f *fakeServer) serveData(w http.ResponseWriter, r *http.Request) {
 	// Hold the stream open until the client goes away.
 	_, _, _ = conn.Read(ctx)
 }
+
+func (f *fakeServer) closeControls() {
+	f.mu.Lock()
+	conns := make([]*websocket.Conn, 0, len(f.controls))
+	for conn := range f.controls {
+		conns = append(conns, conn)
+	}
+	f.mu.Unlock()
+	for _, conn := range conns {
+		_ = conn.CloseNow()
+	}
+}

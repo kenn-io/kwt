@@ -2,11 +2,17 @@ package rex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
 
 const detachCleanupTimeout = 2 * time.Second
+
+// ErrKillOutcomeUncertain reports that session.destroy was sent to the Rex
+// server, but the control connection failed or timed out before a protocol
+// reply arrived. Callers must reconcile against a fresh running inventory.
+var ErrKillOutcomeUncertain = errors.New("the Rex session destroy outcome is uncertain")
 
 func detachBestEffort(ctx context.Context, client *Client, sessionID string) {
 	// Detach even if the caller's context was canceled so the server stops
@@ -35,10 +41,12 @@ func attachForWindow(ctx context.Context, client *Client, sessionID, windowID st
 	return found, err
 }
 
-// RenameSession sets a Rex session's label.
-func RenameSession(ctx context.Context, client *Client, sessionID, label string) error {
+// RenameSession sets a Rex session's label and returns the effective label
+// stored by Rex (which trims surrounding whitespace and restores a server
+// default when label is empty).
+func RenameSession(ctx context.Context, client *Client, sessionID, label string) (string, error) {
 	if err := attachSession(ctx, client, sessionID); err != nil {
-		return err
+		return "", err
 	}
 	defer detachBestEffort(ctx, client, sessionID)
 	err := client.Call(ctx, "session.set_label", map[string]any{
@@ -46,17 +54,28 @@ func RenameSession(ctx context.Context, client *Client, sessionID, label string)
 		"label":      label,
 	}, nil)
 	if IsCode(err, "session_not_found") {
-		return fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
+		return "", fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
 	}
-	return err
-}
-
-// RenameWindow sets a Rex window's label and returns its owning session ID.
-// When sessionID is empty, it scans sessions to find windowID.
-func RenameWindow(ctx context.Context, client *Client, sessionID, windowID, label string) (string, error) {
-	resolved, err := attachForWindow(ctx, client, sessionID, windowID)
 	if err != nil {
 		return "", err
+	}
+	var view sessionView
+	if err := client.Call(ctx, "session.view", map[string]string{"session_id": sessionID}, &view); err != nil {
+		if IsCode(err, "session_not_found") {
+			return "", fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
+		}
+		return "", err
+	}
+	return view.Label, nil
+}
+
+// RenameWindow sets a Rex window's label and returns its owning session ID
+// and the effective label stored by Rex. When sessionID is empty, it scans
+// sessions to find windowID.
+func RenameWindow(ctx context.Context, client *Client, sessionID, windowID, label string) (string, string, error) {
+	resolved, err := attachForWindow(ctx, client, sessionID, windowID)
+	if err != nil {
+		return "", "", err
 	}
 	defer detachBestEffort(ctx, client, resolved)
 	err = client.Call(ctx, "session.set_window_label", map[string]any{
@@ -65,12 +84,27 @@ func RenameWindow(ctx context.Context, client *Client, sessionID, windowID, labe
 		"label":      label,
 	}, nil)
 	if IsCode(err, "session_not_found") {
-		return "", fmt.Errorf("%w: %s", ErrSessionNotFound, resolved)
+		return "", "", fmt.Errorf("%w: %s", ErrSessionNotFound, resolved)
 	}
 	if IsCode(err, "not_found") {
-		return "", fmt.Errorf("%w: %s", ErrWindowNotFound, windowID)
+		return "", "", fmt.Errorf("%w: %s", ErrWindowNotFound, windowID)
 	}
-	return resolved, err
+	if err != nil {
+		return "", "", err
+	}
+	var view sessionView
+	if err := client.Call(ctx, "session.view", map[string]string{"session_id": resolved}, &view); err != nil {
+		if IsCode(err, "session_not_found") {
+			return "", "", fmt.Errorf("%w: %s", ErrSessionNotFound, resolved)
+		}
+		return "", "", err
+	}
+	for _, w := range view.Windows {
+		if w.WindowID == windowID {
+			return resolved, w.Label, nil
+		}
+	}
+	return "", "", fmt.Errorf("%w: %s", ErrWindowNotFound, windowID)
 }
 
 // CloseWindow closes a Rex window and every block in it, returning its owning
@@ -95,7 +129,10 @@ func CloseWindow(ctx context.Context, client *Client, sessionID, windowID string
 }
 
 // KillSession destroys a Rex session and every block in it. Rex delivers
-// session_destroyed before session.destroy returns.
+// session_destroyed before session.destroy returns. If the transport fails or
+// times out after session.destroy was dispatched without a Rex protocol error,
+// KillSession wraps ErrKillOutcomeUncertain so callers reconcile rather than
+// treating the failure as definitive.
 func KillSession(ctx context.Context, client *Client, sessionID string) error {
 	if err := attachSession(ctx, client, sessionID); err != nil {
 		return err
@@ -103,8 +140,15 @@ func KillSession(ctx context.Context, client *Client, sessionID string) error {
 	err := client.Call(ctx, "session.destroy", map[string]any{
 		"session_id": sessionID,
 	}, nil)
+	if err == nil {
+		return nil
+	}
 	if IsCode(err, "session_not_found") {
 		return fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
 	}
-	return err
+	var rexErr *Error
+	if errors.As(err, &rexErr) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrKillOutcomeUncertain, err)
 }

@@ -152,18 +152,23 @@ func TestRexOneShotValidationAndNotFoundExitCode(t *testing.T) {
 	require.ErrorContains(t, runRexKill(t.Context(), "window:1", false, nil, io.Discard), "is not a Rex session ID")
 
 	for _, target := range []error{rex.ErrSessionNotFound, rex.ErrWindowNotFound} {
-		wrapped := wrapRexNotFound(target)
+		wrapped := wrapRexError(target)
 		var coded interface{ ExitCode() int }
 		require.ErrorAs(t, wrapped, &coded)
 		assert.Equal(t, 3, coded.ExitCode())
 	}
-	other := wrapRexNotFound(errors.New("transport dropped"))
+	uncertain := wrapRexError(rex.ErrKillOutcomeUncertain)
 	var coded interface{ ExitCode() int }
-	assert.False(t, errors.As(other, &coded))
+	require.ErrorAs(t, uncertain, &coded)
+	assert.Equal(t, 4, coded.ExitCode())
+	other := wrapRexError(errors.New("transport dropped"))
+	var otherCoded interface{ ExitCode() int }
+	assert.False(t, errors.As(other, &otherCoded))
 }
 
-func TestRexOneShotSubprocessExitCode3AndLeadingDashLabel(t *testing.T) {
+func TestRexOneShotSubprocessExitCodesAndLeadingDashLabel(t *testing.T) {
 	var seenLabels []string
+	currentLabel := "initial"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 			Subprotocols: []string{"rex.control.v1"},
@@ -212,13 +217,27 @@ func TestRexOneShotSubprocessExitCode3AndLeadingDashLabel(t *testing.T) {
 					writeReply(nil, "session_not_found", "no such session")
 					continue
 				}
-				writeReply(map[string]any{"view": map[string]any{"session_id": p.SessionID}}, "", "")
+				writeReply(map[string]any{"view": map[string]any{"session_id": p.SessionID, "label": currentLabel}}, "", "")
 			case "session.set_label":
 				var p struct {
 					Label string `json:"label"`
 				}
 				_ = json.Unmarshal(req.Payload, &p)
 				seenLabels = append(seenLabels, p.Label)
+				currentLabel = strings.TrimSpace(p.Label)
+				writeReply(map[string]any{}, "", "")
+			case "session.view":
+				writeReply(map[string]any{"session_id": "session:live", "label": currentLabel}, "", "")
+			case "session.destroy":
+				var p struct {
+					SessionID string `json:"session_id"`
+				}
+				_ = json.Unmarshal(req.Payload, &p)
+				if p.SessionID == "session:drop" {
+					// Simulate Rex dropping the WebSocket after receiving session.destroy.
+					_ = conn.CloseNow()
+					return
+				}
 				writeReply(map[string]any{}, "", "")
 			case "session.detach":
 				writeReply(map[string]any{}, "", "")
@@ -241,10 +260,11 @@ func TestRexOneShotSubprocessExitCode3AndLeadingDashLabel(t *testing.T) {
 		return stdout.String(), stderr.String(), err
 	}
 
-	// Leading-dash label after -- must not be parsed as a flag.
-	stdout, stderr, err := run("rex", "rename", "--json", "session:live", "--", "-dash-name")
+	// Leading-dash label after -- must not be parsed as a flag, and JSON
+	// returns Rex's trimmed effective label.
+	stdout, stderr, err := run("rex", "rename", "--json", "session:live", "--", "  -dash-name  ")
 	require.NoError(t, err, stderr)
-	assert.Equal(t, []string{"-dash-name"}, seenLabels)
+	assert.Equal(t, []string{"  -dash-name  "}, seenLabels)
 	var renamed rexRenameOutput
 	require.NoError(t, json.Unmarshal([]byte(stdout), &renamed))
 	assert.Equal(t, rexRenameOutput{SessionID: "session:live", Label: "-dash-name"}, renamed)
@@ -254,6 +274,11 @@ func TestRexOneShotSubprocessExitCode3AndLeadingDashLabel(t *testing.T) {
 	var exitErr *exec.ExitError
 	require.ErrorAs(t, err, &exitErr)
 	assert.Equal(t, 3, exitErr.ExitCode())
+
+	// Dropped WebSocket reply after session.destroy returns exit status 4.
+	_, _, err = run("rex", "kill", "session:drop")
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, 4, exitErr.ExitCode())
 
 	// Invalid --session on attach fails with exit status 1 before TTY checks.
 	_, stderr, err = run("rex", "attach", "--session", "not-a-session", "block:01a1")
@@ -265,6 +290,9 @@ func TestRexOneShotSubprocessExitCode3AndLeadingDashLabel(t *testing.T) {
 func TestRexCLISubprocessLiveGA(t *testing.T) {
 	rexBin := os.Getenv("KWT_TEST_REX_BINARY")
 	if rexBin == "" || runtime.GOOS == "windows" {
+		if os.Getenv("KWT_TEST_REX_REQUIRED") == "1" {
+			t.Fatal("KWT_TEST_REX_REQUIRED=1 but KWT_TEST_REX_BINARY is unset or unsupported")
+		}
 		t.Skip("set KWT_TEST_REX_BINARY on Unix to run live GA Rex CLI test")
 	}
 	dir, err := os.MkdirTemp("", "kwt-rex-cli-")
@@ -280,7 +308,10 @@ func TestRexCLISubprocessLiveGA(t *testing.T) {
 		"--state-dir", filepath.Join(dir, "state"),
 		"--restore=false",
 	)
+	srv.Dir = dir
 	srv.Env = append(os.Environ(),
+		"SHELL=/bin/sh",
+		"ZDOTDIR="+dir,
 		"XDG_DATA_DIRS="+filepath.Join(dir, "data"),
 		"XDG_DATA_HOME="+filepath.Join(dir, "data"),
 		"XDG_CONFIG_HOME="+filepath.Join(dir, "config"),
@@ -308,12 +339,12 @@ func TestRexCLISubprocessLiveGA(t *testing.T) {
 	}
 
 	// Create session + second window.
-	out, stderr, err := run("rex", "new", "--label", "alpha")
+	out, stderr, err := run("rex", "new", "--label", "alpha", "--cwd", dir)
 	require.NoError(t, err, stderr)
 	var first rex.Created
 	require.NoError(t, json.Unmarshal([]byte(out), &first))
 
-	out, stderr, err = run("rex", "new", "--session", first.SessionID, "--label", "beta")
+	out, stderr, err = run("rex", "new", "--session", first.SessionID, "--label", "beta", "--cwd", dir)
 	require.NoError(t, err, stderr)
 	var second rex.Created
 	require.NoError(t, json.Unmarshal([]byte(out), &second))

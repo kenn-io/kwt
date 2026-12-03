@@ -130,13 +130,13 @@ func (c *Client) inventory(ctx context.Context, includeStatus bool) (Inventory, 
 		// Detach even after a failure so the server stops sending this
 		// connection the session's events.
 		detachErr := c.Call(ctx, "session.detach", map[string]string{"session_id": s.SessionID}, nil)
-		if IsCode(err, "session_not_found") {
+		if IsCode(err, "session_not_found") || IsCode(detachErr, "session_not_found") {
 			continue
 		}
 		if err != nil {
 			return Inventory{}, err
 		}
-		if detachErr != nil && !IsCode(detachErr, "session_not_found") {
+		if detachErr != nil {
 			return Inventory{}, detachErr
 		}
 		sessions = append(sessions, sessionSummary(attached.View))
