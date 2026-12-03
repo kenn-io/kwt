@@ -5,6 +5,27 @@ description: Release history for kwt
 
 # Changelog
 
+## Unreleased
+
+### Rex session lifecycle and Program Status
+
+- `kwt rex ls --json` now includes a top-level `sessions` array (including
+  windowless sessions, with `active_window_id` and `windows`) and per-terminal
+  OSC 7501 `statuses` records when supported by the Rex server.
+- Follow an entire Rex session with `kwt rex control --session SESSION_ID`,
+  covering every window's pane metadata and Program Status updates and allowing
+  window switching, creation, closing (with an explicit `window_id`), and
+  session or window renaming. `kwt rex control WINDOW_ID` keeps its existing
+  single-window behavior.
+- Pass `--session SESSION_ID` to `kwt rex attach` to skip scanning every
+  session when the owning session is already known.
+- Add one-shot lifecycle commands `kwt rex rename`, `kwt rex close`, and
+  `kwt rex kill`, supporting `--json` output and exiting with status `3` when
+  the target session or window does not exist.
+- `kwt agent-hook` now emits OSC 7501 child Program Status records (`id=kwt`)
+  when an agent runs directly inside a Rex pane (without disturbing the pane's
+  root record or nested tmux behavior).
+
 ## 0.10.0
 
 <small>2026-11-29</small>

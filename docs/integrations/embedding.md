@@ -124,16 +124,21 @@ Additional hooks for embedding terminal front ends:
   `hyperlinks,RGB`) to forward client features via `tmux -T` on new attachments
   (tmux 3.2+; hyperlinks need 3.4+).
 - **Agent status badges:** run `kwt agent-hook install` so Claude Code, Codex,
-  and `agy` write `@kwt_agent` pane markers (`working`, `approval`, `input`,
-  `done`).
+  and `agy` write `@kwt_agent` tmux pane markers (`working`, `approval`,
+  `input`, `done`) and emit OSC 7501 child records (`id=kwt`) when running
+  directly inside Rex panes.
 - **Deliberately closed sessions:** call
   `kwt session forget --socket-name NAME ...` when closing a session on purpose
   so `kwt session restore` does not offer it later, even if the server already
   exited.
-- **Rex windows:** use `kwt rex ls --json`, `kwt rex attach BLOCK_ID`,
-  `kwt rex control WINDOW_ID`, and `kwt rex new` to list, attach, create, and
-  control [Rex](https://www.superlogical.com/rex/docs) terminals locally or
-  over the network via `REX_SERVER`. See [`kwt rex`](../reference/cli.md#kwt-rex).
+- **Rex sessions and windows:** use `kwt rex ls --json` (returning `sessions`
+  and `terminals` with `statuses`), `kwt rex attach [--session SESSION_ID]
+  BLOCK_ID`, `kwt rex control WINDOW_ID` or `kwt rex control --session
+  SESSION_ID`, `kwt rex new`, `kwt rex rename`, `kwt rex close`, and
+  `kwt rex kill` to inspect, attach to, control, and manage
+  [Rex](https://www.superlogical.com/rex/docs) sessions locally or over the
+  network via `REX_SERVER`. Missing targets on `rename`, `close`, and `kill`
+  exit with status `3`. See [`kwt rex`](../reference/cli.md#kwt-rex).
 
 ## Resolve and hold SSH connections
 

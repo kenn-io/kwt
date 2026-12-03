@@ -15,37 +15,76 @@ import (
 	"golang.org/x/term"
 )
 
+const rexNotFoundExitCode = 3
+
+type rexExitError struct {
+	code  int
+	cause error
+}
+
+func (e *rexExitError) Error() string { return e.cause.Error() }
+func (e *rexExitError) Unwrap() error { return e.cause }
+func (e *rexExitError) ExitCode() int { return e.code }
+
+func wrapRexNotFound(err error) error {
+	if errors.Is(err, rex.ErrSessionNotFound) || errors.Is(err, rex.ErrWindowNotFound) {
+		return &rexExitError{code: rexNotFoundExitCode, cause: err}
+	}
+	return err
+}
+
 var rexCmd = &cobra.Command{
 	Use:   "rex",
-	Short: "List and attach to terminals on a Rex server",
-	Long: `List and attach to the terminals on this account's Rex server.
+	Short: "Manage and attach to sessions and terminals on a Rex server",
+	Long: `List, attach to, control, and manage sessions and terminals on this account's Rex server.
 
 Rex owns its sessions, windows, and layout. attach shows one Rex terminal
 in an ordinary terminal; detaching leaves it running. control lets a front
-end that draws a window's panes follow and change its layout. new opens a
-window with a shell. None of these commands starts a Rex server.`,
-	Example: `  # List Rex terminals as JSON
+end that draws a window's or session's panes follow and change its layout.
+new opens a window with a shell; rename, close, and kill act on explicit
+session or window IDs. None of these commands starts a Rex server.`,
+	Example: `  # List Rex sessions and terminals as JSON
   kwt rex ls --json
 
   # Attach to one terminal
-  kwt rex attach block:01a1...
+  kwt rex attach --session session:01a1... block:01a1...
 
   # Follow and change one window's layout (JSON lines)
   kwt rex control window:01a1...
 
+  # Follow and change a whole session (windows, layout, and program status)
+  kwt rex control --session session:01a1...
+
   # Open a shell in a new session
-  kwt rex new --label work`,
+  kwt rex new --label work
+
+  # Rename a session or window, close a window, or kill a session
+  kwt rex rename session:01a1... -- build
+  kwt rex rename --window window:01a1... -- tests
+  kwt rex close window:01a1...
+  kwt rex kill session:01a1...`,
 	// Rex commands never use repository configuration, so they skip the
 	// project merge and its trust prompt.
 	PersistentPreRunE: globalOnlyPreRun,
 }
 
-var rexListJSON bool
+var (
+	rexListJSON         bool
+	rexAttachSessionID  string
+	rexControlSessionID string
+	rexNewOptions       rex.NewWindowOptions
+	rexRenameWindowID   string
+	rexRenameSessionID  string
+	rexRenameJSON       bool
+	rexCloseSessionID   string
+	rexCloseJSON        bool
+	rexKillJSON         bool
+)
 
 var rexListCmd = &cobra.Command{
 	Use:     "ls",
 	Aliases: []string{"list"},
-	Short:   "List the terminals in every Rex session",
+	Short:   "List the sessions and terminals on the Rex server",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		listing, err := rexListing(commandContext(cmd), rex.Executables())
@@ -82,29 +121,34 @@ var rexAttachCmd = &cobra.Command{
 
 The attach takes the terminal's size from this one. Close this terminal to
 detach; the program in the Rex terminal keeps running. The attach ends by
-itself when that program exits.`,
+itself when that program exits. Pass --session when the owning session ID
+is already known to skip scanning every session.`,
 	Args: cobra.ExactArgs(1),
 	// A SIGINT or SIGTERM from outside ends the attach through its context,
 	// so the terminal is restored. Ctrl-C typed here is input for Rex.
 	RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+		if rexAttachSessionID != "" && !rexSessionID.MatchString(rexAttachSessionID) {
+			return fmt.Errorf("%q is not a Rex session ID", rexAttachSessionID)
+		}
 		ctx := commandContext(cmd)
 		server, err := rex.FindServer(ctx, rex.Executables())
 		if err != nil {
 			return err
 		}
-		return runRexAttach(ctx, server.Endpoint, args[0])
+		return runRexAttach(ctx, server.Endpoint, rexAttachSessionID, args[0])
 	}),
 }
 
 var rexControlCmd = &cobra.Command{
-	Use:   "control WINDOW_ID",
-	Short: "Follow one Rex window's layout and change it",
-	Long: `Follow the layout of one Rex window and change it, for a terminal
-front end that draws the window's panes itself.
+	Use:   "control [WINDOW_ID]",
+	Short: "Follow a Rex window or session and change its layout",
+	Long: `Follow one Rex window (WINDOW_ID) or a whole Rex session (--session SESSION_ID)
+and send layout or window requests, for a terminal front end that draws the
+panes itself.
 
-The command speaks JSON, one object per line. It writes the window's
-session view when it starts and again after each layout change or pane
-name change:
+The command speaks JSON, one object per line. It writes the session view when
+it starts and again after each layout, pane name, or (in session mode) program
+status change:
 
   {"type":"view","view":SESSION_VIEW,"terminals":{BLOCK_ID:{"name":...}}}
 
@@ -113,19 +157,22 @@ It reads requests from standard input and writes one reply for each:
   {"id":1,"method":"session.new_split","params":{...}}
   {"type":"reply","id":1,"result":{...}}
 
-The methods are session.new_split, session.resize_pane,
-session.focus_block, session.focus_direction, session.focus_next_pane,
-session.focus_previous_pane, session.zoom_block, and block.close. The
-command fills in the session. It writes {"type":"ended"} and exits when the
-session ends, and exits when standard input closes. It never starts a Rex
-server.`,
-	Args: cobra.ExactArgs(1),
+Window mode accepts pane and floating-layer layout methods. Session mode adds
+session.focus_window, session.focus_next_window, session.focus_previous_window,
+session.new_window, session.close_window (requiring an explicit window_id),
+session.set_window_label, and session.set_label. session.destroy is refused;
+use kwt rex kill instead. The command fills in the session, writes
+{"type":"ended"} and exits when the session ends, and exits when standard
+input closes. It never starts a Rex server.`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
-		return runRexControl(commandContext(cmd), args[0], rex.Executables(), cmd.InOrStdin(), cmd.OutOrStdout())
+		var windowID string
+		if len(args) == 1 {
+			windowID = args[0]
+		}
+		return runRexControl(commandContext(cmd), windowID, rexControlSessionID, rex.Executables(), cmd.InOrStdin(), cmd.OutOrStdout())
 	}),
 }
-
-var rexNewOptions rex.NewWindowOptions
 
 var rexNewCmd = &cobra.Command{
 	Use:   "new",
@@ -143,9 +190,59 @@ the new window with --session. The command never starts a Rex server.`,
 	},
 }
 
+var rexRenameCmd = &cobra.Command{
+	Use:   "rename SESSION_ID -- LABEL",
+	Short: "Rename a Rex session or window",
+	Long: `Set the label of a Rex session or window. Pass -- before LABEL when the
+label may begin with a hyphen. Use --window WINDOW_ID (with optional --session
+SESSION_ID to skip scanning every session) to rename a window instead of a
+session. Exits with status 3 when the session or window does not exist. Never
+starts a Rex server.`,
+	Example: `  kwt rex rename session:01a1... -- build
+  kwt rex rename --window window:01a1... --session session:01a1... -- tests`,
+	Args: cobra.RangeArgs(1, 2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runRexRename(commandContext(cmd), rexRenameOptions{
+			windowID:  rexRenameWindowID,
+			sessionID: rexRenameSessionID,
+			asJSON:    rexRenameJSON,
+		}, args, rex.Executables(), cmd.OutOrStdout())
+	},
+}
+
+var rexCloseCmd = &cobra.Command{
+	Use:   "close WINDOW_ID",
+	Short: "Close a Rex window and its running programs",
+	Long: `Close one Rex window by explicit window ID, ending every program running in
+that window. Pass --session SESSION_ID when the owning session is already known
+to skip scanning every session. Exits with status 3 when the session or window
+does not exist. Never starts a Rex server.`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runRexClose(commandContext(cmd), args[0], rexCloseSessionID, rexCloseJSON, rex.Executables(), cmd.OutOrStdout())
+	},
+}
+
+var rexKillCmd = &cobra.Command{
+	Use:   "kill SESSION_ID",
+	Short: "Kill a Rex session and all of its windows",
+	Long: `Destroy one Rex session by explicit session ID, ending every window and
+program in that session. Exits with status 3 when the session does not exist.
+Never starts a Rex server.`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runRexKill(commandContext(cmd), args[0], rexKillJSON, rex.Executables(), cmd.OutOrStdout())
+	},
+}
+
 // rexSessionID matches a Rex session ID such as
 // session:01a1c874-d309-72f9-b5e6-8ef31add4481.
 var rexSessionID = regexp.MustCompile(`^session:[0-9A-Za-z-]+$`)
+
+// rexWindowID matches a Rex window ID such as
+// window:01a1c874-d309-72f9-b5e6-8ef31add4481. Anything else could be read
+// as an option.
+var rexWindowID = regexp.MustCompile(`^window:[0-9A-Za-z-]+$`)
 
 func runRexNew(ctx context.Context, options rex.NewWindowOptions, executables []string, out io.Writer) error {
 	if options.SessionID != "" && !rexSessionID.MatchString(options.SessionID) {
@@ -176,12 +273,24 @@ func dialRexServer(ctx context.Context, executables []string) (*rex.Client, erro
 	return client, err
 }
 
-// rexWindowID matches a Rex window ID such as
-// window:01a1c874-d309-72f9-b5e6-8ef31add4481. Anything else could be read
-// as an option.
-var rexWindowID = regexp.MustCompile(`^window:[0-9A-Za-z-]+$`)
-
-func runRexControl(ctx context.Context, windowID string, executables []string, in io.Reader, out io.Writer) error {
+func runRexControl(ctx context.Context, windowID, sessionID string, executables []string, in io.Reader, out io.Writer) error {
+	if windowID != "" && sessionID != "" {
+		return errors.New("pass either WINDOW_ID or --session, not both")
+	}
+	if windowID == "" && sessionID == "" {
+		return errors.New("pass WINDOW_ID or --session SESSION_ID")
+	}
+	if sessionID != "" {
+		if !rexSessionID.MatchString(sessionID) {
+			return fmt.Errorf("%q is not a Rex session ID", sessionID)
+		}
+		client, err := dialRexServer(ctx, executables)
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		return rex.ControlSession(ctx, client, sessionID, in, out)
+	}
 	if !rexWindowID.MatchString(windowID) {
 		return fmt.Errorf("%q is not a Rex window ID", windowID)
 	}
@@ -193,13 +302,155 @@ func runRexControl(ctx context.Context, windowID string, executables []string, i
 	return rex.Control(ctx, client, windowID, in, out)
 }
 
+type rexRenameOptions struct {
+	windowID  string
+	sessionID string
+	asJSON    bool
+}
+
+type rexRenameOutput struct {
+	SessionID string `json:"session_id"`
+	WindowID  string `json:"window_id,omitempty"`
+	Label     string `json:"label"`
+}
+
+func runRexRename(ctx context.Context, opts rexRenameOptions, args []string, executables []string, out io.Writer) error {
+	if opts.windowID != "" {
+		if len(args) != 1 {
+			return errors.New("rename --window takes LABEL as its single positional argument")
+		}
+		if !rexWindowID.MatchString(opts.windowID) {
+			return fmt.Errorf("%q is not a Rex window ID", opts.windowID)
+		}
+		if opts.sessionID != "" && !rexSessionID.MatchString(opts.sessionID) {
+			return fmt.Errorf("%q is not a Rex session ID", opts.sessionID)
+		}
+		label := args[0]
+		client, err := dialRexServer(ctx, executables)
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		resolvedSessionID, err := rex.RenameWindow(ctx, client, opts.sessionID, opts.windowID, label)
+		if err != nil {
+			return wrapRexNotFound(err)
+		}
+		if opts.asJSON {
+			return json.NewEncoder(out).Encode(rexRenameOutput{
+				SessionID: resolvedSessionID,
+				WindowID:  opts.windowID,
+				Label:     label,
+			})
+		}
+		_, err = fmt.Fprintf(out, "Renamed Rex window %s\n", opts.windowID)
+		return err
+	}
+
+	if opts.sessionID != "" {
+		return errors.New("--session can only be used with --window")
+	}
+	if len(args) != 2 {
+		return errors.New("rename takes SESSION_ID and LABEL")
+	}
+	sessionID, label := args[0], args[1]
+	if !rexSessionID.MatchString(sessionID) {
+		return fmt.Errorf("%q is not a Rex session ID", sessionID)
+	}
+	client, err := dialRexServer(ctx, executables)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	if err := rex.RenameSession(ctx, client, sessionID, label); err != nil {
+		return wrapRexNotFound(err)
+	}
+	if opts.asJSON {
+		return json.NewEncoder(out).Encode(rexRenameOutput{
+			SessionID: sessionID,
+			Label:     label,
+		})
+	}
+	_, err = fmt.Fprintf(out, "Renamed Rex session %s\n", sessionID)
+	return err
+}
+
+type rexCloseOutput struct {
+	SessionID string `json:"session_id"`
+	WindowID  string `json:"window_id"`
+}
+
+func runRexClose(ctx context.Context, windowID, sessionID string, asJSON bool, executables []string, out io.Writer) error {
+	if !rexWindowID.MatchString(windowID) {
+		return fmt.Errorf("%q is not a Rex window ID", windowID)
+	}
+	if sessionID != "" && !rexSessionID.MatchString(sessionID) {
+		return fmt.Errorf("%q is not a Rex session ID", sessionID)
+	}
+	client, err := dialRexServer(ctx, executables)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	resolvedSessionID, err := rex.CloseWindow(ctx, client, sessionID, windowID)
+	if err != nil {
+		return wrapRexNotFound(err)
+	}
+	if asJSON {
+		return json.NewEncoder(out).Encode(rexCloseOutput{
+			SessionID: resolvedSessionID,
+			WindowID:  windowID,
+		})
+	}
+	_, err = fmt.Fprintf(out, "Closed Rex window %s\n", windowID)
+	return err
+}
+
+type rexKillOutput struct {
+	SessionID string `json:"session_id"`
+}
+
+func runRexKill(ctx context.Context, sessionID string, asJSON bool, executables []string, out io.Writer) error {
+	if !rexSessionID.MatchString(sessionID) {
+		return fmt.Errorf("%q is not a Rex session ID", sessionID)
+	}
+	client, err := dialRexServer(ctx, executables)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	if err := rex.KillSession(ctx, client, sessionID); err != nil {
+		return wrapRexNotFound(err)
+	}
+	if asJSON {
+		return json.NewEncoder(out).Encode(rexKillOutput{SessionID: sessionID})
+	}
+	_, err = fmt.Fprintf(out, "Killed Rex session %s\n", sessionID)
+	return err
+}
+
 func init() {
 	rootCmd.AddCommand(rexCmd)
-	rexCmd.AddCommand(rexListCmd, rexAttachCmd, rexControlCmd, rexNewCmd)
+	rexCmd.AddCommand(
+		rexListCmd,
+		rexAttachCmd,
+		rexControlCmd,
+		rexNewCmd,
+		rexRenameCmd,
+		rexCloseCmd,
+		rexKillCmd,
+	)
 	rexListCmd.Flags().BoolVar(&rexListJSON, "json", false, "Output as JSON")
+	rexAttachCmd.Flags().StringVar(&rexAttachSessionID, "session", "", "Session owning BLOCK_ID (optional, skips scanning every session)")
+	rexControlCmd.Flags().StringVar(&rexControlSessionID, "session", "", "Follow a whole Rex session instead of one window")
 	rexNewCmd.Flags().StringVar(&rexNewOptions.SessionID, "session", "", "Add the window to this session")
 	rexNewCmd.Flags().StringVar(&rexNewOptions.Label, "label", "", "Name the new session, or the window with --session")
 	rexNewCmd.Flags().StringVarP(&rexNewOptions.Cwd, "cwd", "c", "", "Start the shell in this directory")
+	rexRenameCmd.Flags().StringVar(&rexRenameWindowID, "window", "", "Rename this Rex window instead of a session")
+	rexRenameCmd.Flags().StringVar(&rexRenameSessionID, "session", "", "Session owning --window (optional, skips scanning every session)")
+	rexRenameCmd.Flags().BoolVar(&rexRenameJSON, "json", false, "Output as JSON")
+	rexCloseCmd.Flags().StringVar(&rexCloseSessionID, "session", "", "Session owning WINDOW_ID (optional, skips scanning every session)")
+	rexCloseCmd.Flags().BoolVar(&rexCloseJSON, "json", false, "Output as JSON")
+	rexKillCmd.Flags().BoolVar(&rexKillJSON, "json", false, "Output as JSON")
 }
 
 const (
@@ -209,15 +460,19 @@ const (
 )
 
 // rexListingOutput is the `kwt rex ls --json` contract. A missing or stopped
-// Rex is a normal state, reported in status with no terminals.
+// Rex is a normal state, reported in status with no sessions or terminals.
 type rexListingOutput struct {
 	Status    string         `json:"status"`
 	Server    *rex.Server    `json:"server,omitempty"`
+	Sessions  []rex.Session  `json:"sessions"`
 	Terminals []rex.Terminal `json:"terminals"`
 }
 
 func rexListing(ctx context.Context, executables []string) (rexListingOutput, error) {
-	listing := rexListingOutput{Terminals: []rex.Terminal{}}
+	listing := rexListingOutput{
+		Sessions:  []rex.Session{},
+		Terminals: []rex.Terminal{},
+	}
 	server, err := rex.FindServer(ctx, executables)
 	switch {
 	case errors.Is(err, rex.ErrNotInstalled):
@@ -238,13 +493,18 @@ func rexListing(ctx context.Context, executables []string) (rexListingOutput, er
 		return listing, err
 	}
 	defer client.Close()
-	terminals, err := client.Terminals(ctx)
+	inventory, err := client.Inventory(ctx)
 	if err != nil {
 		return listing, err
 	}
 	listing.Status = rexRunning
 	listing.Server = &server
-	listing.Terminals = terminals
+	if inventory.Sessions != nil {
+		listing.Sessions = inventory.Sessions
+	}
+	if inventory.Terminals != nil {
+		listing.Terminals = inventory.Terminals
+	}
 	return listing, nil
 }
 
@@ -264,7 +524,7 @@ const resetTerminalModes = "\x1b[?1047l\x1b7\x1b[r\x1b8\x1b[?25h" +
 	"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l" +
 	"\x1b[?1004l\x1b[?2004l\x1b[=0u\x1b[>4;0m\x1b[?1l\x1b>\x1b[0m"
 
-func runRexAttach(ctx context.Context, endpoint, blockID string) error {
+func runRexAttach(ctx context.Context, endpoint, sessionID, blockID string) error {
 	stdin := int(os.Stdin.Fd()) //nolint:gosec // File descriptors fit in int.
 	if !term.IsTerminal(stdin) {
 		return errors.New("kwt rex attach needs a terminal")
@@ -285,11 +545,12 @@ func runRexAttach(ctx context.Context, endpoint, blockID string) error {
 	sizes, stop := watchTerminalSize(ctx, stdin)
 	defer stop()
 	_, err = rex.Attach(ctx, endpoint, rex.AttachOptions{
-		BlockID: blockID,
-		In:      os.Stdin,
-		Out:     os.Stdout,
-		Size:    rex.Size{Columns: columns, Rows: rows},
-		Sizes:   sizes,
+		SessionID: sessionID,
+		BlockID:   blockID,
+		In:        os.Stdin,
+		Out:       os.Stdout,
+		Size:      rex.Size{Columns: columns, Rows: rows},
+		Sizes:     sizes,
 	})
 	if err != nil {
 		// Leave the error on its own line below the terminal's contents.

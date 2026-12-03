@@ -40,8 +40,8 @@ walkthrough. Plain directories work too as
 ## Track coding agents and survive reboots
 
 Install kwt's hooks once to record live agent state (`working`, `approval`,
-`input`, or `done`) on tmux panes for Claude Code, Codex, and Antigravity CLI
-(`agy`):
+`input`, or `done`) on tmux and Rex panes for Claude Code, Codex, and
+Antigravity CLI (`agy`):
 
 ```sh
 kwt agent-hook install --dry-run
@@ -94,8 +94,9 @@ kwt sync status
 
 `kwt ssh` resolves system OpenSSH routes with host-key review, Tailscale SSH
 browser authentication, pooled masters (`--connection 1..15`), and native
-Win32-OpenSSH leases without WSL. `kwt rex` lists, attaches, creates, and
-controls Rex terminal windows locally or over `REX_SERVER`. `kwt sync` runs an
+Win32-OpenSSH leases without WSL. `kwt rex` lists sessions and Program Status
+records, attaches, creates, controls windows or whole sessions, and renames,
+closes, or kills Rex sessions locally or over `REX_SERVER`. `kwt sync` runs an
 optional loopback hub (exposed over private HTTPS) so the dashboard tracks
 branches and dirty state across machines. See
 [multi-machine sync](docs/multi-machine-sync.md) and the
