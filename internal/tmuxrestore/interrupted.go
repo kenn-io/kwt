@@ -28,7 +28,8 @@ func latestTurn(rec Record, home string, getenv func(string) string) (Presence, 
 
 // cutShort reports whether the pane's agent was in the middle of a turn when
 // its server was lost. Claude Code tells through the activity its hooks last
-// saved; Codex through its rollout, since its hooks may not be enabled. An
+// saved, unless its transcript says the person stopped the turn, which no hook
+// reports; Codex through its rollout, since its hooks may not be enabled. An
 // agent waiting on the person, or one kwt cannot read, was not cut short.
 func cutShort(pane Pane, turn Turn) bool {
 	if pane.Resume == nil {
@@ -36,7 +37,7 @@ func cutShort(pane Pane, turn Turn) bool {
 	}
 	switch pane.Resume.Agent {
 	case "claude":
-		return pane.Activity != nil && pane.Activity.Agent == "claude" &&
+		return !turn.Stopped && pane.Activity != nil && pane.Activity.Agent == "claude" &&
 			pane.Activity.State == string(agentstate.Working)
 	case "codex":
 		return turn.Unfinished && !waiting(pane.Activity, "codex")

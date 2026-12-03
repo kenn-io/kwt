@@ -11,22 +11,25 @@ import (
 
 // Turn is what an agent's conversation log says about its latest turn: the
 // model and reasoning effort it used, which the person can change
-// mid-conversation, and, for Codex, whether it was still running when the
-// log stops.
+// mid-conversation, and how it ended: for Codex, whether it was still running
+// when the log stops, and for Claude Code, whether the person stopped it.
 type Turn struct {
 	Model  string
 	Effort string
 	// Unfinished means the turn started but never completed or was
 	// aborted, as when the machine restarts while Codex works.
 	Unfinished bool
+	// Stopped means the person ended the turn with Esc, for Claude Code,
+	// whose hooks do not report it.
+	Stopped bool
 }
 
 const (
 	// rolloutChunk is how much of a log readBackward reads at a time.
 	rolloutChunk = 1 << 20
-	// turnLineLimit bounds a line readBackward will pass on. A turn context
-	// or reply header is a few KB; longer lines hold output and are skipped
-	// unread.
+	// turnLineLimit bounds a line readBackward will read. A turn context or
+	// reply header is a few KB; longer lines hold output, and are passed as
+	// nil instead.
 	turnLineLimit = 1 << 20
 )
 
@@ -71,8 +74,8 @@ func CodexTurn(path string) Turn {
 
 // readBackward calls visit with each line of the JSON Lines file at path,
 // last line first, until visit returns true. Agent logs grow to gigabytes,
-// so it reads the file in chunks from the end, and skips a line longer than
-// turnLineLimit unread. It reports false when the file could not be read; a
+// so it reads the file in chunks from the end, and passes a line longer than
+// turnLineLimit as nil, unread. It reports false when the file could not be read; a
 // compressed log is not read at all.
 func readBackward(path string, visit func(line []byte) bool) bool {
 	if !strings.HasSuffix(path, ".jsonl") {
@@ -105,7 +108,11 @@ func readBackward(path string, visit func(line []byte) bool) bool {
 			if nl < 0 {
 				break
 			}
-			if !overlong && visit(data[nl+1:end]) {
+			line := data[nl+1 : end]
+			if overlong {
+				line = nil
+			}
+			if visit(line) {
 				return true
 			}
 			overlong = false
