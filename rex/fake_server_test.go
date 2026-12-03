@@ -192,6 +192,7 @@ func (f *fakeServer) serveControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = conn.CloseNow() }()
+	conn.SetReadLimit(1 << 20) // Rex control message limit.
 	ctx := context.WithoutCancel(r.Context())
 	var hello struct {
 		Type     string `json:"type"`

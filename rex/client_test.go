@@ -380,6 +380,27 @@ func TestTerminalsNameBlocksByLabelWithoutProcessDetails(t *testing.T) {
 	assert.Empty(t, terminals[0].Program)
 }
 
+func TestAttachDeliversLargePasteInOrder(t *testing.T) {
+	server := newFakeServer(t)
+	server.answerValue(terminalCreator+".write", map[string]any{})
+	// A four-byte character crosses the first 32 KiB boundary. Escapes in
+	// the remaining input also enlarge the JSON requests on the wire.
+	paste := strings.Repeat("x", 32*1024-1) + "𐍈" + strings.Repeat("ab\x1b\r", 512*1024)
+	input := make(chan []byte, 2)
+	input <- []byte(paste)
+	input <- []byte("done")
+	close(input)
+	_, err := Attach(t.Context(), server.endpoint, AttachOptions{SessionID: "session:a", BlockID: "block:1", In: input, Out: io.Discard})
+	require.NoError(t, err)
+	var received strings.Builder
+	for _, payload := range server.callsTo(terminalCreator + ".write") {
+		var write struct{ Args struct{ Data string } }
+		require.NoError(t, json.Unmarshal(payload, &write))
+		received.WriteString(write.Args.Data)
+	}
+	require.True(t, received.String() == paste+"done", "received %d bytes", received.Len())
+}
+
 func TestAttachKeepsACharacterSplitAcrossReadsWhole(t *testing.T) {
 	server := newFakeServer(t)
 	server.answerValue("com.superlogical.terminal.format", map[string]string{"content": ""})

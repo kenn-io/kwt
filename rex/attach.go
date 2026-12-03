@@ -33,6 +33,10 @@ const clearScreen = "\x1b[H\x1b[2J"
 // take it. Typing takes the block back at most this often.
 const retakeInterval = 500 * time.Millisecond
 
+// Each write is a JSON control message. Leave room for escaped text and the
+// protocol envelope within Rex's 1 MiB message limit.
+const inputChunkBytes = 32 * 1024
+
 // Size is a terminal size in character cells.
 type Size struct {
 	Columns int
@@ -297,9 +301,14 @@ func (a *attachment) typeInput(ctx context.Context, in <-chan []byte) error {
 			}
 			chunk = next
 		}
-		var text string
-		text, pending = completeUTF8(append(pending, chunk...))
-		if text != "" {
+		for len(chunk) > 0 {
+			n := min(inputChunkBytes-len(pending), len(chunk))
+			var text string
+			text, pending = completeUTF8(append(pending, chunk[:n]...))
+			chunk = chunk[n:]
+			if text == "" {
+				continue
+			}
 			a.mu.Lock()
 			stale := time.Since(a.takenAt) > retakeInterval
 			a.mu.Unlock()
