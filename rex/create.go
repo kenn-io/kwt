@@ -11,6 +11,10 @@ import (
 // shellFlavor is the block flavor for the user's login shell.
 const shellFlavor = "com.superlogical.terminal.shell"
 
+// ErrCreateNotSent means the client could not open the control connection
+// needed to submit the create request.
+var ErrCreateNotSent = errors.New("create request was not sent to Rex")
+
 // NewWindowOptions describes a new Rex window holding one shell.
 type NewWindowOptions struct {
 	// SessionID names the session to add the window to. Empty creates a
@@ -50,9 +54,20 @@ func (w createdWindow) inSession(session string) Created {
 }
 
 // NewWindow creates a window with one shell in it, in a new session unless
-// options name one. Adding a window attaches client to that session and
-// focuses the window. Close the client or detach when done receiving events.
-func NewWindow(ctx context.Context, client *Client, options NewWindowOptions) (Created, error) {
+// options name one. Adding a window focuses it. The control connection closes
+// when this call returns. Keyed requests require Rex 1.0.1 (API revision 31).
+func NewWindow(ctx context.Context, endpoint string, options NewWindowOptions) (Created, error) {
+	revision := apiRevision
+	if options.IdempotencyKey != "" {
+		// At revision 12 even a current server silently ignores a retry key.
+		revision = keyedCreateRevision
+	}
+	client, err := dialRevision(ctx, endpoint, revision)
+	if err != nil {
+		return Created{}, fmt.Errorf("%w: %w", ErrCreateNotSent, err)
+	}
+	defer client.Close()
+
 	block := map[string]any{"flavor": shellFlavor}
 	if cwd := options.Cwd; cwd != "" {
 		switch {

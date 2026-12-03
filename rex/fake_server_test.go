@@ -23,7 +23,8 @@ import (
 type fakeServer struct {
 	t *testing.T
 	// endpoint is the server's address in REX_SERVER form.
-	endpoint string
+	endpoint       string
+	maxAPIRevision int // optional upper bound on the advertised revision
 
 	mu      sync.Mutex
 	calls   []fakeCall
@@ -193,7 +194,8 @@ func (f *fakeServer) serveControl(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = conn.CloseNow() }()
 	ctx := context.WithoutCancel(r.Context())
 	var hello struct {
-		Type string `json:"type"`
+		Type     string `json:"type"`
+		Revision int    `json:"api_revision"`
 	}
 	if _, data, err := conn.Read(ctx); err != nil || json.Unmarshal(data, &hello) != nil || hello.Type != "hello" {
 		return
@@ -202,7 +204,11 @@ func (f *fakeServer) serveControl(w http.ResponseWriter, r *http.Request) {
 	delay := f.welcomeDelay
 	f.mu.Unlock()
 	time.Sleep(delay)
-	welcome, _ := json.Marshal(map[string]any{"type": "welcome", "protocol": controlProtocol})
+	revision := hello.Revision
+	if f.maxAPIRevision > 0 {
+		revision = min(revision, f.maxAPIRevision)
+	}
+	welcome, _ := json.Marshal(map[string]any{"type": "welcome", "protocol": controlProtocol, "api_revision": revision})
 	if conn.Write(ctx, websocket.MessageText, welcome) != nil {
 		return
 	}

@@ -20,7 +20,7 @@ forces a tighter boundary. The CLI keeps kwt's command behavior, JSON schemas,
 and exit statuses without requiring your client to implement daemon discovery.
 
 Go clients can use [the Rex package](https://pkg.go.dev/go.kenn.io/kwt/rex) to create and attach to a shell.
-Pass a stable `IdempotencyKey` to `NewWindow` when retrying a create request.
+With Rex 1.0.1 or later, pass the same `IdempotencyKey` when retrying a recent create request.
 Save the returned session and block IDs and pass them to `Attach` on reconnect.
 Cancel the attach context or close its input channel to detach and leave the shell running.
 

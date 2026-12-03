@@ -152,12 +152,14 @@ func runRexNew(ctx context.Context, options rex.NewWindowOptions, executables []
 	if options.SessionID != "" && !rexSessionID.MatchString(options.SessionID) {
 		return fmt.Errorf("%q is not a Rex session ID", options.SessionID)
 	}
-	client, err := dialRexServer(ctx, executables)
+	server, err := rex.FindServer(ctx, executables)
 	if err != nil {
 		return err
 	}
-	defer client.Close()
-	created, err := rex.NewWindow(ctx, client, options)
+	created, err := rex.NewWindow(ctx, server.Endpoint, options)
+	if serverGone(err) {
+		return fmt.Errorf("%w: %w", rex.ErrNotRunning, err)
+	}
 	if err != nil {
 		return err
 	}
