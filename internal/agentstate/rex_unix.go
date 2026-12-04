@@ -26,15 +26,20 @@ type procInfo struct {
 	argv []string
 }
 
-var validTTYPattern = regexp.MustCompile(`^[A-Za-z0-9/_-]+$`)
+// validTTYPattern matches a terminal name as ps prints it, such as ttys102
+// or pts/3. ps prints "?", "??", or "-" for a process with no terminal.
+var validTTYPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/_-]*$`)
 
 const (
 	maxAncestorHops  = 32
 	maxWriteAttempts = 8
+	// paneLookupBudget bounds the whole walk to the pane's terminal, so a
+	// slow process table cannot hold the hook past the agent's timeout.
+	paneLookupBudget = time.Second
 )
 
 func validTTYName(tty string) bool {
-	if tty == "" || tty == "?" || tty == "??" || strings.Contains(tty, "..") || strings.HasPrefix(tty, "/") {
+	if strings.Contains(tty, "..") {
 		return false
 	}
 	return validTTYPattern.MatchString(tty)
@@ -45,7 +50,9 @@ func validTTYName(tty string) bool {
 // TTY unless a rex server process is strictly above the TTY holder, never uses
 // the rex server's own TTY, and rejects hooks spawned beneath Codex's shared
 // app-server daemon (which can serve other panes while remaining a child of
-// the pane that launched it).
+// the pane that launched it). An ancestor whose command line cannot be read
+// might be that daemon, so it is rejected too. The rex server is recognized by
+// name alone, because one that runs as another account hides its command line.
 func resolveRexPaneTTY(
 	ctx context.Context,
 	pid int,
@@ -60,11 +67,11 @@ func resolveRexPaneTTY(
 		if err != nil {
 			return "", false
 		}
-		if IsCodexAppServer(info.name, info.argv) {
-			return "", false
-		}
 		if filepath.Base(strings.TrimSpace(info.comm)) == "rex" {
 			return foundTTY, foundTTY != ""
+		}
+		if len(info.argv) == 0 || IsCodexAppServer(info.name, info.argv) {
+			return "", false
 		}
 		if foundTTY == "" && validTTYName(info.tty) {
 			foundTTY = "/dev/" + info.tty
@@ -131,6 +138,8 @@ func lookupProcess(ctx context.Context, pid int) (procInfo, error) {
 }
 
 func writeRexPaneTTY(ctx context.Context, seq string) error {
+	ctx, cancel := context.WithTimeout(ctx, paneLookupBudget)
+	defer cancel()
 	ttyPath, ok := resolveRexPaneTTY(ctx, os.Getpid(), lookupProcess)
 	if !ok {
 		return nil

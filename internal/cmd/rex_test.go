@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -146,6 +147,10 @@ func TestRexOneShotValidationAndNotFoundExitCode(t *testing.T) {
 	require.ErrorContains(t, runRexRename(t.Context(), rexRenameOptions{windowID: "session:1"}, []string{"name"}, nil, io.Discard), "is not a Rex window ID")
 	require.ErrorContains(t, runRexRename(t.Context(), rexRenameOptions{windowID: "window:1", sessionID: "bad"}, []string{"name"}, nil, io.Discard), "is not a Rex session ID")
 	require.ErrorContains(t, runRexRename(t.Context(), rexRenameOptions{windowID: "window:1"}, []string{"a", "b"}, nil, io.Discard), "single positional argument")
+	// An empty --window, such as an unset shell variable, must not turn a
+	// window rename into a session rename.
+	require.ErrorContains(t, runRexRename(t.Context(), rexRenameOptions{windowSet: true}, []string{"session:1", "name"}, nil, io.Discard), "single positional argument")
+	require.ErrorContains(t, runRexRename(t.Context(), rexRenameOptions{windowSet: true}, []string{"name"}, nil, io.Discard), "is not a Rex window ID")
 
 	require.ErrorContains(t, runRexClose(t.Context(), "session:1", "", false, nil, io.Discard), "is not a Rex window ID")
 	require.ErrorContains(t, runRexClose(t.Context(), "window:1", "bad", false, nil, io.Discard), "is not a Rex session ID")
@@ -167,6 +172,8 @@ func TestRexOneShotValidationAndNotFoundExitCode(t *testing.T) {
 }
 
 func TestRexOneShotSubprocessExitCodesAndLeadingDashLabel(t *testing.T) {
+	// The server handler runs on its own goroutine.
+	var labels sync.Mutex
 	var seenLabels []string
 	currentLabel := "initial"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -217,17 +224,25 @@ func TestRexOneShotSubprocessExitCodesAndLeadingDashLabel(t *testing.T) {
 					writeReply(nil, "session_not_found", "no such session")
 					continue
 				}
-				writeReply(map[string]any{"view": map[string]any{"session_id": p.SessionID, "label": currentLabel}}, "", "")
+				labels.Lock()
+				label := currentLabel
+				labels.Unlock()
+				writeReply(map[string]any{"view": map[string]any{"session_id": p.SessionID, "label": label}}, "", "")
 			case "session.set_label":
 				var p struct {
 					Label string `json:"label"`
 				}
 				_ = json.Unmarshal(req.Payload, &p)
+				labels.Lock()
 				seenLabels = append(seenLabels, p.Label)
 				currentLabel = strings.TrimSpace(p.Label)
+				labels.Unlock()
 				writeReply(map[string]any{}, "", "")
 			case "session.view":
-				writeReply(map[string]any{"session_id": "session:live", "label": currentLabel}, "", "")
+				labels.Lock()
+				label := currentLabel
+				labels.Unlock()
+				writeReply(map[string]any{"session_id": "session:live", "label": label}, "", "")
 			case "session.destroy":
 				var p struct {
 					SessionID string `json:"session_id"`
@@ -264,7 +279,9 @@ func TestRexOneShotSubprocessExitCodesAndLeadingDashLabel(t *testing.T) {
 	// returns Rex's trimmed effective label.
 	stdout, stderr, err := run("rex", "rename", "--json", "session:live", "--", "  -dash-name  ")
 	require.NoError(t, err, stderr)
+	labels.Lock()
 	assert.Equal(t, []string{"  -dash-name  "}, seenLabels)
+	labels.Unlock()
 	var renamed rexRenameOutput
 	require.NoError(t, json.Unmarshal([]byte(stdout), &renamed))
 	assert.Equal(t, rexRenameOutput{SessionID: "session:live", Label: "-dash-name"}, renamed)

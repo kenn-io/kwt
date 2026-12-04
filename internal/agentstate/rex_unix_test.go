@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,23 +60,6 @@ func TestResolveRexPaneTTY(t *testing.T) {
 	_, ok = resolveRexPaneTTY(t.Context(), 710, lookup)
 	assert.False(t, ok, "hook below shared Codex app-server started inside pane A must be rejected")
 
-	// Verify both Record and Clear produce zero writes when resolved via this lookup.
-	var writes []string
-	rec := RexRecorder{
-		blockID:     "block:01a1",
-		termProgram: "rex",
-		writeSequence: func(ctx context.Context, seq string) error {
-			if _, allowed := resolveRexPaneTTY(ctx, 710, lookup); !allowed {
-				return nil
-			}
-			writes = append(writes, seq)
-			return nil
-		},
-	}
-	require.NoError(t, rec.Record(t.Context(), "approval 1800000000 codex"))
-	require.NoError(t, rec.Clear(t.Context()))
-	assert.Empty(t, writes)
-
 	// Hook below Codex running via npm wrapper as app-server must also be rejected.
 	table[720] = procInfo{ppid: 200, tty: "ttys102", comm: "node", name: "node", argv: []string{"node", "/lib/@openai/codex/bin/codex.js", "app-server"}}
 	table[721] = procInfo{ppid: 720, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
@@ -90,6 +72,40 @@ func TestResolveRexPaneTTY(t *testing.T) {
 	tty, ok = resolveRexPaneTTY(t.Context(), 731, lookup)
 	require.True(t, ok)
 	assert.Equal(t, "/dev/ttys102", tty)
+
+	// An ancestor whose command line cannot be read might be the shared
+	// app-server, so the hook reports nothing.
+	table[740] = procInfo{ppid: 200, tty: "ttys102", comm: "codex", name: "codex"}
+	table[741] = procInfo{ppid: 740, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
+	_, ok = resolveRexPaneTTY(t.Context(), 741, lookup)
+	assert.False(t, ok, "an ancestor with no readable command line must be rejected")
+
+	// A Rex server that runs as another account hides its command line. The
+	// walk stops at it by name and still finds the pane's terminal.
+	table[800] = procInfo{ppid: 1, tty: "??", comm: "/usr/lib/rex/rex", name: "rex"}
+	table[810] = procInfo{ppid: 800, tty: "pts/3", comm: "bash", name: "bash", argv: []string{"bash"}}
+	table[820] = procInfo{ppid: 810, tty: "pts/3", comm: "claude", name: "claude", argv: []string{"claude"}}
+	tty, ok = resolveRexPaneTTY(t.Context(), 820, lookup)
+	require.True(t, ok)
+	assert.Equal(t, "/dev/pts/3", tty)
+
+	// FreeBSD's ps prints "-" for a detached hook with no terminal. That is
+	// not a terminal name, so the walk keeps looking and finds the parent's.
+	table[830] = procInfo{ppid: 820, tty: "-", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
+	tty, ok = resolveRexPaneTTY(t.Context(), 830, lookup)
+	require.True(t, ok)
+	assert.Equal(t, "/dev/pts/3", tty)
+}
+
+func TestWriteTTYNonBlockingWritesOnlyToTerminals(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-a-terminal")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+
+	require.NoError(t, writeTTYNonBlocking(file, []byte(FormatRexClearOSC7501())))
+
+	written, err := os.ReadFile(file)
+	require.NoError(t, err)
+	assert.Empty(t, written, "an escape sequence must never be written to a regular file")
 }
 
 func TestParsePSLineWithSpacesInPath(t *testing.T) {
@@ -103,9 +119,11 @@ func TestParsePSLineWithSpacesInPath(t *testing.T) {
 func TestWriteTTYNonBlockingDeliversAndDropsOnBackpressure(t *testing.T) {
 	master, slave, err := pty.Open()
 	require.NoError(t, err)
+	// Closing the master first discards what the slave still holds, so
+	// closing the slave cannot wait for a reader.
 	defer func() {
-		_ = slave.Close()
 		_ = master.Close()
+		_ = slave.Close()
 	}()
 
 	// Successful delivery when master reads.
@@ -146,15 +164,15 @@ func TestWriteTTYNonBlockingDeliversAndDropsOnBackpressure(t *testing.T) {
 	}
 	require.True(t, filled, "expected PTY slave buffer to hit EAGAIN without a reader")
 
-	// Nonblocking write must drop immediately without parking on Go's netpoller.
-	start := time.Now()
-	err = writeTTYNonBlocking(slave.Name(), seq)
-	elapsed := time.Since(start)
-	require.NoError(t, err)
-	assert.Less(t, elapsed, 200*time.Millisecond, "backpressured PTY write must not block")
-
-	// Drain master asynchronously so slave/master close does not block on teardown.
-	go func() { _, _ = io.Copy(io.Discard, master) }()
+	// Nothing reads the master, so a blocking write would never return.
+	written := make(chan error, 1)
+	go func() { written <- writeTTYNonBlocking(slave.Name(), seq) }()
+	select {
+	case err := <-written:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a write to a full terminal must return at once")
+	}
 }
 
 func TestRexRecorderLiveDetachedHookPreservesRootRecord(t *testing.T) {
@@ -185,6 +203,9 @@ func TestRexRecorderLiveDetachedHookPreservesRootRecord(t *testing.T) {
 		"XDG_DATA_DIRS="+filepath.Join(dir, "data"),
 		"XDG_DATA_HOME="+filepath.Join(dir, "data"),
 		"XDG_CONFIG_HOME="+filepath.Join(dir, "config"),
+		// The test harness points gopsutil at an empty process table on
+		// Linux. The hook reads its ancestors' command lines there.
+		"HOST_PROC=/proc",
 	)
 	require.NoError(t, srv.Start())
 	t.Cleanup(func() {

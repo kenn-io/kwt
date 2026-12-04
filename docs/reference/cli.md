@@ -748,8 +748,9 @@ kwt rex kill SESSION_ID
 `ls` lists every terminal placed in a window on this account's Rex server. With
 `--json`, top-level `sessions` lists every session (including sessions with no
 windows) with `session_id`, `label`, optional `active_window_id` (omitted when
-windowless), and `windows` array (`window_id`, `label`, `index`,
-`focused_block_id`). Each entry in `terminals` carries its
+windowless), and `windows` array (`window_id`, `label`, `index` counting from
+1, and `focused_block_id`, omitted when no block has focus). Each entry in
+`terminals` carries its
 session, window, label, the title its program set, its foreground program and
 working directory, and `statuses` (a map from OSC 7501 record ID, with `""` for
 the root record, to `state`, `kind`, `app`, `effective_app`, `title`, `msg`,
@@ -817,7 +818,10 @@ methods (`session.new_layer`, `session.float_block`, `session.resize_layer`,
 `session.new_window`, `session.close_window` (requiring an explicit
 `window_id`), `session.set_window_label`, and `session.set_label`.
 `session.destroy` is refused on the control stream; use `kwt rex kill` instead.
-Any other method gets a `method_not_allowed` error. The command writes
+Any other method gets a `method_not_allowed` error. Rex ignores an
+`idempotency_key` sent on this stream, so a `session.new_window` that failed in
+transit may still have created the window: check the next view before sending
+it again. The command writes
 `{"type":"ended"}` and exits when the session ends, and exits when its input
 closes.
 
@@ -849,8 +853,10 @@ Each one-shot verb accepts `--json` to print the affected IDs (`session_id`,
 and `window_id` or effective `label` stored by Rex as applicable) and exits
 with status `3` when the target session or window does not exist. `kwt rex
 kill` exits with status `4` when `session.destroy` was sent to Rex but the
-connection dropped or timed out before a protocol reply arrived, signaling
-callers to reconcile against a fresh `running` inventory.
+connection dropped before a reply arrived, signaling callers to reconcile
+against a fresh `running` inventory. Once connected, these commands wait for
+Rex's answer with no time limit of their own, so a caller that needs one sets
+it.
 
 ## `kwt agent-hook`
 
@@ -897,10 +903,13 @@ In Rex, clearing only targets the `id=kwt` child record so the pane's root
 Program Status record is never disturbed. When an agent spawns hooks in a new
 session (`setsid`) with captured stdout, kwt walks ancestor processes strictly
 below the `rex` server process to find the pane's same-UID TTY character
-device, failing closed if no `rex` ancestor owns that TTY or if the hook runs
-beneath Codex's shared `app-server` daemon. Writes are nonblocking so a
+device, failing closed if no `rex` ancestor owns that TTY, if the hook runs
+beneath Codex's shared `app-server` daemon, or if kwt cannot read an
+ancestor's command line to rule that daemon out. Writes are nonblocking so a
 backpressured PTY drops the best-effort report immediately instead of delaying
-the hook. Nested tmux inside Rex reports through tmux only.
+the hook. Nested tmux inside Rex reports through tmux only. Rex reporting
+works on macOS, Linux, and other Unix systems; on Windows the hook reports
+nothing to Rex.
 
 `agy` has no permission or session-end hooks, so its panes show only
 `working` and `done`, and the state stays after `agy` exits.

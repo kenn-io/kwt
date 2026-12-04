@@ -18,7 +18,27 @@ var ErrWindowNotFound = errors.New("no Rex session has that window ID")
 // ErrSessionNotFound reports a session ID that does not exist on the server.
 var ErrSessionNotFound = errors.New("no Rex session has that session ID")
 
-var validWindowID = regexp.MustCompile(`^window:[0-9A-Za-z-]+$`)
+var (
+	validWindowID  = regexp.MustCompile(`^window:[0-9A-Za-z-]+$`)
+	validSessionID = regexp.MustCompile(`^session:[0-9A-Za-z-]+$`)
+)
+
+// checkSessionID refuses anything but a Rex session ID before it reaches Rex.
+func checkSessionID(sessionID string) error {
+	if !validSessionID.MatchString(sessionID) {
+		return fmt.Errorf("%q is not a Rex session ID", sessionID)
+	}
+	return nil
+}
+
+// checkWindowID refuses anything but a Rex window ID before it reaches Rex,
+// which acts on the active window when a window ID is left out.
+func checkWindowID(windowID string) error {
+	if !validWindowID.MatchString(windowID) {
+		return fmt.Errorf("%q is not a Rex window ID", windowID)
+	}
+	return nil
+}
 
 // controlMethods are the layout requests Control forwards, for a window's
 // tiled layout and its floating layers. Each acts on the controlled
@@ -111,7 +131,14 @@ func Control(ctx context.Context, client *Client, windowID string, in io.Reader,
 // ControlSession follows an entire Rex session: every window, active_window_id,
 // labels, and every terminal pane's metadata and Program Status records. It
 // never changes focus on open or reconnect.
+//
+// Like Control, it keeps reading in until in closes, even after it returns.
+// Close in to release that reader, and give each call its own reader: a
+// reader shared with an earlier call can lose a request to it.
 func ControlSession(ctx context.Context, client *Client, sessionID string, in io.Reader, out io.Writer) error {
+	if err := checkSessionID(sessionID); err != nil {
+		return err
+	}
 	var attached struct {
 		View json.RawMessage `json:"view"`
 	}

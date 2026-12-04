@@ -1,10 +1,13 @@
 package tmuxrestore
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"go.kenn.io/kwt/internal/agentstate"
 )
 
 func TestBuildLaunchClaude(t *testing.T) {
@@ -280,4 +283,18 @@ func TestBuildLaunchClaudeUsesTheLatestReplyModel(t *testing.T) {
 			assert.Equal(t, tc.want, got.Argv)
 		})
 	}
+}
+
+// The agent hook finds Codex's subcommand with its own list of flags that
+// take a value. If the two lists disagree, the hook can mistake a flag's
+// value for the app-server subcommand, or miss it.
+func TestCodexValueFlagsMatchTheAgentHookList(t *testing.T) {
+	var takingValue []string
+	for _, flag := range slices.Sorted(maps.Keys(codexFlags)) {
+		if codexFlags[flag].arity != argNone {
+			takingValue = append(takingValue, flag)
+		}
+	}
+
+	assert.Equal(t, takingValue, agentstate.CodexFlagsTakingValue())
 }

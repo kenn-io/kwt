@@ -1,6 +1,7 @@
 package agentstate
 
 import (
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,6 +31,13 @@ var codexOptionTakesValue = map[string]bool{
 	"--local-provider":   true,
 	"-i":                 true,
 	"--image":            true,
+}
+
+// CodexFlagsTakingValue returns the Codex flags whose next argument is their
+// value. Session restore keeps its own list of Codex flags, and a test holds
+// the two lists together.
+func CodexFlagsTakingValue() []string {
+	return slices.Sorted(maps.Keys(codexOptionTakesValue))
 }
 
 // IsCodexAppServer reports whether a process with the given name and command

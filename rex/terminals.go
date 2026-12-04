@@ -65,7 +65,7 @@ type Terminal struct {
 	// Statuses maps each Program Status record ID ("" for the root record) to
 	// its current record. Non-nil empty map means the server supports
 	// program_status and reported zero records; nil means unavailable.
-	Statuses *map[string]ProgramStatus `json:"statuses,omitempty"`
+	Statuses map[string]ProgramStatus `json:"statuses,omitzero"`
 }
 
 type sessionView struct {
@@ -217,11 +217,11 @@ func (c *Client) terminalsIn(ctx context.Context, view sessionView, includeStatu
 
 // terminalDetail is what Rex shows about a terminal block.
 type terminalDetail struct {
-	Name     string                    `json:"name"`
-	Title    string                    `json:"title,omitempty"`
-	Program  string                    `json:"program,omitempty"`
-	Cwd      string                    `json:"cwd,omitempty"`
-	Statuses *map[string]ProgramStatus `json:"statuses,omitempty"`
+	Name     string                   `json:"name"`
+	Title    string                   `json:"title,omitempty"`
+	Program  string                   `json:"program,omitempty"`
+	Cwd      string                   `json:"cwd,omitempty"`
+	Statuses map[string]ProgramStatus `json:"statuses,omitzero"`
 }
 
 // describeTerminal reads a terminal block's title, foreground process, and
@@ -263,10 +263,10 @@ func (c *Client) describeTerminal(
 }
 
 // readProgramStatus reads every OSC 7501 record on a terminal block. When the
-// server supports program_status and returns no records, it returns a pointer
-// to an empty map so JSON encodes "statuses": {}. When the server lacks the
-// method or the block vanished, it returns nil so "statuses" is omitted.
-func (c *Client) readProgramStatus(ctx context.Context, sessionID, blockID string) (*map[string]ProgramStatus, error) {
+// server supports program_status and returns no records, it returns an empty
+// map so JSON encodes "statuses": {}. When the server lacks the method or the
+// block vanished, it returns nil so "statuses" is omitted.
+func (c *Client) readProgramStatus(ctx context.Context, sessionID, blockID string) (map[string]ProgramStatus, error) {
 	var reply struct {
 		Records []struct {
 			ID           string `json:"id"`
@@ -298,7 +298,7 @@ func (c *Client) readProgramStatus(ctx context.Context, sessionID, blockID strin
 			UpdatedAt:    r.UpdatedAt,
 		}
 	}
-	return &statuses, nil
+	return statuses, nil
 }
 
 // blockDetail calls a terminal block's read-only method. A block that closed

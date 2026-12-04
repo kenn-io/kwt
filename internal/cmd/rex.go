@@ -212,6 +212,7 @@ starts a Rex server.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runRexRename(commandContext(cmd), rexRenameOptions{
 			windowID:  rexRenameWindowID,
+			windowSet: cmd.Flags().Changed("window"),
 			sessionID: rexRenameSessionID,
 			asJSON:    rexRenameJSON,
 		}, args, rex.Executables(), cmd.OutOrStdout())
@@ -314,7 +315,9 @@ func runRexControl(ctx context.Context, windowID, sessionID string, executables 
 }
 
 type rexRenameOptions struct {
-	windowID  string
+	windowID string
+	// windowSet reports that --window was passed, even with an empty value.
+	windowSet bool
 	sessionID string
 	asJSON    bool
 }
@@ -326,7 +329,7 @@ type rexRenameOutput struct {
 }
 
 func runRexRename(ctx context.Context, opts rexRenameOptions, args []string, executables []string, out io.Writer) error {
-	if opts.windowID != "" {
+	if opts.windowID != "" || opts.windowSet {
 		if len(args) != 1 {
 			return errors.New("rename --window takes LABEL as its single positional argument")
 		}

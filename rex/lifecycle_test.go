@@ -446,7 +446,6 @@ func TestInventorySkipsSessionWhenDetachReportsNotFound(t *testing.T) {
 			return map[string]any{"view": map[string]any{"session_id": "session:kept", "label": "kept"}}, nil
 		}
 	})
-	server.answerValue(terminalCreator+".info", map[string]any{"title": "zsh"})
 	server.answerValue(terminalCreator+".program_status", map[string]any{"records": []any{}})
 	server.answer("session.detach", func(p json.RawMessage) (any, *Error) {
 		var req struct {
@@ -488,7 +487,6 @@ func TestControlSessionInitialReadSessionNotFoundEmitsEnded(t *testing.T) {
 			}},
 		}}, nil
 	})
-	server.answerValue(terminalCreator+".info", map[string]any{"title": "zsh"})
 	server.answer(terminalCreator+".program_status", func(json.RawMessage) (any, *Error) {
 		return nil, &Error{Code: "session_not_found", Message: "destroyed mid-snapshot"}
 	})
@@ -503,13 +501,78 @@ func TestControlSessionInitialReadSessionNotFoundEmitsEnded(t *testing.T) {
 	assert.Equal(t, "{\"type\":\"ended\"}\n", out.String())
 }
 
+func TestLifecycleVerbsRefuseMalformedIDsBeforeCallingRex(t *testing.T) {
+	server := layoutServer(t)
+	client, err := Dial(t.Context(), server.endpoint)
+	require.NoError(t, err)
+	defer client.Close()
+
+	// Rex closes the active window when window_id is left out, so an empty
+	// or malformed ID must never reach it.
+	_, err = CloseWindow(t.Context(), client, "session:a", "")
+	require.ErrorContains(t, err, "is not a Rex window ID")
+	_, err = CloseWindow(t.Context(), client, "bad", "window:1")
+	require.ErrorContains(t, err, "is not a Rex session ID")
+	_, _, err = RenameWindow(t.Context(), client, "session:a", "", "name")
+	require.ErrorContains(t, err, "is not a Rex window ID")
+	_, err = RenameSession(t.Context(), client, "", "name")
+	require.ErrorContains(t, err, "is not a Rex session ID")
+	require.ErrorContains(t, KillSession(t.Context(), client, "window:1"), "is not a Rex session ID")
+	require.ErrorContains(
+		t,
+		ControlSession(t.Context(), client, "", strings.NewReader(""), io.Discard),
+		"is not a Rex session ID",
+	)
+
+	for _, method := range []string{
+		"session.attach", "session.close_window", "session.set_window_label",
+		"session.set_label", "session.destroy",
+	} {
+		assert.Empty(t, server.callsTo(method), method)
+	}
+}
+
+func TestKillSessionKeepsADefiniteRefusalDefinite(t *testing.T) {
+	server := newFakeServer(t)
+	server.answer("session.attach", func(json.RawMessage) (any, *Error) {
+		return map[string]any{"view": map[string]any{"session_id": "session:a"}}, nil
+	})
+	server.answer("session.destroy", func(json.RawMessage) (any, *Error) {
+		return nil, &Error{Code: "conflict", Message: "the session is busy"}
+	})
+	client, err := Dial(t.Context(), server.endpoint)
+	require.NoError(t, err)
+	defer client.Close()
+
+	err = KillSession(t.Context(), client, "session:a")
+	require.Error(t, err)
+	assert.True(t, IsCode(err, "conflict"))
+	assert.NotErrorIs(t, err, ErrKillOutcomeUncertain)
+}
+
+func TestKillSessionThatNeverSentDestroyIsNotUncertain(t *testing.T) {
+	server := newFakeServer(t)
+	server.answer("session.attach", func(json.RawMessage) (any, *Error) {
+		server.dropControls()
+		return nil, nil
+	})
+	client, err := Dial(t.Context(), server.endpoint)
+	require.NoError(t, err)
+	defer client.Close()
+
+	err = KillSession(t.Context(), client, "session:a")
+	require.ErrorIs(t, err, ErrDisconnected)
+	assert.NotErrorIs(t, err, ErrKillOutcomeUncertain)
+	assert.Empty(t, server.callsTo("session.destroy"))
+}
+
 func TestKillSessionDisconnectAfterDispatchReturnsUncertain(t *testing.T) {
 	server := newFakeServer(t)
 	server.answer("session.attach", func(json.RawMessage) (any, *Error) {
 		return map[string]any{"view": map[string]any{"session_id": "session:a"}}, nil
 	})
 	server.answer("session.destroy", func(json.RawMessage) (any, *Error) {
-		server.closeControls()
+		server.dropControls()
 		return nil, nil
 	})
 
@@ -585,7 +648,7 @@ func TestGARexContractLive(t *testing.T) {
 		if invErr != nil || len(inv.Terminals) != 1 || inv.Terminals[0].Statuses == nil {
 			return false
 		}
-		_, ok := (*inv.Terminals[0].Statuses)["kwt"]
+		_, ok := inv.Terminals[0].Statuses["kwt"]
 		return ok
 	}, 5*time.Second, 50*time.Millisecond)
 
@@ -605,7 +668,7 @@ func TestGARexContractLive(t *testing.T) {
 	require.NotEmpty(t, alphaID)
 	require.NotEmpty(t, emptyID)
 
-	st := *inv.Terminals[0].Statuses
+	st := inv.Terminals[0].Statuses
 	assert.Equal(t, "idle", st[""].State)
 	assert.Equal(t, "blocked", st["kwt"].State)
 	assert.Equal(t, "permission", st["kwt"].Kind)
