@@ -133,7 +133,7 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	finished, err := c.List(t.Context(), true)
+	finished, err := c.List(t.Context(), true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 		defer cancel()
 		_ = c.Kill(ctx, terminal.Address)
 	})
-	sessions, err := c.List(t.Context(), false)
+	sessions, err := c.List(t.Context(), false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 	if err := c.Kill(t.Context(), terminal.Address); err != nil {
 		t.Fatal(err)
 	}
-	sessions, err = c.List(t.Context(), true)
+	sessions, err = c.List(t.Context(), true, false)
 	if err != nil || len(sessions) != 0 {
 		t.Fatalf("cleanup list %+v: %v", sessions, err)
 	}
@@ -180,7 +180,7 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 	if output, err := hcCLI("wait", "--json", "--timeout", "15", "--", automatic.Address); err != nil && !strings.Contains(string(output), "not_found") {
 		t.Fatalf("wait for automatic cleanup: %v: %s", err, output)
 	}
-	sessions, err = c.List(t.Context(), true)
+	sessions, err = c.List(t.Context(), true, false)
 	if err != nil || len(sessions) != 0 {
 		t.Fatalf("automatic cleanup list %+v: %v", sessions, err)
 	}

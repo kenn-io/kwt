@@ -38,6 +38,8 @@ func ReservedContext(context string) bool {
 type Terminal struct {
 	Address   string            `json:"address"`
 	Name      string            `json:"name,omitempty"`
+	Title     string            `json:"title,omitempty"`
+	Turn      uint64            `json:"turn"`
 	Labels    map[string]string `json:"labels"`
 	Argv      []string          `json:"argv,omitempty"`
 	Directory string            `json:"cwd"`
@@ -47,12 +49,16 @@ type Terminal struct {
 	CreatedMS int64             `json:"created_ms"`
 	ExitCode  *int              `json:"exit_code,omitempty"`
 	Status    *Status           `json:"status,omitempty"`
+	Records   map[string]Status `json:"records,omitempty"`
 }
 
 // Status is the program's own reported state, when Core has one.
 type Status struct {
 	App   string `json:"app,omitempty"`
 	State string `json:"state"`
+	Kind  string `json:"kind,omitempty"`
+	Msg   string `json:"msg,omitempty"`
+	Title string `json:"title,omitempty"`
 }
 
 func (t Terminal) Identifier() string { return t.Labels[labelIdentifier] }
@@ -186,13 +192,14 @@ func getManaged(ctx context.Context, s *session, address string) (*Terminal, err
 	return terminal, nil
 }
 
-// List returns kwt-managed local terminals. Workspace terminals appear too when
-// the ambient route reaches the workspace Core.
-func (c *Client) List(ctx context.Context, all bool) ([]Terminal, error) {
+// List returns local terminals, filtering to kwt-managed ones unless unmanaged
+// is true. Workspace terminals appear too when the ambient route reaches the
+// workspace Core.
+func (c *Client) List(ctx context.Context, all, unmanaged bool) ([]Terminal, error) {
 	var terminals []Terminal
 	err := c.do(ctx, nil, func(s *session) error {
 		var err error
-		terminals, err = s.managed(ctx)
+		terminals, err = s.list(ctx, !unmanaged)
 		return err
 	})
 	if err != nil {

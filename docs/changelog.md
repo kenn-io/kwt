@@ -7,6 +7,12 @@ description: Release history for kwt
 
 ## Unreleased
 
+### Herdr Core terminal listing
+
+- `kwt herdr list --json` now includes Core terminal `title`, `turn`, child
+  `records`, and status `kind`, `msg`, and `title`; pass `--include-unmanaged`
+  to include local terminals that kwt did not start.
+
 ### Rex session lifecycle and Program Status
 
 - `kwt rex ls --json` now includes a top-level `sessions` array (including

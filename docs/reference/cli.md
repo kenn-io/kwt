@@ -1747,13 +1747,15 @@ such as `list`, `status`, `get`, and `exec`.
 ## `kwt herdr`
 
 Requires the Herdr Core CLI, `hc`, on `PATH`; this is separate from the older
-`herdr` multiplexer. Commands operate on the current local Core session and
-only terminals carrying `kwt.managed=true`. Remote terminals and personal
-terminals are excluded. kwt does not install Core or change its settings.
+`herdr` multiplexer. Commands operate on the current local Core session. By
+default, `list` shows only terminals carrying `kwt.managed=true`; pass
+`--include-unmanaged` to include personal local terminals started outside kwt.
+Remote terminals are always excluded. `attach` and `kill` never act on
+unmanaged terminals. kwt does not install Core or change its settings.
 
 ```sh
 kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach] [--auto-cleanup] "command"
-kwt herdr list [--all] [--json | --csv] [--watch]
+kwt herdr list [--all] [--include-unmanaged] [--json | --csv] [--watch]
 kwt herdr attach <address-or-pattern>
 kwt herdr kill [<address-or-pattern> | --all] [--force]
 ```
@@ -1779,9 +1781,10 @@ observed). It does not restart a shell or retry a command. A launch error may
 have an uncertain outcome: inspect `kwt herdr list --all` before retrying.
 
 `list` shows address, identifier, context, state, and launch directory. JSON
-includes the Core address, name, labels, argv, cwd, state, creation timestamp,
-exit code and agent status when supplied by Core. `--watch` refreshes every
-five seconds and stops on cancellation; JSON and CSV cannot be combined.
+includes the Core address, name, title, turn, labels, argv, cwd, state, creation
+timestamp, exit code, agent status (`state`, `kind`, `app`, `msg`, and `title`),
+and child `records` by ID when supplied by Core. `--watch` refreshes every five
+seconds and stops on cancellation; JSON and CSV cannot be combined.
 
 `attach` and `kill` accept an exact immutable address or a case-insensitive
 substring of the identifier, context, or name. Multiple matches require a

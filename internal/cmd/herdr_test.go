@@ -18,19 +18,23 @@ import (
 )
 
 type fakeHerdrClient struct {
-	sessions []herdrcore.Terminal
-	opts     herdrcore.RunOptions
-	attached string
-	killed   []string
-	err      error
-	listed   chan struct{}
+	sessions      []herdrcore.Terminal
+	opts          herdrcore.RunOptions
+	listAll       bool
+	listUnmanaged bool
+	attached      string
+	killed        []string
+	err           error
+	listed        chan struct{}
 }
 
 func (f *fakeHerdrClient) Run(ctx context.Context, opts herdrcore.RunOptions) (*herdrcore.Terminal, error) {
 	f.opts = opts
 	return &herdrcore.Terminal{Address: "t1", State: "live"}, f.err
 }
-func (f *fakeHerdrClient) List(context.Context, bool) ([]herdrcore.Terminal, error) {
+func (f *fakeHerdrClient) List(_ context.Context, all, unmanaged bool) ([]herdrcore.Terminal, error) {
+	f.listAll = all
+	f.listUnmanaged = unmanaged
 	if f.listed != nil && f.err == nil {
 		select {
 		case f.listed <- struct{}{}:
@@ -38,6 +42,27 @@ func (f *fakeHerdrClient) List(context.Context, bool) ([]herdrcore.Terminal, err
 		}
 	}
 	return f.sessions, f.err
+}
+
+func TestHerdrListIncludeUnmanaged(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	f := &fakeHerdrClient{}
+	cmd := newHerdrCommand(f)
+	cmd.SetContext(t.Context())
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetArgs([]string{"list", "--include-unmanaged", "--all", "--json"})
+	require.NoError(t, cmd.Execute())
+	assert.True(t, f.listAll)
+	assert.True(t, f.listUnmanaged)
+
+	f = &fakeHerdrClient{}
+	cmd = newHerdrCommand(f)
+	cmd.SetContext(t.Context())
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetArgs([]string{"list"})
+	require.NoError(t, cmd.Execute())
+	assert.False(t, f.listAll)
+	assert.False(t, f.listUnmanaged)
 }
 func (f *fakeHerdrClient) Attach(ctx context.Context, address string) error {
 	f.attached = address
@@ -123,6 +148,7 @@ func TestHerdrKillConfirmationAndAmbiguity(t *testing.T) {
 				require.NoError(t, err)
 			}
 			assert.Len(t, f.killed, tc.wantKills)
+			assert.False(t, f.listUnmanaged)
 		})
 	}
 }
@@ -236,4 +262,5 @@ func TestHerdrAttachRefusesProtectedWorkspace(t *testing.T) {
 	cmd.SetArgs([]string{"attach", "t91"})
 	require.ErrorContains(t, cmd.Execute(), "pr attach")
 	assert.Empty(t, f.attached)
+	assert.False(t, f.listUnmanaged)
 }
