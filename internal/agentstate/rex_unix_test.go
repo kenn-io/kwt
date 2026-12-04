@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -103,26 +104,26 @@ func TestResolvePaneTTY(t *testing.T) {
 
 	// A detached hook inside a Herdr Core terminal resolves the TTY held by
 	// the shell below herdr-core, never the server's own terminal.
-	table[900] = procInfo{ppid: 800, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
-	table[800] = procInfo{ppid: 700, tty: "ttys001", comm: "/usr/local/bin/claude", name: "claude", argv: []string{"claude"}}
-	table[700] = procInfo{ppid: 600, tty: "ttys001", comm: "-zsh", name: "zsh", argv: []string{"-zsh"}}
-	table[600] = procInfo{ppid: 500, tty: "??", comm: "/Applications/Herdr Core.app/Contents/MacOS/herdr-core", name: "herdr-core", argv: []string{"herdr-core"}}
-	table[500] = procInfo{ppid: 1, tty: "ttys000", comm: "zsh", name: "zsh", argv: []string{"zsh"}}
-	tty, ok = resolvePaneTTY(t.Context(), 900, lookup)
+	table[9000] = procInfo{ppid: 9010, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
+	table[9010] = procInfo{ppid: 9020, tty: "ttys001", comm: "/usr/local/bin/claude", name: "claude", argv: []string{"claude"}}
+	table[9020] = procInfo{ppid: 9030, tty: "ttys001", comm: "-zsh", name: "zsh", argv: []string{"-zsh"}}
+	table[9030] = procInfo{ppid: 9040, tty: "??", comm: "/Applications/Herdr Core.app/Contents/MacOS/herdr-core", name: "herdr-core", argv: []string{"herdr-core"}}
+	table[9040] = procInfo{ppid: 1, tty: "ttys000", comm: "zsh", name: "zsh", argv: []string{"zsh"}}
+	tty, ok = resolvePaneTTY(t.Context(), 9000, lookup)
 	require.True(t, ok)
 	assert.Equal(t, "/dev/ttys001", tty)
 
 	// A hook below Codex's shared app-server remains refused inside Core.
-	table[910] = procInfo{ppid: 600, tty: "ttys001", comm: daemon, name: "codex", argv: []string{daemon, "app-server", "--managed-daemon"}}
-	table[911] = procInfo{ppid: 910, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
-	_, ok = resolvePaneTTY(t.Context(), 911, lookup)
+	table[9050] = procInfo{ppid: 9030, tty: "ttys001", comm: daemon, name: "codex", argv: []string{daemon, "app-server", "--managed-daemon"}}
+	table[9060] = procInfo{ppid: 9050, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
+	_, ok = resolvePaneTTY(t.Context(), 9060, lookup)
 	assert.False(t, ok)
 
 	// Rex nested inside Core wins because it is the nearest server ancestor.
-	table[920] = procInfo{ppid: 921, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
-	table[921] = procInfo{ppid: 922, tty: "ttys102", comm: "claude", name: "claude", argv: []string{"claude"}}
-	table[922] = procInfo{ppid: 600, tty: "??", comm: "/Applications/Rex.app/Contents/MacOS/rex", name: "rex", argv: []string{"rex"}}
-	tty, ok = resolvePaneTTY(t.Context(), 920, lookup)
+	table[9070] = procInfo{ppid: 9080, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
+	table[9080] = procInfo{ppid: 9090, tty: "ttys102", comm: "claude", name: "claude", argv: []string{"claude"}}
+	table[9090] = procInfo{ppid: 9030, tty: "??", comm: "/Applications/Rex.app/Contents/MacOS/rex", name: "rex", argv: []string{"rex"}}
+	tty, ok = resolvePaneTTY(t.Context(), 9070, lookup)
 	require.True(t, ok)
 	assert.Equal(t, "/dev/ttys102", tty)
 }
@@ -366,6 +367,184 @@ time.sleep(30)
 		}
 		return hasRoot && !hasKwt
 	}, 5*time.Second, 50*time.Millisecond, "last records after clear: %+v", lastRecords)
+}
+
+func TestCoreRecorderLiveDetachedHookPreservesRootRecord(t *testing.T) {
+	if os.Getenv("KWT_TEST_CORE_LIVE") != "1" {
+		t.Skip("set KWT_TEST_CORE_LIVE=1 to run isolated Core hook delivery test")
+	}
+	hc, err := exec.LookPath("hc")
+	if err != nil {
+		t.Skip("hc not installed")
+	}
+
+	fixture, err := os.MkdirTemp("/tmp", "kwt-core-hook-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(fixture) })
+	socketDir, err := os.MkdirTemp("/tmp", "kwt-core-hook-sock-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	socket := filepath.Join(socketDir, "core.sock")
+	session := "kwt-core-hook-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	paths := map[string]string{
+		"HOME":               filepath.Join(fixture, "home"),
+		"XDG_CONFIG_HOME":    filepath.Join(fixture, "config"),
+		"XDG_DATA_HOME":      filepath.Join(fixture, "data"),
+		"XDG_CACHE_HOME":     filepath.Join(fixture, "cache"),
+		"XDG_STATE_HOME":     filepath.Join(fixture, "state"),
+		"XDG_RUNTIME_DIR":    filepath.Join(fixture, "run"),
+		"KWT_HOME":           filepath.Join(fixture, "kwt"),
+		"HC_SOCKET":          socket,
+		"HC_SESSION":         session,
+		"HC_TERMINAL_SOCKET": "",
+		"HC_TERMINAL_ID":     "",
+		"TERM_PROGRAM":       "",
+		"TMUX":               "",
+		"REX_BLOCK":          "",
+		"ZDOTDIR":            "",
+	}
+	for key, path := range paths {
+		t.Setenv(key, path)
+		if path != "" && (strings.HasSuffix(key, "HOME") || strings.HasSuffix(key, "DIR") || key == "KWT_HOME") {
+			require.NoError(t, os.MkdirAll(path, 0o700))
+		}
+	}
+	for _, key := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "KWT_CONFIG", "BASH_ENV", "ENV"} {
+		t.Setenv(key, "")
+	}
+	coreEnv := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + paths["HOME"],
+		"XDG_CONFIG_HOME=" + paths["XDG_CONFIG_HOME"],
+		"XDG_DATA_HOME=" + paths["XDG_DATA_HOME"],
+		"XDG_CACHE_HOME=" + paths["XDG_CACHE_HOME"],
+		"XDG_STATE_HOME=" + paths["XDG_STATE_HOME"],
+		"XDG_RUNTIME_DIR=" + paths["XDG_RUNTIME_DIR"],
+		"KWT_HOME=" + paths["KWT_HOME"],
+		"HC_SOCKET=" + socket,
+		"HC_SESSION=" + session,
+		"HC_TERMINAL_SOCKET=",
+		"TERM_PROGRAM=",
+		"TMUX=",
+		"REX_BLOCK=",
+	}
+	runHC := func(ctx context.Context, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, hc, args...)
+		cmd.Env = coreEnv
+		return cmd.CombinedOutput()
+	}
+	start := exec.CommandContext(t.Context(), hc, "server", "start")
+	start.Env = coreEnv
+	if output, err := start.CombinedOutput(); err != nil {
+		t.Fatalf("start isolated Core: %v: %s", err, output)
+	}
+	// Stop this test's private Core after the terminal cleanup below.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+		defer cancel()
+		if output, err := runHC(ctx, "server", "stop"); err != nil {
+			t.Errorf("stop isolated Core: %v: %s", err, output)
+		}
+	})
+
+	script := filepath.Join(fixture, "hook.sh")
+	scriptBody := `#!/bin/sh
+printf '\033]7501;state=idle:app=rootprog\033\\'
+python3 - "$1" "$2" <<'PY'
+import os
+import subprocess
+import sys
+import time
+
+helper, clear_flag = sys.argv[1:]
+
+def run_detached(action):
+    pid = os.fork()
+    if pid == 0:
+        os.setsid()
+        child = subprocess.run(
+            [helper, "-test.run=^TestRexRecorderSubprocessHelper$"],
+            env={**os.environ, "KWT_TEST_REX_HOOK_ACTION": action},
+            capture_output=True,
+        )
+        if child.returncode:
+            sys.stderr.buffer.write(child.stdout)
+            sys.stderr.buffer.write(child.stderr)
+        os._exit(child.returncode)
+    _, status = os.waitpid(pid, 0)
+    if status:
+        raise SystemExit(f"{action} failed: {status}")
+
+run_detached("record")
+while not os.path.exists(clear_flag):
+    time.sleep(0.05)
+run_detached("clear")
+time.sleep(2)
+PY
+`
+	require.NoError(t, os.WriteFile(script, []byte(scriptBody), 0o700))
+	testBinary, err := filepath.Abs(os.Args[0])
+	require.NoError(t, err)
+	clearFlag := filepath.Join(fixture, "clear")
+	output, err := runHC(t.Context(), "run", "--bg", "--json", "--name", "kwt-core-hook", "/bin/sh", script, testBinary, clearFlag)
+	require.NoError(t, err, string(output))
+	var started struct {
+		Address string `json:"address"`
+	}
+	require.NoError(t, json.Unmarshal(output, &started), string(output))
+	require.NotEmpty(t, started.Address)
+	t.Cleanup(func() {
+		_ = os.WriteFile(clearFlag, []byte("clear"), 0o600)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+		defer cancel()
+		_, _ = runHC(ctx, "kill", started.Address)
+	})
+
+	type coreRecord struct {
+		App   string `json:"app"`
+		State string `json:"state"`
+		Kind  string `json:"kind"`
+	}
+	type coreView struct {
+		Status  *coreRecord           `json:"status"`
+		Records map[string]coreRecord `json:"records"`
+	}
+	readView := func() (coreView, bool) {
+		output, err := runHC(t.Context(), "get", "--json", started.Address)
+		if err != nil {
+			return coreView{}, false
+		}
+		var view coreView
+		if json.Unmarshal(output, &view) != nil {
+			return coreView{}, false
+		}
+		return view, true
+	}
+	var last coreView
+	require.Eventually(t, func() bool {
+		view, ok := readView()
+		if !ok {
+			return false
+		}
+		last = view
+		kwt, hasKWT := view.Records[RexRecordID]
+		return view.Status != nil && view.Status.App == "rootprog" && view.Status.State == "idle" &&
+			hasKWT && kwt.App == "claude" && kwt.State == "blocked" && kwt.Kind == "permission"
+	}, 5*time.Second, 50*time.Millisecond, "last Core status: %+v", last)
+
+	require.NoError(t, os.WriteFile(clearFlag, []byte("clear"), 0o600))
+	require.Eventually(t, func() bool {
+		view, ok := readView()
+		if !ok {
+			return false
+		}
+		last = view
+		_, hasKWT := view.Records[RexRecordID]
+		return view.Status != nil && view.Status.App == "rootprog" && view.Status.State == "idle" && !hasKWT
+	}, 5*time.Second, 50*time.Millisecond, "last Core status after clear: %+v", last)
+
+	output, err = runHC(t.Context(), "wait", "--json", "--timeout", "10", "--", started.Address)
+	require.NoError(t, err, string(output))
 }
 
 func filteredEnv(env []string, drop ...string) []string {

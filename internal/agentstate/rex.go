@@ -9,8 +9,8 @@ import (
 )
 
 // RexRecordID is the child Program Status record ID owned by kwt inside Rex
-// panes and Herdr Core terminals. Clearing it never touches the terminal's
-// root record or other child IDs.
+// panes. It also serves Herdr Core terminals. Clearing it never touches the
+// terminal's root record or other child IDs.
 const RexRecordID = "kwt"
 
 var (
@@ -77,8 +77,8 @@ func FormatRexClearOSC7501() string {
 }
 
 // RexRecorder writes OSC 7501 Program Status records to the current Rex pane's
-// or Herdr Core terminal's controlling terminal when running directly inside
-// one (not nested in tmux).
+// controlling terminal when running directly inside one (not nested in tmux).
+// It also serves Herdr Core terminals.
 type RexRecorder struct {
 	blockID       string
 	termProgram   string

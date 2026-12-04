@@ -40,7 +40,8 @@ walkthrough. Plain directories work too as
 ## Track coding agents and survive reboots
 
 Install kwt's hooks once to record live agent state (`working`, `approval`,
-`input`, or `done`) on tmux panes, Rex panes, and Herdr Core terminals for Claude Code, Codex, and
+`input`, or `done`) on tmux panes, Rex panes, and Herdr Core terminals for
+Claude Code, Codex, and
 Antigravity CLI (`agy`):
 
 ```sh

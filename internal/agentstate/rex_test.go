@@ -3,6 +3,7 @@ package agentstate
 import (
 	"context"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +70,34 @@ func TestRexRecorderGatesOnEnvironmentAndMapsHookEvents(t *testing.T) {
 	leaked := rec
 	leaked.termProgram = "ghosthub"
 	require.NoError(t, leaked.Record(t.Context(), "working 1800000000 claude"))
+	assert.Empty(t, written)
+}
+
+func TestNewRexRecorderReadsCoreTerminalEnvironment(t *testing.T) {
+	t.Setenv("TMUX", "")
+	t.Setenv("TERM_PROGRAM", "rex")
+	t.Setenv("REX_BLOCK", "")
+	require.NoError(t, os.Unsetenv("REX_BLOCK"))
+	t.Setenv("HC_TERMINAL_ID", "t469")
+
+	var written []string
+	rec := NewRexRecorder()
+	rec.writeSequence = func(_ context.Context, seq string) error {
+		written = append(written, seq)
+		return nil
+	}
+	require.NoError(t, rec.Record(t.Context(), "working 1800000000 claude"))
+	assert.NotEmpty(t, written)
+
+	t.Setenv("TERM_PROGRAM", "")
+	t.Setenv("HC_TERMINAL_ID", "")
+	written = nil
+	rec = NewRexRecorder()
+	rec.writeSequence = func(_ context.Context, seq string) error {
+		written = append(written, seq)
+		return nil
+	}
+	require.NoError(t, rec.Record(t.Context(), "working 1800000000 claude"))
 	assert.Empty(t, written)
 }
 

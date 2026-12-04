@@ -918,12 +918,11 @@ Rex or Core.
 
 Subagent events and Claude Code's `idle_prompt` reminder are ignored. Outside
 tmux, Rex, and Herdr Core, or when none of those backends is available, the
-hook does nothing. In
-tmux, it also does nothing when it runs outside the pane its tmux environment
-names, as Codex's shared background server runs every session's hooks with the
-environment of the pane that started the server. The hook always exits
-successfully and ignores kwt configuration errors, so it never interrupts the
-agent.
+hook does nothing. In tmux, it also does nothing when it runs outside the pane
+its tmux environment names, as Codex's shared background server runs every
+session's hooks with the environment of the pane that started the server. The
+hook always exits successfully and ignores kwt configuration errors, so it
+never interrupts the agent.
 
 `status --json` reports each agent's `config_path` and whether it is
 `available` (config directory exists), `installed` (any kwt hook present), and

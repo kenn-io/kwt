@@ -10,8 +10,8 @@ description: Release history for kwt
 ### Rex, Core, and Program Status
 
 - `kwt agent-hook` now emits OSC 7501 child Program Status records (`id=kwt`)
-  when an agent runs directly inside a Herdr Core terminal, preserving the
-  terminal's root record and other child records.
+  when `HC_TERMINAL_ID` is set and an agent runs directly inside a Herdr Core
+  terminal, preserving the terminal's root record and other child records.
 
 - `kwt rex ls --json` now includes a top-level `sessions` array (including
   windowless sessions, with `active_window_id` and `windows`) and per-terminal
