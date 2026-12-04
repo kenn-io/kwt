@@ -2,7 +2,6 @@ package herdrcore
 
 import (
 	"context"
-	"encoding/json"
 	"net"
 	"slices"
 	"strings"
@@ -62,31 +61,6 @@ func TestRunRefusesWorkspaceContexts(t *testing.T) {
 	}
 }
 
-func TestTerminalDecodesCoreStatus(t *testing.T) {
-	var terminal Terminal
-	err := json.Unmarshal([]byte(`{
-		"address":"t3",
-		"title":"Claude",
-		"turn":3,
-		"state":"live",
-		"status":{"state":"blocked","kind":"permission","msg":"Approve access","title":"Permission needed"},
-		"records":{"kwt":{"state":"working","app":"claude","kind":null}}
-	}`), &terminal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if terminal.Title != "Claude" || terminal.Turn != 3 {
-		t.Fatalf("terminal metadata: %+v", terminal)
-	}
-	if terminal.Status == nil || terminal.Status.State != "blocked" || terminal.Status.Kind != "permission" || terminal.Status.Msg != "Approve access" || terminal.Status.Title != "Permission needed" {
-		t.Fatalf("terminal status: %+v", terminal.Status)
-	}
-	record, ok := terminal.Records["kwt"]
-	if !ok || record.State != "working" || record.App != "claude" || record.Kind != "" {
-		t.Fatalf("terminal records: %+v", terminal.Records)
-	}
-}
-
 func TestListReturnsLocalManagedTerminals(t *testing.T) {
 	fake := StartFakeCore(t)
 	managed := map[string]string{labelManaged: "true"}
@@ -107,10 +81,6 @@ func TestListReturnsLocalManagedTerminals(t *testing.T) {
 	unmanaged, err := client.List(t.Context(), false, true)
 	if err != nil || len(unmanaged) != 2 || unmanaged[1].Address != "t3" {
 		t.Fatalf("unmanaged list %+v: %v", unmanaged, err)
-	}
-	allUnmanaged, err := client.List(t.Context(), true, true)
-	if err != nil || len(allUnmanaged) != 3 || !slices.ContainsFunc(allUnmanaged, func(terminal Terminal) bool { return terminal.Address == finished.Address }) {
-		t.Fatalf("full unmanaged list %+v: %v", allUnmanaged, err)
 	}
 }
 

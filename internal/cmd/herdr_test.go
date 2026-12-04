@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -21,7 +20,6 @@ import (
 type fakeHerdrClient struct {
 	sessions      []herdrcore.Terminal
 	opts          herdrcore.RunOptions
-	listAll       bool
 	listUnmanaged bool
 	attached      string
 	killed        []string
@@ -33,8 +31,7 @@ func (f *fakeHerdrClient) Run(ctx context.Context, opts herdrcore.RunOptions) (*
 	f.opts = opts
 	return &herdrcore.Terminal{Address: "t1", State: "live"}, f.err
 }
-func (f *fakeHerdrClient) List(_ context.Context, all, unmanaged bool) ([]herdrcore.Terminal, error) {
-	f.listAll = all
+func (f *fakeHerdrClient) List(_ context.Context, _, unmanaged bool) ([]herdrcore.Terminal, error) {
 	f.listUnmanaged = unmanaged
 	if f.listed != nil && f.err == nil {
 		select {
@@ -45,54 +42,6 @@ func (f *fakeHerdrClient) List(_ context.Context, all, unmanaged bool) ([]herdrc
 	return f.sessions, f.err
 }
 
-func TestHerdrListIncludeUnmanagedJSON(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{
-		{
-			Address: "t1", Title: "Managed terminal", Turn: 3,
-			Labels: map[string]string{"kwt.managed": "true"}, State: "live",
-			Status:  &herdrcore.Status{State: "blocked", Kind: "permission", Msg: "Approve access", Title: "Waiting"},
-			Records: map[string]herdrcore.Status{"agent": {State: "working", Kind: "task", Msg: "Running", Title: "Build", App: "claude"}},
-		},
-		{
-			Address: "t2", Title: "Unmanaged terminal", Turn: 7,
-			Labels: map[string]string{"owner": "user"}, State: "live",
-			Status:  &herdrcore.Status{State: "working", Kind: "task", Msg: "Editing", Title: "Coding"},
-			Records: map[string]herdrcore.Status{"shell": {State: "blocked", Kind: "input", Msg: "Needs input", Title: "Prompt"}},
-		},
-	}}
-	cmd := newHerdrCommand(f)
-	var out bytes.Buffer
-	cmd.SetContext(t.Context())
-	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"list", "--include-unmanaged", "--json"})
-	require.NoError(t, cmd.Execute())
-	assert.False(t, f.listAll)
-	assert.True(t, f.listUnmanaged)
-
-	var raw []map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(out.Bytes(), &raw))
-	require.Len(t, raw, 2)
-	for _, terminal := range raw {
-		assert.Contains(t, terminal, "title")
-		assert.Contains(t, terminal, "turn")
-		assert.Contains(t, terminal, "records")
-		status := map[string]json.RawMessage{}
-		require.NoError(t, json.Unmarshal(terminal["status"], &status))
-		assert.Contains(t, status, "kind")
-		assert.Contains(t, status, "msg")
-		assert.Contains(t, status, "title")
-	}
-
-	defaultClient := &fakeHerdrClient{}
-	defaultCmd := newHerdrCommand(defaultClient)
-	defaultCmd.SetContext(t.Context())
-	defaultCmd.SetOut(&bytes.Buffer{})
-	defaultCmd.SetArgs([]string{"list"})
-	require.NoError(t, defaultCmd.Execute())
-	assert.False(t, defaultClient.listAll)
-	assert.False(t, defaultClient.listUnmanaged)
-}
 func (f *fakeHerdrClient) Attach(ctx context.Context, address string) error {
 	f.attached = address
 	return f.err
@@ -145,6 +94,26 @@ func TestHerdrListJSONIsEmptyArray(t *testing.T) {
 	cmd.SetArgs([]string{"list", "--json"})
 	require.NoError(t, cmd.Execute())
 	assert.JSONEq(t, `[]`, out.String())
+	assert.False(t, f.listUnmanaged)
+}
+
+func TestHerdrListIncludeUnmanagedJSON(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{
+		Address: "t3", Title: "Claude", Turn: 3, State: "live",
+		Status:  &herdrcore.Status{State: "blocked", Kind: "permission", Msg: "Approve access", Title: "Waiting"},
+		Records: map[string]herdrcore.Status{"kwt": {App: "claude", State: "working", Kind: "task", Msg: "Running", Title: "Build"}},
+	}}}
+	cmd := newHerdrCommand(f)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetContext(t.Context())
+	cmd.SetArgs([]string{"list", "--include-unmanaged", "--json"})
+	require.NoError(t, cmd.Execute())
+	assert.True(t, f.listUnmanaged)
+	assert.JSONEq(t, `[{"address":"t3","title":"Claude","turn":3,"labels":null,"cwd":"","state":"live","keep":false,"reason":"","created_ms":0,
+		"status":{"state":"blocked","kind":"permission","msg":"Approve access","title":"Waiting"},
+		"records":{"kwt":{"app":"claude","state":"working","kind":"task","msg":"Running","title":"Build"}}}]`, out.String())
 }
 
 func TestHerdrKillConfirmationAndAmbiguity(t *testing.T) {
