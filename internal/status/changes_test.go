@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -289,6 +290,30 @@ exec "$KWT_TEST_REAL_GIT" "$@"
 }
 
 func TestCollectChangesAppliesFiveSecondBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		var gotDeadline time.Time
+		var hasDeadline bool
+
+		_, err := collectChanges(
+			t.Context(),
+			t.TempDir(),
+			nil,
+			func(ctx context.Context, _ string, _ []string) ([]byte, error) {
+				gotDeadline, hasDeadline = ctx.Deadline()
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		)
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.True(t, hasDeadline)
+		assert.Equal(t, 5*time.Second, gotDeadline.Sub(started))
+		assert.Equal(t, 5*time.Second, time.Since(started))
+	})
+}
+
+func TestCollectChangesCancelsHangingGitSubprocess(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("timeout helper uses a POSIX shell")
 	}
@@ -299,15 +324,12 @@ func TestCollectChangesAppliesFiveSecondBudget(t *testing.T) {
 		0o755,
 	))
 	t.Setenv("PATH", wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	started := time.Now()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
 
-	_, err := CollectChanges(t.Context(), t.TempDir(), nil)
-	elapsed := time.Since(started)
+	_, err := CollectChanges(ctx, t.TempDir(), nil)
 
-	require.Error(t, err)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.GreaterOrEqual(t, elapsed, 4*time.Second)
-	assert.Less(t, elapsed, 8*time.Second)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 func TestCollectChangesKeepsOversizedDiagnosticsBounded(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -561,59 +562,159 @@ func shortenSetup(t *testing.T, limit time.Duration) {
 	t.Cleanup(func() { setupTimeout = previous })
 }
 
-// silentServer accepts connections on a loopback port and answers nothing,
-// or, with upgrade, completes the WebSocket upgrade and then says nothing.
-func silentServer(t *testing.T, upgrade bool) string {
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{
+		conns:  make(chan net.Conn),
+		closed: make(chan struct{}),
+	}
+}
+
+func (l *pipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-l.closed:
+		_ = client.Close()
+		_ = server.Close()
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		_ = client.Close()
+		_ = server.Close()
+		return nil, ctx.Err()
+	}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "127.0.0.1:80" }
+
+func useDirectDialer(t *testing.T, dial func(context.Context, string, string) (net.Conn, error)) {
 	t.Helper()
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = listener.Close() })
+	previous := directDialContext
+	directDialContext = dial
+	t.Cleanup(func() { directDialContext = previous })
+}
+
+// silentPipeServer accepts connections on an in-memory pipe listener and
+// answers nothing, or, with upgrade, completes the WebSocket upgrade, reads
+// and validates the opening hello message, and then answers nothing. The
+// returned cleanup closes all connections and waits for server goroutines to
+// finish before synctest exits.
+func silentPipeServer(t *testing.T, upgrade bool) (string, <-chan struct{}, func()) {
+	t.Helper()
+	listener := newPipeListener()
+	useDirectDialer(t, listener.DialContext)
 	if upgrade {
-		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { //nolint:gosec // Loopback test server.
+		var handlers sync.WaitGroup
+		stop := make(chan struct{})
+		helloSeen := make(chan struct{})
+		var markHello sync.Once
+		readCtx, cancelRead := context.WithCancel(t.Context())
+		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { //nolint:gosec // In-memory test server.
+			handlers.Add(1)
+			defer handlers.Done()
 			conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{controlProtocol}})
 			if err != nil {
 				return
 			}
 			defer func() { _ = conn.CloseNow() }()
-			_, _, _ = conn.Read(context.WithoutCancel(r.Context()))
-			_, _, _ = conn.Read(context.WithoutCancel(r.Context()))
+			_, data, err := conn.Read(readCtx)
+			if err != nil {
+				return
+			}
+			var hello struct {
+				Type     string `json:"type"`
+				Revision int    `json:"api_revision"`
+			}
+			if assert.NoError(t, json.Unmarshal(data, &hello)) &&
+				assert.Equal(t, "hello", hello.Type) &&
+				assert.Equal(t, apiRevision, hello.Revision) {
+				markHello.Do(func() { close(helloSeen) })
+			}
+			<-stop
 		})}
-		go func() { _ = server.Serve(listener) }()
-		t.Cleanup(func() { _ = server.Close() })
-	} else {
-		var held []net.Conn
-		var mu sync.Mutex
+		done := make(chan struct{})
 		go func() {
-			for {
-				conn, err := listener.Accept()
-				if err != nil {
-					return
-				}
-				mu.Lock()
-				held = append(held, conn)
-				mu.Unlock()
-			}
+			defer close(done)
+			_ = server.Serve(listener)
 		}()
-		t.Cleanup(func() {
-			mu.Lock()
-			defer mu.Unlock()
-			for _, conn := range held {
-				_ = conn.Close()
-			}
-		})
+		return "http://" + listener.Addr().String(), helloSeen, func() {
+			cancelRead()
+			close(stop)
+			_ = server.Close()
+			<-done
+			handlers.Wait()
+		}
 	}
-	return "http://" + listener.Addr().String()
+	var held []net.Conn
+	var mu sync.Mutex
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			held = append(held, conn)
+			mu.Unlock()
+		}
+	}()
+	return "http://" + listener.Addr().String(), nil, func() {
+		_ = listener.Close()
+		<-done
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range held {
+			_ = conn.Close()
+		}
+	}
 }
 
 func TestDialGivesUpOnAServerThatNeverAnswers(t *testing.T) {
 	shortenSetup(t, 200*time.Millisecond)
 	for name, upgrade := range map[string]bool{"connection": false, "hello": true} {
 		t.Run(name, func(t *testing.T) {
-			endpoint := silentServer(t, upgrade)
-			start := time.Now()
-			_, err := Dial(t.Context(), endpoint)
-			require.ErrorIs(t, err, context.DeadlineExceeded)
-			assert.Less(t, time.Since(start), 5*time.Second)
+			synctest.Test(t, func(t *testing.T) {
+				endpoint, helloSeen, cleanup := silentPipeServer(t, upgrade)
+				defer cleanup()
+				start := time.Now()
+				_, err := Dial(t.Context(), endpoint)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				assert.Equal(t, 200*time.Millisecond, time.Since(start))
+				if upgrade {
+					select {
+					case <-helloSeen:
+					default:
+						t.Fatal("server never received the opening hello message")
+					}
+				}
+			})
 		})
 	}
 }
@@ -667,20 +768,26 @@ func TestAttachGivesUpOnAServerThatNeverListsItsSessions(t *testing.T) {
 func TestAttachSetupHasOneLimit(t *testing.T) {
 	const limit = time.Second
 	shortenSetup(t, limit)
-	server := newFakeNetworkServer(t)
-	server.welcomeDelay = limit * 8 / 10
-	server.answer("session.list", func(json.RawMessage) (any, *Error) {
-		<-t.Context().Done()
-		return nil, nil
-	})
+	synctest.Test(t, func(t *testing.T) {
+		listener := newPipeListener()
+		useDirectDialer(t, listener.DialContext)
+		server := serveFake(t, listener, "http://"+listener.Addr().String())
+		server.welcomeDelay = limit * 8 / 10
+		stop := make(chan struct{})
+		defer close(stop)
+		server.answer("session.list", func(json.RawMessage) (any, *Error) {
+			<-stop
+			return nil, nil
+		})
 
-	start := time.Now()
-	_, err := Attach(t.Context(), server.endpoint, AttachOptions{
-		BlockID: "block:1", Out: io.Discard, Size: Size{Columns: 80, Rows: 24},
-	})
+		start := time.Now()
+		_, err := Attach(t.Context(), server.endpoint, AttachOptions{
+			BlockID: "block:1", Out: io.Discard, Size: Size{Columns: 80, Rows: 24},
+		})
 
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.Less(t, time.Since(start), limit*3/2)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, limit, time.Since(start))
+	})
 }
 
 func TestAnOpenAttachOutlastsTheSetupLimit(t *testing.T) {

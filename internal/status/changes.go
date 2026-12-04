@@ -66,11 +66,16 @@ func CollectChanges(
 	path string,
 	protectedNames []string,
 ) (ChangeSet, error) {
-	gitContext, cancel := context.WithTimeout(ctx, collectChangesTimeout)
-	defer cancel()
+	return collectChanges(ctx, path, protectedNames, runCollectChangesGit)
+}
 
-	output, err := git.NewForInventory(
-		gitContext,
+func runCollectChangesGit(
+	ctx context.Context,
+	path string,
+	protectedNames []string,
+) ([]byte, error) {
+	return git.NewForInventory(
+		ctx,
 		path,
 		protectedNames,
 	).RunBytesWithEnvironment(
@@ -83,6 +88,18 @@ func CollectChanges(
 		"-z",
 		"--untracked-files=all",
 	)
+}
+
+func collectChanges(
+	ctx context.Context,
+	path string,
+	protectedNames []string,
+	run func(context.Context, string, []string) ([]byte, error),
+) (ChangeSet, error) {
+	gitContext, cancel := context.WithTimeout(ctx, collectChangesTimeout)
+	defer cancel()
+
+	output, err := run(gitContext, path, protectedNames)
 	if err != nil {
 		if gitContext.Err() != nil {
 			return ChangeSet{}, fmt.Errorf(

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -219,18 +220,26 @@ func TestClientRejectsPlaintextTailnetBeforeEnvironmentProxy(t *testing.T) {
 }
 
 func TestClientHonorsTimeout(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(200 * time.Millisecond)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer server.Close()
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-release:
+				w.WriteHeader(http.StatusNoContent)
+			case <-r.Context().Done():
+			}
+		}))
+		defer server.Close()
+		defer close(release)
 
-	client := NewClient(ClientOptions{HubURL: server.URL, Token: "secret", Timeout: 10 * time.Millisecond})
-	start := time.Now()
-	err := client.Publish(t.Context(), testManifest("host-a", "Host-A", "darwin/arm64", "github.com/kenn-io/kwt", "branch", "feature/fleet", "aaa"))
+		client := NewClient(ClientOptions{HubURL: "http://127.0.0.1", Token: "secret", Timeout: 10 * time.Millisecond})
+		client.httpClient.Transport = server.Client().Transport
+		start := time.Now()
+		err := client.Publish(t.Context(), testManifest("host-a", "Host-A", "darwin/arm64", "github.com/kenn-io/kwt", "branch", "feature/fleet", "aaa"))
 
-	require.Error(t, err)
-	assert.Less(t, time.Since(start), 150*time.Millisecond)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, 10*time.Millisecond, time.Since(start))
+	})
 }
 
 func TestClientStateReturnsStateETagAndNotModified(t *testing.T) {
@@ -384,25 +393,34 @@ func TestPublishBestEffortWarnsOnBuilderFailure(t *testing.T) {
 
 func TestPublishBestEffortReturnsOnCallerDeadlineWhenBuilderIgnoresContext(t *testing.T) {
 	t.Setenv("KWT_FLEET_TOKEN", "secret")
-	builder := &sleepingFleetManifestBuilder{sleep: 120 * time.Millisecond}
-	var warn bytes.Buffer
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		builder := &blockingFleetManifestBuilder{
+			release: make(chan struct{}),
+			done:    make(chan struct{}),
+		}
+		defer func() {
+			close(builder.release)
+			<-builder.done
+		}()
+		var warn bytes.Buffer
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		defer cancel()
 
-	start := time.Now()
-	err := PublishBestEffort(ctx, &models.Config{
-		Fleet: models.FleetConfig{
-			Enabled:  true,
-			HubURL:   "http://127.0.0.1:1",
-			TokenEnv: "KWT_FLEET_TOKEN",
-		},
-	}, builder, &warn)
-	elapsed := time.Since(start)
+		start := time.Now()
+		err := PublishBestEffort(ctx, &models.Config{
+			Fleet: models.FleetConfig{
+				Enabled:  true,
+				HubURL:   "http://127.0.0.1:1",
+				TokenEnv: "KWT_FLEET_TOKEN",
+			},
+		}, builder, &warn)
+		elapsed := time.Since(start)
 
-	require.NoError(t, err)
-	assert.Less(t, elapsed, 80*time.Millisecond)
-	assert.Contains(t, warn.String(), "warning: sync publish failed:")
-	assert.Contains(t, warn.String(), context.DeadlineExceeded.Error())
+		require.NoError(t, err)
+		assert.Equal(t, 10*time.Millisecond, elapsed)
+		assert.Contains(t, warn.String(), "warning: sync publish failed:")
+		assert.Contains(t, warn.String(), context.DeadlineExceeded.Error())
+	})
 }
 
 type stubFleetManifestBuilder struct {
@@ -416,12 +434,14 @@ func (b *stubFleetManifestBuilder) Build(context.Context, *models.Config) (*Mani
 	return b.manifest, b.err
 }
 
-type sleepingFleetManifestBuilder struct {
-	sleep time.Duration
+type blockingFleetManifestBuilder struct {
+	release chan struct{}
+	done    chan struct{}
 }
 
-func (b *sleepingFleetManifestBuilder) Build(context.Context, *models.Config) (*Manifest, error) {
-	time.Sleep(b.sleep)
+func (b *blockingFleetManifestBuilder) Build(context.Context, *models.Config) (*Manifest, error) {
+	defer close(b.done)
+	<-b.release
 	return nil, nil
 }
 

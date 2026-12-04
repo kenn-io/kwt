@@ -418,11 +418,11 @@ func TestDaemonSubprocessStartFailsPromptlyWhenDaemonExitsBeforeReady(t *testing
 	// fail during startup before writing a runtime record.
 	require.NoError(t, os.Mkdir(filepath.Join(home, "daemon.log"), 0o700))
 
-	started := time.Now()
 	_, stderr, err := runDaemonCommand(t, oldBinary, home, "daemon", "start")
-	elapsed := time.Since(started)
 
 	require.Error(t, err)
+	assert.NotErrorIs(t, err, context.DeadlineExceeded, "stderr=%s", stderr)
 	assert.Contains(t, string(stderr), "exited before becoming ready")
-	assert.Less(t, elapsed, 8*time.Second, "stderr=%s", stderr)
+	assert.NotContains(t, string(stderr), "did not become ready")
+	assert.Empty(t, daemonRuntimeRecords(t, home))
 }

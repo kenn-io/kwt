@@ -63,10 +63,11 @@ func TestBrowseWorkspaceRecognizesBareGitDirectoryContainer(t *testing.T) {
 func TestBrowseWorkspaceLimitCountsFoldersNotFiles(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(root, "photos"), 0700))
-	for i := range 1001 {
+	limits := browseLimits{folders: 3, entries: 10, batch: 2}
+	for i := range limits.folders + 2 {
 		require.NoError(t, os.WriteFile(filepath.Join(root, fmt.Sprintf("file-%04d", i)), nil, 0600))
 	}
-	listing, err := browseWorkspace(t.Context(), root)
+	listing, err := browseWorkspaceWithLimits(t.Context(), root, limits, browseProjectPath)
 	require.NoError(t, err)
 	require.False(t, listing.Truncated)
 	require.Len(t, listing.Entries, 1)
@@ -75,10 +76,11 @@ func TestBrowseWorkspaceLimitCountsFoldersNotFiles(t *testing.T) {
 
 func TestBrowseWorkspaceBoundsInspectedEntries(t *testing.T) {
 	root := t.TempDir()
-	for i := range 10001 {
+	limits := browseLimits{folders: 3, entries: 5, batch: 2}
+	for i := range limits.entries + 1 {
 		require.NoError(t, os.WriteFile(filepath.Join(root, fmt.Sprintf("file-%05d", i)), nil, 0600))
 	}
-	listing, err := browseWorkspace(t.Context(), root)
+	listing, err := browseWorkspaceWithLimits(t.Context(), root, limits, browseProjectPath)
 	require.NoError(t, err)
 	require.True(t, listing.Truncated)
 	require.Empty(t, listing.Entries)
@@ -272,11 +274,12 @@ func TestBrowseWorkspaceRejectsReplacedBareCheckout(t *testing.T) {
 
 func TestBrowseWorkspaceReportsTruncation(t *testing.T) {
 	root := t.TempDir()
-	for i := range 1002 {
+	limits := browseLimits{folders: 3, entries: 20, batch: 2}
+	for i := range limits.folders + 2 {
 		require.NoError(t, os.Mkdir(filepath.Join(root, fmt.Sprintf("folder-%04d", i)), 0700))
 	}
-	listing, err := browseWorkspace(t.Context(), root)
+	listing, err := browseWorkspaceWithLimits(t.Context(), root, limits, browseProjectPath)
 	require.NoError(t, err)
 	require.True(t, listing.Truncated)
-	require.Len(t, listing.Entries, 1000)
+	require.Len(t, listing.Entries, limits.folders)
 }

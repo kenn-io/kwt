@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -100,68 +102,130 @@ func TestHTTPServerClosesUnauthenticatedStalledBody(t *testing.T) {
 	assert.ErrorIs(t, err, io.EOF)
 }
 
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{
+		conns:  make(chan net.Conn),
+		closed: make(chan struct{}),
+	}
+}
+
+func (l *pipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-l.closed:
+		_ = client.Close()
+		_ = server.Close()
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		_ = client.Close()
+		_ = server.Close()
+		return nil, ctx.Err()
+	}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "127.0.0.1:80" }
+
 func TestShutdownHTTPServerHonorsAbsoluteDrainDeadline(t *testing.T) {
 	for _, test := range []struct {
-		name       string
-		drain      DrainResult
-		deadline   time.Duration
-		maximumRun time.Duration
+		name        string
+		drain       DrainResult
+		deadline    time.Duration
+		wantElapsed time.Duration
+		wantTimeout bool
 	}{
 		{
-			name:       "released reservations use remaining deadline",
-			drain:      DrainReleased,
-			deadline:   50 * time.Millisecond,
-			maximumRun: time.Second,
+			name:        "released reservations use remaining deadline",
+			drain:       DrainReleased,
+			deadline:    50 * time.Millisecond,
+			wantElapsed: 50 * time.Millisecond,
+			wantTimeout: true,
 		},
 		{
-			name:       "expired drain forces immediate close",
-			drain:      DrainDeadline,
-			deadline:   time.Second,
-			maximumRun: 500 * time.Millisecond,
+			name:        "expired drain forces immediate close",
+			drain:       DrainDeadline,
+			deadline:    time.Hour,
+			wantElapsed: 0,
+			wantTimeout: false,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-			require.NoError(t, err)
-			started := make(chan struct{})
-			canceled := make(chan struct{})
-			server := newHTTPServer(http.HandlerFunc(func(
-				_ http.ResponseWriter,
-				request *http.Request,
-			) {
-				close(started)
-				<-request.Context().Done()
-				close(canceled)
-			}))
-			serveDone := make(chan error, 1)
-			go func() { serveDone <- server.Serve(listener) }()
-			t.Cleanup(func() { _ = server.Close() })
-			client := &http.Client{Transport: &http.Transport{Proxy: nil}}
-			requestDone := make(chan error, 1)
-			go func() {
-				request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+listener.Addr().String(), nil)
-				if err != nil {
+			synctest.Test(t, func(t *testing.T) {
+				listener := newPipeListener()
+				started := make(chan struct{})
+				canceled := make(chan struct{})
+				server := newHTTPServer(http.HandlerFunc(func(
+					_ http.ResponseWriter,
+					request *http.Request,
+				) {
+					close(started)
+					<-request.Context().Done()
+					close(canceled)
+				}))
+				serveDone := make(chan error, 1)
+				go func() { serveDone <- server.Serve(listener) }()
+				defer func() {
+					_ = server.Close()
+					<-serveDone
+				}()
+				transport := &http.Transport{
+					DialContext: listener.DialContext,
+					Proxy:       nil,
+				}
+				client := &http.Client{Transport: transport}
+				defer transport.CloseIdleConnections()
+				requestDone := make(chan error, 1)
+				go func() {
+					request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+listener.Addr().String(), nil)
+					if err != nil {
+						requestDone <- err
+						return
+					}
+					response, err := client.Do(request)
+					if err == nil {
+						err = response.Body.Close()
+					}
 					requestDone <- err
-					return
-				}
-				response, err := client.Do(request)
-				if err == nil {
-					err = response.Body.Close()
-				}
-				requestDone <- err
-			}()
-			<-started
+				}()
+				<-started
 
-			before := time.Now()
-			_ = shutdownHTTPServer(server, before.Add(test.deadline), test.drain)
-			assert.Less(t, time.Since(before), test.maximumRun)
-			select {
-			case <-canceled:
-			case <-time.After(time.Second):
-				require.FailNow(t, "active handler was not canceled")
-			}
-			<-requestDone
-			<-serveDone
+				before := time.Now()
+				err := shutdownHTTPServer(server, before.Add(test.deadline), test.drain)
+				assert.Equal(t, test.wantElapsed, time.Since(before))
+				if test.wantTimeout {
+					assert.ErrorIs(t, err, context.DeadlineExceeded)
+				} else {
+					assert.NoError(t, err)
+				}
+				<-canceled
+				<-requestDone
+			})
 		})
 	}
 }
