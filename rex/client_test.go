@@ -620,16 +620,20 @@ func useDirectDialer(t *testing.T, dial func(context.Context, string, string) (n
 }
 
 // silentPipeServer accepts connections on an in-memory pipe listener and
-// answers nothing, or, with upgrade, completes the WebSocket upgrade and then
-// says nothing. The returned cleanup closes all connections and waits for
-// server goroutines to finish before synctest exits.
-func silentPipeServer(t *testing.T, upgrade bool) (string, func()) {
+// answers nothing, or, with upgrade, completes the WebSocket upgrade, reads
+// and validates the opening hello message, and then answers nothing. The
+// returned cleanup closes all connections and waits for server goroutines to
+// finish before synctest exits.
+func silentPipeServer(t *testing.T, upgrade bool) (string, <-chan struct{}, func()) {
 	t.Helper()
 	listener := newPipeListener()
 	useDirectDialer(t, listener.DialContext)
 	if upgrade {
 		var handlers sync.WaitGroup
 		stop := make(chan struct{})
+		helloSeen := make(chan struct{})
+		var markHello sync.Once
+		readCtx, cancelRead := context.WithCancel(t.Context())
 		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { //nolint:gosec // In-memory test server.
 			handlers.Add(1)
 			defer handlers.Done()
@@ -638,6 +642,19 @@ func silentPipeServer(t *testing.T, upgrade bool) (string, func()) {
 				return
 			}
 			defer func() { _ = conn.CloseNow() }()
+			_, data, err := conn.Read(readCtx)
+			if err != nil {
+				return
+			}
+			var hello struct {
+				Type     string `json:"type"`
+				Revision int    `json:"api_revision"`
+			}
+			if assert.NoError(t, json.Unmarshal(data, &hello)) &&
+				assert.Equal(t, "hello", hello.Type) &&
+				assert.Equal(t, apiRevision, hello.Revision) {
+				markHello.Do(func() { close(helloSeen) })
+			}
 			<-stop
 		})}
 		done := make(chan struct{})
@@ -645,7 +662,8 @@ func silentPipeServer(t *testing.T, upgrade bool) (string, func()) {
 			defer close(done)
 			_ = server.Serve(listener)
 		}()
-		return "http://" + listener.Addr().String(), func() {
+		return "http://" + listener.Addr().String(), helloSeen, func() {
+			cancelRead()
 			close(stop)
 			_ = server.Close()
 			<-done
@@ -667,7 +685,7 @@ func silentPipeServer(t *testing.T, upgrade bool) (string, func()) {
 			mu.Unlock()
 		}
 	}()
-	return "http://" + listener.Addr().String(), func() {
+	return "http://" + listener.Addr().String(), nil, func() {
 		_ = listener.Close()
 		<-done
 		mu.Lock()
@@ -683,12 +701,19 @@ func TestDialGivesUpOnAServerThatNeverAnswers(t *testing.T) {
 	for name, upgrade := range map[string]bool{"connection": false, "hello": true} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				endpoint, cleanup := silentPipeServer(t, upgrade)
+				endpoint, helloSeen, cleanup := silentPipeServer(t, upgrade)
 				defer cleanup()
 				start := time.Now()
 				_, err := Dial(t.Context(), endpoint)
 				require.ErrorIs(t, err, context.DeadlineExceeded)
 				assert.Equal(t, 200*time.Millisecond, time.Since(start))
+				if upgrade {
+					select {
+					case <-helloSeen:
+					default:
+						t.Fatal("server never received the opening hello message")
+					}
+				}
 			})
 		})
 	}
