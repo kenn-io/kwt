@@ -217,37 +217,41 @@ func listOn(ctx context.Context, s *session, all, unmanaged bool) ([]Terminal, e
 }
 
 // Watch follows Core's event stream and invokes changed for the initial list
-// and each notification that may alter the requested listing.
+// and each batch of notifications that may alter the requested listing.
 func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]Terminal) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	return c.do(ctx, nil, func(events *session) error {
 		if err := events.subscribe(ctx, !unmanaged); err != nil {
 			return err
 		}
 		return c.do(ctx, nil, func(s *session) error {
-			terminals, err := listOn(ctx, s, all, unmanaged)
-			if err != nil {
-				return err
-			}
-			if err := changed(terminals); err != nil {
-				return err
-			}
+			dirty := make(chan struct{}, 1)
+			failed := make(chan error, 1)
+			readerDone := make(chan struct{})
+			dirty <- struct{}{}
+			go func() {
+				failed <- events.changes(ctx, dirty)
+				close(readerDone)
+			}()
+			defer func() {
+				cancel()
+				<-readerDone
+			}()
 			for {
-				method, terminal, err := events.notification(ctx)
-				if err != nil {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case err := <-failed:
 					return err
-				}
-				if method == "heartbeat" || (method == "event" && !ValidAddress(terminal)) {
-					continue
-				}
-				if method != "event" && method != "missed" {
-					continue
-				}
-				terminals, err := listOn(ctx, s, all, unmanaged)
-				if err != nil {
-					return err
-				}
-				if err := changed(terminals); err != nil {
-					return err
+				case <-dirty:
+					terminals, err := listOn(ctx, s, all, unmanaged)
+					if err != nil {
+						return err
+					}
+					if err := changed(terminals); err != nil {
+						return err
+					}
 				}
 			}
 		})

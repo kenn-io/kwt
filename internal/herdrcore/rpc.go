@@ -191,27 +191,35 @@ func (s *session) subscribe(ctx context.Context, managedOnly bool) error {
 	return s.call(ctx, "events.subscribe", params, nil)
 }
 
-func (s *session) notification(ctx context.Context) (method, terminal string, err error) {
-	if err := ctx.Err(); err != nil {
-		return "", "", err
-	}
-	if !s.scanner.Scan() {
-		err := s.scanner.Err()
-		if err == nil {
-			err = io.ErrUnexpectedEOF
+func (s *session) changes(ctx context.Context, dirty chan<- struct{}) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		return "", "", fmt.Errorf("herdr Core events: connection closed: %w", contextOr(ctx, err))
+		if !s.scanner.Scan() {
+			err := s.scanner.Err()
+			if err == nil {
+				err = io.ErrUnexpectedEOF
+			}
+			return fmt.Errorf("herdr Core events: connection closed: %w", contextOr(ctx, err))
+		}
+		var message struct {
+			Method string `json:"method"`
+			Params struct {
+				Terminal string `json:"terminal"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal(s.scanner.Bytes(), &message); err != nil {
+			return fmt.Errorf("herdr Core events: decode notification: %w", err)
+		}
+		if message.Method != "missed" && (message.Method != "event" || !ValidAddress(message.Params.Terminal)) {
+			continue
+		}
+		select {
+		case dirty <- struct{}{}:
+		default:
+		}
 	}
-	var message struct {
-		Method string `json:"method"`
-		Params struct {
-			Terminal string `json:"terminal"`
-		} `json:"params"`
-	}
-	if err := json.Unmarshal(s.scanner.Bytes(), &message); err != nil {
-		return "", "", fmt.Errorf("herdr Core events: decode notification: %w", err)
-	}
-	return message.Method, message.Params.Terminal, nil
 }
 
 // remove deletes a finished record. A record already gone is not an error.

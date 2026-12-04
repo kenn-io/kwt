@@ -91,6 +91,74 @@ func TestWatchListsAgainOnChange(t *testing.T) {
 	}
 }
 
+func TestWatchCoalescesChanges(t *testing.T) {
+	fake := StartFakeCore(t)
+	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
+	client, _ := standaloneClient(t, fake)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	initial := make(chan struct{})
+	secondStarted := make(chan struct{})
+	third := make(chan struct{})
+	release := make(chan struct{})
+	var callbackCount int
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Watch(ctx, false, false, func(terminals []Terminal) error {
+			callbackCount++
+			switch callbackCount {
+			case 1:
+				if len(terminals) != 1 || terminals[0].Address != managed.Address {
+					return errors.New("unexpected initial listing")
+				}
+				close(initial)
+			case 2:
+				close(secondStarted)
+				<-release
+			case 3:
+				close(third)
+			}
+			return nil
+		})
+	}()
+
+	select {
+	case <-initial:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial listing timed out")
+	}
+	fake.Emit("event", map[string]any{"terminal": managed.Address})
+	select {
+	case <-secondStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first changed listing timed out")
+	}
+	for range 50 {
+		fake.Emit("event", map[string]any{"terminal": managed.Address})
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	select {
+	case <-third:
+	case <-time.After(2 * time.Second):
+		t.Fatal("coalesced listing timed out")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := fake.Calls("terminal.list"); got != 3 {
+		t.Fatalf("terminal.list calls = %d, want 3", got)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Watch error = %v, want context canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Watch did not stop after cancellation")
+	}
+}
+
 func TestWatchEndsWhenCoreGoes(t *testing.T) {
 	fake := StartFakeCore(t)
 	fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
