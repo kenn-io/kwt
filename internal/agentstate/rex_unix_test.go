@@ -35,22 +35,27 @@ func TestResolveRexPaneTTY(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "/dev/ttys102", tty)
 
-	// Process directly under rex with no TTY must NOT inherit rex's own ttys100.
-	table[401] = procInfo{ppid: 100, tty: "??", comm: "bg-worker", name: "bg-worker"}
+	// The three cases below give every process a readable command line, so
+	// each one is refused for the reason it names and not for a missing one.
+
+	// A process the Rex server started with no terminal of its own must not
+	// get the server's ttys100.
+	table[401] = procInfo{ppid: 100, tty: "??", comm: "bg-worker", name: "bg-worker", argv: []string{"bg-worker"}}
 	_, ok = resolveRexPaneTTY(t.Context(), 401, lookup)
-	assert.False(t, ok)
+	assert.False(t, ok, "the Rex server's own terminal must never be used")
 
-	// Daemon reparented to PID 1 (not under rex) must fail closed.
-	table[500] = procInfo{ppid: 1, tty: "??", comm: "codex-app-server", name: "codex"}
-	table[501] = procInfo{ppid: 500, tty: "??", comm: "kwt", name: "kwt"}
+	// An agent adopted by PID 1 keeps its terminal but has lost its rex
+	// ancestor, so its detached hook reports nothing.
+	table[500] = procInfo{ppid: 1, tty: "ttys102", comm: "claude", name: "claude", argv: []string{"claude"}}
+	table[501] = procInfo{ppid: 500, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
 	_, ok = resolveRexPaneTTY(t.Context(), 501, lookup)
-	assert.False(t, ok)
+	assert.False(t, ok, "a terminal found below PID 1 with no rex ancestor must be refused")
 
-	// Process in another terminal (no rex ancestor) must fail closed even with a TTY.
-	table[600] = procInfo{ppid: 1, tty: "ttys005", comm: "iTerm2", name: "iTerm2"}
-	table[601] = procInfo{ppid: 600, tty: "ttys005", comm: "claude", name: "claude"}
+	// An agent in another terminal app has a terminal and no rex ancestor.
+	table[600] = procInfo{ppid: 1, tty: "ttys005", comm: "iTerm2", name: "iTerm2", argv: []string{"iTerm2"}}
+	table[601] = procInfo{ppid: 600, tty: "ttys005", comm: "claude", name: "claude", argv: []string{"claude"}}
 	_, ok = resolveRexPaneTTY(t.Context(), 601, lookup)
-	assert.False(t, ok)
+	assert.False(t, ok, "a terminal outside Rex must be refused")
 
 	// Shared Codex app-server started by pane A stays a descendant of pane A
 	// while running hooks for pane B; both Record and Clear must produce no TTY.
