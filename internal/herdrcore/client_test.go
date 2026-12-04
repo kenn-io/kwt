@@ -61,7 +61,7 @@ func TestRunRefusesWorkspaceContexts(t *testing.T) {
 	}
 }
 
-func TestListReturnsLocalManagedTerminals(t *testing.T) {
+func TestListReturnsManagedAndUnmanagedTerminals(t *testing.T) {
 	fake := StartFakeCore(t)
 	managed := map[string]string{labelManaged: "true"}
 	live := fake.Add(Terminal{Labels: managed})
