@@ -2,6 +2,7 @@ package herdrcore
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"slices"
 	"strings"
@@ -58,6 +59,45 @@ func TestRunRefusesWorkspaceContexts(t *testing.T) {
 	}
 	if fake.Calls("terminal.run") != 0 {
 		t.Fatal("reserved context reached Core")
+	}
+}
+
+func TestTerminalUnmarshalsCoreListPayload(t *testing.T) {
+	const payload = `{
+		"address": "t7",
+		"labels": {},
+		"argv": [],
+		"cwd": "/repo",
+		"state": "live",
+		"created_ms": 1,
+		"screen": "exact",
+		"cols": 80,
+		"rows": 24,
+		"title": "Claude Code",
+		"turn": 3,
+		"status": {"state": "blocked", "kind": "permission", "msg": "Allow access?", "title": "Permission required"},
+		"records": {"kwt": {"state": "working", "app": "claude", "kind": null}}
+	}`
+
+	var terminal Terminal
+	if err := json.Unmarshal([]byte(payload), &terminal); err != nil {
+		t.Fatal(err)
+	}
+	if terminal.Title != "Claude Code" || terminal.Turn != 3 {
+		t.Fatalf("terminal title/turn = %q/%d", terminal.Title, terminal.Turn)
+	}
+	if terminal.Status == nil {
+		t.Fatal("terminal status is nil")
+	}
+	if got := *terminal.Status; got.State != "blocked" || got.Kind != "permission" || got.Msg != "Allow access?" || got.Title != "Permission required" {
+		t.Fatalf("terminal status = %+v", got)
+	}
+	record, ok := terminal.Records["kwt"]
+	if !ok {
+		t.Fatal("kwt record missing")
+	}
+	if record.State != "working" || record.App != "claude" || record.Kind != "" {
+		t.Fatalf("kwt record = %+v", record)
 	}
 }
 
