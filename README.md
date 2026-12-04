@@ -41,8 +41,7 @@ walkthrough. Plain directories work too as
 
 Install kwt's hooks once to record live agent state (`working`, `approval`,
 `input`, or `done`) on tmux panes, Rex panes, and Herdr Core terminals for
-Claude Code, Codex, and
-Antigravity CLI (`agy`):
+Claude Code, Codex, and Antigravity CLI (`agy`):
 
 ```sh
 kwt agent-hook install --dry-run

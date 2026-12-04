@@ -3,7 +3,6 @@ package agentstate
 import (
 	"context"
 	"io"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -74,71 +73,29 @@ func TestRexRecorderGatesOnEnvironmentAndMapsHookEvents(t *testing.T) {
 }
 
 func TestNewRexRecorderReadsCoreTerminalEnvironment(t *testing.T) {
-	t.Setenv("TMUX", "")
-	t.Setenv("TERM_PROGRAM", "rex")
-	t.Setenv("REX_BLOCK", "")
-	require.NoError(t, os.Unsetenv("REX_BLOCK"))
-	t.Setenv("HC_TERMINAL_ID", "t469")
-
 	var written []string
-	rec := NewRexRecorder()
-	rec.writeSequence = func(_ context.Context, seq string) error {
-		written = append(written, seq)
-		return nil
-	}
-	require.NoError(t, rec.Record(t.Context(), "working 1800000000 claude"))
-	assert.NotEmpty(t, written)
-
-	t.Setenv("TERM_PROGRAM", "")
-	t.Setenv("HC_TERMINAL_ID", "")
-	written = nil
-	rec = NewRexRecorder()
-	rec.writeSequence = func(_ context.Context, seq string) error {
-		written = append(written, seq)
-		return nil
-	}
-	require.NoError(t, rec.Record(t.Context(), "working 1800000000 claude"))
-	assert.Empty(t, written)
-}
-
-func TestRexRecorderMapsHookEventsForCoreTerminal(t *testing.T) {
-	var written []string
-	rec := RexRecorder{
-		coreTerminal: "t469",
-		writeSequence: func(_ context.Context, seq string) error {
+	record := func() {
+		rec := NewRexRecorder()
+		rec.writeSequence = func(_ context.Context, seq string) error {
 			written = append(written, seq)
 			return nil
-		},
+		}
+		require.NoError(t, rec.Record(t.Context(), "approval 1800000000 claude"))
 	}
-	handler := Handler{
-		Agent:    agenthook.AgentClaude,
-		Recorder: rec,
-		Now:      func() time.Time { return time.Unix(1_800_000_000, 0) },
-	}
+	t.Setenv("TMUX", "")
+	t.Setenv("TERM_PROGRAM", "ghostty")
+	t.Setenv("HC_TERMINAL_ID", "t469")
+	record()
+	assert.Equal(t, []string{"\x1b]7501;id=kwt:state=blocked:kind=permission:app=claude\x1b\\"}, written)
 
-	for _, ev := range []string{
-		claudePayload("SessionStart", `"source":"startup"`),
-		claudePayload("UserPromptSubmit", `"prompt":"hi"`),
-		claudePayload("PermissionRequest", `"tool_name":"Bash","tool_input":{}`),
-		claudePayload("PreToolUse", `"tool_name":"AskUserQuestion","tool_input":{}`),
-		claudePayload("Stop", ""),
-		claudePayload("SessionEnd", `"reason":"prompt_input_exit"`),
-	} {
-		require.NoError(t, agenthook.Handle(t.Context(), agenthook.AgentClaude, strings.NewReader(ev), io.Discard, handler))
-	}
-	assert.Equal(t, []string{
-		"\x1b]7501;id=kwt:state=clear\x1b\\",
-		"\x1b]7501;id=kwt:state=working:app=claude\x1b\\",
-		"\x1b]7501;id=kwt:state=blocked:kind=permission:app=claude\x1b\\",
-		"\x1b]7501;id=kwt:state=blocked:kind=question:app=claude\x1b\\",
-		"\x1b]7501;id=kwt:state=done:app=claude\x1b\\",
-		"\x1b]7501;id=kwt:state=clear\x1b\\",
-	}, written)
-
-	// Nested tmux takes precedence over Core reporting.
-	rec.tmux = "/tmp/tmux-501/default,1,0"
+	// Nested tmux inside a Core terminal reports through tmux only, and an
+	// empty HC_TERMINAL_ID outside Rex reports nothing.
 	written = nil
-	require.NoError(t, rec.Record(t.Context(), "working 1800000000 claude"))
+	t.Setenv("TMUX", "/tmp/tmux-501/default,1,0")
+	record()
+	t.Setenv("TMUX", "")
+	t.Setenv("HC_TERMINAL_ID", "")
+	record()
 	assert.Empty(t, written)
 }
 

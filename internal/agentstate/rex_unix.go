@@ -33,7 +33,6 @@ var validTTYPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/_-]*$`)
 const (
 	maxAncestorHops  = 32
 	maxWriteAttempts = 8
-	rexServerName    = "rex"
 	coreServerName   = "herdr-core"
 	// paneLookupBudget bounds the whole walk to the pane's terminal, so a
 	// slow process table cannot hold the hook past the agent's timeout.
@@ -48,11 +47,14 @@ func validTTYName(tty string) bool {
 }
 
 // resolvePaneTTY walks ancestors from pid to find the controlling TTY of the
-// pane or Core terminal beneath its nearest server process. It refuses to
-// return any TTY unless a Rex or Herdr Core server process is strictly above
-// the TTY holder, never uses the server's own TTY, and rejects hooks spawned
-// beneath Codex's shared app-server daemon. An ancestor whose command line
-// cannot be read might be that daemon, so it is rejected too.
+// Rex pane or Herdr Core terminal beneath its nearest server process. It
+// refuses to return any TTY unless a server process is strictly above the TTY
+// holder, never uses the server's own TTY, and rejects hooks spawned beneath
+// Codex's shared app-server daemon (which can serve other panes while
+// remaining a child of the pane that launched it). An ancestor whose command
+// line cannot be read might be that daemon, so it is rejected too. Servers are
+// recognized by name alone, because one that runs as another account hides its
+// command line.
 func resolvePaneTTY(
 	ctx context.Context,
 	pid int,
@@ -68,7 +70,7 @@ func resolvePaneTTY(
 			return "", false
 		}
 		server := filepath.Base(strings.TrimSpace(info.comm))
-		if server == rexServerName || server == coreServerName {
+		if server == "rex" || server == coreServerName {
 			return foundTTY, foundTTY != ""
 		}
 		if len(info.argv) == 0 || IsCodexAppServer(info.name, info.argv) {
