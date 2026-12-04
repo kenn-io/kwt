@@ -3,10 +3,12 @@ package herdrcore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // standaloneClient talks to fake through the same session code hc connect uses.
@@ -18,13 +20,103 @@ func standaloneClient(t *testing.T, fake *FakeCore) (*Client, *[]string) {
 			if err != nil {
 				return nil, err
 			}
-			return newSession(ctx, connection, connection, connection.Close)
+			stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
+			return newSession(ctx, connection, connection, func() error {
+				stop()
+				return connection.Close()
+			})
 		},
 		attach: func(_ context.Context, _ []string, address string) error {
 			attached = append(attached, address)
 			return nil
 		},
 	}, &attached
+}
+
+func TestWatchListsAgainOnChange(t *testing.T) {
+	fake := StartFakeCore(t)
+	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
+	client, _ := standaloneClient(t, fake)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	listings := make(chan []Terminal, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Watch(ctx, false, false, func(terminals []Terminal) error {
+			listings <- terminals
+			return nil
+		})
+	}()
+	select {
+	case got := <-listings:
+		if len(got) != 1 || got[0].Address != managed.Address || got[0].Status != nil {
+			t.Fatalf("initial listing: %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial listing timed out")
+	}
+	fake.Update(managed.Address, func(terminal *Terminal) {
+		terminal.Status = &Status{State: "blocked"}
+	})
+	fake.Emit("event", map[string]any{"type": "status", "terminal": managed.Address})
+	select {
+	case got := <-listings:
+		if got[0].Status == nil || got[0].Status.State != "blocked" {
+			t.Fatalf("changed listing: %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("changed listing timed out")
+	}
+	fake.Emit("event", map[string]any{"type": "status", "terminal": "work/t7"})
+	fake.Emit("heartbeat", map[string]any{"seq": 2})
+	select {
+	case got := <-listings:
+		t.Fatalf("unexpected listing after ignored notifications: %+v", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	fake.Emit("missed", map[string]any{"seq": 3})
+	select {
+	case <-listings:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missed listing timed out")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Watch error = %v, want context canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Watch did not stop after cancellation")
+	}
+}
+
+func TestWatchEndsWhenCoreGoes(t *testing.T) {
+	fake := StartFakeCore(t)
+	fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
+	client, _ := standaloneClient(t, fake)
+	listings := make(chan []Terminal, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Watch(t.Context(), false, false, func(terminals []Terminal) error {
+			listings <- terminals
+			return nil
+		})
+	}()
+	select {
+	case <-listings:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial listing timed out")
+	}
+	fake.Stop()
+	select {
+	case err := <-done:
+		if err == nil || errors.Is(err, context.Canceled) {
+			t.Fatalf("Watch error = %v, want Core disconnect", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Watch did not stop when Core stopped")
+	}
 }
 
 func TestRunLaunchesCommandThroughCredentialHelper(t *testing.T) {

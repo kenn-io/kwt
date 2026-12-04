@@ -27,6 +27,7 @@ type fakeHerdrClient struct {
 	renameID      string
 	err           error
 	listed        chan struct{}
+	watch         func(context.Context, bool, bool, func([]herdrcore.Terminal) error) error
 }
 
 func (f *fakeHerdrClient) Run(ctx context.Context, opts herdrcore.RunOptions) (*herdrcore.Terminal, error) {
@@ -44,6 +45,13 @@ func (f *fakeHerdrClient) List(_ context.Context, _, unmanaged bool) ([]herdrcor
 	return f.sessions, f.err
 }
 
+func (f *fakeHerdrClient) Watch(ctx context.Context, all, unmanaged bool, changed func([]herdrcore.Terminal) error) error {
+	f.listUnmanaged = unmanaged
+	if f.watch != nil {
+		return f.watch(ctx, all, unmanaged, changed)
+	}
+	return ctx.Err()
+}
 func (f *fakeHerdrClient) Attach(ctx context.Context, address string) error {
 	f.attached = address
 	return f.err
@@ -267,7 +275,14 @@ func TestHerdrWatchStopsWhenCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	listed := make(chan struct{}, 1)
-	cmd := newHerdrCommand(&fakeHerdrClient{listed: listed})
+	cmd := newHerdrCommand(&fakeHerdrClient{watch: func(ctx context.Context, _, _ bool, changed func([]herdrcore.Terminal) error) error {
+		if err := changed(nil); err != nil {
+			return err
+		}
+		listed <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}})
 	cmd.SetContext(ctx)
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
@@ -288,6 +303,32 @@ func TestHerdrWatchStopsWhenCanceled(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("watch did not promptly stop")
 	}
+}
+
+func TestHerdrListWatchPrintsOnlyChanges(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	first := []herdrcore.Terminal{{Address: "t1", Labels: map[string]string{"kwt.identifier": "one"}, State: "live"}}
+	second := []herdrcore.Terminal{{Address: "t1", Labels: map[string]string{"kwt.identifier": "two"}, State: "live"}}
+	f := &fakeHerdrClient{watch: func(ctx context.Context, all, unmanaged bool, changed func([]herdrcore.Terminal) error) error {
+		if !all || !unmanaged {
+			t.Errorf("Watch flags = %v, %v", all, unmanaged)
+		}
+		for _, listing := range [][]herdrcore.Terminal{first, first, second} {
+			if err := changed(listing); err != nil {
+				return err
+			}
+		}
+		return context.Canceled
+	}}
+	cmd := newHerdrCommand(f)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SilenceUsage = true
+	cmd.SetContext(t.Context())
+	cmd.SetArgs([]string{"list", "--watch", "--json", "--all", "--include-unmanaged"})
+	require.ErrorIs(t, cmd.Execute(), context.Canceled)
+	assert.Equal(t, "[{\"address\":\"t1\",\"turn\":0,\"labels\":{\"kwt.identifier\":\"one\"},\"cwd\":\"\",\"state\":\"live\",\"keep\":false,\"reason\":\"\",\"created_ms\":0}]\n[{\"address\":\"t1\",\"turn\":0,\"labels\":{\"kwt.identifier\":\"two\"},\"cwd\":\"\",\"state\":\"live\",\"keep\":false,\"reason\":\"\",\"created_ms\":0}]\n", out.String())
 }
 
 func TestHerdrRunDoesNotAttachOnUnknownOutcome(t *testing.T) {

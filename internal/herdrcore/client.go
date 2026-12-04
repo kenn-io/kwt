@@ -199,9 +199,14 @@ func (c *Client) List(ctx context.Context, all, unmanaged bool) ([]Terminal, err
 	var terminals []Terminal
 	err := c.do(ctx, nil, func(s *session) error {
 		var err error
-		terminals, err = s.list(ctx, !unmanaged)
+		terminals, err = listOn(ctx, s, all, unmanaged)
 		return err
 	})
+	return terminals, err
+}
+
+func listOn(ctx context.Context, s *session, all, unmanaged bool) ([]Terminal, error) {
+	terminals, err := s.list(ctx, !unmanaged)
 	if err != nil {
 		return nil, err
 	}
@@ -209,6 +214,44 @@ func (c *Client) List(ctx context.Context, all, unmanaged bool) ([]Terminal, err
 		terminals = slices.DeleteFunc(terminals, func(t Terminal) bool { return t.State == "finished" })
 	}
 	return terminals, nil
+}
+
+// Watch follows Core's event stream and invokes changed for the initial list
+// and each notification that may alter the requested listing.
+func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]Terminal) error) error {
+	return c.do(ctx, nil, func(events *session) error {
+		if err := events.subscribe(ctx, !unmanaged); err != nil {
+			return err
+		}
+		return c.do(ctx, nil, func(s *session) error {
+			terminals, err := listOn(ctx, s, all, unmanaged)
+			if err != nil {
+				return err
+			}
+			if err := changed(terminals); err != nil {
+				return err
+			}
+			for {
+				method, terminal, err := events.notification(ctx)
+				if err != nil {
+					return err
+				}
+				if method == "heartbeat" || (method == "event" && !ValidAddress(terminal)) {
+					continue
+				}
+				if method != "event" && method != "missed" {
+					continue
+				}
+				terminals, err := listOn(ctx, s, all, unmanaged)
+				if err != nil {
+					return err
+				}
+				if err := changed(terminals); err != nil {
+					return err
+				}
+			}
+		})
+	})
 }
 
 // Resolve deliberately refuses ambiguous patterns. Exact immutable addresses
