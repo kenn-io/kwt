@@ -1787,8 +1787,10 @@ timestamp, exit code, agent status (`state`, `kind`, `app`, `msg`, and `title`),
 and child `records` by ID when supplied by Core. Terminals started by kwt have
 `labels["kwt.managed"]` set to `"true"`. `--watch` prints the initial
 listing and prints it again when Core reports a change that alters the output;
-it stays quiet for heartbeats and stops on cancellation or when Core goes away.
-With `--json`, each snapshot is one complete JSON array per line. JSON and CSV
+it stays quiet for heartbeats and stops on cancellation. If Core goes away or a
+relist fails, it writes an error to stderr and exits non-zero. It does not
+reconnect, so a front end can treat exit as the end of the stream. With
+`--json`, each snapshot is one complete JSON array per line. JSON and CSV
 cannot be combined.
 
 `attach` and `kill` accept an exact immutable address or a case-insensitive
