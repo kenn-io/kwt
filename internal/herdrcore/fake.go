@@ -242,6 +242,19 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 		}
 		f.sent = append(f.sent, params.Text)
 		return map[string]any{"turn": 0}, nil
+	case "terminal.label":
+		t := f.find(params.Terminal)
+		if t == nil {
+			return nil, notFound
+		}
+		for key, value := range params.Labels {
+			if value == "" {
+				delete(t.Labels, key)
+			} else {
+				t.Labels[key] = value
+			}
+		}
+		return *t, nil
 	case "terminal.kill":
 		t := f.find(params.Terminal)
 		if t == nil {

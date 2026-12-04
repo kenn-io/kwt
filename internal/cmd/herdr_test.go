@@ -23,6 +23,8 @@ type fakeHerdrClient struct {
 	listUnmanaged bool
 	attached      string
 	killed        []string
+	renameAddress string
+	renameID      string
 	err           error
 	listed        chan struct{}
 }
@@ -49,6 +51,36 @@ func (f *fakeHerdrClient) Attach(ctx context.Context, address string) error {
 func (f *fakeHerdrClient) Kill(ctx context.Context, address string) error {
 	f.killed = append(f.killed, address)
 	return f.err
+}
+func (f *fakeHerdrClient) Rename(ctx context.Context, address, identifier string) error {
+	f.renameAddress, f.renameID = address, identifier
+	return f.err
+}
+
+func TestHerdrRename(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t1", Labels: map[string]string{"kwt.identifier": "auth"}}, {Address: "t2", Labels: map[string]string{"kwt.identifier": "auth-test"}}}}
+	cmd := newHerdrCommand(f)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetContext(t.Context())
+	cmd.SetArgs([]string{"rename", "auth-test", "--", "-api"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "t2", f.renameAddress)
+	assert.Equal(t, "-api", f.renameID)
+	assert.Contains(t, out.String(), "Renamed Core terminal t2 to -api")
+
+	f = &fakeHerdrClient{sessions: f.sessions}
+	cmd = newHerdrCommand(f)
+	cmd.SetContext(t.Context())
+	cmd.SetArgs([]string{"rename", "auth", "--", "api"})
+	assert.Error(t, cmd.Execute())
+	assert.Empty(t, f.renameAddress)
+
+	cmd = newHerdrCommand(&fakeHerdrClient{})
+	cmd.SetContext(t.Context())
+	cmd.SetArgs([]string{"rename", "t1"})
+	assert.Error(t, cmd.Execute())
 }
 
 func TestHerdrRunWorktreeAndDetach(t *testing.T) {

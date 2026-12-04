@@ -169,6 +169,49 @@ func TestKillRefusesUnmanagedTerminal(t *testing.T) {
 	}
 }
 
+func TestRenameSetsIdentifierLabel(t *testing.T) {
+	fake := StartFakeCore(t)
+	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true", labelIdentifier: "build", labelContext: "run", "other": "keep"}})
+	client, _ := standaloneClient(t, fake)
+	if err := client.Rename(t.Context(), managed.Address, "api"); err != nil {
+		t.Fatal(err)
+	}
+	stored := fake.Terminals()[0]
+	if stored.Identifier() != "api" || stored.Context() != "run" || stored.Labels[labelManaged] != "true" || stored.Labels["other"] != "keep" {
+		t.Fatalf("labels changed incorrectly: %v", stored.Labels)
+	}
+	if fake.Calls("terminal.label") != 1 {
+		t.Fatalf("terminal.label calls: %d", fake.Calls("terminal.label"))
+	}
+}
+
+func TestRenameRefusesUnmanagedWorkspaceAndBlankIdentifiers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		labels  map[string]string
+		value   string
+		wantErr string
+	}{
+		{name: "unmanaged", labels: map[string]string{}, value: "api", wantErr: "not a kwt-managed terminal"},
+		{name: "workspace", labels: map[string]string{labelManaged: "true", labelContext: ContextWorkspace}, value: "api", wantErr: "workspace"},
+		{name: "protected workspace", labels: map[string]string{labelManaged: "true", labelContext: ContextProtectedWorkspace}, value: "api", wantErr: "workspace"},
+		{name: "blank", labels: map[string]string{labelManaged: "true"}, value: "  ", wantErr: "identifier"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			terminal := fake.Add(Terminal{Labels: tc.labels})
+			client, _ := standaloneClient(t, fake)
+			err := client.Rename(t.Context(), terminal.Address, tc.value)
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.wantErr) {
+				t.Fatalf("Rename error %q, want %q", err, tc.wantErr)
+			}
+			if fake.Calls("terminal.label") != 0 {
+				t.Fatalf("rejected rename reached Core: %d calls", fake.Calls("terminal.label"))
+			}
+		})
+	}
+}
+
 func TestAttachRefusesFinishedTerminal(t *testing.T) {
 	fake := StartFakeCore(t)
 	finished := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}, State: "finished"})

@@ -13,6 +13,11 @@ description: Release history for kwt
   `records`, and status `kind`, `msg`, and `title`; pass `--include-unmanaged`
   to include local terminals that kwt did not start.
 
+### Herdr Core terminal rename
+
+- Add `kwt herdr rename` to change the identifier label of a managed Core
+  terminal without changing its address or Core name.
+
 ### Rex session lifecycle and Program Status
 
 - `kwt rex ls --json` now includes a top-level `sessions` array (including

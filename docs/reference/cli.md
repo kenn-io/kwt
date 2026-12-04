@@ -1758,6 +1758,7 @@ kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach] 
 kwt herdr list [--all] [--include-unmanaged] [--json | --csv] [--watch]
 kwt herdr attach <address-or-pattern>
 kwt herdr kill [<address-or-pattern> | --all] [--force]
+kwt herdr rename <address-or-pattern> -- <identifier>
 ```
 
 `run` executes a shell command in the current directory or a resolved worktree.
@@ -1794,6 +1795,10 @@ more specific pattern or exact address; no arbitrary terminal is selected.
 terminals, including finished records. Live terminals are killed before their
 records are removed; finished records are removed directly. Errors stop that
 operation and never trigger automatic retries.
+
+`rename` sets the `kwt.identifier` label through Core's `terminal.label` call.
+The Core address and name do not change. Patterns resolve like `attach` and
+`kill`; workspace terminals and empty identifiers are refused.
 
 These standalone commands keep their command-and-exit behavior regardless of
 `workspace.backend`. The optional [Core workspace
