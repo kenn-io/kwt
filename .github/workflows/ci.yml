@@ -142,7 +142,6 @@ jobs:
               ./internal/discovery
               ./internal/status
               ./internal/tmux
-              ./internal/agentstate
               ./cmd/kwt
               ./internal/command
               ./internal/duration
