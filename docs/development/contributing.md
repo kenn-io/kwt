@@ -10,12 +10,12 @@ verified with the repo's commands.
 | `cmd/kwt`              | Main package.                                                      |
 | `kwt.go`, `ssh.go`     | Public embeddable service surface.                                 |
 | `worktree`             | Public Git worktree lifecycle package (`go.kenn.io/kwt/worktree`). |
+| `rex`                  | Rex terminal listing, attachment, and layout control bridge.       |
 | `service`              | Shared operation and typed-error contracts.                        |
 | `internal/cmd`         | Cobra command wiring and real backend integration.                 |
 | `internal/agentstate`  | Coding-agent hook installation and pane status markers.            |
 | `internal/daemon`      | Same-machine service host and client.                              |
 | `internal/lifecycle`   | Inventory and guarded lifecycle services.                          |
-| `internal/rex`         | Rex terminal listing, attachment, and layout control bridge.       |
 | `internal/ssh`         | OpenSSH route, prompt, and lease ownership.                        |
 | `internal/tmux`        | tmux session, layout, and runner behavior.                         |
 | `internal/tmuxrestore` | Saved tmux session and agent conversation recovery.                |
