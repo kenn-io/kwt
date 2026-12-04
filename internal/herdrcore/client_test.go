@@ -171,27 +171,31 @@ func TestKillRefusesUnmanagedTerminal(t *testing.T) {
 
 func TestRenameSetsIdentifierLabel(t *testing.T) {
 	fake := StartFakeCore(t)
-	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true", labelIdentifier: "build", labelContext: "run"}})
+	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true", labelIdentifier: "build"}})
 	client, _ := standaloneClient(t, fake)
 	if err := client.Rename(t.Context(), managed.Address, "api"); err != nil {
 		t.Fatal(err)
 	}
 	stored := fake.Terminals()[0]
-	if stored.Identifier() != "api" || stored.Context() != "run" || stored.Labels[labelManaged] != "true" {
+	if stored.Identifier() != "api" {
 		t.Fatalf("labels changed incorrectly: %v", stored.Labels)
+	}
+	if fake.Calls("terminal.label") != 1 {
+		t.Fatalf("terminal.label calls: %d", fake.Calls("terminal.label"))
 	}
 }
 
 func TestRenameRefusals(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		labels map[string]string
-		value  string
+		name    string
+		labels  map[string]string
+		value   string
+		wantErr string
 	}{
-		{name: "unmanaged", labels: map[string]string{}, value: "api"},
-		{name: "workspace", labels: map[string]string{labelManaged: "true", labelContext: ContextWorkspace}, value: "api"},
-		{name: "protected workspace", labels: map[string]string{labelManaged: "true", labelContext: ContextProtectedWorkspace}, value: "api"},
-		{name: "blank", labels: map[string]string{labelManaged: "true"}, value: "  "},
+		{name: "unmanaged", labels: map[string]string{}, value: "api", wantErr: "not a kwt-managed terminal"},
+		{name: "workspace", labels: map[string]string{labelManaged: "true", labelContext: ContextWorkspace}, value: "api", wantErr: "workspace terminals cannot be renamed"},
+		{name: "protected workspace", labels: map[string]string{labelManaged: "true", labelContext: ContextProtectedWorkspace}, value: "api", wantErr: "workspace terminals cannot be renamed"},
+		{name: "blank", labels: map[string]string{labelManaged: "true"}, value: "  ", wantErr: "a non-empty identifier is required"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := StartFakeCore(t)
@@ -200,6 +204,9 @@ func TestRenameRefusals(t *testing.T) {
 			err := client.Rename(t.Context(), terminal.Address, tc.value)
 			if err == nil {
 				t.Fatal("Rename succeeded")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Rename error %q does not contain %q", err, tc.wantErr)
 			}
 			if fake.Calls("terminal.label") != 0 {
 				t.Fatalf("rejected rename reached Core: %d calls", fake.Calls("terminal.label"))

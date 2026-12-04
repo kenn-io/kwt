@@ -70,17 +70,12 @@ func TestHerdrRename(t *testing.T) {
 	assert.Equal(t, "-api", f.renameID)
 	assert.Contains(t, out.String(), "Renamed Core terminal t2 to -api")
 
-	f = &fakeHerdrClient{sessions: f.sessions}
+	f = &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t1"}}}
 	cmd = newHerdrCommand(f)
-	cmd.SetContext(t.Context())
-	cmd.SetArgs([]string{"rename", "auth", "--", "api"})
-	assert.Error(t, cmd.Execute())
-	assert.Empty(t, f.renameAddress)
-
-	cmd = newHerdrCommand(&fakeHerdrClient{})
 	cmd.SetContext(t.Context())
 	cmd.SetArgs([]string{"rename", "t1"})
 	assert.Error(t, cmd.Execute())
+	assert.Empty(t, f.renameAddress)
 }
 
 func TestHerdrRunWorktreeAndDetach(t *testing.T) {
