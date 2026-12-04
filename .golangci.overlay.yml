@@ -35,6 +35,8 @@ linters:
     custom:
       kennlint:
         settings:
+          benchtest:
+            enabled: true
           # Backlog from adopting the shared policy.
           disable: [sleeptest, deadlinetest, nohttpmux, errtext]
   exclusions:
@@ -50,6 +52,9 @@ linters:
       - linters:
           - forbidigo
         text: Use atomicfile.Replace from go.kenn.io/kit
+      - linters:
+          - forbidigo
+        text: Use consolewindow.CommandContext from go.kenn.io/kit
       - linters:
           - forbidigo
         text: Pass explicit paths or use cmd.Dir

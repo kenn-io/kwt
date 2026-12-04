@@ -56,6 +56,15 @@ func browseWorkspace(ctx context.Context, path string) (workspaceFolderListing, 
 }
 
 func browseWorkspaceWithProbe(ctx context.Context, path string, probe func(context.Context, string) (string, error)) (workspaceFolderListing, error) {
+	return browseWorkspaceWithLimits(ctx, path, defaultBrowseLimits, probe)
+}
+
+func browseWorkspaceWithLimits(
+	ctx context.Context,
+	path string,
+	limits browseLimits,
+	probe func(context.Context, string) (string, error),
+) (workspaceFolderListing, error) {
 	result := workspaceFolderListing{Entries: []workspaceFolder{}}
 	if err := ctx.Err(); err != nil {
 		return result, err
@@ -73,7 +82,7 @@ func browseWorkspaceWithProbe(ctx context.Context, path string, probe func(conte
 		return result, fmt.Errorf("open folder: %w", err)
 	}
 	defer directory.Close()
-	folders, truncated, err := readBrowseFolders(ctx, directory)
+	folders, truncated, err := readBrowseFolders(ctx, directory, limits)
 	if err != nil {
 		return result, err
 	}
@@ -104,22 +113,35 @@ func browseWorkspaceWithProbe(ctx context.Context, path string, probe func(conte
 const (
 	browseFolderLimit = 1000
 	browseEntryLimit  = 10000
+	browseReadBatch   = 256
 )
 
-// readBrowseFolders returns up to browseFolderLimit visible child folders,
-// inspecting at most browseEntryLimit entries so files cannot exhaust the
+type browseLimits struct {
+	folders int
+	entries int
+	batch   int
+}
+
+var defaultBrowseLimits = browseLimits{
+	folders: browseFolderLimit,
+	entries: browseEntryLimit,
+	batch:   browseReadBatch,
+}
+
+// readBrowseFolders returns up to limits.folders visible child folders,
+// inspecting at most limits.entries entries so files cannot exhaust the
 // folder budget and huge folders still stay bounded.
-func readBrowseFolders(ctx context.Context, directory *os.File) ([]string, bool, error) {
+func readBrowseFolders(ctx context.Context, directory *os.File, limits browseLimits) ([]string, bool, error) {
 	var folders []string
 	inspected := 0
 	for {
-		batch, err := directory.ReadDir(256)
+		batch, err := directory.ReadDir(limits.batch)
 		if cancellation := ctx.Err(); cancellation != nil {
 			return nil, false, cancellation
 		}
 		for _, entry := range batch {
 			listable := entry.IsDir() && !strings.HasPrefix(entry.Name(), ".")
-			if inspected == browseEntryLimit || (listable && len(folders) == browseFolderLimit) {
+			if inspected == limits.entries || (listable && len(folders) == limits.folders) {
 				return folders, true, nil
 			}
 			inspected++

@@ -148,28 +148,26 @@ func TestRunBytesWithEnvironmentBoundsRetainedOutputPipes(t *testing.T) {
 					_ = process.Kill()
 				}
 			})
+			donePath := filepath.Join(t.TempDir(), "descendant.done")
 			g := NewForInventory(t.Context(), t.TempDir(), nil)
 			g.executable = os.Args[0]
 
-			started := time.Now()
 			_, err := g.RunBytesWithEnvironment(
 				map[string]string{
-					// The fixture runs this race-instrumented test binary, unlike
-					// Git. Exclude the race runtime's one-second exit sleep
-					// from the command's retained-pipe timing.
-					"GORACE":                      "atexit_sleep_ms=0",
-					"KWT_TEST_GIT_BYTE_HELPER":    "1",
-					"KWT_TEST_GIT_DESCENDANT_PID": pidPath,
+					"KWT_TEST_GIT_BYTE_HELPER":       "1",
+					"KWT_TEST_GIT_DESCENDANT_PID":    pidPath,
+					"KWT_TEST_GIT_PIPE_HOLDER_DONE":  donePath,
+					"KWT_TEST_GIT_PIPE_HOLDER_DELAY": "2s",
 				},
 				"-test.run=^TestGitByteRunnerHelperProcess$",
 				"--",
 				"retain-"+descriptor,
 			)
-			elapsed := time.Since(started)
 
 			require.Error(t, err)
 			assert.ErrorIs(t, err, exec.ErrWaitDelay)
-			assert.Less(t, elapsed, time.Second)
+			assert.FileExists(t, pidPath)
+			assert.NoFileExists(t, donePath)
 		})
 	}
 }

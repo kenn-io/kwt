@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	managed "go.kenn.io/kit/git/managed"
@@ -55,8 +54,13 @@ func TestSharedWorktreeCreationAcceptsSuccessfulRetainedHookPipes(t *testing.T) 
 		t.Skip("fixture uses a POSIX checkout hook")
 	}
 	repo := NewTestRepository(t)
-	pidPath := filepath.Join(t.TempDir(), "hook.pid")
+	tempDir := t.TempDir()
+	pidPath := filepath.Join(tempDir, "hook.pid")
+	fifoPath := filepath.Join(tempDir, "hook.fifo")
+	donePath := filepath.Join(tempDir, "hook.done")
 	t.Setenv("KWT_FIXTURE_HOOK_PID", pidPath)
+	t.Setenv("KWT_FIXTURE_HOOK_FIFO", fifoPath)
+	t.Setenv("KWT_FIXTURE_HOOK_DONE", donePath)
 	t.Cleanup(func() {
 		data, err := os.ReadFile(pidPath)
 		if os.IsNotExist(err) {
@@ -69,15 +73,15 @@ func TestSharedWorktreeCreationAcceptsSuccessfulRetainedHookPipes(t *testing.T) 
 		require.NoError(t, err)
 		_ = process.Kill()
 	})
-	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, ".git", "hooks", "post-checkout"), []byte("#!/bin/sh\nsleep 30 &\nprintf '%s' \"$!\" > \"$KWT_FIXTURE_HOOK_PID\"\n"), 0o700))
+	hookScript := "#!/bin/sh\nmkfifo \"$KWT_FIXTURE_HOOK_FIFO\" || exit 1\n(read _ < \"$KWT_FIXTURE_HOOK_FIFO\"; : > \"$KWT_FIXTURE_HOOK_DONE\") &\nprintf '%s' \"$!\" > \"$KWT_FIXTURE_HOOK_PID\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, ".git", "hooks", "post-checkout"), []byte(hookScript), 0o700))
 	opts, err := New(repo.Path).WorktreeExecution(nil, nil)
 	require.NoError(t, err)
 	lifecycle, err := OpenWorktrees(t.Context(), opts)
 	require.NoError(t, err)
-	started := time.Now()
 	result, err := lifecycle.Create(t.Context(), shared.CreateRequest{Git: managed.CreateWorktreeOptions{Path: filepath.Join(t.TempDir(), "created"), Branch: "created", Mode: managed.CheckoutNewBranch}, Serialization: shared.CreateHookReentrant, Identity: shared.IdentityPolicy{FileName: "kwt-generation", Generate: true}})
 	require.NoError(t, err)
 	require.NotEmpty(t, result.IdentityValue)
-	require.Less(t, time.Since(started), time.Second)
 	require.FileExists(t, pidPath)
+	require.NoFileExists(t, donePath)
 }

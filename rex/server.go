@@ -91,6 +91,9 @@ func checkEndpoint(endpoint string) error {
 	return err
 }
 
+// directDialContext overrides the TCP dialer for direct http/https endpoints in tests.
+var directDialContext func(context.Context, string, string) (net.Conn, error)
+
 // webSocketTarget is the WebSocket URL for path on the server at endpoint
 // and the HTTP client that reaches it.
 func webSocketTarget(endpoint, path string) (string, *http.Client, error) {
@@ -116,6 +119,9 @@ func webSocketTarget(endpoint, path string) (string, *http.Client, error) {
 	// environment usually cannot reach, so connect to it directly.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	if directDialContext != nil {
+		transport.DialContext = directDialContext
+	}
 	direct := &http.Client{Transport: transport}
 	switch parsed.Scheme {
 	case "http":

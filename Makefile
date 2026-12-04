@@ -33,7 +33,7 @@ INSTALL_DIR ?= $(GO_PATH_FIRST)/bin
 GOLANGCI_LINT_VERSION := $(shell sed -n 's/^version: //p' .custom-gcl.yml)
 CUSTOM_GCL := ./custom-gcl
 # Keep the renderer pin explicit so the sibling-pins check can validate it.
-KENNLINT := go run go.kenn.io/kit/cmd/kennlint@v0.47.3
+KENNLINT := go run go.kenn.io/kit/cmd/kennlint@v0.63.1-0.20261204120028-b78c0022f2f4
 VERCEL_SCOPE ?= kenn-software
 VERCEL_PROJECT ?= kwt-docs
 TEST_PACKAGES ?= ./...

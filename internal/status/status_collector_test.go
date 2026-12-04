@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -199,19 +200,21 @@ func TestLastActivityBoundsHeadLookup(t *testing.T) {
 	root := t.TempDir()
 	rootInfo, err := os.Stat(root)
 	require.NoError(t, err)
-	collector := NewStatusCollectorWithOptions(StatusCollectorOptions{Workers: 1})
-	collector.activityTimeout = 20 * time.Millisecond
-	collector.runHead = func(ctx context.Context, _ string) (string, error) {
-		<-ctx.Done()
-		return "", ctx.Err()
-	}
+	synctest.Test(t, func(t *testing.T) {
+		collector := NewStatusCollectorWithOptions(StatusCollectorOptions{Workers: 1})
+		collector.activityTimeout = 20 * time.Millisecond
+		collector.runHead = func(ctx context.Context, _ string) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
 
-	started := time.Now()
-	got, err := collector.lastActivity(t.Context(), root, nil)
+		started := time.Now()
+		got, err := collector.lastActivity(t.Context(), root, nil)
 
-	require.NoError(t, err)
-	assert.Equal(t, rootInfo.ModTime().UTC(), got)
-	assert.Less(t, time.Since(started), time.Second)
+		require.NoError(t, err)
+		assert.Equal(t, rootInfo.ModTime().UTC(), got)
+		assert.Equal(t, 20*time.Millisecond, time.Since(started))
+	})
 }
 
 func TestLastActivityUsesParentDirectoryForDeletedNestedFile(t *testing.T) {

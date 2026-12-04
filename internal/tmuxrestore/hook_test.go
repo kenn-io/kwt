@@ -3,6 +3,7 @@ package tmuxrestore
 import (
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -146,13 +147,29 @@ func TestHookTrackerSkipsTheSaveWhenTheLockIsHeld(t *testing.T) {
 		})
 	}()
 	<-held
-	defer func() { close(release); <-done }()
+	var unlockOnce sync.Once
+	unlock := func() {
+		unlockOnce.Do(func() {
+			close(release)
+			<-done
+		})
+	}
+	defer unlock()
 
 	h.Deadline = time.Now().Add(300 * time.Millisecond)
-	started := time.Now()
 	h.Track(t.Context(), claudeEvent("c-1"))
-	assert.Less(t, time.Since(started), time.Second)
+	select {
+	case <-done:
+		require.FailNow(t, "lock holder exited before Track returned")
+	default:
+	}
 	require.NotNil(t, paneRecord(t, h), "the pane record is written before the save")
+
+	unlock()
+	require.NoError(t, h.Store.WithLock(t.Context(), h.Tmux.Socket, func(f *Files) error {
+		assert.Nil(t, f.Live, "save was skipped while the lock was held")
+		return nil
+	}))
 }
 
 func TestHookTrackerIgnoresPanesOutsideTmux(t *testing.T) {
