@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,8 +135,30 @@ func TestRunBytesWithEnvironmentHonorsCancellation(t *testing.T) {
 func TestRunBytesWithEnvironmentBoundsRetainedOutputPipes(t *testing.T) {
 	for _, descriptor := range []string{"stdout", "stderr"} {
 		t.Run(descriptor, func(t *testing.T) {
-			pidPath := filepath.Join(t.TempDir(), "descendant.pid")
+			workDir := t.TempDir()
+			tempDir := t.TempDir()
+			pidPath := filepath.Join(tempDir, "descendant.pid")
+			donePath := filepath.Join(tempDir, "descendant.done")
+			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			release := make(chan struct{})
+			var acceptDone sync.WaitGroup
+			acceptDone.Add(1)
+			go func() {
+				defer acceptDone.Done()
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				<-release
+				_, _ = conn.Write([]byte{1})
+				_, _ = io.Copy(io.Discard, conn)
+			}()
 			t.Cleanup(func() {
+				close(release)
+				_ = listener.Close()
+				acceptDone.Wait()
 				data, err := os.ReadFile(pidPath)
 				if err != nil {
 					return
@@ -148,16 +172,15 @@ func TestRunBytesWithEnvironmentBoundsRetainedOutputPipes(t *testing.T) {
 					_ = process.Kill()
 				}
 			})
-			donePath := filepath.Join(t.TempDir(), "descendant.done")
-			g := NewForInventory(t.Context(), t.TempDir(), nil)
+			g := NewForInventory(t.Context(), workDir, nil)
 			g.executable = os.Args[0]
 
-			_, err := g.RunBytesWithEnvironment(
+			_, err = g.RunBytesWithEnvironment(
 				map[string]string{
-					"KWT_TEST_GIT_BYTE_HELPER":       "1",
-					"KWT_TEST_GIT_DESCENDANT_PID":    pidPath,
-					"KWT_TEST_GIT_PIPE_HOLDER_DONE":  donePath,
-					"KWT_TEST_GIT_PIPE_HOLDER_DELAY": "2s",
+					"KWT_TEST_GIT_BYTE_HELPER":      "1",
+					"KWT_TEST_GIT_DESCENDANT_PID":   pidPath,
+					"KWT_TEST_GIT_PIPE_HOLDER_DONE": donePath,
+					"KWT_TEST_GIT_PIPE_HOLDER_ADDR": listener.Addr().String(),
 				},
 				"-test.run=^TestGitByteRunnerHelperProcess$",
 				"--",
@@ -240,6 +263,24 @@ func TestGitByteRunnerHelperProcess(t *testing.T) {
 		return
 	}
 	if os.Getenv("KWT_TEST_GIT_PIPE_HOLDER") == "1" {
+		if addr := os.Getenv("KWT_TEST_GIT_PIPE_HOLDER_ADDR"); addr != "" {
+			conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", addr)
+			if err != nil {
+				os.Exit(0)
+			}
+			var buf [1]byte
+			_, err = conn.Read(buf[:])
+			if err == nil {
+				if donePath := os.Getenv("KWT_TEST_GIT_PIPE_HOLDER_DONE"); donePath != "" {
+					if writeErr := os.WriteFile(donePath, []byte("done\n"), 0o600); writeErr != nil {
+						_ = conn.Close()
+						os.Exit(6)
+					}
+				}
+			}
+			_ = conn.Close()
+			os.Exit(0)
+		}
 		delay := 2 * time.Second
 		if configured := os.Getenv("KWT_TEST_GIT_PIPE_HOLDER_DELAY"); configured != "" {
 			parsed, err := time.ParseDuration(configured)
