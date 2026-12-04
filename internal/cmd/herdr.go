@@ -31,7 +31,8 @@ func init() { rootCmd.AddCommand(newHerdrCommand(herdrcore.NewClient())) }
 func newHerdrCommand(client herdrClient) *cobra.Command {
 	parent := &cobra.Command{
 		Use: "herdr", Short: "Manage Herdr Core terminals for long-running commands",
-		Long: `Run, list, attach to, and stop local kwt-managed Herdr Core terminals.
+		Long: `Run, list, attach to, and stop local Herdr Core terminals.
+Listing can include terminals kwt did not start; attach and kill act only on kwt-managed terminals.
 Requires hc (Herdr Core), separate from the older herdr multiplexer.
 Terminals outlive kwt. Finished commands retain Core's history by default.
 Workspace commands use workspace.backend; tmux remains the default.`,

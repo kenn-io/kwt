@@ -1783,8 +1783,9 @@ have an uncertain outcome: inspect `kwt herdr list --all` before retrying.
 `list` shows address, identifier, context, state, and launch directory. JSON
 includes the Core address, name, title, turn, labels, argv, cwd, state, creation
 timestamp, exit code, agent status (`state`, `kind`, `app`, `msg`, and `title`),
-and child `records` by ID when supplied by Core. `--watch` refreshes every five
-seconds and stops on cancellation; JSON and CSV cannot be combined.
+and child `records` by ID when supplied by Core. Terminals started by kwt have
+`labels["kwt.managed"]` set to `"true"`. `--watch` refreshes every five seconds
+and stops on cancellation; JSON and CSV cannot be combined.
 
 `attach` and `kill` accept an exact immutable address or a case-insensitive
 substring of the identifier, context, or name. Multiple matches require a

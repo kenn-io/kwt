@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -44,25 +45,53 @@ func (f *fakeHerdrClient) List(_ context.Context, all, unmanaged bool) ([]herdrc
 	return f.sessions, f.err
 }
 
-func TestHerdrListIncludeUnmanaged(t *testing.T) {
+func TestHerdrListIncludeUnmanagedJSON(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
-	f := &fakeHerdrClient{}
+	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{
+		{
+			Address: "t1", Title: "Managed terminal", Turn: 3,
+			Labels: map[string]string{"kwt.managed": "true"}, State: "live",
+			Status:  &herdrcore.Status{State: "blocked", Kind: "permission", Msg: "Approve access", Title: "Waiting"},
+			Records: map[string]herdrcore.Status{"agent": {State: "working", Kind: "task", Msg: "Running", Title: "Build", App: "claude"}},
+		},
+		{
+			Address: "t2", Title: "Unmanaged terminal", Turn: 7,
+			Labels: map[string]string{"owner": "user"}, State: "live",
+			Status:  &herdrcore.Status{State: "working", Kind: "task", Msg: "Editing", Title: "Coding"},
+			Records: map[string]herdrcore.Status{"shell": {State: "blocked", Kind: "input", Msg: "Needs input", Title: "Prompt"}},
+		},
+	}}
 	cmd := newHerdrCommand(f)
+	var out bytes.Buffer
 	cmd.SetContext(t.Context())
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetArgs([]string{"list", "--include-unmanaged", "--all", "--json"})
-	require.NoError(t, cmd.Execute())
-	assert.True(t, f.listAll)
-	assert.True(t, f.listUnmanaged)
-
-	f = &fakeHerdrClient{}
-	cmd = newHerdrCommand(f)
-	cmd.SetContext(t.Context())
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetArgs([]string{"list"})
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"list", "--include-unmanaged", "--json"})
 	require.NoError(t, cmd.Execute())
 	assert.False(t, f.listAll)
-	assert.False(t, f.listUnmanaged)
+	assert.True(t, f.listUnmanaged)
+
+	var raw []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(out.Bytes(), &raw))
+	require.Len(t, raw, 2)
+	for _, terminal := range raw {
+		assert.Contains(t, terminal, "title")
+		assert.Contains(t, terminal, "turn")
+		assert.Contains(t, terminal, "records")
+		status := map[string]json.RawMessage{}
+		require.NoError(t, json.Unmarshal(terminal["status"], &status))
+		assert.Contains(t, status, "kind")
+		assert.Contains(t, status, "msg")
+		assert.Contains(t, status, "title")
+	}
+
+	defaultClient := &fakeHerdrClient{}
+	defaultCmd := newHerdrCommand(defaultClient)
+	defaultCmd.SetContext(t.Context())
+	defaultCmd.SetOut(&bytes.Buffer{})
+	defaultCmd.SetArgs([]string{"list"})
+	require.NoError(t, defaultCmd.Execute())
+	assert.False(t, defaultClient.listAll)
+	assert.False(t, defaultClient.listUnmanaged)
 }
 func (f *fakeHerdrClient) Attach(ctx context.Context, address string) error {
 	f.attached = address
