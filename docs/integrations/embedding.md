@@ -131,7 +131,7 @@ Additional hooks for embedding terminal front ends:
 - **Agent status badges:** run `kwt agent-hook install` so Claude Code, Codex,
   and `agy` write `@kwt_agent` tmux pane markers (`working`, `approval`,
   `input`, `done`) and emit OSC 7501 child records (`id=kwt`) when running
-  directly inside Rex panes.
+  directly inside Rex panes or Herdr Core terminals.
 - **Deliberately closed sessions:** call
   `kwt session forget --socket-name NAME ...` when closing a session on purpose
   so `kwt session restore` does not offer it later, even if the server already

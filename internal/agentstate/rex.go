@@ -9,7 +9,8 @@ import (
 )
 
 // RexRecordID is the child Program Status record ID owned by kwt inside Rex
-// panes. Clearing it never touches the pane's root record or other child IDs.
+// panes and Herdr Core terminals. Clearing it never touches the terminal's
+// root record or other child IDs.
 const RexRecordID = "kwt"
 
 var (
@@ -76,26 +77,29 @@ func FormatRexClearOSC7501() string {
 }
 
 // RexRecorder writes OSC 7501 Program Status records to the current Rex pane's
-// controlling terminal when running directly inside Rex (not nested in tmux).
+// or Herdr Core terminal's controlling terminal when running directly inside
+// one (not nested in tmux).
 type RexRecorder struct {
 	blockID       string
 	termProgram   string
+	coreTerminal  string
 	tmux          string
 	writeSequence func(ctx context.Context, seq string) error
 }
 
-// NewRexRecorder reads the calling process's Rex and tmux environment.
+// NewRexRecorder reads the calling process's Rex, Herdr Core, and tmux environment.
 func NewRexRecorder() RexRecorder {
 	return RexRecorder{
 		blockID:       strings.TrimSpace(os.Getenv("REX_BLOCK")),
 		termProgram:   strings.TrimSpace(os.Getenv("TERM_PROGRAM")),
+		coreTerminal:  strings.TrimSpace(os.Getenv("HC_TERMINAL_ID")),
 		tmux:          strings.TrimSpace(os.Getenv("TMUX")),
-		writeSequence: writeRexPaneTTY,
+		writeSequence: writePaneTTY,
 	}
 }
 
 func (r RexRecorder) active() bool {
-	return r.tmux == "" && r.termProgram == "rex" && validRexBlockID.MatchString(r.blockID)
+	return r.tmux == "" && ((r.termProgram == "rex" && validRexBlockID.MatchString(r.blockID)) || r.coreTerminal != "")
 }
 
 func (r RexRecorder) Record(ctx context.Context, value string) error {
@@ -123,7 +127,7 @@ func (r RexRecorder) Clear(ctx context.Context) error {
 func (r RexRecorder) write(ctx context.Context, seq string) error {
 	fn := r.writeSequence
 	if fn == nil {
-		fn = writeRexPaneTTY
+		fn = writePaneTTY
 	}
 	return fn(ctx, seq)
 }

@@ -72,6 +72,47 @@ func TestRexRecorderGatesOnEnvironmentAndMapsHookEvents(t *testing.T) {
 	assert.Empty(t, written)
 }
 
+func TestRexRecorderMapsHookEventsForCoreTerminal(t *testing.T) {
+	var written []string
+	rec := RexRecorder{
+		coreTerminal: "t469",
+		writeSequence: func(_ context.Context, seq string) error {
+			written = append(written, seq)
+			return nil
+		},
+	}
+	handler := Handler{
+		Agent:    agenthook.AgentClaude,
+		Recorder: rec,
+		Now:      func() time.Time { return time.Unix(1_800_000_000, 0) },
+	}
+
+	for _, ev := range []string{
+		claudePayload("SessionStart", `"source":"startup"`),
+		claudePayload("UserPromptSubmit", `"prompt":"hi"`),
+		claudePayload("PermissionRequest", `"tool_name":"Bash","tool_input":{}`),
+		claudePayload("PreToolUse", `"tool_name":"AskUserQuestion","tool_input":{}`),
+		claudePayload("Stop", ""),
+		claudePayload("SessionEnd", `"reason":"prompt_input_exit"`),
+	} {
+		require.NoError(t, agenthook.Handle(t.Context(), agenthook.AgentClaude, strings.NewReader(ev), io.Discard, handler))
+	}
+	assert.Equal(t, []string{
+		"\x1b]7501;id=kwt:state=clear\x1b\\",
+		"\x1b]7501;id=kwt:state=working:app=claude\x1b\\",
+		"\x1b]7501;id=kwt:state=blocked:kind=permission:app=claude\x1b\\",
+		"\x1b]7501;id=kwt:state=blocked:kind=question:app=claude\x1b\\",
+		"\x1b]7501;id=kwt:state=done:app=claude\x1b\\",
+		"\x1b]7501;id=kwt:state=clear\x1b\\",
+	}, written)
+
+	// Nested tmux takes precedence over Core reporting.
+	rec.tmux = "/tmp/tmux-501/default,1,0"
+	written = nil
+	require.NoError(t, rec.Record(t.Context(), "working 1800000000 claude"))
+	assert.Empty(t, written)
+}
+
 func TestIsCodexAppServer(t *testing.T) {
 	daemon := "/codex-home/packages/app-server-daemon/bin/codex"
 	assert.True(t, IsCodexAppServer("codex", []string{daemon, "app-server", "--managed-daemon"}))

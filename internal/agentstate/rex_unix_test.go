@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestResolveRexPaneTTY(t *testing.T) {
+func TestResolvePaneTTY(t *testing.T) {
 	daemon := "/codex-home/packages/app-server-daemon/bin/codex"
 	// Detached Claude Code hook (tty == ??) whose parent holds ttys102 under Rex Server.
 	table := map[int]procInfo{
@@ -31,7 +31,7 @@ func TestResolveRexPaneTTY(t *testing.T) {
 	}
 	lookup := func(_ context.Context, pid int) (procInfo, error) { return table[pid], nil }
 
-	tty, ok := resolveRexPaneTTY(t.Context(), 400, lookup)
+	tty, ok := resolvePaneTTY(t.Context(), 400, lookup)
 	require.True(t, ok)
 	assert.Equal(t, "/dev/ttys102", tty)
 
@@ -41,20 +41,20 @@ func TestResolveRexPaneTTY(t *testing.T) {
 	// A process the Rex server started with no terminal of its own must not
 	// get the server's ttys100.
 	table[401] = procInfo{ppid: 100, tty: "??", comm: "bg-worker", name: "bg-worker", argv: []string{"bg-worker"}}
-	_, ok = resolveRexPaneTTY(t.Context(), 401, lookup)
+	_, ok = resolvePaneTTY(t.Context(), 401, lookup)
 	assert.False(t, ok, "the Rex server's own terminal must never be used")
 
 	// An agent adopted by PID 1 keeps its terminal but has lost its rex
 	// ancestor, so its detached hook reports nothing.
 	table[500] = procInfo{ppid: 1, tty: "ttys102", comm: "claude", name: "claude", argv: []string{"claude"}}
 	table[501] = procInfo{ppid: 500, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
-	_, ok = resolveRexPaneTTY(t.Context(), 501, lookup)
+	_, ok = resolvePaneTTY(t.Context(), 501, lookup)
 	assert.False(t, ok, "a terminal found below PID 1 with no rex ancestor must be refused")
 
 	// An agent in another terminal app has a terminal and no rex ancestor.
 	table[600] = procInfo{ppid: 1, tty: "ttys005", comm: "iTerm2", name: "iTerm2", argv: []string{"iTerm2"}}
 	table[601] = procInfo{ppid: 600, tty: "ttys005", comm: "claude", name: "claude", argv: []string{"claude"}}
-	_, ok = resolveRexPaneTTY(t.Context(), 601, lookup)
+	_, ok = resolvePaneTTY(t.Context(), 601, lookup)
 	assert.False(t, ok, "a terminal outside Rex must be refused")
 
 	// Shared Codex app-server started by pane A stays a descendant of pane A
@@ -62,19 +62,19 @@ func TestResolveRexPaneTTY(t *testing.T) {
 	table[700] = procInfo{ppid: 200, tty: "ttys102", comm: "codex", name: "codex", argv: []string{"codex"}}
 	table[705] = procInfo{ppid: 700, tty: "ttys102", comm: daemon, name: "codex", argv: []string{daemon, "app-server", "--managed-daemon"}}
 	table[710] = procInfo{ppid: 705, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
-	_, ok = resolveRexPaneTTY(t.Context(), 710, lookup)
+	_, ok = resolvePaneTTY(t.Context(), 710, lookup)
 	assert.False(t, ok, "hook below shared Codex app-server started inside pane A must be rejected")
 
 	// Hook below Codex running via npm wrapper as app-server must also be rejected.
 	table[720] = procInfo{ppid: 200, tty: "ttys102", comm: "node", name: "node", argv: []string{"node", "/lib/@openai/codex/bin/codex.js", "app-server"}}
 	table[721] = procInfo{ppid: 720, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
-	_, ok = resolveRexPaneTTY(t.Context(), 721, lookup)
+	_, ok = resolvePaneTTY(t.Context(), 721, lookup)
 	assert.False(t, ok)
 
 	// Hook below Codex working in a directory named "app-server" is NOT an app-server.
 	table[730] = procInfo{ppid: 200, tty: "ttys102", comm: "codex", name: "codex", argv: []string{"codex", "--no-daemon", "-C", "app-server", "--add-dir", "app-server"}}
 	table[731] = procInfo{ppid: 730, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
-	tty, ok = resolveRexPaneTTY(t.Context(), 731, lookup)
+	tty, ok = resolvePaneTTY(t.Context(), 731, lookup)
 	require.True(t, ok)
 	assert.Equal(t, "/dev/ttys102", tty)
 
@@ -82,7 +82,7 @@ func TestResolveRexPaneTTY(t *testing.T) {
 	// app-server, so the hook reports nothing.
 	table[740] = procInfo{ppid: 200, tty: "ttys102", comm: "codex", name: "codex"}
 	table[741] = procInfo{ppid: 740, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
-	_, ok = resolveRexPaneTTY(t.Context(), 741, lookup)
+	_, ok = resolvePaneTTY(t.Context(), 741, lookup)
 	assert.False(t, ok, "an ancestor with no readable command line must be rejected")
 
 	// A Rex server that runs as another account hides its command line. The
@@ -90,16 +90,41 @@ func TestResolveRexPaneTTY(t *testing.T) {
 	table[800] = procInfo{ppid: 1, tty: "??", comm: "/usr/lib/rex/rex", name: "rex"}
 	table[810] = procInfo{ppid: 800, tty: "pts/3", comm: "bash", name: "bash", argv: []string{"bash"}}
 	table[820] = procInfo{ppid: 810, tty: "pts/3", comm: "claude", name: "claude", argv: []string{"claude"}}
-	tty, ok = resolveRexPaneTTY(t.Context(), 820, lookup)
+	tty, ok = resolvePaneTTY(t.Context(), 820, lookup)
 	require.True(t, ok)
 	assert.Equal(t, "/dev/pts/3", tty)
 
 	// FreeBSD's ps prints "-" for a detached hook with no terminal. That is
 	// not a terminal name, so the walk keeps looking and finds the parent's.
 	table[830] = procInfo{ppid: 820, tty: "-", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
-	tty, ok = resolveRexPaneTTY(t.Context(), 830, lookup)
+	tty, ok = resolvePaneTTY(t.Context(), 830, lookup)
 	require.True(t, ok)
 	assert.Equal(t, "/dev/pts/3", tty)
+
+	// A detached hook inside a Herdr Core terminal resolves the TTY held by
+	// the shell below herdr-core, never the server's own terminal.
+	table[900] = procInfo{ppid: 800, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
+	table[800] = procInfo{ppid: 700, tty: "ttys001", comm: "/usr/local/bin/claude", name: "claude", argv: []string{"claude"}}
+	table[700] = procInfo{ppid: 600, tty: "ttys001", comm: "-zsh", name: "zsh", argv: []string{"-zsh"}}
+	table[600] = procInfo{ppid: 500, tty: "??", comm: "/Applications/Herdr Core.app/Contents/MacOS/herdr-core", name: "herdr-core", argv: []string{"herdr-core"}}
+	table[500] = procInfo{ppid: 1, tty: "ttys000", comm: "zsh", name: "zsh", argv: []string{"zsh"}}
+	tty, ok = resolvePaneTTY(t.Context(), 900, lookup)
+	require.True(t, ok)
+	assert.Equal(t, "/dev/ttys001", tty)
+
+	// A hook below Codex's shared app-server remains refused inside Core.
+	table[910] = procInfo{ppid: 600, tty: "ttys001", comm: daemon, name: "codex", argv: []string{daemon, "app-server", "--managed-daemon"}}
+	table[911] = procInfo{ppid: 910, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
+	_, ok = resolvePaneTTY(t.Context(), 911, lookup)
+	assert.False(t, ok)
+
+	// Rex nested inside Core wins because it is the nearest server ancestor.
+	table[920] = procInfo{ppid: 921, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
+	table[921] = procInfo{ppid: 922, tty: "ttys102", comm: "claude", name: "claude", argv: []string{"claude"}}
+	table[922] = procInfo{ppid: 600, tty: "??", comm: "/Applications/Rex.app/Contents/MacOS/rex", name: "rex", argv: []string{"rex"}}
+	tty, ok = resolvePaneTTY(t.Context(), 920, lookup)
+	require.True(t, ok)
+	assert.Equal(t, "/dev/ttys102", tty)
 }
 
 func TestWriteTTYNonBlockingWritesOnlyToTerminals(t *testing.T) {
@@ -119,6 +144,9 @@ func TestParsePSLineWithSpacesInPath(t *testing.T) {
 	assert.Equal(t, 63750, info.ppid)
 	assert.Equal(t, "ttys100", info.tty)
 	assert.Equal(t, "rex", filepath.Base(info.comm))
+	info, err = parsePSLine("  63750 ttys100  /Applications/Herdr Core.app/Contents/MacOS/herdr-core\n")
+	require.NoError(t, err)
+	assert.Equal(t, "herdr-core", filepath.Base(info.comm))
 }
 
 func TestWriteTTYNonBlockingDeliversAndDropsOnBackpressure(t *testing.T) {

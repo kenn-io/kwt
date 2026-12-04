@@ -860,8 +860,8 @@ it.
 
 ## `kwt agent-hook`
 
-Agent hooks let a terminal front end such as Ghosthub show which tmux or Rex
-sessions have an agent waiting for you.
+Agent hooks let a terminal front end such as Ghosthub show which tmux, Rex, or
+Herdr Core sessions have an agent waiting for you.
 
 ```sh
 kwt agent-hook install                  # every agent set up on this host
@@ -889,9 +889,10 @@ nothing to remove prints no text, or an empty agents list with `--json`.
 Each hook writes the tmux pane option `@kwt_agent` when running in tmux, or an
 OSC 7501 Program Status child record (`id=kwt`) to the pane's controlling TTY
 when running directly inside a Rex terminal (`TERM_PROGRAM=rex`, valid
-`REX_BLOCK`, and `TMUX` unset):
+`REX_BLOCK`, and `TMUX` unset) or a Herdr Core terminal (`HC_TERMINAL_ID` set
+and `TMUX` unset):
 
-| Event                               | tmux `@kwt_agent` value           | Rex OSC 7501 (`id=kwt`)             |
+| Event                               | tmux `@kwt_agent` value           | Rex / Core OSC 7501 (`id=kwt`)      |
 | ----------------------------------- | --------------------------------- | ----------------------------------- |
 | Prompt submitted, tool finished     | `working <unix-seconds> <agent>`  | `state=working:app=<agent>`         |
 | Permission request or prompt        | `approval <unix-seconds> <agent>` | `state=blocked:kind=permission:...` |
@@ -899,23 +900,25 @@ when running directly inside a Rex terminal (`TERM_PROGRAM=rex`, valid
 | Turn finished (`Stop`)              | `done <unix-seconds> <agent>`     | `state=done:app=<agent>`            |
 | Session start or end                | option removed                    | `id=kwt:state=clear` (root kept)    |
 
-In Rex, clearing only targets the `id=kwt` child record so the pane's root
-Program Status record is never disturbed. When an agent spawns hooks in a new
-session (`setsid`) with captured stdout, kwt walks ancestor processes strictly
-below the `rex` server process to find the pane's same-UID TTY character
-device, failing closed if no `rex` ancestor owns that TTY, if the hook runs
-beneath Codex's shared `app-server` daemon, or if kwt cannot read an
-ancestor's command line to rule that daemon out. Writes are nonblocking so a
-backpressured PTY drops the best-effort report immediately instead of delaying
-the hook. Nested tmux inside Rex reports through tmux only. Rex reporting
-works on macOS, Linux, and other Unix systems; on Windows the hook reports
-nothing to Rex.
+In Rex and Herdr Core, clearing only targets the `id=kwt` child record so the
+terminal's root Program Status record is never disturbed. When an agent spawns
+hooks in a new session (`setsid`) with captured stdout, kwt walks ancestor
+processes strictly below the nearest `rex` or `herdr-core` server process to
+find the terminal's same-UID TTY character device, failing closed if no
+server ancestor owns that TTY, if the hook runs beneath Codex's shared
+`app-server` daemon, or if kwt cannot read an ancestor's command line to rule
+that daemon out. Writes are nonblocking so a backpressured PTY drops the
+best-effort report immediately instead of delaying the hook. Nested tmux inside
+Rex or Herdr Core reports through tmux only. Rex and Core reporting works on
+macOS, Linux, and other Unix systems; on Windows the hook reports nothing to
+Rex or Core.
 
 `agy` has no permission or session-end hooks, so its panes show only
 `working` and `done`, and the state stays after `agy` exits.
 
 Subagent events and Claude Code's `idle_prompt` reminder are ignored. Outside
-tmux and Rex, or when neither backend is available, the hook does nothing. In
+tmux, Rex, and Herdr Core, or when none of those backends is available, the
+hook does nothing. In
 tmux, it also does nothing when it runs outside the pane its tmux environment
 names, as Codex's shared background server runs every session's hooks with the
 environment of the pane that started the server. The hook always exits
