@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/shirou/gopsutil/v4/process"
+	"go.kenn.io/kwt/internal/agentstate"
 )
 
 // ErrProcessNotFound reports that no process has the requested PID.
@@ -136,8 +137,7 @@ func HookInPane(ctx context.Context, table ProcessTable, start, panePID int32) b
 		if err != nil {
 			return true
 		}
-		if isAgentProcess(info, "codex") && len(info.Argv) > 0 &&
-			codexSubcommand(info.Argv[agentArgsStart(info.Argv, "codex"):]) == "app-server" {
+		if agentstate.IsCodexAppServer(info.Name, info.Argv) {
 			return false
 		}
 		if pid == panePID {

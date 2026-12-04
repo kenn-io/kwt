@@ -28,36 +28,36 @@ or newer for hyperlinks). kwt identifies the current client's server with tmux's
 blocks attachment with tmux 2.1 guidance. Other PID lookup failures report the
 underlying tmux error.
 
-| Command          | Purpose                                                      |
-| ---------------- | ------------------------------------------------------------ |
-| `kwt`, `kwt tui` | Open the cross-project and multi-machine dashboard.          |
-| `kwt add`        | Create a worktree and optionally launch its workspace.       |
-| `kwt branches`   | List branches available for a new worktree.                  |
-| `kwt open`       | Open a workspace session or split a tmux pane into it.       |
-| `kwt list`       | List worktrees.                                              |
-| `kwt status`     | Show Git status, sync state, and activity.                   |
-| `kwt changes`    | Inspect changed files in one exact worktree.                 |
-| `kwt projects`   | List, add, recover, or remove registered project repos.      |
-| `kwt pr`         | Discover, import, and attach to GitHub pull requests.        |
-| `kwt get`        | Print a matching worktree path.                              |
-| `kwt cd`         | Open a shell in a matching worktree.                         |
-| `kwt exec`       | Run a command in a matching worktree.                        |
-| `kwt remove`     | Delete a worktree, optionally its branch.                    |
-| `kwt doctor`     | Inspect or repair structural worktree consistency.           |
-| `kwt prune`      | Remove live worktrees by an explicit policy.                 |
-| `kwt agent-hook` | Install, inspect, or remove coding-agent status hooks.       |
-| `kwt session`    | Save and restore tmux sessions and agent conversations.      |
-| `kwt rex`        | List, attach, create, and control Rex terminals and windows. |
-| `kwt sync`       | Publish and inspect multi-machine sync state.                |
-| `kwt ssh`        | Resolve, lease, and use reviewed OpenSSH routes.             |
-| `kwt herdr`      | Manage standalone Herdr Core terminals.                      |
-| `kwt tmux`       | Manage standalone tmux sessions.                             |
-| `kwt workspace`  | Browse, add, list, and remove directory workspaces.          |
-| `kwt config`     | Read and write config values.                                |
-| `kwt daemon`     | Manage the background local service daemon.                  |
-| `kwt serve`      | Run the local service daemon in the foreground.              |
-| `kwt completion` | Generate shell completion and integration.                   |
-| `kwt version`    | Show version and build information.                          |
+| Command          | Purpose                                                                          |
+| ---------------- | -------------------------------------------------------------------------------- |
+| `kwt`, `kwt tui` | Open the cross-project and multi-machine dashboard.                              |
+| `kwt add`        | Create a worktree and optionally launch its workspace.                           |
+| `kwt branches`   | List branches available for a new worktree.                                      |
+| `kwt open`       | Open a workspace session or split a tmux pane into it.                           |
+| `kwt list`       | List worktrees.                                                                  |
+| `kwt status`     | Show Git status, sync state, and activity.                                       |
+| `kwt changes`    | Inspect changed files in one exact worktree.                                     |
+| `kwt projects`   | List, add, recover, or remove registered project repos.                          |
+| `kwt pr`         | Discover, import, and attach to GitHub pull requests.                            |
+| `kwt get`        | Print a matching worktree path.                                                  |
+| `kwt cd`         | Open a shell in a matching worktree.                                             |
+| `kwt exec`       | Run a command in a matching worktree.                                            |
+| `kwt remove`     | Delete a worktree, optionally its branch.                                        |
+| `kwt doctor`     | Inspect or repair structural worktree consistency.                               |
+| `kwt prune`      | Remove live worktrees by an explicit policy.                                     |
+| `kwt agent-hook` | Install, inspect, or remove coding-agent status hooks.                           |
+| `kwt session`    | Save and restore tmux sessions and agent conversations.                          |
+| `kwt rex`        | List, attach, create, control, rename, close, and kill Rex sessions and windows. |
+| `kwt sync`       | Publish and inspect multi-machine sync state.                                    |
+| `kwt ssh`        | Resolve, lease, and use reviewed OpenSSH routes.                                 |
+| `kwt herdr`      | Manage standalone Herdr Core terminals.                                          |
+| `kwt tmux`       | Manage standalone tmux sessions.                                                 |
+| `kwt workspace`  | Browse, add, list, and remove directory workspaces.                              |
+| `kwt config`     | Read and write config values.                                                    |
+| `kwt daemon`     | Manage the background local service daemon.                                      |
+| `kwt serve`      | Run the local service daemon in the foreground.                                  |
+| `kwt completion` | Generate shell completion and integration.                                       |
+| `kwt version`    | Show version and build information.                                              |
 
 ## Examples
 
@@ -730,47 +730,72 @@ alias.
 
 [Rex](https://www.superlogical.com/rex/docs) has no client that runs inside
 another terminal. `kwt rex` fills that gap, so a terminal front end such as
-Ghosthub can show Rex terminals and draw a Rex window's splits itself.
+Ghosthub can show Rex sessions, draw their windows and splits, read Program
+Status records, and manage session and window lifecycles.
 
 ```sh
 kwt rex ls --json
-kwt rex attach BLOCK_ID
+kwt rex attach [--session SESSION_ID] BLOCK_ID
 kwt rex control WINDOW_ID
+kwt rex control --session SESSION_ID
 kwt rex new [--label LABEL] [--cwd DIR] [--session SESSION_ID]
+kwt rex rename SESSION_ID -- LABEL
+kwt rex rename --window WINDOW_ID [--session SESSION_ID] -- LABEL
+kwt rex close WINDOW_ID [--session SESSION_ID]
+kwt rex kill SESSION_ID
 ```
 
-`ls` lists every terminal placed in a window of each session on this account's
-Rex server, with its session, window, label, the title its program set, and its
-foreground program and working directory. `name` is what Rex shows for the
-terminal: the title, or else the program and directory, such as `zsh ~/src`.
-`status` is `running`, `not_installed`, or `not_running`; the last two are
-normal and list no terminals. None of these commands starts a Rex server.
-`REX_SERVER` selects the server: `unix://PATH` on this machine, or
-`http://HOST:PORT` or `https://HOST` for a server with a
+`ls` lists every terminal placed in a window on this account's Rex server. With
+`--json`, top-level `sessions` lists every session (including sessions with no
+windows) with `session_id`, `label`, optional `active_window_id` (omitted when
+windowless), and `windows` array (`window_id`, `label`, `index` counting from
+1, and `focused_block_id`, omitted when no block has focus). Each entry in
+`terminals` carries its
+session, window, label, the title its program set, its foreground program and
+working directory, and `statuses` (a map from OSC 7501 record ID, with `""` for
+the root record, to `state`, `kind`, `app`, `effective_app`, `title`, `msg`,
+and RFC 3339 `updated_at`). `"statuses": {}` means the server supports Program
+Status and reported zero records for that pane; `statuses` is omitted when an
+older server does not implement `program_status` or the block vanished mid-read.
+`name` is what Rex shows for the terminal: the title, or else the program and
+directory, such as `zsh ~/src`. `status` is `running`, `not_installed`, or
+`not_running`; the last two are normal and list empty `sessions` and `terminals`
+arrays. None of these commands starts a Rex server. `REX_SERVER` selects the
+server: `unix://PATH` on this machine, or `http://HOST:PORT` or `https://HOST`
+for a server with a
 [network listener](https://www.superlogical.com/rex/docs/linux/remote-access),
 such as its tailnet address. Otherwise kwt asks the `rex` command on `PATH`, or
-the one inside Rex for Mac, for its server. kwt gives up on a server that
-does not finish connecting within 10 seconds. Once connected, an attach or
-control connection stays open as long as the server does.
+the one inside Rex for Mac, for its server. kwt gives up on a server that does
+not finish connecting within 10 seconds. Once connected, an attach or control
+connection stays open as long as the server does.
 
-`attach` finds the session that holds the block, paints the terminal's
-current screen, then streams its output and
-types your input into it. It takes the terminal's size from yours, so Rex.app
-or another viewer showing the same terminal follows it. Close your terminal to
-detach; the program keeps running. The attach ends when the program exits.
-Rex owns the session's windows and splits. `attach` shows only the selected
-terminal.
+`attach` paints the terminal's current screen, then streams its output and
+types your input into it. Pass `--session SESSION_ID` when the owning session
+is already known to skip scanning every session. It takes the terminal's size
+from yours, so Rex.app or another viewer showing the same terminal follows it.
+Close your terminal to detach; the program keeps running. The attach ends when
+the program exits. Rex owns the session's windows and splits. `attach` shows
+only the selected terminal.
 
-`control` is for a front end that draws a whole window: it attaches each pane
+`control` is for a front end that draws panes itself: it attaches each pane
 with `attach` and follows and changes the layout through `control`. It speaks
-JSON, one object per line. It writes the window's session view, as Rex's
-`session.view` returns it, with a `terminals` map from each of the window's
-terminal blocks to its `name`, `title`, `program`, and `cwd`. It writes the
-view when it starts and again after each layout change or pane name change.
-Changes that arrive while it reads cost one more read, not one each.
+JSON, one object per line.
+
+- `kwt rex control WINDOW_ID` follows one window's session view and emits a
+  `terminals` map for that window's terminal blocks (`name`, `title`, `program`,
+  `cwd`). It writes a view when it starts and again after each layout or pane
+  name change.
+- `kwt rex control --session SESSION_ID` (mutually exclusive with positional
+  `WINDOW_ID`) follows the whole session: every window, `active_window_id`,
+  labels, and a `terminals` map covering every window in the session with each
+  pane's `statuses`. It re-reads on `program_status_changed` and
+  `program_status_removed` events in addition to layout and pane name changes,
+  and never changes focus on open or reconnect.
+
+Changes that arrive while either mode reads cost one more read, not one each.
 
 ```json
-{"type":"view","view":{"session_id":"session:...","windows":[...]},"terminals":{"block:...":{"name":"zsh ~/src"}}}
+{"type":"view","view":{"session_id":"session:...","active_window_id":"window:...","windows":[...]},"terminals":{"block:...":{"name":"zsh ~/src","statuses":{}}}}
 ```
 
 Each request line names a method and its parameters; the command fills in
@@ -782,15 +807,21 @@ the session and writes a reply with the request's `id`:
 {"type":"reply","id":2,"error":{"code":"block_not_found","message":"..."}}
 ```
 
-The methods for the tiled layout are `session.new_split`,
+Window mode accepts the tiled layout methods (`session.new_split`,
 `session.resize_pane`, `session.focus_block`, `session.focus_direction`,
-`session.focus_next_pane`, `session.focus_previous_pane`,
-`session.zoom_block`, `block.close`, and `session.move_block` and
-`session.swap_blocks` to rearrange panes. The methods for floating layers are
-`session.new_layer`, `session.float_block`, `session.resize_layer`,
-`session.raise_layer`, `session.lower_layer`, `session.set_layer_state`, and
-`session.close_layer`. Any other method gets a
-`method_not_allowed` error. The command writes
+`session.focus_next_pane`, `session.focus_previous_pane`, `session.zoom_block`,
+`block.close`, `session.move_block`, `session.swap_blocks`) and floating-layer
+methods (`session.new_layer`, `session.float_block`, `session.resize_layer`,
+`session.raise_layer`, `session.lower_layer`, `session.set_layer_state`,
+`session.close_layer`). Session mode adds `session.focus_window`,
+`session.focus_next_window`, `session.focus_previous_window`,
+`session.new_window`, `session.close_window` (requiring an explicit
+`window_id`), `session.set_window_label`, and `session.set_label`.
+`session.destroy` is refused on the control stream; use `kwt rex kill` instead.
+Any other method gets a `method_not_allowed` error. Rex ignores an
+`idempotency_key` sent on this stream, so a `session.new_window` that failed in
+transit may still have created the window: check the next view before sending
+it again. The command writes
 `{"type":"ended"}` and exits when the session ends, and exits when its input
 closes.
 
@@ -808,9 +839,28 @@ the shell in that directory instead of Rex's default. A relative `--cwd` is
 resolved from kwt's directory; for a Rex server at a network address, `--cwd`
 must be an absolute path on the server's machine and is sent as given.
 
+`rename`, `close`, and `kill` are one-shot lifecycle commands that take
+explicit IDs only and never start a server:
+
+- `kwt rex rename SESSION_ID -- LABEL` renames a session; `kwt rex rename
+  --window WINDOW_ID [--session SESSION_ID] -- LABEL` renames a window. Pass
+  `--` before `LABEL` so labels starting with `-` are not parsed as flags.
+- `kwt rex close WINDOW_ID [--session SESSION_ID]` closes one window and ends
+  the programs running in it.
+- `kwt rex kill SESSION_ID` destroys a session and all of its windows.
+
+Each one-shot verb accepts `--json` to print the affected IDs (`session_id`,
+and `window_id` or effective `label` stored by Rex as applicable) and exits
+with status `3` when the target session or window does not exist. `kwt rex
+kill` exits with status `4` when `session.destroy` was sent to Rex but the
+connection dropped before a reply arrived, signaling callers to reconcile
+against a fresh `running` inventory. Once connected, these commands wait for
+Rex's answer with no time limit of their own, so a caller that needs one sets
+it.
+
 ## `kwt agent-hook`
 
-Agent hooks let a terminal front end such as Ghosthub show which tmux
+Agent hooks let a terminal front end such as Ghosthub show which tmux or Rex
 sessions have an agent waiting for you.
 
 ```sh
@@ -836,26 +886,41 @@ lists each agent checked, its config path, and whether it would change;
 uninstall lists agents with kwt hooks to remove. An uninstall preview with
 nothing to remove prints no text, or an empty agents list with `--json`.
 
-Each hook writes the tmux pane option `@kwt_agent` on the pane the agent
-runs in:
+Each hook writes the tmux pane option `@kwt_agent` when running in tmux, or an
+OSC 7501 Program Status child record (`id=kwt`) to the pane's controlling TTY
+when running directly inside a Rex terminal (`TERM_PROGRAM=rex`, valid
+`REX_BLOCK`, and `TMUX` unset):
 
-| Event                               | Value                             |
-| ----------------------------------- | --------------------------------- |
-| Prompt submitted, tool finished     | `working <unix-seconds> <agent>`  |
-| Permission request or prompt        | `approval <unix-seconds> <agent>` |
-| Question tool or elicitation dialog | `input <unix-seconds> <agent>`    |
-| Turn finished (`Stop`)              | `done <unix-seconds> <agent>`     |
-| Session start or end                | option removed                    |
+| Event                               | tmux `@kwt_agent` value           | Rex OSC 7501 (`id=kwt`)             |
+| ----------------------------------- | --------------------------------- | ----------------------------------- |
+| Prompt submitted, tool finished     | `working <unix-seconds> <agent>`  | `state=working:app=<agent>`         |
+| Permission request or prompt        | `approval <unix-seconds> <agent>` | `state=blocked:kind=permission:...` |
+| Question tool or elicitation dialog | `input <unix-seconds> <agent>`    | `state=blocked:kind=question:...`   |
+| Turn finished (`Stop`)              | `done <unix-seconds> <agent>`     | `state=done:app=<agent>`            |
+| Session start or end                | option removed                    | `id=kwt:state=clear` (root kept)    |
+
+In Rex, clearing only targets the `id=kwt` child record so the pane's root
+Program Status record is never disturbed. When an agent spawns hooks in a new
+session (`setsid`) with captured stdout, kwt walks ancestor processes strictly
+below the `rex` server process to find the pane's same-UID TTY character
+device, failing closed if no `rex` ancestor owns that TTY, if the hook runs
+beneath Codex's shared `app-server` daemon, or if kwt cannot read an
+ancestor's command line to rule that daemon out. Writes are nonblocking so a
+backpressured PTY drops the best-effort report immediately instead of delaying
+the hook. Nested tmux inside Rex reports through tmux only. Rex reporting
+works on macOS, Linux, and other Unix systems; on Windows the hook reports
+nothing to Rex.
 
 `agy` has no permission or session-end hooks, so its panes show only
-`working` and `done`, and the option stays after `agy` exits.
+`working` and `done`, and the state stays after `agy` exits.
 
 Subagent events and Claude Code's `idle_prompt` reminder are ignored. Outside
-tmux, or when tmux is unavailable, the hook does nothing. It also does nothing
-when it runs outside the pane its tmux environment names, as Codex's shared
-background server runs every session's hooks with the environment of the pane
-that started the server. The hook always exits successfully and ignores kwt
-configuration errors, so it never interrupts the agent.
+tmux and Rex, or when neither backend is available, the hook does nothing. In
+tmux, it also does nothing when it runs outside the pane its tmux environment
+names, as Codex's shared background server runs every session's hooks with the
+environment of the pane that started the server. The hook always exits
+successfully and ignores kwt configuration errors, so it never interrupts the
+agent.
 
 `status --json` reports each agent's `config_path` and whether it is
 `available` (config directory exists), `installed` (any kwt hook present), and

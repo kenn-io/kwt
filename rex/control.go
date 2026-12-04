@@ -7,11 +7,38 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"regexp"
 	"sync"
 )
 
 // ErrWindowNotFound reports a window that no session holds.
 var ErrWindowNotFound = errors.New("no Rex session has that window ID")
+
+// ErrSessionNotFound reports a session ID that does not exist on the server.
+var ErrSessionNotFound = errors.New("no Rex session has that session ID")
+
+var (
+	validWindowID  = regexp.MustCompile(`^window:[0-9A-Za-z-]+$`)
+	validSessionID = regexp.MustCompile(`^session:[0-9A-Za-z-]+$`)
+)
+
+// checkSessionID refuses anything but a Rex session ID before it reaches Rex.
+func checkSessionID(sessionID string) error {
+	if !validSessionID.MatchString(sessionID) {
+		return fmt.Errorf("%q is not a Rex session ID", sessionID)
+	}
+	return nil
+}
+
+// checkWindowID refuses anything but a Rex window ID before it reaches Rex,
+// which acts on the active window when a window ID is left out.
+func checkWindowID(windowID string) error {
+	if !validWindowID.MatchString(windowID) {
+		return fmt.Errorf("%q is not a Rex window ID", windowID)
+	}
+	return nil
+}
 
 // controlMethods are the layout requests Control forwards, for a window's
 // tiled layout and its floating layers. Each acts on the controlled
@@ -36,12 +63,39 @@ var controlMethods = map[string]bool{
 	"session.close_layer":         true,
 }
 
+// sessionControlMethods extends controlMethods with whole-session window
+// switching, creation, closing, and renaming. session.destroy stays off this
+// allowlist; kill is a separate one-shot verb.
+var sessionControlMethods = func() map[string]bool {
+	m := maps.Clone(controlMethods)
+	for _, method := range []string{
+		"session.focus_window",
+		"session.focus_next_window",
+		"session.focus_previous_window",
+		"session.new_window",
+		"session.close_window",
+		"session.set_window_label",
+		"session.set_label",
+	} {
+		m[method] = true
+	}
+	return m
+}()
+
 // terminalChanges are the terminal block events that change a pane's name.
 var terminalChanges = map[string]bool{
 	"title_changed":   true,
 	"pwd_changed":     true,
 	"process_changed": true,
 }
+
+// sessionTerminalChanges adds Program Status events for session-scoped control.
+var sessionTerminalChanges = func() map[string]bool {
+	m := maps.Clone(terminalChanges)
+	m["program_status_changed"] = true
+	m["program_status_removed"] = true
+	return m
+}()
 
 // maxControlLine bounds one request line. Layout requests are small.
 const maxControlLine = 1 << 20
@@ -63,13 +117,59 @@ func Control(ctx context.Context, client *Client, windowID string, in io.Reader,
 	if err != nil {
 		return err
 	}
-	c := &controller{client: client, sessionID: sessionID, windowID: windowID, out: out}
+	c := &controller{
+		client:    client,
+		sessionID: sessionID,
+		windowID:  windowID,
+		methods:   controlMethods,
+		changes:   terminalChanges,
+		out:       out,
+	}
+	return c.run(ctx, view, in)
+}
+
+// ControlSession follows an entire Rex session: every window, active_window_id,
+// labels, and every terminal pane's metadata and Program Status records. It
+// never changes focus on open or reconnect.
+//
+// Like Control, it keeps reading in until in closes, even after it returns.
+// Close in to release that reader, and give each call its own reader: a
+// reader shared with an earlier call can lose a request to it.
+func ControlSession(ctx context.Context, client *Client, sessionID string, in io.Reader, out io.Writer) error {
+	if err := checkSessionID(sessionID); err != nil {
+		return err
+	}
+	var attached struct {
+		View json.RawMessage `json:"view"`
+	}
+	err := client.Call(ctx, "session.attach", map[string]string{"session_id": sessionID}, &attached)
+	if IsCode(err, "session_not_found") {
+		return fmt.Errorf("%w: %s", ErrSessionNotFound, sessionID)
+	}
+	if err != nil {
+		return err
+	}
+	c := &controller{
+		client:        client,
+		sessionID:     sessionID,
+		sessionScoped: true,
+		methods:       sessionControlMethods,
+		changes:       sessionTerminalChanges,
+		out:           out,
+	}
+	return c.run(ctx, attached.View, in)
+}
+
+func (c *controller) run(ctx context.Context, view json.RawMessage, in io.Reader) error {
 	// Requests still running when Control returns are canceled, then
 	// waited for, so none writes after it returns.
 	defer c.stopRequests()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if err := c.writeView(ctx, view); err != nil {
+		if IsCode(err, "session_not_found") {
+			return c.write(map[string]any{"type": "ended"})
+		}
 		return err
 	}
 
@@ -125,7 +225,7 @@ func Control(ctx context.Context, client *Client, windowID string, in io.Reader,
 				again = false
 				startRead()
 			}
-		case event, ok := <-client.Events():
+		case event, ok := <-c.client.Events():
 			if !ok {
 				return ErrDisconnected
 			}
@@ -133,7 +233,7 @@ func Control(ctx context.Context, client *Client, windowID string, in io.Reader,
 				startRead()
 				continue
 			}
-			if event.SessionID != sessionID {
+			if event.SessionID != c.sessionID {
 				continue
 			}
 			switch event.Type {
@@ -147,7 +247,7 @@ func Control(ctx context.Context, client *Client, windowID string, in io.Reader,
 					Name    string `json:"name"`
 				}
 				if json.Unmarshal(event.Payload, &block) == nil &&
-					block.Creator == terminalCreator && terminalChanges[block.Name] {
+					block.Creator == terminalCreator && c.changes[block.Name] {
 					startRead()
 				}
 			}
@@ -197,9 +297,12 @@ func (c *Client) sessionWithWindow(ctx context.Context, windowID string) (string
 type refresh struct{ err error }
 
 type controller struct {
-	client    *Client
-	sessionID string
-	windowID  string
+	client        *Client
+	sessionID     string
+	windowID      string
+	sessionScoped bool
+	methods       map[string]bool
+	changes       map[string]bool
 
 	mu  sync.Mutex
 	out io.Writer
@@ -247,8 +350,9 @@ func (c *controller) refresh(ctx context.Context) error {
 	return c.writeView(ctx, view)
 }
 
-// writeView writes the session's view with the names of the controlled
-// window's terminals.
+// writeView writes the session's view with terminal metadata: only the
+// controlled window in window mode, or every window (including Program Status
+// records) in session mode.
 func (c *controller) writeView(ctx context.Context, raw json.RawMessage) error {
 	var view sessionView
 	if err := json.Unmarshal(raw, &view); err != nil {
@@ -256,7 +360,7 @@ func (c *controller) writeView(ctx context.Context, raw json.RawMessage) error {
 	}
 	terminals := map[string]terminalDetail{}
 	for _, w := range view.Windows {
-		if w.WindowID != c.windowID {
+		if !c.sessionScoped && w.WindowID != c.windowID {
 			continue
 		}
 		for _, layer := range w.Layers {
@@ -264,7 +368,7 @@ func (c *controller) writeView(ctx context.Context, raw json.RawMessage) error {
 				if b.CreatorName != terminalCreator {
 					continue
 				}
-				detail, err := c.client.describeTerminal(ctx, c.sessionID, b.BlockID, b.Label)
+				detail, err := c.client.describeTerminal(ctx, c.sessionID, b.BlockID, b.Label, c.sessionScoped)
 				if err != nil {
 					return err
 				}
@@ -310,7 +414,7 @@ func (c *controller) handleLine(ctx context.Context, line []byte) error {
 }
 
 func (c *controller) handle(ctx context.Context, req controlRequest) error {
-	if !controlMethods[req.Method] {
+	if !c.methods[req.Method] {
 		return c.reply(req.ID, nil, &Error{
 			Code:    "method_not_allowed",
 			Message: fmt.Sprintf("kwt rex control does not forward %s", req.Method),
@@ -320,14 +424,22 @@ func (c *controller) handle(ctx context.Context, req controlRequest) error {
 	if params == nil {
 		params = map[string]any{}
 	}
+	if req.Method == "session.close_window" {
+		windowID, ok := params["window_id"].(string)
+		if !ok || !validWindowID.MatchString(windowID) {
+			return c.reply(req.ID, nil, &Error{
+				Code:    "bad_request",
+				Message: "session.close_window requires an explicit window_id",
+			})
+		}
+	}
 	params["session_id"] = c.sessionID
 	var result json.RawMessage
 	err := c.client.Call(ctx, req.Method, params, &result)
-	var rexErr *Error
-	switch {
-	case errors.As(err, &rexErr):
+	if rexErr, ok := errors.AsType[*Error](err); ok {
 		return c.reply(req.ID, nil, rexErr)
-	case err != nil:
+	}
+	if err != nil {
 		return c.reply(req.ID, nil, &Error{Code: "request_failed", Message: err.Error()})
 	}
 	if len(result) == 0 {

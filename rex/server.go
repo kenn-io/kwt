@@ -42,6 +42,7 @@ func Executables() []string {
 		found = append(found, filepath.Join(home,
 			"Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"))
 	}
+	found = append(found, "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
 	return found
 }
 

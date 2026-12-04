@@ -7,6 +7,40 @@ import (
 	"strings"
 )
 
+// ProgramStatus is one OSC 7501 Program Status record reported by a program
+// running in a Rex terminal block.
+type ProgramStatus struct {
+	State        string `json:"state"`
+	Kind         string `json:"kind,omitempty"`
+	App          string `json:"app,omitempty"`
+	EffectiveApp string `json:"effective_app,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Msg          string `json:"msg,omitempty"`
+	UpdatedAt    string `json:"updated_at"`
+}
+
+// SessionWindow summarizes one window in a Rex session.
+type SessionWindow struct {
+	WindowID       string `json:"window_id"`
+	Label          string `json:"label"`
+	Index          int    `json:"index"`
+	FocusedBlockID string `json:"focused_block_id,omitempty"`
+}
+
+// Session summarizes one Rex session, including sessions with no windows.
+type Session struct {
+	SessionID      string          `json:"session_id"`
+	Label          string          `json:"label"`
+	ActiveWindowID string          `json:"active_window_id,omitempty"`
+	Windows        []SessionWindow `json:"windows"`
+}
+
+// Inventory is the sessions and terminals on a Rex server.
+type Inventory struct {
+	Sessions  []Session  `json:"sessions"`
+	Terminals []Terminal `json:"terminals"`
+}
+
 // Terminal is one terminal block in a Rex session window.
 type Terminal struct {
 	SessionID    string `json:"session_id"`
@@ -28,12 +62,17 @@ type Terminal struct {
 	Name string `json:"name"`
 	// Focused marks the block that has focus in its window.
 	Focused bool `json:"focused,omitempty"`
+	// Statuses maps each Program Status record ID ("" for the root record) to
+	// its current record. Non-nil empty map means the server supports
+	// program_status and reported zero records; nil means unavailable.
+	Statuses map[string]ProgramStatus `json:"statuses,omitzero"`
 }
 
 type sessionView struct {
-	SessionID string `json:"session_id"`
-	Label     string `json:"label"`
-	Windows   []struct {
+	SessionID      string `json:"session_id"`
+	Label          string `json:"label"`
+	ActiveWindowID string `json:"active_window_id"`
+	Windows        []struct {
 		WindowID       string `json:"window_id"`
 		Label          string `json:"label"`
 		FocusedBlockID string `json:"focused_block_id"`
@@ -47,17 +86,34 @@ type sessionView struct {
 	} `json:"windows"`
 }
 
+// Inventory lists every session (including windowless sessions) and every
+// terminal block placed in their windows, enriched with Program Status records
+// when supported by the server. A session that ends while it is being listed
+// is left out.
+func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
+	return c.inventory(ctx, true)
+}
+
 // Terminals lists the terminal blocks placed in every session's windows.
 // A session that ends while it is being listed is left out.
 func (c *Client) Terminals(ctx context.Context) ([]Terminal, error) {
+	inv, err := c.inventory(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	return inv.Terminals, nil
+}
+
+func (c *Client) inventory(ctx context.Context, includeStatus bool) (Inventory, error) {
 	var list struct {
 		Sessions []struct {
 			SessionID string `json:"session_id"`
 		} `json:"sessions"`
 	}
 	if err := c.Call(ctx, "session.list", map[string]any{}, &list); err != nil {
-		return nil, err
+		return Inventory{}, err
 	}
+	sessions := make([]Session, 0, len(list.Sessions))
 	terminals := []Terminal{}
 	for _, s := range list.Sessions {
 		var attached struct {
@@ -68,37 +124,57 @@ func (c *Client) Terminals(ctx context.Context) ([]Terminal, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return Inventory{}, err
 		}
-		found, err := c.terminalsIn(ctx, attached.View)
+		found, err := c.terminalsIn(ctx, attached.View, includeStatus)
 		// Detach even after a failure so the server stops sending this
 		// connection the session's events.
 		detachErr := c.Call(ctx, "session.detach", map[string]string{"session_id": s.SessionID}, nil)
-		if IsCode(err, "session_not_found") {
+		if IsCode(err, "session_not_found") || IsCode(detachErr, "session_not_found") {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return Inventory{}, err
 		}
-		if detachErr != nil && !IsCode(detachErr, "session_not_found") {
-			return nil, detachErr
+		if detachErr != nil {
+			return Inventory{}, detachErr
 		}
+		sessions = append(sessions, sessionSummary(attached.View))
 		terminals = append(terminals, found...)
 	}
-	return terminals, nil
+	return Inventory{Sessions: sessions, Terminals: terminals}, nil
+}
+
+func sessionSummary(view sessionView) Session {
+	windows := make([]SessionWindow, 0, len(view.Windows))
+	for i, w := range view.Windows {
+		windows = append(windows, SessionWindow{
+			WindowID:       w.WindowID,
+			Label:          w.Label,
+			Index:          i + 1,
+			FocusedBlockID: w.FocusedBlockID,
+		})
+	}
+	return Session{
+		SessionID:      view.SessionID,
+		Label:          view.Label,
+		ActiveWindowID: view.ActiveWindowID,
+		Windows:        windows,
+	}
 }
 
 // ErrTerminalNotFound reports a block that no session's windows hold.
 var ErrTerminalNotFound = errors.New("no Rex terminal has that block ID")
 
 // Terminal finds the terminal block blockID. Block IDs are unique across
-// a server's sessions.
+// a server's sessions. Status enrichment is skipped because attach only needs
+// block ownership.
 func (c *Client) Terminal(ctx context.Context, blockID string) (Terminal, error) {
-	terminals, err := c.Terminals(ctx)
+	inv, err := c.inventory(ctx, false)
 	if err != nil {
 		return Terminal{}, err
 	}
-	for _, t := range terminals {
+	for _, t := range inv.Terminals {
 		if t.BlockID == blockID {
 			return t, nil
 		}
@@ -106,7 +182,7 @@ func (c *Client) Terminal(ctx context.Context, blockID string) (Terminal, error)
 	return Terminal{}, fmt.Errorf("%w: %s", ErrTerminalNotFound, blockID)
 }
 
-func (c *Client) terminalsIn(ctx context.Context, view sessionView) ([]Terminal, error) {
+func (c *Client) terminalsIn(ctx context.Context, view sessionView, includeStatus bool) ([]Terminal, error) {
 	var found []Terminal
 	for i, w := range view.Windows {
 		for _, layer := range w.Layers {
@@ -114,7 +190,7 @@ func (c *Client) terminalsIn(ctx context.Context, view sessionView) ([]Terminal,
 				if b.CreatorName != terminalCreator {
 					continue
 				}
-				detail, err := c.describeTerminal(ctx, view.SessionID, b.BlockID, b.Label)
+				detail, err := c.describeTerminal(ctx, view.SessionID, b.BlockID, b.Label, includeStatus)
 				if err != nil {
 					return nil, err
 				}
@@ -131,6 +207,7 @@ func (c *Client) terminalsIn(ctx context.Context, view sessionView) ([]Terminal,
 					Cwd:          detail.Cwd,
 					Name:         detail.Name,
 					Focused:      b.BlockID == w.FocusedBlockID,
+					Statuses:     detail.Statuses,
 				})
 			}
 		}
@@ -140,14 +217,20 @@ func (c *Client) terminalsIn(ctx context.Context, view sessionView) ([]Terminal,
 
 // terminalDetail is what Rex shows about a terminal block.
 type terminalDetail struct {
-	Name    string `json:"name"`
-	Title   string `json:"title,omitempty"`
-	Program string `json:"program,omitempty"`
-	Cwd     string `json:"cwd,omitempty"`
+	Name     string                   `json:"name"`
+	Title    string                   `json:"title,omitempty"`
+	Program  string                   `json:"program,omitempty"`
+	Cwd      string                   `json:"cwd,omitempty"`
+	Statuses map[string]ProgramStatus `json:"statuses,omitzero"`
 }
 
-// describeTerminal reads a terminal block's title and foreground process.
-func (c *Client) describeTerminal(ctx context.Context, sessionID, blockID, label string) (terminalDetail, error) {
+// describeTerminal reads a terminal block's title, foreground process, and
+// optionally its Program Status records.
+func (c *Client) describeTerminal(
+	ctx context.Context,
+	sessionID, blockID, label string,
+	includeStatus bool,
+) (terminalDetail, error) {
 	var title struct {
 		Title string `json:"title"`
 	}
@@ -169,7 +252,53 @@ func (c *Client) describeTerminal(ctx context.Context, sessionID, blockID, label
 		detail.Program, detail.Cwd = fg.Name, fg.Cwd
 	}
 	detail.Name = displayName(detail.Title, detail.Program, detail.Cwd, process.Home, label)
+	if includeStatus {
+		statuses, err := c.readProgramStatus(ctx, sessionID, blockID)
+		if err != nil {
+			return terminalDetail{}, err
+		}
+		detail.Statuses = statuses
+	}
 	return detail, nil
+}
+
+// readProgramStatus reads every OSC 7501 record on a terminal block. When the
+// server supports program_status and returns no records, it returns an empty
+// map so JSON encodes "statuses": {}. When the server lacks the method or the
+// block vanished, it returns nil so "statuses" is omitted.
+func (c *Client) readProgramStatus(ctx context.Context, sessionID, blockID string) (map[string]ProgramStatus, error) {
+	var reply struct {
+		Records []struct {
+			ID           string `json:"id"`
+			State        string `json:"state"`
+			Kind         string `json:"kind"`
+			App          string `json:"app"`
+			EffectiveApp string `json:"effective_app"`
+			Title        string `json:"title"`
+			Msg          string `json:"msg"`
+			UpdatedAt    string `json:"updated_at"`
+		} `json:"records"`
+	}
+	err := c.BlockCall(ctx, sessionID, blockID, "program_status", map[string]any{}, &reply)
+	if err != nil {
+		if IsCode(err, "not_found") || IsCode(err, "block_not_found") || IsCode(err, "method_not_found") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("program_status of %s: %w", blockID, err)
+	}
+	statuses := make(map[string]ProgramStatus, len(reply.Records))
+	for _, r := range reply.Records {
+		statuses[r.ID] = ProgramStatus{
+			State:        r.State,
+			Kind:         r.Kind,
+			App:          r.App,
+			EffectiveApp: r.EffectiveApp,
+			Title:        r.Title,
+			Msg:          r.Msg,
+			UpdatedAt:    r.UpdatedAt,
+		}
+	}
+	return statuses, nil
 }
 
 // blockDetail calls a terminal block's read-only method. A block that closed

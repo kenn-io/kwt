@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/kwt/internal/agentstate"
 )
 
 // shells are foreground programs that show a pane is at its prompt, with no
@@ -130,7 +132,7 @@ var rolloutName = regexp.MustCompile(`^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a
 // codexConversation reads which conversation a Codex process writes. A
 // process writing several, such as Codex's shared app server, names none.
 func codexConversation(ctx context.Context, table ProcessTable, info ProcInfo) (string, string) {
-	if len(info.Argv) > 0 && codexSubcommand(info.Argv[agentArgsStart(info.Argv, "codex"):]) == "app-server" {
+	if agentstate.IsCodexAppServer(info.Name, info.Argv) {
 		return "", ""
 	}
 	files, err := table.OpenFiles(ctx, info.PID)

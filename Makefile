@@ -51,6 +51,8 @@ TEST_CLEAN_ENV := env -i \
 	HOME="$(HOME)" \
 	HOMEDRIVE="$(HOMEDRIVE)" \
 	HOMEPATH="$(HOMEPATH)" \
+	KWT_TEST_REX_BINARY="$(KWT_TEST_REX_BINARY)" \
+	KWT_TEST_REX_REQUIRED="$(KWT_TEST_REX_REQUIRED)" \
 	LANG="$(LANG)" \
 	LC_ALL="$(LC_ALL)" \
 	LC_CTYPE="$(LC_CTYPE)" \
@@ -80,7 +82,7 @@ TEST_CLEAN_ENV := env -i \
 GO_TEST_BOOTSTRAP := $(TEST_CLEAN_ENV) go -C tools/testbootstrap test ./...
 GO_TEST_RUNNER := $(TEST_CLEAN_ENV) KWT_HOME="$(KWT_HOME)" go -C tools/testbootstrap run . --
 
-.PHONY: all build clean test test-verbose test-coverage lint lint-config lint-config-check custom-gcl fmt vet install help docs-install docs-assets docs-assets-test docs-build docs-serve docs-preview docs-screenshot docs-check docs-deploy
+.PHONY: all build clean test test-verbose test-coverage test-rex-live lint lint-config lint-config-check custom-gcl fmt vet install help docs-install docs-assets docs-assets-test docs-build docs-serve docs-preview docs-screenshot docs-check docs-deploy
 
 # Default target
 all: clean build
@@ -125,6 +127,11 @@ test:
 test-verbose:
 	@echo "Running tests (verbose)..."
 	@$(GO_TEST_RUNNER) -v $(TEST_PACKAGES)
+
+## test-rex-live: Run live GA Rex integration tests (fails if binary missing or skipped)
+test-rex-live:
+	@test -x "$(KWT_TEST_REX_BINARY)" || { echo "Set KWT_TEST_REX_BINARY to a Rex server executable" >&2; exit 1; }
+	@KWT_TEST_REX_REQUIRED=1 $(GO_TEST_RUNNER) -v -run 'TestGARexContractLive|TestRexRecorderLiveDetachedHookPreservesRootRecord|TestRexCLISubprocessLiveGA' ./rex ./internal/agentstate ./internal/cmd
 
 ## test-coverage: Run tests with coverage
 test-coverage:

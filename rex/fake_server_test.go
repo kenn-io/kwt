@@ -99,6 +99,9 @@ func serveFake(t *testing.T, listener net.Listener, endpoint string) *fakeServer
 		f.written <- req.Args.Data
 		return map[string]any{}, nil
 	})
+	f.answer("com.superlogical.terminal.program_status", func(json.RawMessage) (any, *Error) {
+		return nil, &Error{Code: "method_not_found", Message: "program_status unavailable"}
+	})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/control", f.serveControl)

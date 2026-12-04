@@ -28,12 +28,12 @@ var (
 
 var agentHookCmd = &cobra.Command{
 	Use:   "agent-hook",
-	Short: "Record coding-agent attention state on tmux panes",
+	Short: "Record coding-agent attention state on tmux and Rex panes",
 	Long: `Install lifecycle hooks into coding agents so each agent records its
-state on the tmux pane it runs in. Terminal front ends such as Ghosthub show
-which sessions need approval or input, or have finished a turn.
+state on the tmux or Rex pane it runs in. Terminal front ends such as Ghosthub
+show which sessions need approval or input, or have finished a turn.
 
-Hooks do nothing when the agent is not running inside tmux.`,
+Hooks do nothing when the agent is not running inside tmux or Rex.`,
 	Args: cobra.NoArgs,
 	// Hooks must never fail because of kwt configuration or the agent's
 	// working directory, so skip the root config check and project merge.
@@ -264,7 +264,10 @@ func runAgentHookRun(cmd *cobra.Command, _ []string) error {
 		cmd.InOrStdin(),
 		cmd.OutOrStdout(),
 		restoreHookHandler{
-			Handler: agentstate.Handler{Agent: agent, Recorder: agentstate.NewTmuxRecorder()},
+			Handler: agentstate.Handler{
+				Agent:    agent,
+				Recorder: agentstate.MultiRecorder{agentstate.NewTmuxRecorder(), agentstate.NewRexRecorder()},
+			},
 			tracker: newHookTracker(started.Add(hookBudget)),
 		},
 	)
