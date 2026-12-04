@@ -33,6 +33,10 @@ const clearScreen = "\x1b[H\x1b[2J"
 // take it. Typing takes the block back at most this often.
 const retakeInterval = 500 * time.Millisecond
 
+// Each write is a JSON control message. Leave room for escaped text and the
+// protocol envelope within Rex's 1 MiB message limit.
+const inputChunkBytes = 32 * 1024
+
 // Size is a terminal size in character cells.
 type Size struct {
 	Columns int
@@ -44,8 +48,9 @@ type AttachOptions struct {
 	// SessionID is the terminal's session. Empty looks it up from BlockID.
 	SessionID string
 	BlockID   string
-	In        io.Reader
-	Out       io.Writer
+	// In delivers terminal input. Closing it detaches. A nil channel is read-only.
+	In  <-chan []byte
+	Out io.Writer
 	// Size is the local terminal's size when the attach starts.
 	Size Size
 	// Sizes delivers later sizes of the local terminal.
@@ -90,26 +95,28 @@ func Attach(ctx context.Context, endpoint string, opts AttachOptions) (*int, err
 	}
 	// Output must be finished before Attach returns, so the caller's
 	// terminal cleanup is the last thing written.
-	streamDone := make(chan struct{})
-	go func() {
-		defer close(streamDone)
+	var workers sync.WaitGroup
+	workers.Go(func() {
 		finish(a.stream(ctx, data, nonce, opts.Out))
-	}()
-	go func() { finish(nil, a.typeInput(ctx, opts.In)) }()
+	})
+	workers.Go(func() { finish(nil, a.typeInput(ctx, opts.In)) })
 	if opts.Sizes != nil {
-		go func() {
+		workers.Go(func() {
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case size := <-opts.Sizes:
+				case size, open := <-opts.Sizes:
+					if !open {
+						return
+					}
 					if err := a.resize(ctx, size); err != nil {
 						finish(nil, err)
 						return
 					}
 				}
 			}
-		}()
+		})
 	}
 	var r result
 	select {
@@ -119,7 +126,7 @@ func Attach(ctx context.Context, endpoint string, opts AttachOptions) (*int, err
 	interrupted := ctx.Err() != nil
 	cancel()
 	_ = data.CloseNow()
-	<-streamDone
+	workers.Wait()
 	if errors.Is(r.err, context.Canceled) && interrupted {
 		return r.exit, nil
 	}
@@ -281,14 +288,27 @@ func (a *attachment) paint(ctx context.Context, out io.Writer) error {
 
 // typeInput types what in delivers until in closes. A character split
 // across reads waits for its remaining bytes.
-func (a *attachment) typeInput(ctx context.Context, in io.Reader) error {
-	buf := make([]byte, 32<<10)
+func (a *attachment) typeInput(ctx context.Context, in <-chan []byte) error {
 	var pending []byte
 	for {
-		n, err := in.Read(buf)
-		var text string
-		text, pending = completeUTF8(append(pending, buf[:n]...))
-		if text != "" {
+		var chunk []byte
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case next, open := <-in:
+			if !open {
+				return nil
+			}
+			chunk = next
+		}
+		for len(chunk) > 0 {
+			n := min(inputChunkBytes-len(pending), len(chunk))
+			var text string
+			text, pending = completeUTF8(append(pending, chunk[:n]...))
+			chunk = chunk[n:]
+			if text == "" {
+				continue
+			}
 			a.mu.Lock()
 			stale := time.Since(a.takenAt) > retakeInterval
 			a.mu.Unlock()
@@ -300,12 +320,6 @@ func (a *attachment) typeInput(ctx context.Context, in io.Reader) error {
 			if err := a.client.BlockCall(ctx, a.session, a.block, "write", map[string]string{"data": text}, nil); err != nil {
 				return err
 			}
-		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
 		}
 	}
 }

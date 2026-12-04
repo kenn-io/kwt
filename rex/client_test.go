@@ -167,12 +167,9 @@ func TestAttachPaintsTheScreenThenStreamsOutputUntilTheProgramExits(t *testing.T
 
 	var out syncBuffer
 	// Input that stays open, as a terminal's does.
-	in, inWriter := io.Pipe()
-	t.Cleanup(func() { _ = inWriter.Close() })
 	exit, err := Attach(t.Context(), server.endpoint, AttachOptions{
 		SessionID: "session:a",
 		BlockID:   "block:1",
-		In:        in,
 		Out:       &out,
 		Size:      Size{Columns: 100, Rows: 30},
 	})
@@ -205,12 +202,10 @@ func TestAttachReachesAServerAtANetworkAddress(t *testing.T) {
 		[]byte("over the network"),
 		rexMessage(server.nonce, `{"type":"child_exited","exit_code":0}`),
 	}
-	in, inWriter := io.Pipe()
-	t.Cleanup(func() { _ = inWriter.Close() })
 
 	var out syncBuffer
 	exit, err := Attach(t.Context(), server.endpoint, AttachOptions{
-		SessionID: "session:a", BlockID: "block:1", In: in, Out: &out, Size: Size{Columns: 80, Rows: 24},
+		SessionID: "session:a", BlockID: "block:1", Out: &out, Size: Size{Columns: 80, Rows: 24},
 	})
 
 	require.NoError(t, err)
@@ -229,11 +224,9 @@ func TestAttachFindsTheTerminalsSession(t *testing.T) {
 	server.answerValue("com.superlogical.terminal.title", map[string]string{"title": "vim"})
 	server.answerValue("com.superlogical.terminal.format", map[string]string{"content": ""})
 	server.stream = [][]byte{rexMessage(server.nonce, `{"type":"child_exited","exit_code":0}`)}
-	in, inWriter := io.Pipe()
-	t.Cleanup(func() { _ = inWriter.Close() })
 
 	_, err := Attach(t.Context(), server.endpoint, AttachOptions{
-		BlockID: "block:7", In: in, Out: io.Discard, Size: Size{Columns: 80, Rows: 24},
+		BlockID: "block:7", Out: io.Discard, Size: Size{Columns: 80, Rows: 24},
 	})
 
 	require.NoError(t, err)
@@ -247,14 +240,14 @@ func TestAttachTypesInputAndFollowsResizes(t *testing.T) {
 	server.answerValue("com.superlogical.terminal.format", map[string]string{"content": ""})
 	server.stream = [][]byte{rexMessage(server.nonce, `{"type":"resize"}`)}
 
-	inReader, inWriter := io.Pipe()
+	input := make(chan []byte)
 	sizes := make(chan Size, 1)
 	done := make(chan error, 1)
 	go func() {
 		_, err := Attach(t.Context(), server.endpoint, AttachOptions{
 			SessionID: "session:a",
 			BlockID:   "block:1",
-			In:        inReader,
+			In:        input,
 			Out:       io.Discard,
 			Size:      Size{Columns: 80, Rows: 24},
 			Sizes:     sizes,
@@ -262,8 +255,7 @@ func TestAttachTypesInputAndFollowsResizes(t *testing.T) {
 		done <- err
 	}()
 
-	_, err := inWriter.Write([]byte("ls\r"))
-	require.NoError(t, err)
+	input <- []byte("ls\r")
 	select {
 	case typed := <-server.written:
 		assert.Equal(t, "ls\r", typed)
@@ -282,7 +274,7 @@ func TestAttachTypesInputAndFollowsResizes(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 
 	// Closing input detaches; the Rex terminal keeps running.
-	require.NoError(t, inWriter.Close())
+	close(input)
 	select {
 	case err := <-done:
 		require.NoError(t, err)
@@ -292,12 +284,50 @@ func TestAttachTypesInputAndFollowsResizes(t *testing.T) {
 	assert.Empty(t, server.callsTo("block.close"))
 }
 
+// Detaching must release both shared input channels before the next viewer starts.
+func TestAttachReconnectPreservesFirstInput(t *testing.T) {
+	server := newFakeServer(t)
+	server.answerValue("com.superlogical.terminal.format", map[string]string{"content": ""})
+	server.stream = [][]byte{rexMessage(server.nonce, `{"type":"resize"}`)}
+	input := make(chan []byte)
+	sizes := make(chan Size)
+	attach := func(ctx context.Context) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := Attach(ctx, server.endpoint, AttachOptions{
+				SessionID: "session:a", BlockID: "block:1", In: input, Sizes: sizes, Out: io.Discard,
+			})
+			done <- err
+		}()
+		return done
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	first := attach(ctx)
+	require.Eventually(t, func() bool { return len(server.callsTo("com.superlogical.terminal.format")) == 1 }, 5*time.Second, time.Millisecond)
+	cancel()
+	require.NoError(t, <-first)
+	next := attach(t.Context())
+	select {
+	case input <- []byte("x"):
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconnected terminal did not read input")
+	}
+	select {
+	case got := <-server.written:
+		require.Equal(t, "x", got)
+	case <-time.After(5 * time.Second):
+		t.Fatal("first input never reached Rex")
+	}
+	close(input)
+	require.NoError(t, <-next)
+}
+
 func TestAttachReportsARejectedStream(t *testing.T) {
 	server := newFakeServer(t)
 	server.answerValue("data.connect", map[string]string{"ticket": "d3Jvbmc"})
 	_, err := Attach(t.Context(), server.endpoint, AttachOptions{
 		SessionID: "session:a", BlockID: "block:1",
-		In: strings.NewReader(""), Out: io.Discard, Size: Size{Columns: 80, Rows: 24},
+		Out: io.Discard, Size: Size{Columns: 80, Rows: 24},
 	})
 	require.Error(t, err)
 	assert.False(t, errors.Is(err, io.EOF))
@@ -350,23 +380,43 @@ func TestTerminalsNameBlocksByLabelWithoutProcessDetails(t *testing.T) {
 	assert.Empty(t, terminals[0].Program)
 }
 
+func TestAttachDeliversLargePasteInOrder(t *testing.T) {
+	server := newFakeServer(t)
+	server.answerValue(terminalCreator+".write", map[string]any{})
+	// A four-byte character crosses the first 32 KiB boundary. Escapes in
+	// the remaining input also enlarge the JSON requests on the wire.
+	paste := strings.Repeat("x", 32*1024-1) + "𐍈" + strings.Repeat("ab\x1b\r", 512*1024)
+	input := make(chan []byte, 2)
+	input <- []byte(paste)
+	input <- []byte("done")
+	close(input)
+	_, err := Attach(t.Context(), server.endpoint, AttachOptions{SessionID: "session:a", BlockID: "block:1", In: input, Out: io.Discard})
+	require.NoError(t, err)
+	var received strings.Builder
+	for _, payload := range server.callsTo(terminalCreator + ".write") {
+		var write struct{ Args struct{ Data string } }
+		require.NoError(t, json.Unmarshal(payload, &write))
+		received.WriteString(write.Args.Data)
+	}
+	require.True(t, received.String() == paste+"done", "received %d bytes", received.Len())
+}
+
 func TestAttachKeepsACharacterSplitAcrossReadsWhole(t *testing.T) {
 	server := newFakeServer(t)
 	server.answerValue("com.superlogical.terminal.format", map[string]string{"content": ""})
-	inReader, inWriter := io.Pipe()
+	input := make(chan []byte)
 	done := make(chan error, 1)
 	go func() {
 		_, err := Attach(t.Context(), server.endpoint, AttachOptions{
 			SessionID: "session:a", BlockID: "block:1",
-			In: inReader, Out: io.Discard, Size: Size{Columns: 80, Rows: 24},
+			In: input, Out: io.Discard, Size: Size{Columns: 80, Rows: 24},
 		})
 		done <- err
 	}()
 
 	accent := []byte("é")
 	for _, part := range [][]byte{append([]byte("caf"), accent[0]), append(accent[1:], '!')} {
-		_, err := inWriter.Write(part)
-		require.NoError(t, err)
+		input <- part
 	}
 	var typed string
 	for typed != "café!" {
@@ -377,7 +427,7 @@ func TestAttachKeepsACharacterSplitAcrossReadsWhole(t *testing.T) {
 			t.Fatalf("typed %q, want %q", typed, "café!")
 		}
 	}
-	require.NoError(t, inWriter.Close())
+	close(input)
 	require.NoError(t, <-done)
 }
 
@@ -410,12 +460,12 @@ func TestAttachFinishesOutputBeforeReturning(t *testing.T) {
 		[]byte("more output"),
 	}
 	out := &gatedWriter{t: t, writing: make(chan struct{}), release: make(chan struct{})}
-	inReader, inWriter := io.Pipe()
+	input := make(chan []byte)
 	done := make(chan error, 1)
 	go func() {
 		_, err := Attach(t.Context(), server.endpoint, AttachOptions{
 			SessionID: "session:a", BlockID: "block:1",
-			In: inReader, Out: out, Size: Size{Columns: 80, Rows: 24},
+			In: input, Out: out, Size: Size{Columns: 80, Rows: 24},
 		})
 		out.returned.Store(true)
 		done <- err
@@ -427,7 +477,7 @@ func TestAttachFinishesOutputBeforeReturning(t *testing.T) {
 		t.Fatal("the attach never painted")
 	}
 	// Detach while the paint is still being written.
-	require.NoError(t, inWriter.Close())
+	close(input)
 	select {
 	case <-done:
 		t.Fatal("the attach returned while its output was still being written")
@@ -574,7 +624,7 @@ func TestAttachGivesUpOnATerminalStreamThatNeverOpens(t *testing.T) {
 	server.silentData = true
 
 	_, err := Attach(t.Context(), server.endpoint, AttachOptions{
-		SessionID: "session:a", BlockID: "block:1", In: strings.NewReader(""), Out: io.Discard,
+		SessionID: "session:a", BlockID: "block:1", Out: io.Discard,
 		Size: Size{Columns: 80, Rows: 24},
 	})
 
@@ -590,7 +640,7 @@ func TestAttachGivesUpOnAServerThatStopsAnswering(t *testing.T) {
 	})
 
 	_, err := Attach(t.Context(), server.endpoint, AttachOptions{
-		SessionID: "session:a", BlockID: "block:1", In: strings.NewReader(""), Out: io.Discard,
+		SessionID: "session:a", BlockID: "block:1", Out: io.Discard,
 		Size: Size{Columns: 80, Rows: 24},
 	})
 
@@ -606,7 +656,7 @@ func TestAttachGivesUpOnAServerThatNeverListsItsSessions(t *testing.T) {
 	})
 
 	_, err := Attach(t.Context(), server.endpoint, AttachOptions{
-		BlockID: "block:1", In: strings.NewReader(""), Out: io.Discard, Size: Size{Columns: 80, Rows: 24},
+		BlockID: "block:1", Out: io.Discard, Size: Size{Columns: 80, Rows: 24},
 	})
 
 	require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -626,7 +676,7 @@ func TestAttachSetupHasOneLimit(t *testing.T) {
 
 	start := time.Now()
 	_, err := Attach(t.Context(), server.endpoint, AttachOptions{
-		BlockID: "block:1", In: strings.NewReader(""), Out: io.Discard, Size: Size{Columns: 80, Rows: 24},
+		BlockID: "block:1", Out: io.Discard, Size: Size{Columns: 80, Rows: 24},
 	})
 
 	require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -643,12 +693,10 @@ func TestAnOpenAttachOutlastsTheSetupLimit(t *testing.T) {
 		[]byte("still here"),
 		rexMessage(server.nonce, `{"type":"child_exited","exit_code":0}`),
 	}
-	in, inWriter := io.Pipe()
-	t.Cleanup(func() { _ = inWriter.Close() })
 
 	var out syncBuffer
 	exit, err := Attach(t.Context(), server.endpoint, AttachOptions{
-		SessionID: "session:a", BlockID: "block:1", In: in, Out: &out, Size: Size{Columns: 80, Rows: 24},
+		SessionID: "session:a", BlockID: "block:1", Out: &out, Size: Size{Columns: 80, Rows: 24},
 	})
 
 	require.NoError(t, err)

@@ -27,6 +27,8 @@ const (
 	// apiRevision is the control API revision this client was written
 	// against (Rex 0.1.0-preview.14).
 	apiRevision = 12
+	// keyedCreateRevision is the revision used for retryable shell creation.
+	keyedCreateRevision = 31
 	// Rex limits control messages to 1 MiB and data messages to 64 KiB.
 	readLimit = 16 << 20
 
@@ -106,6 +108,10 @@ var setupTimeout = 10 * time.Second
 
 // Dial opens a control connection to the server at endpoint.
 func Dial(ctx context.Context, endpoint string) (*Client, error) {
+	return dialRevision(ctx, endpoint, apiRevision)
+}
+
+func dialRevision(ctx context.Context, endpoint string, revision int) (*Client, error) {
 	setup, cancel := context.WithTimeout(ctx, setupTimeout)
 	defer cancel()
 	conn, err := dial(setup, endpoint, "/api/control", controlProtocol)
@@ -114,7 +120,7 @@ func Dial(ctx context.Context, endpoint string) (*Client, error) {
 	}
 	hello, err := json.Marshal(map[string]any{
 		"type":         "hello",
-		"api_revision": apiRevision,
+		"api_revision": revision,
 		"client":       map[string]string{"kind": "cli", "name": "kwt"},
 	})
 	if err != nil {
@@ -131,6 +137,7 @@ func Dial(ctx context.Context, endpoint string) (*Client, error) {
 		return nil, fmt.Errorf("rex hello: %w", err)
 	}
 	var welcome struct {
+		Revision int    `json:"api_revision"`
 		Type     string `json:"type"`
 		Protocol string `json:"protocol"`
 		Error    *Error `json:"error"`
@@ -141,6 +148,10 @@ func Dial(ctx context.Context, endpoint string) (*Client, error) {
 			return nil, welcome.Error
 		}
 		return nil, fmt.Errorf("unexpected first message from Rex: %.200s", data)
+	}
+	if revision == keyedCreateRevision && welcome.Revision < revision {
+		_ = conn.CloseNow()
+		return nil, fmt.Errorf("keyed Rex creation requires API revision %d, server negotiated %d", revision, welcome.Revision)
 	}
 	c := &Client{
 		conn:    conn,

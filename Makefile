@@ -131,7 +131,7 @@ test-verbose:
 ## test-rex-live: Run live GA Rex integration tests (fails if binary missing or skipped)
 test-rex-live:
 	@test -x "$(KWT_TEST_REX_BINARY)" || { echo "Set KWT_TEST_REX_BINARY to a Rex server executable" >&2; exit 1; }
-	@KWT_TEST_REX_REQUIRED=1 $(GO_TEST_RUNNER) -v -run 'TestGARexContractLive|TestRexRecorderLiveDetachedHookPreservesRootRecord|TestRexCLISubprocessLiveGA' ./internal/rex ./internal/agentstate ./internal/cmd
+	@KWT_TEST_REX_REQUIRED=1 $(GO_TEST_RUNNER) -v -run 'TestGARexContractLive|TestRexRecorderLiveDetachedHookPreservesRootRecord|TestRexCLISubprocessLiveGA' ./rex ./internal/agentstate ./internal/cmd
 
 ## test-coverage: Run tests with coverage
 test-coverage:

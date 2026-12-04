@@ -8,10 +8,11 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"syscall"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/kwt/internal/rex"
+	"go.kenn.io/kwt/rex"
 	"golang.org/x/term"
 )
 
@@ -256,16 +257,18 @@ func runRexNew(ctx context.Context, options rex.NewWindowOptions, executables []
 	if options.SessionID != "" && !rexSessionID.MatchString(options.SessionID) {
 		return fmt.Errorf("%q is not a Rex session ID", options.SessionID)
 	}
-	client, err := dialRexServer(ctx, executables)
+	server, err := rex.FindServer(ctx, executables)
 	if err != nil {
 		return err
 	}
-	defer client.Close()
-	created, err := rex.NewWindow(ctx, client, options)
+	created, err := rex.NewWindow(ctx, server.Endpoint, options)
+	if serverGone(err) {
+		return fmt.Errorf("%w: %w", rex.ErrNotRunning, err)
+	}
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(out).Encode(created)
+	return json.NewEncoder(out).Encode(map[string]string{"session_id": created.SessionID, "window_id": created.WindowID})
 }
 
 // dialRexServer connects to the account's running Rex server.
@@ -551,16 +554,48 @@ func runRexAttach(ctx context.Context, endpoint, sessionID, blockID string) erro
 		_ = term.Restore(stdin, state)
 	}()
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	input := make(chan []byte)
+	inputErr := make(chan error, 1)
+	go func() {
+		defer close(input)
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := os.Stdin.Read(buf)
+			if n > 0 {
+				select {
+				case input <- slices.Clone(buf[:n]):
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err != nil {
+				inputErr <- err
+				return
+			}
+		}
+	}()
 	sizes, stop := watchTerminalSize(ctx, stdin)
 	defer stop()
 	_, err = rex.Attach(ctx, endpoint, rex.AttachOptions{
 		SessionID: sessionID,
 		BlockID:   blockID,
-		In:        os.Stdin,
+		In:        input,
 		Out:       os.Stdout,
 		Size:      rex.Size{Columns: columns, Rows: rows},
 		Sizes:     sizes,
 	})
+	if err == nil {
+		select {
+		case readErr := <-inputErr:
+			if !errors.Is(readErr, io.EOF) {
+				err = readErr
+			}
+		default:
+		}
+	}
+
 	if err != nil {
 		// Leave the error on its own line below the terminal's contents.
 		_, _ = io.WriteString(os.Stdout, "\r\n")
