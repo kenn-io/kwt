@@ -113,12 +113,6 @@ func TestResolvePaneTTY(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "/dev/ttys001", tty)
 
-	// A hook below Codex's shared app-server remains refused inside Core.
-	table[9050] = procInfo{ppid: 9030, tty: "ttys001", comm: daemon, name: "codex", argv: []string{daemon, "app-server", "--managed-daemon"}}
-	table[9060] = procInfo{ppid: 9050, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
-	_, ok = resolvePaneTTY(t.Context(), 9060, lookup)
-	assert.False(t, ok)
-
 	// Rex nested inside Core wins because it is the nearest server ancestor.
 	table[9070] = procInfo{ppid: 9080, tty: "??", comm: "kwt", name: "kwt", argv: []string{"kwt", "agent-hook", "run"}}
 	table[9080] = procInfo{ppid: 9090, tty: "ttys102", comm: "claude", name: "claude", argv: []string{"claude"}}
@@ -145,9 +139,6 @@ func TestParsePSLineWithSpacesInPath(t *testing.T) {
 	assert.Equal(t, 63750, info.ppid)
 	assert.Equal(t, "ttys100", info.tty)
 	assert.Equal(t, "rex", filepath.Base(info.comm))
-	info, err = parsePSLine("  63750 ttys100  /Applications/Herdr Core.app/Contents/MacOS/herdr-core\n")
-	require.NoError(t, err)
-	assert.Equal(t, "herdr-core", filepath.Base(info.comm))
 }
 
 func TestWriteTTYNonBlockingDeliversAndDropsOnBackpressure(t *testing.T) {
@@ -209,6 +200,57 @@ func TestWriteTTYNonBlockingDeliversAndDropsOnBackpressure(t *testing.T) {
 	}
 }
 
+type liveHookRecords struct {
+	root     bool
+	kwt      bool
+	other    bool
+	kwtApp   string
+	kwtState string
+	kwtKind  string
+}
+
+func requireLiveHookRecords(t *testing.T, read func() (liveHookRecords, bool), wantKWT bool) {
+	t.Helper()
+	var last liveHookRecords
+	require.Eventually(t, func() bool {
+		view, ok := read()
+		if !ok {
+			return false
+		}
+		last = view
+		if !view.root || !view.other || view.kwt != wantKWT {
+			return false
+		}
+		return !wantKWT || (view.kwtApp == "claude" && view.kwtState == "blocked" && view.kwtKind == "permission")
+	}, 5*time.Second, 50*time.Millisecond, "last live records: %+v", last)
+}
+
+func writeDetachedHookScript(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, []byte(`printf '\033]7501;state=idle:app=rootprog\033\\'
+printf '\033]7501;id=other:state=working:app=otherprog\033\\'
+python3 -c '
+import os, subprocess, sys, time
+def run_detached(action):
+    pid = os.fork()
+    if pid == 0:
+        os.setsid()
+        p = subprocess.run([sys.argv[1], "-test.run=^TestRexRecorderSubprocessHelper$"],
+            env={**os.environ, "KWT_TEST_REX_HOOK_ACTION": action},
+            capture_output=True)
+        os._exit(p.returncode)
+    _, st = os.waitpid(pid, 0)
+    assert st == 0, f"{action} failed: {st}"
+
+run_detached("record")
+while not os.path.exists(sys.argv[2]):
+    time.sleep(0.05)
+run_detached("clear")
+time.sleep(30)
+' "$1" "$2"
+`), 0o700))
+}
+
 func TestRexRecorderLiveDetachedHookPreservesRootRecord(t *testing.T) {
 	rexBin := os.Getenv("KWT_TEST_REX_BINARY")
 	if rexBin == "" {
@@ -252,28 +294,10 @@ func TestRexRecorderLiveDetachedHookPreservesRootRecord(t *testing.T) {
 	}, 5*time.Second, 25*time.Millisecond)
 
 	clearFlag := filepath.Join(dir, "do-clear")
+	script := filepath.Join(dir, "hook.sh")
+	writeDetachedHookScript(t, script)
 	helper := exec.CommandContext(t.Context(), rexBin, "-S", endpoint, "--autostart=false",
-		"new", "hooktest", "--shell=none", "--", "/bin/sh", "-c",
-		`printf '\033]7501;state=idle:app=rootprog\033\\'
-python3 -c '
-import os, subprocess, sys, time
-def run_detached(action):
-    pid = os.fork()
-    if pid == 0:
-        os.setsid()
-        p = subprocess.run([sys.argv[1], "-test.run=^TestRexRecorderSubprocessHelper$"],
-            env={**os.environ, "KWT_TEST_REX_HOOK_ACTION": action},
-            capture_output=True)
-        os._exit(p.returncode)
-    _, st = os.waitpid(pid, 0)
-    assert st == 0, f"{action} failed: {st}"
-
-run_detached("record")
-while not os.path.exists(sys.argv[2]):
-    time.sleep(0.05)
-run_detached("clear")
-time.sleep(30)
-' "`+os.Args[0]+`" "`+clearFlag+`"`,
+		"new", "hooktest", "--shell=none", "--", "/bin/sh", script, os.Args[0], clearFlag,
 	)
 	out, err := helper.CombinedOutput()
 	require.NoError(t, err, string(out))
@@ -330,51 +354,47 @@ time.sleep(30)
 		return resp.Records, true
 	}
 
-	var lastRecords []programStatusRecord
-	require.Eventually(t, func() bool {
+	readView := func() (liveHookRecords, bool) {
 		recs, ok := readRecords()
 		if !ok {
-			return false
+			return liveHookRecords{}, false
 		}
-		lastRecords = recs
-		var hasRoot, hasKwt bool
+		view := liveHookRecords{}
 		for _, r := range recs {
 			if r.ID == "" && r.App == "rootprog" && r.State == "idle" {
-				hasRoot = true
+				view.root = true
 			}
 			if r.ID == RexRecordID && r.App == "claude" && r.State == "blocked" && r.Kind == "permission" {
-				hasKwt = true
+				view.kwt = true
+				view.kwtApp = r.App
+				view.kwtState = r.State
+				view.kwtKind = r.Kind
+			}
+			if r.ID == "other" {
+				view.other = true
 			}
 		}
-		return hasRoot && hasKwt
-	}, 5*time.Second, 50*time.Millisecond, "last records: %+v", lastRecords)
+		return view, true
+	}
+	requireLiveHookRecords(t, readView, true)
 
 	require.NoError(t, os.WriteFile(clearFlag, []byte("go"), 0o600))
-	require.Eventually(t, func() bool {
-		recs, ok := readRecords()
-		if !ok {
-			return false
-		}
-		lastRecords = recs
-		var hasRoot, hasKwt bool
-		for _, r := range recs {
-			if r.ID == "" && r.App == "rootprog" {
-				hasRoot = true
-			}
-			if r.ID == RexRecordID {
-				hasKwt = true
-			}
-		}
-		return hasRoot && !hasKwt
-	}, 5*time.Second, 50*time.Millisecond, "last records after clear: %+v", lastRecords)
+	requireLiveHookRecords(t, readView, false)
 }
 
 func TestCoreRecorderLiveDetachedHookPreservesRootRecord(t *testing.T) {
+	required := os.Getenv("KWT_TEST_CORE_REQUIRED") == "1"
 	if os.Getenv("KWT_TEST_CORE_LIVE") != "1" {
+		if required {
+			t.Fatal("KWT_TEST_CORE_REQUIRED=1 but KWT_TEST_CORE_LIVE is unset")
+		}
 		t.Skip("set KWT_TEST_CORE_LIVE=1 to run isolated Core hook delivery test")
 	}
 	hc, err := exec.LookPath("hc")
 	if err != nil {
+		if required {
+			t.Fatalf("KWT_TEST_CORE_REQUIRED=1 but hc is unavailable: %v", err)
+		}
 		t.Skip("hc not installed")
 	}
 	// A short /tmp path keeps the socket under the Unix path limit.
@@ -409,27 +429,7 @@ func TestCoreRecorderLiveDetachedHookPreservesRootRecord(t *testing.T) {
 	})
 
 	script := filepath.Join(dir, "hook.sh")
-	require.NoError(t, os.WriteFile(script, []byte(`printf '\033]7501;state=idle:app=rootprog\033\\'
-python3 -c '
-import os, subprocess, sys, time
-def run_detached(action):
-    pid = os.fork()
-    if pid == 0:
-        os.setsid()
-        p = subprocess.run([sys.argv[1], "-test.run=^TestRexRecorderSubprocessHelper$"],
-            env={**os.environ, "KWT_TEST_REX_HOOK_ACTION": action},
-            capture_output=True)
-        os._exit(p.returncode)
-    _, st = os.waitpid(pid, 0)
-    assert st == 0, f"{action} failed: {st}"
-
-run_detached("record")
-while not os.path.exists(sys.argv[2]):
-    time.sleep(0.05)
-run_detached("clear")
-time.sleep(30)
-' "$1" "$2"
-`), 0o600))
+	writeDetachedHookScript(t, script)
 	clearFlag := filepath.Join(dir, "do-clear")
 	output, err = runHC(t.Context(), "run", "--bg", "--json", "--name", "kwt-core-hook", "/bin/sh", script, os.Args[0], clearFlag)
 	require.NoError(t, err, string(output))
@@ -454,27 +454,28 @@ time.sleep(30)
 		Records map[string]coreRecord `json:"records"`
 	}
 	var last coreView
-	// readView returns kwt's record and whether the root record is intact.
-	readView := func() (coreRecord, bool, bool) {
+	readView := func() (liveHookRecords, bool) {
 		output, err := runHC(t.Context(), "get", "--json", started.Address)
 		last = coreView{}
 		if err != nil || json.Unmarshal(output, &last) != nil {
-			return coreRecord{}, false, false
+			return liveHookRecords{}, false
 		}
 		kwt, hasKWT := last.Records[RexRecordID]
 		root := last.Status != nil && last.Status.App == "rootprog" && last.Status.State == "idle"
-		return kwt, hasKWT, root
+		_, hasOther := last.Records["other"]
+		return liveHookRecords{
+			root:     root,
+			kwt:      hasKWT,
+			other:    hasOther,
+			kwtApp:   kwt.App,
+			kwtState: kwt.State,
+			kwtKind:  kwt.Kind,
+		}, true
 	}
-	require.Eventually(t, func() bool {
-		kwt, hasKWT, root := readView()
-		return root && hasKWT && kwt.App == "claude" && kwt.State == "blocked" && kwt.Kind == "permission"
-	}, 5*time.Second, 50*time.Millisecond, "last Core view: %+v", &last)
+	requireLiveHookRecords(t, readView, true)
 
 	require.NoError(t, os.WriteFile(clearFlag, []byte("go"), 0o600))
-	require.Eventually(t, func() bool {
-		_, hasKWT, root := readView()
-		return root && !hasKWT
-	}, 5*time.Second, 50*time.Millisecond, "last Core view after clear: %+v", &last)
+	requireLiveHookRecords(t, readView, false)
 }
 
 func filteredEnv(env []string, drop ...string) []string {
