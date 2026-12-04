@@ -28,36 +28,36 @@ or newer for hyperlinks). kwt identifies the current client's server with tmux's
 blocks attachment with tmux 2.1 guidance. Other PID lookup failures report the
 underlying tmux error.
 
-| Command          | Purpose                                                      |
-| ---------------- | ------------------------------------------------------------ |
-| `kwt`, `kwt tui` | Open the cross-project and multi-machine dashboard.          |
-| `kwt add`        | Create a worktree and optionally launch its workspace.       |
-| `kwt branches`   | List branches available for a new worktree.                  |
-| `kwt open`       | Open a workspace session or split a tmux pane into it.       |
-| `kwt list`       | List worktrees.                                              |
-| `kwt status`     | Show Git status, sync state, and activity.                   |
-| `kwt changes`    | Inspect changed files in one exact worktree.                 |
-| `kwt projects`   | List, add, recover, or remove registered project repos.      |
-| `kwt pr`         | Discover, import, and attach to GitHub pull requests.        |
-| `kwt get`        | Print a matching worktree path.                              |
-| `kwt cd`         | Open a shell in a matching worktree.                         |
-| `kwt exec`       | Run a command in a matching worktree.                        |
-| `kwt remove`     | Delete a worktree, optionally its branch.                    |
-| `kwt doctor`     | Inspect or repair structural worktree consistency.           |
-| `kwt prune`      | Remove live worktrees by an explicit policy.                 |
-| `kwt agent-hook` | Install, inspect, or remove coding-agent status hooks.       |
-| `kwt session`    | Save and restore tmux sessions and agent conversations.      |
+| Command          | Purpose                                                                          |
+| ---------------- | -------------------------------------------------------------------------------- |
+| `kwt`, `kwt tui` | Open the cross-project and multi-machine dashboard.                              |
+| `kwt add`        | Create a worktree and optionally launch its workspace.                           |
+| `kwt branches`   | List branches available for a new worktree.                                      |
+| `kwt open`       | Open a workspace session or split a tmux pane into it.                           |
+| `kwt list`       | List worktrees.                                                                  |
+| `kwt status`     | Show Git status, sync state, and activity.                                       |
+| `kwt changes`    | Inspect changed files in one exact worktree.                                     |
+| `kwt projects`   | List, add, recover, or remove registered project repos.                          |
+| `kwt pr`         | Discover, import, and attach to GitHub pull requests.                            |
+| `kwt get`        | Print a matching worktree path.                                                  |
+| `kwt cd`         | Open a shell in a matching worktree.                                             |
+| `kwt exec`       | Run a command in a matching worktree.                                            |
+| `kwt remove`     | Delete a worktree, optionally its branch.                                        |
+| `kwt doctor`     | Inspect or repair structural worktree consistency.                               |
+| `kwt prune`      | Remove live worktrees by an explicit policy.                                     |
+| `kwt agent-hook` | Install, inspect, or remove coding-agent status hooks.                           |
+| `kwt session`    | Save and restore tmux sessions and agent conversations.                          |
 | `kwt rex`        | List, attach, create, control, rename, close, and kill Rex sessions and windows. |
-| `kwt sync`       | Publish and inspect multi-machine sync state.                |
-| `kwt ssh`        | Resolve, lease, and use reviewed OpenSSH routes.             |
-| `kwt herdr`      | Manage standalone Herdr Core terminals.                      |
-| `kwt tmux`       | Manage standalone tmux sessions.                             |
-| `kwt workspace`  | Browse, add, list, and remove directory workspaces.          |
-| `kwt config`     | Read and write config values.                                |
-| `kwt daemon`     | Manage the background local service daemon.                  |
-| `kwt serve`      | Run the local service daemon in the foreground.              |
-| `kwt completion` | Generate shell completion and integration.                   |
-| `kwt version`    | Show version and build information.                          |
+| `kwt sync`       | Publish and inspect multi-machine sync state.                                    |
+| `kwt ssh`        | Resolve, lease, and use reviewed OpenSSH routes.                                 |
+| `kwt herdr`      | Manage standalone Herdr Core terminals.                                          |
+| `kwt tmux`       | Manage standalone tmux sessions.                                                 |
+| `kwt workspace`  | Browse, add, list, and remove directory workspaces.                              |
+| `kwt config`     | Read and write config values.                                                    |
+| `kwt daemon`     | Manage the background local service daemon.                                      |
+| `kwt serve`      | Run the local service daemon in the foreground.                                  |
+| `kwt completion` | Generate shell completion and integration.                                       |
+| `kwt version`    | Show version and build information.                                              |
 
 ## Examples
 
