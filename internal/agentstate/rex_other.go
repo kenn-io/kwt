@@ -4,6 +4,6 @@ package agentstate
 
 import "context"
 
-func writePaneTTY(context.Context, string) error {
+func writePaneTTY(context.Context, paneTargets, string) error {
 	return nil
 }
