@@ -223,23 +223,26 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 	watchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	return c.do(watchCtx, nil, func(events *session) error {
+		// Cancel watchCtx before c.do closes events and waits for hc connect,
+		// so a child still writing an oversized reply cannot block Wait.
+		defer cancel()
 		if err := events.subscribe(watchCtx); err != nil {
 			return err
 		}
-		return c.do(watchCtx, nil, func(s *session) error {
-			dirty := make(chan struct{}, 1)
-			dirty <- struct{}{}
-			var readErr error
-			read := make(chan struct{})
-			go func() {
-				readErr = events.changes(watchCtx, dirty, c.onNotification)
-				close(read)
-				// Cancel watchCtx after closing read so a blocked relist
-				// unblocks immediately and always observes readErr.
-				cancel()
-			}()
-			// Cancellation closes the events transport, which ends the reader.
-			defer func() { cancel(); <-read }()
+		dirty := make(chan struct{}, 1)
+		dirty <- struct{}{}
+		var readErr error
+		read := make(chan struct{})
+		go func() {
+			readErr = events.changes(watchCtx, dirty, c.onNotification)
+			close(read)
+			// Cancel watchCtx after closing read so a blocked handshake or
+			// relist unblocks immediately and always observes readErr.
+			cancel()
+		}()
+		// Cancellation closes the events transport, which ends the reader.
+		defer func() { cancel(); <-read }()
+		err := c.do(watchCtx, nil, func(s *session) error {
 			for {
 				select {
 				case <-read:
@@ -272,6 +275,17 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 				}
 			}
 		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			select {
+			case <-read:
+				return readErr
+			default:
+			}
+		}
+		return err
 	})
 }
 

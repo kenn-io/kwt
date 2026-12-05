@@ -175,6 +175,40 @@ func TestWatchUnblocksBlockedRelistWhenEventsDisconnect(t *testing.T) {
 	}
 }
 
+func TestWatchUnblocksSecondConnectWhenEventsDisconnect(t *testing.T) {
+	fake := StartFakeCore(t)
+	secondDialStarted := make(chan struct{})
+	connects := 0
+	client := &Client{
+		connect: func(ctx context.Context, _ []string) (*session, error) {
+			connects++
+			if connects == 2 {
+				close(secondDialStarted)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			connection, err := (&net.Dialer{}).DialContext(ctx, "unix", fake.Socket())
+			if err != nil {
+				return nil, err
+			}
+			stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
+			return newSession(ctx, connection, connection, func() error {
+				stop()
+				return connection.Close()
+			})
+		},
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Watch(t.Context(), false, false, func([]Terminal) error { return nil })
+	}()
+	await(t, secondDialStarted)
+	fake.CloseSubscribers()
+	if err := await(t, done); err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch error = %v, want event-stream disconnect", err)
+	}
+}
+
 func TestRunLaunchesCommandThroughCredentialHelper(t *testing.T) {
 	fake := StartFakeCore(t)
 	client, _ := standaloneClient(t, fake)
