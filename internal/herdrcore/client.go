@@ -93,8 +93,9 @@ type RunOptions struct {
 // never retries mutations: a disconnected launch or kill may already have taken
 // effect.
 type Client struct {
-	connect func(ctx context.Context, env []string) (*session, error)
-	attach  func(ctx context.Context, env []string, address string) error
+	connect        func(ctx context.Context, env []string) (*session, error)
+	attach         func(ctx context.Context, env []string, address string) error
+	onNotification func()
 }
 
 func NewClient() *Client { return &Client{connect: connectHC, attach: attachHC} }
@@ -219,30 +220,51 @@ func listOn(ctx context.Context, s *session, all, unmanaged bool) ([]Terminal, e
 // Watch follows Core's event stream and invokes changed for the initial list
 // and each batch of notifications that may alter the requested listing.
 func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]Terminal) error) error {
-	ctx, cancel := context.WithCancel(ctx)
+	watchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	return c.do(ctx, nil, func(events *session) error {
-		if err := events.subscribe(ctx, !unmanaged); err != nil {
+	return c.do(watchCtx, nil, func(events *session) error {
+		if err := events.subscribe(watchCtx); err != nil {
 			return err
 		}
-		return c.do(ctx, nil, func(s *session) error {
+		return c.do(watchCtx, nil, func(s *session) error {
 			dirty := make(chan struct{}, 1)
 			dirty <- struct{}{}
 			var readErr error
 			read := make(chan struct{})
-			go func() { defer close(read); readErr = events.changes(ctx, dirty) }()
+			go func() {
+				readErr = events.changes(watchCtx, dirty, c.onNotification)
+				close(read)
+				// Cancel watchCtx after closing read so a blocked relist
+				// unblocks immediately and always observes readErr.
+				cancel()
+			}()
 			// Cancellation closes the events transport, which ends the reader.
 			defer func() { cancel(); <-read }()
 			for {
 				select {
-				case <-ctx.Done():
-					return ctx.Err()
 				case <-read:
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					return readErr
+				case <-watchCtx.Done():
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					<-read
 					return readErr
 				case <-dirty:
-					terminals, err := listOn(ctx, s, all, unmanaged)
+					terminals, err := listOn(watchCtx, s, all, unmanaged)
 					if err != nil {
-						return err
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						select {
+						case <-read:
+							return readErr
+						default:
+							return err
+						}
 					}
 					if err := changed(terminals); err != nil {
 						return err

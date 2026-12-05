@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -288,9 +289,20 @@ func TestHerdrListWatchPrintsOnlyChanges(t *testing.T) {
 	cmd.SetArgs([]string{"list", "--watch", "--json", "--all", "--include-unmanaged"})
 	done := make(chan error, 1)
 	go func() { done <- cmd.Execute() }()
-	<-listed
+	select {
+	case <-listed:
+	case err := <-done:
+		t.Fatalf("watch exited early: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for watch listing")
+	}
 	cancel()
-	require.ErrorIs(t, <-done, context.Canceled)
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for watch cancellation")
+	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	require.Len(t, lines, 2)
 	assert.Contains(t, lines[0], `"kwt.identifier":"one"`)

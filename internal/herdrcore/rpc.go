@@ -184,15 +184,11 @@ func (s *session) kill(ctx context.Context, address string) error {
 	return s.call(ctx, "terminal.kill", map[string]string{"terminal": address}, nil)
 }
 
-func (s *session) subscribe(ctx context.Context, managedOnly bool) error {
-	params := map[string]any{}
-	if managedOnly {
-		params["labels"] = map[string]string{labelManaged: "true"}
-	}
-	return s.call(ctx, "events.subscribe", params, nil)
+func (s *session) subscribe(ctx context.Context) error {
+	return s.call(ctx, "events.subscribe", map[string]any{}, nil)
 }
 
-func (s *session) changes(ctx context.Context, dirty chan<- struct{}) error {
+func (s *session) changes(ctx context.Context, dirty chan<- struct{}, onNotification func()) error {
 	for {
 		if !s.scanner.Scan() {
 			err := s.scanner.Err()
@@ -204,18 +200,23 @@ func (s *session) changes(ctx context.Context, dirty chan<- struct{}) error {
 		var message struct {
 			Method string `json:"method"`
 			Params struct {
+				Type     string `json:"type"`
 				Terminal string `json:"terminal"`
 			} `json:"params"`
 		}
 		if err := json.Unmarshal(s.scanner.Bytes(), &message); err != nil {
 			return fmt.Errorf("herdr Core events: decode notification: %w", err)
 		}
-		if message.Method != "missed" && (message.Method != "event" || !ValidAddress(message.Params.Terminal)) {
-			continue
+		if message.Method == "missed" ||
+			(message.Method == "event" && ValidAddress(message.Params.Terminal) &&
+				message.Params.Type != "size" && message.Params.Type != "foreground") {
+			select {
+			case dirty <- struct{}{}:
+			default:
+			}
 		}
-		select {
-		case dirty <- struct{}{}:
-		default:
+		if onNotification != nil {
+			onNotification()
 		}
 	}
 }

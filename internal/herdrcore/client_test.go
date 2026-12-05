@@ -68,6 +68,8 @@ func TestWatchListsAgainOnChange(t *testing.T) {
 		t.Fatalf("changed listing: %+v", got)
 	}
 	fake.Emit("event", map[string]any{"type": "status", "terminal": "work/t7"})
+	fake.Emit("event", map[string]any{"type": "size", "terminal": managed.Address})
+	fake.Emit("event", map[string]any{"type": "foreground", "terminal": managed.Address})
 	fake.Emit("heartbeat", map[string]any{"seq": 2})
 	select {
 	case got := <-listings:
@@ -86,12 +88,15 @@ func TestWatchCoalescesChanges(t *testing.T) {
 	fake := StartFakeCore(t)
 	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
 	client, _ := standaloneClient(t, fake)
+	notifications := make(chan struct{}, 64)
+	client.onNotification = func() { notifications <- struct{}{} }
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	listed, release := make(chan int, 4), make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
 		calls := 0
-		_ = client.Watch(ctx, false, false, func([]Terminal) error {
+		done <- client.Watch(ctx, false, false, func([]Terminal) error {
 			calls++
 			listed <- calls
 			if calls == 2 {
@@ -102,14 +107,20 @@ func TestWatchCoalescesChanges(t *testing.T) {
 	}()
 	await(t, listed)
 	fake.Emit("event", map[string]any{"terminal": managed.Address})
+	await(t, notifications)
 	await(t, listed)
 	for range 50 {
 		fake.Emit("event", map[string]any{"terminal": managed.Address})
 	}
-	time.Sleep(100 * time.Millisecond) // the burst arrives while the second listing is printed
+	for range 50 {
+		await(t, notifications)
+	}
 	close(release)
 	await(t, listed)
-	time.Sleep(100 * time.Millisecond)
+	cancel()
+	if err := await(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch error = %v, want context canceled", err)
+	}
 	if got := fake.Calls("terminal.list"); got != 3 {
 		t.Fatalf("terminal.list calls = %d, want 3", got)
 	}
@@ -130,6 +141,37 @@ func TestWatchEndsWhenCoreGoes(t *testing.T) {
 	fake.Stop()
 	if err := await(t, done); err == nil || errors.Is(err, context.Canceled) {
 		t.Fatalf("Watch error = %v, want Core disconnect", err)
+	}
+}
+
+func TestWatchUnblocksBlockedRelistWhenEventsDisconnect(t *testing.T) {
+	fake := StartFakeCore(t)
+	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
+	client, _ := standaloneClient(t, fake)
+	secondListStarted := make(chan struct{})
+	unblockList := make(chan struct{})
+	defer close(unblockList)
+	fake.BeforeList(func(call int) {
+		if call == 2 {
+			close(secondListStarted)
+			<-unblockList
+		}
+	})
+	listed := make(chan struct{}, 2)
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Watch(t.Context(), false, false, func([]Terminal) error {
+			listed <- struct{}{}
+			return nil
+		})
+	}()
+	await(t, listed)
+	fake.Emit("event", map[string]any{"type": "status", "terminal": managed.Address})
+	await(t, secondListStarted)
+	// Drop only the event stream while the second terminal.list is still blocked.
+	fake.CloseSubscribers()
+	if err := await(t, done); err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch error = %v, want event-stream disconnect", err)
 	}
 }
 

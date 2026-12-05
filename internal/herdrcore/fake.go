@@ -36,6 +36,7 @@ type FakeCore struct {
 	failures    map[string]*RPCError
 	sent        []string
 	subs        map[net.Conn]struct{}
+	beforeList  func(call int)
 	wg          sync.WaitGroup
 }
 
@@ -77,6 +78,24 @@ func (f *FakeCore) Stop() {
 	}
 	f.mu.Unlock()
 	f.wg.Wait()
+}
+
+// CloseSubscribers closes every active event-subscription connection without
+// closing non-subscriber connections.
+func (f *FakeCore) CloseSubscribers() {
+	f.mu.Lock()
+	for connection := range f.subs {
+		_ = connection.Close()
+	}
+	f.mu.Unlock()
+}
+
+// BeforeList installs a hook called outside FakeCore's lock before each
+// terminal.list reply. Pass nil to clear it.
+func (f *FakeCore) BeforeList(hook func(call int)) {
+	f.mu.Lock()
+	f.beforeList = hook
+	f.mu.Unlock()
 }
 
 // Emit sends a Core notification to every active events subscription. A
@@ -217,13 +236,13 @@ func (f *FakeCore) serve(connection net.Conn) {
 		} else {
 			reply["result"] = result
 		}
-		if request.Method == "events.subscribe" {
+		if encoder.Encode(reply) != nil {
+			return
+		}
+		if request.Method == "events.subscribe" && failure == nil {
 			f.mu.Lock()
 			f.subs[connection] = struct{}{}
 			f.mu.Unlock()
-		}
-		if encoder.Encode(reply) != nil {
-			return
 		}
 	}
 }
@@ -253,8 +272,18 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 	case "hello":
 		return map[string]any{"generation": protocolGeneration, "framed": false, "core": map[string]string{"id": "fake"}}, nil
 	case "events.subscribe":
+		if len(params.Labels) > 0 {
+			return nil, &RPCError{Message: "events.subscribe does not accept labels", Kind: "invalid_params"}
+		}
 		return map[string]any{"seq": 0, "terminals": []Terminal{}}, nil
 	case "terminal.list":
+		call := f.calls[method]
+		hook := f.beforeList
+		if hook != nil {
+			f.mu.Unlock()
+			hook(call)
+			f.mu.Lock()
+		}
 		f.listAllArgs = append(f.listAllArgs, params.All)
 		terminals := []Terminal{}
 		for _, t := range f.terminals {
