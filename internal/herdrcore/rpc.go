@@ -130,22 +130,30 @@ type terminalList struct {
 	Terminals []Terminal `json:"terminals"`
 }
 
-// managed lists kwt-managed terminals on this machine, finished ones included.
-// Core also lists connected machines' terminals as machine/tN; kwt owns none.
-func (s *session) managed(ctx context.Context) ([]Terminal, error) {
+// list lists terminals on this machine, optionally restricted to live or
+// kwt-managed ones. Core also lists connected machines' terminals as machine/tN;
+// kwt owns none.
+func (s *session) list(ctx context.Context, all, managedOnly bool) ([]Terminal, error) {
 	var list terminalList
-	if err := s.call(ctx, "terminal.list", map[string]any{"all": true, "labels": map[string]string{labelManaged: "true"}}, &list); err != nil {
+	params := map[string]any{"all": all}
+	if managedOnly {
+		params["labels"] = map[string]string{labelManaged: "true"}
+	}
+	if err := s.call(ctx, "terminal.list", params, &list); err != nil {
 		return nil, err
 	}
 	result := make([]Terminal, 0, len(list.Terminals))
 	for _, terminal := range list.Terminals {
-		if terminal.Labels[labelManaged] != "true" || !ValidAddress(terminal.Address) {
+		if (managedOnly && terminal.Labels[labelManaged] != "true") || !ValidAddress(terminal.Address) {
 			continue
 		}
 		result = append(result, terminal)
 	}
 	return result, nil
 }
+
+// managed lists kwt-managed terminals on this machine, finished ones included.
+func (s *session) managed(ctx context.Context) ([]Terminal, error) { return s.list(ctx, true, true) }
 
 func (s *session) get(ctx context.Context, address string) (*Terminal, error) {
 	if !ValidAddress(address) {

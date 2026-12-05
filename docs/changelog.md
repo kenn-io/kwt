@@ -7,6 +7,12 @@ description: Release history for kwt
 
 ## Unreleased
 
+### Herdr Core terminal listing
+
+- `kwt herdr list --json` now includes Core terminal `title`, `turn`, child
+  `records`, and status `kind`, `msg`, and `title`; pass `--include-unmanaged`
+  to include local terminals that kwt did not start.
+
 ### Rex, Core, and Program Status
 
 - `kwt agent-hook` now emits OSC 7501 child Program Status records (`id=kwt`)
