@@ -26,16 +26,17 @@ type TestingT interface {
 // FakeCore is an in-memory Herdr Core for kwt's tests. It serves the RPC
 // methods kwt uses on a Unix socket, with Core's naming and removal rules.
 type FakeCore struct {
-	mu        sync.Mutex
-	socket    string
-	listener  net.Listener
-	terminals []Terminal
-	next      int
-	calls     map[string]int
-	failures  map[string]*RPCError
-	sent      []string
-	subs      map[net.Conn]struct{}
-	wg        sync.WaitGroup
+	mu          sync.Mutex
+	socket      string
+	listener    net.Listener
+	terminals   []Terminal
+	next        int
+	calls       map[string]int
+	listAllArgs []bool
+	failures    map[string]*RPCError
+	sent        []string
+	subs        map[net.Conn]struct{}
+	wg          sync.WaitGroup
 }
 
 // StartFakeCore serves a fake Core until the test ends. The socket lives in a
@@ -157,6 +158,13 @@ func (f *FakeCore) Calls(method string) int {
 	return f.calls[method]
 }
 
+// ListAllArgs returns the "all" flag sent with each terminal.list call.
+func (f *FakeCore) ListAllArgs() []bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.listAllArgs)
+}
+
 // Sent returns the text of every terminal.send.
 func (f *FakeCore) Sent() []string {
 	f.mu.Lock()
@@ -247,6 +255,7 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 	case "events.subscribe":
 		return map[string]any{"seq": 0, "terminals": []Terminal{}}, nil
 	case "terminal.list":
+		f.listAllArgs = append(f.listAllArgs, params.All)
 		terminals := []Terminal{}
 		for _, t := range f.terminals {
 			if (params.All || t.State == "live") && labelsMatch(t.Labels, params.Labels) {

@@ -206,7 +206,7 @@ func (c *Client) List(ctx context.Context, all, unmanaged bool) ([]Terminal, err
 }
 
 func listOn(ctx context.Context, s *session, all, unmanaged bool) ([]Terminal, error) {
-	terminals, err := s.list(ctx, !unmanaged)
+	terminals, err := s.list(ctx, all, !unmanaged)
 	if err != nil {
 		return nil, err
 	}
