@@ -212,9 +212,31 @@ func TestWatchUnblocksSecondConnectWhenEventsDisconnect(t *testing.T) {
 func TestWatchReturnsListErrorWhileEventsStayOpen(t *testing.T) {
 	fake := StartFakeCore(t)
 	fake.Fail("terminal.list", &RPCError{Message: "list boom", Kind: "internal"})
-	client, _ := standaloneClient(t, fake)
-	err := client.Watch(t.Context(), false, false, func([]Terminal) error { return nil })
-	if err == nil || !strings.Contains(err.Error(), "list boom") {
+	connects := 0
+	client := &Client{
+		connect: func(ctx context.Context, _ []string) (*session, error) {
+			connects++
+			waitForCancel := connects == 2
+			connection, err := (&net.Dialer{}).DialContext(ctx, "unix", fake.Socket())
+			if err != nil {
+				return nil, err
+			}
+			stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
+			return newSession(ctx, connection, connection, func() error {
+				if waitForCancel {
+					// Model hc connect blocking Wait until watchCtx cancels it.
+					<-ctx.Done()
+				}
+				stop()
+				return connection.Close()
+			})
+		},
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Watch(t.Context(), false, false, func([]Terminal) error { return nil })
+	}()
+	if err := await(t, done); err == nil || !strings.Contains(err.Error(), "list boom") {
 		t.Fatalf("Watch error = %v, want list boom", err)
 	}
 }
