@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -112,22 +113,18 @@ func newHerdrListCommand(client herdrClient) *cobra.Command {
 		Use: "list", Short: "List local Core terminals", Args: cobra.NoArgs,
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)
-			var previous []byte
-			print := func(terminals []herdrcore.Terminal) error {
+			render := func(out io.Writer, terminals []herdrcore.Terminal) error {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
 				if terminals == nil {
 					terminals = []herdrcore.Terminal{}
 				}
-				var output bytes.Buffer
 				switch {
 				case asJSON:
-					if err := json.NewEncoder(&output).Encode(terminals); err != nil {
-						return err
-					}
+					return json.NewEncoder(out).Encode(terminals)
 				case asCSV:
-					writer := csv.NewWriter(&output)
+					writer := csv.NewWriter(out)
 					if err := writer.Write([]string{"address", "identifier", "context", "state", "cwd"}); err != nil {
 						return err
 					}
@@ -137,11 +134,9 @@ func newHerdrListCommand(client herdrClient) *cobra.Command {
 						}
 					}
 					writer.Flush()
-					if err := writer.Error(); err != nil {
-						return err
-					}
+					return writer.Error()
 				default:
-					writer := tabwriter.NewWriter(&output, 0, 4, 2, ' ', 0)
+					writer := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 					if _, err := fmt.Fprintln(writer, "ADDRESS\tIDENTIFIER\tCONTEXT\tSTATE\tDIRECTORY"); err != nil {
 						return err
 					}
@@ -150,25 +145,28 @@ func newHerdrListCommand(client herdrClient) *cobra.Command {
 							return err
 						}
 					}
-					if err := writer.Flush(); err != nil {
-						return err
-					}
+					return writer.Flush()
 				}
-				if bytes.Equal(previous, output.Bytes()) {
-					return nil
-				}
-				previous = append(previous[:0], output.Bytes()...)
-				_, err := cmd.OutOrStdout().Write(output.Bytes())
-				return err
 			}
-			if !watch {
-				terminals, err := client.List(ctx, all, unmanaged)
-				if err != nil {
+			// A listing identical to the last one printed is skipped.
+			var previous []byte
+			print := func(terminals []herdrcore.Terminal) error {
+				var output bytes.Buffer
+				if err := render(&output, terminals); err != nil || bytes.Equal(previous, output.Bytes()) {
 					return err
 				}
-				return print(terminals)
+				previous = output.Bytes()
+				_, err := cmd.OutOrStdout().Write(previous)
+				return err
 			}
-			return client.Watch(ctx, all, unmanaged, print)
+			if watch {
+				return client.Watch(ctx, all, unmanaged, print)
+			}
+			terminals, err := client.List(ctx, all, unmanaged)
+			if err != nil {
+				return err
+			}
+			return print(terminals)
 		}),
 	}
 	command.Flags().BoolVar(&all, "all", false, "Include finished terminal records")

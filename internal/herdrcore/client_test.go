@@ -33,6 +33,18 @@ func standaloneClient(t *testing.T, fake *FakeCore) (*Client, *[]string) {
 	}, &attached
 }
 
+// await fails the test unless ch delivers within two seconds.
+func await[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out")
+		panic("unreachable")
+	}
+}
+
 func TestWatchListsAgainOnChange(t *testing.T) {
 	fake := StartFakeCore(t)
 	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
@@ -47,25 +59,13 @@ func TestWatchListsAgainOnChange(t *testing.T) {
 			return nil
 		})
 	}()
-	select {
-	case got := <-listings:
-		if len(got) != 1 || got[0].Address != managed.Address || got[0].Status != nil {
-			t.Fatalf("initial listing: %+v", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("initial listing timed out")
+	if got := await(t, listings); len(got) != 1 || got[0].Address != managed.Address || got[0].Status != nil {
+		t.Fatalf("initial listing: %+v", got)
 	}
-	fake.Update(managed.Address, func(terminal *Terminal) {
-		terminal.Status = &Status{State: "blocked"}
-	})
+	fake.Update(managed.Address, func(terminal *Terminal) { terminal.Status = &Status{State: "blocked"} })
 	fake.Emit("event", map[string]any{"type": "status", "terminal": managed.Address})
-	select {
-	case got := <-listings:
-		if got[0].Status == nil || got[0].Status.State != "blocked" {
-			t.Fatalf("changed listing: %+v", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("changed listing timed out")
+	if got := await(t, listings); got[0].Status == nil || got[0].Status.State != "blocked" {
+		t.Fatalf("changed listing: %+v", got)
 	}
 	fake.Emit("event", map[string]any{"type": "status", "terminal": "work/t7"})
 	fake.Emit("heartbeat", map[string]any{"seq": 2})
@@ -75,19 +75,10 @@ func TestWatchListsAgainOnChange(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	fake.Emit("missed", map[string]any{"seq": 3})
-	select {
-	case <-listings:
-	case <-time.After(2 * time.Second):
-		t.Fatal("missed listing timed out")
-	}
+	await(t, listings)
 	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Watch error = %v, want context canceled", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Watch did not stop after cancellation")
+	if err := await(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch error = %v, want context canceled", err)
 	}
 }
 
@@ -97,93 +88,48 @@ func TestWatchCoalescesChanges(t *testing.T) {
 	client, _ := standaloneClient(t, fake)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-
-	initial := make(chan struct{})
-	secondStarted := make(chan struct{})
-	third := make(chan struct{})
-	release := make(chan struct{})
-	var callbackCount int
-	done := make(chan error, 1)
+	listed, release := make(chan int, 4), make(chan struct{})
 	go func() {
-		done <- client.Watch(ctx, false, false, func(terminals []Terminal) error {
-			callbackCount++
-			switch callbackCount {
-			case 1:
-				if len(terminals) != 1 || terminals[0].Address != managed.Address {
-					return errors.New("unexpected initial listing")
-				}
-				close(initial)
-			case 2:
-				close(secondStarted)
+		calls := 0
+		_ = client.Watch(ctx, false, false, func([]Terminal) error {
+			calls++
+			listed <- calls
+			if calls == 2 {
 				<-release
-			case 3:
-				close(third)
 			}
 			return nil
 		})
 	}()
-
-	select {
-	case <-initial:
-	case <-time.After(2 * time.Second):
-		t.Fatal("initial listing timed out")
-	}
+	await(t, listed)
 	fake.Emit("event", map[string]any{"terminal": managed.Address})
-	select {
-	case <-secondStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("first changed listing timed out")
-	}
+	await(t, listed)
 	for range 50 {
 		fake.Emit("event", map[string]any{"terminal": managed.Address})
 	}
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // the burst arrives while the second listing is printed
 	close(release)
-	select {
-	case <-third:
-	case <-time.After(2 * time.Second):
-		t.Fatal("coalesced listing timed out")
-	}
+	await(t, listed)
 	time.Sleep(100 * time.Millisecond)
 	if got := fake.Calls("terminal.list"); got != 3 {
 		t.Fatalf("terminal.list calls = %d, want 3", got)
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Watch error = %v, want context canceled", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Watch did not stop after cancellation")
 	}
 }
 
 func TestWatchEndsWhenCoreGoes(t *testing.T) {
 	fake := StartFakeCore(t)
-	fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
 	client, _ := standaloneClient(t, fake)
-	listings := make(chan []Terminal, 1)
+	listed := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- client.Watch(t.Context(), false, false, func(terminals []Terminal) error {
-			listings <- terminals
+		done <- client.Watch(t.Context(), false, false, func([]Terminal) error {
+			listed <- struct{}{}
 			return nil
 		})
 	}()
-	select {
-	case <-listings:
-	case <-time.After(2 * time.Second):
-		t.Fatal("initial listing timed out")
-	}
+	await(t, listed)
 	fake.Stop()
-	select {
-	case err := <-done:
-		if err == nil || errors.Is(err, context.Canceled) {
-			t.Fatalf("Watch error = %v, want Core disconnect", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Watch did not stop when Core stopped")
+	if err := await(t, done); err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch error = %v, want Core disconnect", err)
 	}
 }
 

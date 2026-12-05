@@ -1790,9 +1790,8 @@ listing and prints it again when Core reports a change that alters the output;
 it stays quiet for heartbeats and stops on cancellation. Changes that arrive
 while it reads cost one more read, not one each. If Core goes away or a
 relist fails, it writes an error to stderr and exits non-zero. It does not
-reconnect, so a front end can treat exit as the end of the stream. With
-`--json`, each snapshot is one complete JSON array per line. JSON and CSV
-cannot be combined.
+reconnect, so a front end can treat exit as the end of the stream. JSON and
+CSV cannot be combined.
 
 `attach` and `kill` accept an exact immutable address or a case-insensitive
 substring of the identifier, context, or name. Multiple matches require a

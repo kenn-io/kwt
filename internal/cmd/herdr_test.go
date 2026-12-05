@@ -45,13 +45,19 @@ func (f *fakeHerdrClient) List(_ context.Context, _, unmanaged bool) ([]herdrcor
 	return f.sessions, f.err
 }
 
+// Watch prints the fake listing once, then waits for cancellation.
 func (f *fakeHerdrClient) Watch(ctx context.Context, all, unmanaged bool, changed func([]herdrcore.Terminal) error) error {
-	f.listUnmanaged = unmanaged
 	if f.watch != nil {
 		return f.watch(ctx, all, unmanaged, changed)
 	}
+	terminals, _ := f.List(ctx, all, unmanaged)
+	if err := changed(terminals); err != nil {
+		return err
+	}
+	<-ctx.Done()
 	return ctx.Err()
 }
+
 func (f *fakeHerdrClient) Attach(ctx context.Context, address string) error {
 	f.attached = address
 	return f.err
@@ -275,14 +281,7 @@ func TestHerdrWatchStopsWhenCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	listed := make(chan struct{}, 1)
-	cmd := newHerdrCommand(&fakeHerdrClient{watch: func(ctx context.Context, _, _ bool, changed func([]herdrcore.Terminal) error) error {
-		if err := changed(nil); err != nil {
-			return err
-		}
-		listed <- struct{}{}
-		<-ctx.Done()
-		return ctx.Err()
-	}})
+	cmd := newHerdrCommand(&fakeHerdrClient{listed: listed})
 	cmd.SetContext(ctx)
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})

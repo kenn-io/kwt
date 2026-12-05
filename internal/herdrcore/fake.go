@@ -34,13 +34,8 @@ type FakeCore struct {
 	calls     map[string]int
 	failures  map[string]*RPCError
 	sent      []string
-	subs      map[*fakeSubscriber]struct{}
+	subs      map[net.Conn]struct{}
 	wg        sync.WaitGroup
-}
-
-type fakeSubscriber struct {
-	connection net.Conn
-	mu         sync.Mutex
 }
 
 // StartFakeCore serves a fake Core until the test ends. The socket lives in a
@@ -54,7 +49,7 @@ func StartFakeCore(t TestingT) *FakeCore {
 	if err != nil {
 		t.Fatalf("fake Core directory: %v", err)
 	}
-	f := &FakeCore{socket: filepath.Join(dir, "core.sock"), calls: map[string]int{}, failures: map[string]*RPCError{}, subs: map[*fakeSubscriber]struct{}{}}
+	f := &FakeCore{socket: filepath.Join(dir, "core.sock"), calls: map[string]int{}, failures: map[string]*RPCError{}, subs: map[net.Conn]struct{}{}}
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", f.socket)
 	if err != nil {
 		_ = os.RemoveAll(dir)
@@ -76,26 +71,20 @@ func (f *FakeCore) Socket() string { return f.socket }
 func (f *FakeCore) Stop() {
 	_ = f.listener.Close()
 	f.mu.Lock()
-	for subscriber := range f.subs {
-		_ = subscriber.connection.Close()
+	for connection := range f.subs {
+		_ = connection.Close()
 	}
 	f.mu.Unlock()
 	f.wg.Wait()
 }
 
-// Emit sends a Core notification to every active events subscription.
+// Emit sends a Core notification to every active events subscription. A
+// subscribed connection carries only notifications, as in Core's plain mode.
 func (f *FakeCore) Emit(method string, params any) {
-	notification := map[string]any{"jsonrpc": "2.0", "method": method, "params": params}
 	f.mu.Lock()
-	subs := make([]*fakeSubscriber, 0, len(f.subs))
-	for subscriber := range f.subs {
-		subs = append(subs, subscriber)
-	}
-	f.mu.Unlock()
-	for _, subscriber := range subs {
-		subscriber.mu.Lock()
-		_ = json.NewEncoder(subscriber.connection).Encode(notification)
-		subscriber.mu.Unlock()
+	defer f.mu.Unlock()
+	for connection := range f.subs {
+		_ = json.NewEncoder(connection).Encode(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
 	}
 }
 
@@ -199,10 +188,9 @@ func (f *FakeCore) serve(connection net.Conn) {
 	scanner := bufio.NewScanner(connection)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	encoder := json.NewEncoder(connection)
-	subscriber := &fakeSubscriber{connection: connection}
 	defer func() {
 		f.mu.Lock()
-		delete(f.subs, subscriber)
+		delete(f.subs, connection)
 		f.mu.Unlock()
 	}()
 	for scanner.Scan() {
@@ -221,15 +209,12 @@ func (f *FakeCore) serve(connection net.Conn) {
 		} else {
 			reply["result"] = result
 		}
-		subscriber.mu.Lock()
-		encodeErr := encoder.Encode(reply)
-		subscriber.mu.Unlock()
-		if encodeErr != nil {
+		if encoder.Encode(reply) != nil {
 			return
 		}
 		if request.Method == "events.subscribe" {
 			f.mu.Lock()
-			f.subs[subscriber] = struct{}{}
+			f.subs[connection] = struct{}{}
 			f.mu.Unlock()
 		}
 	}

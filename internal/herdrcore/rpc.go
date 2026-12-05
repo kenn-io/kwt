@@ -193,9 +193,6 @@ func (s *session) subscribe(ctx context.Context, managedOnly bool) error {
 
 func (s *session) changes(ctx context.Context, dirty chan<- struct{}) error {
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		if !s.scanner.Scan() {
 			err := s.scanner.Err()
 			if err == nil {

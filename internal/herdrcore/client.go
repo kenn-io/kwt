@@ -227,23 +227,18 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 		}
 		return c.do(ctx, nil, func(s *session) error {
 			dirty := make(chan struct{}, 1)
-			failed := make(chan error, 1)
-			readerDone := make(chan struct{})
 			dirty <- struct{}{}
-			go func() {
-				failed <- events.changes(ctx, dirty)
-				close(readerDone)
-			}()
-			defer func() {
-				cancel()
-				<-readerDone
-			}()
+			var readErr error
+			read := make(chan struct{})
+			go func() { defer close(read); readErr = events.changes(ctx, dirty) }()
+			// Cancellation closes the events transport, which ends the reader.
+			defer func() { cancel(); <-read }()
 			for {
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
-				case err := <-failed:
-					return err
+				case <-read:
+					return readErr
 				case <-dirty:
 					terminals, err := listOn(ctx, s, all, unmanaged)
 					if err != nil {
