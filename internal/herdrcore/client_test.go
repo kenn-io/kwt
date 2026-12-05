@@ -209,6 +209,16 @@ func TestWatchUnblocksSecondConnectWhenEventsDisconnect(t *testing.T) {
 	}
 }
 
+func TestWatchReturnsListErrorWhileEventsStayOpen(t *testing.T) {
+	fake := StartFakeCore(t)
+	fake.Fail("terminal.list", &RPCError{Message: "list boom", Kind: "internal"})
+	client, _ := standaloneClient(t, fake)
+	err := client.Watch(t.Context(), false, false, func([]Terminal) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "list boom") {
+		t.Fatalf("Watch error = %v, want list boom", err)
+	}
+}
+
 func TestRunLaunchesCommandThroughCredentialHelper(t *testing.T) {
 	fake := StartFakeCore(t)
 	client, _ := standaloneClient(t, fake)

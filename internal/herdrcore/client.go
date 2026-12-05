@@ -242,7 +242,12 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 		}()
 		// Cancellation closes the events transport, which ends the reader.
 		defer func() { cancel(); <-read }()
+		var ran bool
 		err := c.do(watchCtx, nil, func(s *session) error {
+			ran = true
+			// Cancel watchCtx before inner c.do closes s and waits for hc connect,
+			// so an oversized terminal.list reply cannot block Wait.
+			defer cancel()
 			for {
 				select {
 				case <-read:
@@ -275,7 +280,7 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 				}
 			}
 		})
-		if err != nil {
+		if err != nil && !ran {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
