@@ -122,6 +122,9 @@ func TestListReturnsManagedAndUnmanagedTerminals(t *testing.T) {
 	if err != nil || len(unmanaged) != 2 || unmanaged[1].Address != "t3" {
 		t.Fatalf("unmanaged list %+v: %v", unmanaged, err)
 	}
+	if !slices.Equal(fake.ListAllArgs(), []bool{false, true, false}) {
+		t.Fatalf("terminal.list all flags = %v, want [false true false]", fake.ListAllArgs())
+	}
 }
 
 func TestResolveExactAddressWinsAndAmbiguityFails(t *testing.T) {

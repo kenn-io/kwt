@@ -199,7 +199,7 @@ func (c *Client) List(ctx context.Context, all, unmanaged bool) ([]Terminal, err
 	var terminals []Terminal
 	err := c.do(ctx, nil, func(s *session) error {
 		var err error
-		terminals, err = s.list(ctx, !unmanaged)
+		terminals, err = s.list(ctx, all, !unmanaged)
 		return err
 	})
 	if err != nil {
