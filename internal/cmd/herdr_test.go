@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,7 +25,6 @@ type fakeHerdrClient struct {
 	renameAddress string
 	renameID      string
 	err           error
-	listed        chan struct{}
 	watch         func(context.Context, bool, bool, func([]herdrcore.Terminal) error) error
 }
 
@@ -36,26 +34,11 @@ func (f *fakeHerdrClient) Run(ctx context.Context, opts herdrcore.RunOptions) (*
 }
 func (f *fakeHerdrClient) List(_ context.Context, _, unmanaged bool) ([]herdrcore.Terminal, error) {
 	f.listUnmanaged = unmanaged
-	if f.listed != nil && f.err == nil {
-		select {
-		case f.listed <- struct{}{}:
-		default:
-		}
-	}
 	return f.sessions, f.err
 }
 
-// Watch prints the fake listing once, then waits for cancellation.
 func (f *fakeHerdrClient) Watch(ctx context.Context, all, unmanaged bool, changed func([]herdrcore.Terminal) error) error {
-	if f.watch != nil {
-		return f.watch(ctx, all, unmanaged, changed)
-	}
-	terminals, _ := f.List(ctx, all, unmanaged)
-	if err := changed(terminals); err != nil {
-		return err
-	}
-	<-ctx.Done()
-	return ctx.Err()
+	return f.watch(ctx, all, unmanaged, changed)
 }
 
 func (f *fakeHerdrClient) Attach(ctx context.Context, address string) error {
@@ -276,38 +259,13 @@ func TestHerdrListRejectsConflictingFormats(t *testing.T) {
 	require.Error(t, cmd.Execute())
 }
 
-func TestHerdrWatchStopsWhenCanceled(t *testing.T) {
+func TestHerdrListWatchPrintsOnlyChanges(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	listed := make(chan struct{}, 1)
-	cmd := newHerdrCommand(&fakeHerdrClient{listed: listed})
-	cmd.SetContext(ctx)
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetArgs([]string{"list", "--watch"})
-	done := make(chan error, 1)
-	go func() { done <- cmd.Execute() }()
-	select {
-	case <-listed:
-	case err := <-done:
-		t.Fatalf("watch exited before initial listing: %v", err)
-	case <-time.After(2 * time.Second):
-		t.Fatal("initial listing timed out")
-	}
-	cancel()
-	select {
-	case err := <-done:
-		require.ErrorIs(t, err, context.Canceled)
-	case <-time.After(2 * time.Second):
-		t.Fatal("watch did not promptly stop")
-	}
-}
-
-func TestHerdrListWatchPrintsOnlyChanges(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
 	first := []herdrcore.Terminal{{Address: "t1", Labels: map[string]string{"kwt.identifier": "one"}, State: "live"}}
 	second := []herdrcore.Terminal{{Address: "t1", Labels: map[string]string{"kwt.identifier": "two"}, State: "live"}}
+	listed := make(chan struct{})
 	f := &fakeHerdrClient{watch: func(ctx context.Context, all, unmanaged bool, changed func([]herdrcore.Terminal) error) error {
 		if !all || !unmanaged {
 			t.Errorf("Watch flags = %v, %v", all, unmanaged)
@@ -317,17 +275,26 @@ func TestHerdrListWatchPrintsOnlyChanges(t *testing.T) {
 				return err
 			}
 		}
-		return context.Canceled
+		close(listed)
+		<-ctx.Done()
+		return ctx.Err()
 	}}
 	cmd := newHerdrCommand(f)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SilenceUsage = true
-	cmd.SetContext(t.Context())
+	cmd.SetContext(ctx)
 	cmd.SetArgs([]string{"list", "--watch", "--json", "--all", "--include-unmanaged"})
-	require.ErrorIs(t, cmd.Execute(), context.Canceled)
-	assert.Equal(t, "[{\"address\":\"t1\",\"turn\":0,\"labels\":{\"kwt.identifier\":\"one\"},\"cwd\":\"\",\"state\":\"live\",\"keep\":false,\"reason\":\"\",\"created_ms\":0}]\n[{\"address\":\"t1\",\"turn\":0,\"labels\":{\"kwt.identifier\":\"two\"},\"cwd\":\"\",\"state\":\"live\",\"keep\":false,\"reason\":\"\",\"created_ms\":0}]\n", out.String())
+	done := make(chan error, 1)
+	go func() { done <- cmd.Execute() }()
+	<-listed
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	require.Len(t, lines, 2)
+	assert.Contains(t, lines[0], `"kwt.identifier":"one"`)
+	assert.Contains(t, lines[1], `"kwt.identifier":"two"`)
 }
 
 func TestHerdrRunDoesNotAttachOnUnknownOutcome(t *testing.T) {

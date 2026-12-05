@@ -209,13 +209,13 @@ func (f *FakeCore) serve(connection net.Conn) {
 		} else {
 			reply["result"] = result
 		}
-		if encoder.Encode(reply) != nil {
-			return
-		}
 		if request.Method == "events.subscribe" {
 			f.mu.Lock()
 			f.subs[connection] = struct{}{}
 			f.mu.Unlock()
+		}
+		if encoder.Encode(reply) != nil {
+			return
 		}
 	}
 }
