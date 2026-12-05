@@ -1,17 +1,18 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
@@ -22,6 +23,7 @@ import (
 type herdrClient interface {
 	Run(context.Context, herdrcore.RunOptions) (*herdrcore.Terminal, error)
 	List(context.Context, bool, bool) ([]herdrcore.Terminal, error)
+	Watch(context.Context, bool, bool, func([]herdrcore.Terminal) error) error
 	Attach(context.Context, string) error
 	Kill(context.Context, string) error
 	Rename(context.Context, string, string) error
@@ -111,12 +113,8 @@ func newHerdrListCommand(client herdrClient) *cobra.Command {
 		Use: "list", Short: "List local Core terminals", Args: cobra.NoArgs,
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)
-			refresh := func() error {
+			render := func(out io.Writer, terminals []herdrcore.Terminal) error {
 				if err := ctx.Err(); err != nil {
-					return err
-				}
-				terminals, err := client.List(ctx, all, unmanaged)
-				if err != nil {
 					return err
 				}
 				if terminals == nil {
@@ -124,9 +122,9 @@ func newHerdrListCommand(client herdrClient) *cobra.Command {
 				}
 				switch {
 				case asJSON:
-					return json.NewEncoder(cmd.OutOrStdout()).Encode(terminals)
+					return json.NewEncoder(out).Encode(terminals)
 				case asCSV:
-					writer := csv.NewWriter(cmd.OutOrStdout())
+					writer := csv.NewWriter(out)
 					if err := writer.Write([]string{"address", "identifier", "context", "state", "cwd"}); err != nil {
 						return err
 					}
@@ -138,7 +136,7 @@ func newHerdrListCommand(client herdrClient) *cobra.Command {
 					writer.Flush()
 					return writer.Error()
 				default:
-					writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+					writer := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 					if _, err := fmt.Fprintln(writer, "ADDRESS\tIDENTIFIER\tCONTEXT\tSTATE\tDIRECTORY"); err != nil {
 						return err
 					}
@@ -150,31 +148,32 @@ func newHerdrListCommand(client herdrClient) *cobra.Command {
 					return writer.Flush()
 				}
 			}
-			if err := refresh(); err != nil {
+			// A listing identical to the last one printed is skipped.
+			var previous []byte
+			print := func(terminals []herdrcore.Terminal) error {
+				var output bytes.Buffer
+				if err := render(&output, terminals); err != nil || bytes.Equal(previous, output.Bytes()) {
+					return err
+				}
+				previous = output.Bytes()
+				_, err := cmd.OutOrStdout().Write(previous)
 				return err
 			}
-			if !watch {
-				return nil
+			if watch {
+				return client.Watch(ctx, all, unmanaged, print)
 			}
-			ticker := time.NewTicker(5 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-ticker.C:
-					if err := refresh(); err != nil {
-						return err
-					}
-				}
+			terminals, err := client.List(ctx, all, unmanaged)
+			if err != nil {
+				return err
 			}
+			return print(terminals)
 		}),
 	}
 	command.Flags().BoolVar(&all, "all", false, "Include finished terminal records")
 	command.Flags().BoolVar(&unmanaged, "include-unmanaged", false, "Also list local terminals kwt did not start")
 	command.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	command.Flags().BoolVar(&asCSV, "csv", false, "Output CSV")
-	command.Flags().BoolVarP(&watch, "watch", "w", false, "Refresh every five seconds until canceled")
+	command.Flags().BoolVarP(&watch, "watch", "w", false, "Print again after each change Core reports, until canceled")
 	command.MarkFlagsMutuallyExclusive("json", "csv")
 	return command
 }
