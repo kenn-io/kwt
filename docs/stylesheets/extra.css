@@ -87,6 +87,20 @@ body {
   color: var(--md-accent-fg-color);
 }
 
+/* Material hides the header logo below 76.25em; keep the app mark beside the
+   drawer button on narrow screens. */
+@media screen and (max-width: 76.234375em) {
+  .md-header__button.md-logo {
+    display: inline-block;
+    margin-left: 0;
+    padding-left: 0;
+  }
+
+  .md-header__button[for="__drawer"] {
+    order: -1;
+  }
+}
+
 @media screen and (min-width: 76.25em) {
   .md-content__inner {
     max-width: 58rem;

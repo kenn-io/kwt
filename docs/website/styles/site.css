@@ -92,6 +92,7 @@ a:hover {
 }
 
 .site-header {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -117,6 +118,52 @@ a:hover {
 .site-header nav a:hover,
 .site-header nav a[aria-current="page"] {
   color: var(--text);
+}
+
+.nav-menu {
+  display: none;
+}
+
+.nav-menu summary {
+  display: flex;
+  padding: 0.2rem;
+  color: var(--muted);
+  border-radius: 3px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.nav-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.nav-menu summary:hover,
+.nav-menu[open] summary {
+  color: var(--text);
+  background: var(--panel);
+}
+
+.nav-menu-panel {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% - 0.25rem);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 11rem;
+  padding: 0.4rem;
+  background: var(--panel);
+  border: 1px solid var(--rule-strong);
+  border-radius: 6px;
+}
+
+.site-header .nav-menu-panel a {
+  padding: 0.55rem 0.7rem;
+  border-radius: 3px;
+}
+
+.site-header .nav-menu-panel a:hover {
+  background: var(--panel-raised);
 }
 
 .sr-only {
@@ -186,12 +233,20 @@ kbd {
 
 .wordmark {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
+  gap: 0.5rem;
   color: var(--text);
   font-family: var(--mono);
   font-size: 1.05rem;
   font-weight: 700;
   text-decoration: none;
+}
+
+/* The mark's tile matches the page background; outline it so it reads. */
+.wordmark img {
+  flex: 0 0 auto;
+  border-radius: 5px;
+  box-shadow: 0 0 0 1px var(--rule-strong);
 }
 
 main {
@@ -814,15 +869,13 @@ dialog img {
   }
 
   .site-header {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 0.7rem;
-    padding: 1rem 0;
+    min-height: 3.75rem;
+    gap: 0.75rem;
   }
 
   .site-header nav {
-    width: 100%;
-    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 0.75rem;
   }
 
   .repo-meta {
@@ -856,6 +909,18 @@ dialog img {
 
   .site-footer {
     flex-direction: column;
+  }
+}
+
+/* The widest header (404, with a text GitHub link) needs 350px; fold the
+   text links into the menu only below that, on 320-class phones. */
+@media (max-width: 359px) {
+  .site-header nav > a:not(.repo) {
+    display: none;
+  }
+
+  .nav-menu {
+    display: block;
   }
 }
 

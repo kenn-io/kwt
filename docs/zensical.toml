@@ -51,6 +51,9 @@ homepage = "/"
 [project.theme]
 variant = "modern"
 custom_dir = "overrides"
+# The website tier publishes the app mark at the site root.
+logo = "/favicon.svg"
+favicon = "/favicon.svg"
 # stylesheets/fonts.css self-hosts the theme's Inter and JetBrains Mono.
 font = false
 features = [
