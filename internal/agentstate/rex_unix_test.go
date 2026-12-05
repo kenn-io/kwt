@@ -364,7 +364,7 @@ func TestRexRecorderLiveDetachedHookPreservesRootRecord(t *testing.T) {
 			if r.ID == "" && r.App == "rootprog" && r.State == "idle" {
 				view.root = true
 			}
-			if r.ID == RexRecordID && r.App == "claude" && r.State == "blocked" && r.Kind == "permission" {
+			if r.ID == RexRecordID {
 				view.kwt = true
 				view.kwtApp = r.App
 				view.kwtState = r.State
