@@ -24,6 +24,7 @@ type herdrClient interface {
 	List(context.Context, bool, bool) ([]herdrcore.Terminal, error)
 	Attach(context.Context, string) error
 	Kill(context.Context, string) error
+	Rename(context.Context, string, string) error
 }
 
 func init() { rootCmd.AddCommand(newHerdrCommand(herdrcore.NewClient())) }
@@ -31,17 +32,18 @@ func init() { rootCmd.AddCommand(newHerdrCommand(herdrcore.NewClient())) }
 func newHerdrCommand(client herdrClient) *cobra.Command {
 	parent := &cobra.Command{
 		Use: "herdr", Short: "Manage Herdr Core terminals for long-running commands",
-		Long: `Run, list, attach to, and stop local Herdr Core terminals.
-Listing can include terminals kwt did not start; attach and kill act only on kwt-managed terminals.
+		Long: `Run, list, attach to, stop, and rename local Herdr Core terminals.
+Listing can include terminals kwt did not start; attach, kill, and rename act only on kwt-managed terminals.
 Requires hc (Herdr Core), separate from the older herdr multiplexer.
 Terminals outlive kwt. Finished commands retain Core's history by default.
 Workspace commands use workspace.backend; tmux remains the default.`,
 		Example: `  kwt herdr run -w feature/auth --id dev "npm run dev"
   kwt herdr list --all --json
   kwt herdr attach dev
-  kwt herdr kill dev`,
+  kwt herdr kill dev
+  kwt herdr rename t7 -- api`,
 	}
-	parent.AddCommand(newHerdrRunCommand(client), newHerdrListCommand(client), newHerdrAttachCommand(client), newHerdrKillCommand(client), newHerdrHelperCommand())
+	parent.AddCommand(newHerdrRunCommand(client), newHerdrListCommand(client), newHerdrAttachCommand(client), newHerdrKillCommand(client), newHerdrRenameCommand(client), newHerdrHelperCommand())
 	return parent
 }
 
@@ -252,6 +254,28 @@ func newHerdrKillCommand(client herdrClient) *cobra.Command {
 	command.Flags().BoolVar(&all, "all", false, "Select all kwt-managed local terminals, including finished records")
 	command.Flags().BoolVar(&force, "force", false, "Skip confirmation")
 	return command
+}
+
+func newHerdrRenameCommand(client herdrClient) *cobra.Command {
+	return &cobra.Command{
+		Use: "rename <address-or-pattern> -- <identifier>", Short: "Rename a kwt-managed Core terminal",
+		Args: cobra.ExactArgs(2),
+		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+			terminals, err := client.List(commandContext(cmd), true, false)
+			if err != nil {
+				return err
+			}
+			terminal, err := herdrcore.Resolve(terminals, args[0])
+			if err != nil {
+				return err
+			}
+			if err := client.Rename(commandContext(cmd), terminal.Address, args[1]); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Renamed Core terminal %s to %s\n", terminal.Address, args[1])
+			return nil
+		}),
+	}
 }
 
 // This helper is launched directly by Core, before any shell or repository

@@ -257,6 +257,31 @@ func (c *Client) Attach(ctx context.Context, address string) error {
 	return c.attach(ctx, strippedEnvironment(nil), address)
 }
 
+// Rename changes only a kwt-managed terminal's identifier label. Core's
+// address, name, and running program remain unchanged.
+func (c *Client) Rename(ctx context.Context, address, identifier string) error {
+	if strings.TrimSpace(identifier) == "" {
+		return fmt.Errorf("a non-empty identifier is required")
+	}
+	err := c.do(ctx, nil, func(s *session) error {
+		terminal, err := getManaged(ctx, s, address)
+		if err != nil {
+			return err
+		}
+		if ReservedContext(terminal.Context()) {
+			return fmt.Errorf("workspace terminals cannot be renamed")
+		}
+		return s.call(ctx, "terminal.label", map[string]any{
+			"terminal": address,
+			"labels":   map[string]string{labelIdentifier: identifier},
+		}, nil)
+	})
+	if err != nil {
+		return fmt.Errorf("rename Core terminal %s: %w", address, err)
+	}
+	return nil
+}
+
 func (c *Client) Kill(ctx context.Context, address string) error {
 	return c.do(ctx, nil, func(s *session) error {
 		terminal, err := getManaged(ctx, s, address)
