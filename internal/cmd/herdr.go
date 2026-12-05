@@ -21,7 +21,7 @@ import (
 
 type herdrClient interface {
 	Run(context.Context, herdrcore.RunOptions) (*herdrcore.Terminal, error)
-	List(context.Context, bool) ([]herdrcore.Terminal, error)
+	List(context.Context, bool, bool) ([]herdrcore.Terminal, error)
 	Attach(context.Context, string) error
 	Kill(context.Context, string) error
 }
@@ -31,7 +31,8 @@ func init() { rootCmd.AddCommand(newHerdrCommand(herdrcore.NewClient())) }
 func newHerdrCommand(client herdrClient) *cobra.Command {
 	parent := &cobra.Command{
 		Use: "herdr", Short: "Manage Herdr Core terminals for long-running commands",
-		Long: `Run, list, attach to, and stop local kwt-managed Herdr Core terminals.
+		Long: `Run, list, attach to, and stop local Herdr Core terminals.
+Listing can include terminals kwt did not start; attach and kill act only on kwt-managed terminals.
 Requires hc (Herdr Core), separate from the older herdr multiplexer.
 Terminals outlive kwt. Finished commands retain Core's history by default.
 Workspace commands use workspace.backend; tmux remains the default.`,
@@ -103,16 +104,16 @@ replacement shell. On a launch error, inspect list --all before retrying.`,
 }
 
 func newHerdrListCommand(client herdrClient) *cobra.Command {
-	var all, asJSON, asCSV, watch bool
+	var all, unmanaged, asJSON, asCSV, watch bool
 	command := &cobra.Command{
-		Use: "list", Short: "List kwt-managed local Core terminals", Args: cobra.NoArgs,
+		Use: "list", Short: "List local Core terminals", Args: cobra.NoArgs,
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)
 			refresh := func() error {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				terminals, err := client.List(ctx, all)
+				terminals, err := client.List(ctx, all, unmanaged)
 				if err != nil {
 					return err
 				}
@@ -168,6 +169,7 @@ func newHerdrListCommand(client herdrClient) *cobra.Command {
 		}),
 	}
 	command.Flags().BoolVar(&all, "all", false, "Include finished terminal records")
+	command.Flags().BoolVar(&unmanaged, "include-unmanaged", false, "Also list local terminals kwt did not start")
 	command.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	command.Flags().BoolVar(&asCSV, "csv", false, "Output CSV")
 	command.Flags().BoolVarP(&watch, "watch", "w", false, "Refresh every five seconds until canceled")
@@ -183,7 +185,7 @@ func newHerdrAttachCommand(client herdrClient) *cobra.Command {
 	return &cobra.Command{
 		Use: "attach <address-or-pattern>", Short: "Attach to one kwt-managed Core terminal (Ctrl+\\ detaches)", Args: cobra.ExactArgs(1),
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
-			terminals, err := client.List(commandContext(cmd), false)
+			terminals, err := client.List(commandContext(cmd), false, false)
 			if err != nil {
 				return err
 			}
@@ -210,7 +212,7 @@ func newHerdrKillCommand(client herdrClient) *cobra.Command {
 			if !all && len(args) == 0 {
 				return fmt.Errorf("a terminal address or pattern, or --all, is required")
 			}
-			terminals, err := client.List(commandContext(cmd), true)
+			terminals, err := client.List(commandContext(cmd), true, false)
 			if err != nil {
 				return err
 			}

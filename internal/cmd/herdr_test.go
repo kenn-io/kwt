@@ -18,19 +18,21 @@ import (
 )
 
 type fakeHerdrClient struct {
-	sessions []herdrcore.Terminal
-	opts     herdrcore.RunOptions
-	attached string
-	killed   []string
-	err      error
-	listed   chan struct{}
+	sessions      []herdrcore.Terminal
+	opts          herdrcore.RunOptions
+	listUnmanaged bool
+	attached      string
+	killed        []string
+	err           error
+	listed        chan struct{}
 }
 
 func (f *fakeHerdrClient) Run(ctx context.Context, opts herdrcore.RunOptions) (*herdrcore.Terminal, error) {
 	f.opts = opts
 	return &herdrcore.Terminal{Address: "t1", State: "live"}, f.err
 }
-func (f *fakeHerdrClient) List(context.Context, bool) ([]herdrcore.Terminal, error) {
+func (f *fakeHerdrClient) List(_ context.Context, _, unmanaged bool) ([]herdrcore.Terminal, error) {
+	f.listUnmanaged = unmanaged
 	if f.listed != nil && f.err == nil {
 		select {
 		case f.listed <- struct{}{}:
@@ -39,6 +41,7 @@ func (f *fakeHerdrClient) List(context.Context, bool) ([]herdrcore.Terminal, err
 	}
 	return f.sessions, f.err
 }
+
 func (f *fakeHerdrClient) Attach(ctx context.Context, address string) error {
 	f.attached = address
 	return f.err
@@ -93,6 +96,48 @@ func TestHerdrListJSONIsEmptyArray(t *testing.T) {
 	assert.JSONEq(t, `[]`, out.String())
 }
 
+func TestHerdrListIncludeUnmanagedJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		args          []string
+		wantUnmanaged bool
+		wantJSON      string
+	}{
+		{
+			name:          "json output",
+			args:          []string{"list", "--json"},
+			wantUnmanaged: false,
+			wantJSON: `[{"address":"t3","title":"Claude","turn":3,"labels":{},"cwd":"","state":"live","keep":false,"reason":"","created_ms":0,
+				"status":{"state":"blocked","kind":"permission","msg":"Approve access","title":"Waiting"},
+				"records":{"kwt":{"app":"claude","state":"working","kind":"task","msg":"Running","title":"Build"}}}]`,
+		},
+		{
+			name:          "include unmanaged flag",
+			args:          []string{"list", "--include-unmanaged", "--json"},
+			wantUnmanaged: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initCommandTestConfig(t, t.TempDir())
+			f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{
+				Address: "t3", Title: "Claude", Turn: 3, Labels: map[string]string{}, State: "live",
+				Status:  &herdrcore.Status{State: "blocked", Kind: "permission", Msg: "Approve access", Title: "Waiting"},
+				Records: map[string]herdrcore.Status{"kwt": {App: "claude", State: "working", Kind: "task", Msg: "Running", Title: "Build"}},
+			}}}
+			cmd := newHerdrCommand(f)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetContext(t.Context())
+			cmd.SetArgs(tc.args)
+			require.NoError(t, cmd.Execute())
+			assert.Equal(t, tc.wantUnmanaged, f.listUnmanaged)
+			if tc.wantJSON != "" {
+				assert.JSONEq(t, tc.wantJSON, out.String())
+			}
+		})
+	}
+}
+
 func TestHerdrKillConfirmationAndAmbiguity(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
 	for _, tc := range []struct {
@@ -123,6 +168,9 @@ func TestHerdrKillConfirmationAndAmbiguity(t *testing.T) {
 				require.NoError(t, err)
 			}
 			assert.Len(t, f.killed, tc.wantKills)
+			if tc.name == "all" {
+				assert.False(t, f.listUnmanaged)
+			}
 		})
 	}
 }
