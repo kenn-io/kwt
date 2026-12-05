@@ -3,10 +3,12 @@ package herdrcore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // standaloneClient talks to fake through the same session code hc connect uses.
@@ -18,13 +20,225 @@ func standaloneClient(t *testing.T, fake *FakeCore) (*Client, *[]string) {
 			if err != nil {
 				return nil, err
 			}
-			return newSession(ctx, connection, connection, connection.Close)
+			stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
+			return newSession(ctx, connection, connection, func() error {
+				stop()
+				return connection.Close()
+			})
 		},
 		attach: func(_ context.Context, _ []string, address string) error {
 			attached = append(attached, address)
 			return nil
 		},
 	}, &attached
+}
+
+// await fails the test unless ch delivers within two seconds.
+func await[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out")
+		panic("unreachable")
+	}
+}
+
+func TestWatchListsAgainOnChange(t *testing.T) {
+	fake := StartFakeCore(t)
+	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
+	client, _ := standaloneClient(t, fake)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	listings := make(chan []Terminal, 4)
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Watch(ctx, false, false, func(terminals []Terminal) error {
+			listings <- terminals
+			return nil
+		})
+	}()
+	if got := await(t, listings); len(got) != 1 || got[0].Address != managed.Address || got[0].Status != nil {
+		t.Fatalf("initial listing: %+v", got)
+	}
+	fake.Update(managed.Address, func(terminal *Terminal) { terminal.Status = &Status{State: "blocked"} })
+	fake.Emit("event", map[string]any{"type": "status", "terminal": managed.Address})
+	if got := await(t, listings); got[0].Status == nil || got[0].Status.State != "blocked" {
+		t.Fatalf("changed listing: %+v", got)
+	}
+	fake.Emit("event", map[string]any{"type": "status", "terminal": "work/t7"})
+	fake.Emit("event", map[string]any{"type": "size", "terminal": managed.Address})
+	fake.Emit("event", map[string]any{"type": "foreground", "terminal": managed.Address})
+	fake.Emit("heartbeat", map[string]any{"seq": 2})
+	select {
+	case got := <-listings:
+		t.Fatalf("unexpected listing after ignored notifications: %+v", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	fake.Emit("missed", map[string]any{"seq": 3})
+	await(t, listings)
+	cancel()
+	if err := await(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch error = %v, want context canceled", err)
+	}
+}
+
+func TestWatchCoalescesChanges(t *testing.T) {
+	fake := StartFakeCore(t)
+	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
+	client, _ := standaloneClient(t, fake)
+	notifications := make(chan struct{}, 64)
+	client.onNotification = func() { notifications <- struct{}{} }
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	listed, release := make(chan int, 4), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		calls := 0
+		done <- client.Watch(ctx, false, false, func([]Terminal) error {
+			calls++
+			listed <- calls
+			if calls == 2 {
+				<-release
+			}
+			return nil
+		})
+	}()
+	await(t, listed)
+	fake.Emit("event", map[string]any{"terminal": managed.Address})
+	await(t, notifications)
+	await(t, listed)
+	for range 50 {
+		fake.Emit("event", map[string]any{"terminal": managed.Address})
+	}
+	for range 50 {
+		await(t, notifications)
+	}
+	close(release)
+	await(t, listed)
+	cancel()
+	if err := await(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch error = %v, want context canceled", err)
+	}
+	if got := fake.Calls("terminal.list"); got != 3 {
+		t.Fatalf("terminal.list calls = %d, want 3", got)
+	}
+}
+
+func TestWatchEndsWhenCoreGoes(t *testing.T) {
+	fake := StartFakeCore(t)
+	client, _ := standaloneClient(t, fake)
+	listed := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Watch(t.Context(), false, false, func([]Terminal) error {
+			listed <- struct{}{}
+			return nil
+		})
+	}()
+	await(t, listed)
+	fake.Stop()
+	if err := await(t, done); err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch error = %v, want Core disconnect", err)
+	}
+}
+
+func TestWatchUnblocksBlockedRelistWhenEventsDisconnect(t *testing.T) {
+	fake := StartFakeCore(t)
+	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
+	client, _ := standaloneClient(t, fake)
+	secondListStarted := make(chan struct{})
+	unblockList := make(chan struct{})
+	defer close(unblockList)
+	fake.BeforeList(func(call int) {
+		if call == 2 {
+			close(secondListStarted)
+			<-unblockList
+		}
+	})
+	listed := make(chan struct{}, 2)
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Watch(t.Context(), false, false, func([]Terminal) error {
+			listed <- struct{}{}
+			return nil
+		})
+	}()
+	await(t, listed)
+	fake.Emit("event", map[string]any{"type": "status", "terminal": managed.Address})
+	await(t, secondListStarted)
+	// Drop only the event stream while the second terminal.list is still blocked.
+	fake.CloseSubscribers()
+	if err := await(t, done); err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch error = %v, want event-stream disconnect", err)
+	}
+}
+
+func TestWatchUnblocksSecondConnectWhenEventsDisconnect(t *testing.T) {
+	fake := StartFakeCore(t)
+	secondDialStarted := make(chan struct{})
+	connects := 0
+	client := &Client{
+		connect: func(ctx context.Context, _ []string) (*session, error) {
+			connects++
+			if connects == 2 {
+				close(secondDialStarted)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			connection, err := (&net.Dialer{}).DialContext(ctx, "unix", fake.Socket())
+			if err != nil {
+				return nil, err
+			}
+			stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
+			return newSession(ctx, connection, connection, func() error {
+				stop()
+				return connection.Close()
+			})
+		},
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Watch(t.Context(), false, false, func([]Terminal) error { return nil })
+	}()
+	await(t, secondDialStarted)
+	fake.CloseSubscribers()
+	if err := await(t, done); err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch error = %v, want event-stream disconnect", err)
+	}
+}
+
+func TestWatchReturnsListErrorWhileEventsStayOpen(t *testing.T) {
+	fake := StartFakeCore(t)
+	fake.Fail("terminal.list", &RPCError{Message: "list boom", Kind: "internal"})
+	connects := 0
+	client := &Client{
+		connect: func(ctx context.Context, _ []string) (*session, error) {
+			connects++
+			waitForCancel := connects == 2
+			connection, err := (&net.Dialer{}).DialContext(ctx, "unix", fake.Socket())
+			if err != nil {
+				return nil, err
+			}
+			stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
+			return newSession(ctx, connection, connection, func() error {
+				if waitForCancel {
+					// Model hc connect blocking Wait until watchCtx cancels it.
+					<-ctx.Done()
+				}
+				stop()
+				return connection.Close()
+			})
+		},
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Watch(t.Context(), false, false, func([]Terminal) error { return nil })
+	}()
+	if err := await(t, done); err == nil || !strings.Contains(err.Error(), "list boom") {
+		t.Fatalf("Watch error = %v, want list boom", err)
+	}
 }
 
 func TestRunLaunchesCommandThroughCredentialHelper(t *testing.T) {
@@ -169,6 +383,52 @@ func TestKillRefusesUnmanagedTerminal(t *testing.T) {
 	}
 	if fake.Calls("terminal.kill") != 0 || len(fake.Terminals()) != 1 {
 		t.Fatal("unmanaged terminal changed")
+	}
+}
+
+func TestRenameSetsIdentifierLabel(t *testing.T) {
+	fake := StartFakeCore(t)
+	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true", labelIdentifier: "build"}})
+	client, _ := standaloneClient(t, fake)
+	if err := client.Rename(t.Context(), managed.Address, "api"); err != nil {
+		t.Fatal(err)
+	}
+	stored := fake.Terminals()[0]
+	if stored.Identifier() != "api" {
+		t.Fatalf("labels changed incorrectly: %v", stored.Labels)
+	}
+	if fake.Calls("terminal.label") != 1 {
+		t.Fatalf("terminal.label calls: %d", fake.Calls("terminal.label"))
+	}
+}
+
+func TestRenameRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		labels  map[string]string
+		value   string
+		wantErr string
+	}{
+		{name: "unmanaged", labels: map[string]string{}, value: "api", wantErr: "not a kwt-managed terminal"},
+		{name: "workspace", labels: map[string]string{labelManaged: "true", labelContext: ContextWorkspace}, value: "api", wantErr: "workspace terminals cannot be renamed"},
+		{name: "protected workspace", labels: map[string]string{labelManaged: "true", labelContext: ContextProtectedWorkspace}, value: "api", wantErr: "workspace terminals cannot be renamed"},
+		{name: "blank", labels: map[string]string{labelManaged: "true"}, value: "  ", wantErr: "a non-empty identifier is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			terminal := fake.Add(Terminal{Labels: tc.labels})
+			client, _ := standaloneClient(t, fake)
+			err := client.Rename(t.Context(), terminal.Address, tc.value)
+			if err == nil {
+				t.Fatal("Rename succeeded")
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Rename error %q does not contain %q", err, tc.wantErr)
+			}
+			if fake.Calls("terminal.label") != 0 {
+				t.Fatalf("rejected rename reached Core: %d calls", fake.Calls("terminal.label"))
+			}
+		})
 	}
 }
 

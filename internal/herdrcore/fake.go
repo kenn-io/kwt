@@ -35,6 +35,8 @@ type FakeCore struct {
 	listAllArgs []bool
 	failures    map[string]*RPCError
 	sent        []string
+	subs        map[net.Conn]struct{}
+	beforeList  func(call int)
 	wg          sync.WaitGroup
 }
 
@@ -49,7 +51,7 @@ func StartFakeCore(t TestingT) *FakeCore {
 	if err != nil {
 		t.Fatalf("fake Core directory: %v", err)
 	}
-	f := &FakeCore{socket: filepath.Join(dir, "core.sock"), calls: map[string]int{}, failures: map[string]*RPCError{}}
+	f := &FakeCore{socket: filepath.Join(dir, "core.sock"), calls: map[string]int{}, failures: map[string]*RPCError{}, subs: map[net.Conn]struct{}{}}
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", f.socket)
 	if err != nil {
 		_ = os.RemoveAll(dir)
@@ -70,7 +72,40 @@ func (f *FakeCore) Socket() string { return f.socket }
 // Stop closes the socket, as when Core is not running.
 func (f *FakeCore) Stop() {
 	_ = f.listener.Close()
+	f.mu.Lock()
+	for connection := range f.subs {
+		_ = connection.Close()
+	}
+	f.mu.Unlock()
 	f.wg.Wait()
+}
+
+// CloseSubscribers closes every active event-subscription connection without
+// closing non-subscriber connections.
+func (f *FakeCore) CloseSubscribers() {
+	f.mu.Lock()
+	for connection := range f.subs {
+		_ = connection.Close()
+	}
+	f.mu.Unlock()
+}
+
+// BeforeList installs a hook called outside FakeCore's lock before each
+// terminal.list reply. Pass nil to clear it.
+func (f *FakeCore) BeforeList(hook func(call int)) {
+	f.mu.Lock()
+	f.beforeList = hook
+	f.mu.Unlock()
+}
+
+// Emit sends a Core notification to every active events subscription. A
+// subscribed connection carries only notifications, as in Core's plain mode.
+func (f *FakeCore) Emit(method string, params any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for connection := range f.subs {
+		_ = json.NewEncoder(connection).Encode(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
+	}
 }
 
 // Add stores a terminal, assigning an address and creation time when absent.
@@ -180,6 +215,11 @@ func (f *FakeCore) serve(connection net.Conn) {
 	scanner := bufio.NewScanner(connection)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	encoder := json.NewEncoder(connection)
+	defer func() {
+		f.mu.Lock()
+		delete(f.subs, connection)
+		f.mu.Unlock()
+	}()
 	for scanner.Scan() {
 		var request struct {
 			ID     int             `json:"id"`
@@ -195,6 +235,18 @@ func (f *FakeCore) serve(connection net.Conn) {
 			reply["error"] = map[string]any{"code": -32000, "message": failure.Message, "data": map[string]string{"kind": failure.Kind, "hint": failure.Hint}}
 		} else {
 			reply["result"] = result
+		}
+		if request.Method == "events.subscribe" && failure == nil {
+			f.mu.Lock()
+			err := encoder.Encode(reply)
+			if err == nil {
+				f.subs[connection] = struct{}{}
+			}
+			f.mu.Unlock()
+			if err != nil {
+				return
+			}
+			continue
 		}
 		if encoder.Encode(reply) != nil {
 			return
@@ -226,7 +278,19 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 	switch method {
 	case "hello":
 		return map[string]any{"generation": protocolGeneration, "framed": false, "core": map[string]string{"id": "fake"}}, nil
+	case "events.subscribe":
+		if len(params.Labels) > 0 {
+			return nil, &RPCError{Message: "events.subscribe does not accept labels", Kind: "invalid_params"}
+		}
+		return map[string]any{"seq": 0, "terminals": []Terminal{}}, nil
 	case "terminal.list":
+		call := f.calls[method]
+		hook := f.beforeList
+		if hook != nil {
+			f.mu.Unlock()
+			hook(call)
+			f.mu.Lock()
+		}
 		f.listAllArgs = append(f.listAllArgs, params.All)
 		terminals := []Terminal{}
 		for _, t := range f.terminals {
@@ -251,6 +315,19 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 		}
 		f.sent = append(f.sent, params.Text)
 		return map[string]any{"turn": 0}, nil
+	case "terminal.label":
+		t := f.find(params.Terminal)
+		if t == nil {
+			return nil, notFound
+		}
+		for key, value := range params.Labels {
+			if value == "" {
+				delete(t.Labels, key)
+			} else {
+				t.Labels[key] = value
+			}
+		}
+		return *t, nil
 	case "terminal.kill":
 		t := f.find(params.Terminal)
 		if t == nil {

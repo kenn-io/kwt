@@ -1758,6 +1758,7 @@ kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach] 
 kwt herdr list [--all] [--include-unmanaged] [--json | --csv] [--watch]
 kwt herdr attach <address-or-pattern>
 kwt herdr kill [<address-or-pattern> | --all] [--force]
+kwt herdr rename <address-or-pattern> -- <identifier>
 ```
 
 `run` executes a shell command in the current directory or a resolved worktree.
@@ -1784,8 +1785,13 @@ have an uncertain outcome: inspect `kwt herdr list --all` before retrying.
 includes the Core address, name, title, turn, labels, argv, cwd, state, creation
 timestamp, exit code, agent status (`state`, `kind`, `app`, `msg`, and `title`),
 and child `records` by ID when supplied by Core. Terminals started by kwt have
-`labels["kwt.managed"]` set to `"true"`. `--watch` refreshes every five seconds
-and stops on cancellation; JSON and CSV cannot be combined.
+`labels["kwt.managed"]` set to `"true"`. `--watch` prints the initial
+listing and prints it again when Core reports a change that alters the output;
+it stays quiet for heartbeats and stops on cancellation. Changes that arrive
+while it reads cost one more read, not one each. If Core goes away or a
+relist fails, it writes an error to stderr and exits non-zero. It does not
+reconnect, so a front end can treat exit as the end of the stream. JSON and
+CSV cannot be combined.
 
 `attach` and `kill` accept an exact immutable address or a case-insensitive
 substring of the identifier, context, or name. Multiple matches require a
@@ -1794,6 +1800,10 @@ more specific pattern or exact address; no arbitrary terminal is selected.
 terminals, including finished records. Live terminals are killed before their
 records are removed; finished records are removed directly. Errors stop that
 operation and never trigger automatic retries.
+
+`rename` sets the `kwt.identifier` label through Core's `terminal.label` call.
+The Core address and name do not change. Patterns resolve like `attach` and
+`kill`; workspace terminals and empty identifiers are refused.
 
 These standalone commands keep their command-and-exit behavior regardless of
 `workspace.backend`. The optional [Core workspace

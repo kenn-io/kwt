@@ -93,8 +93,9 @@ type RunOptions struct {
 // never retries mutations: a disconnected launch or kill may already have taken
 // effect.
 type Client struct {
-	connect func(ctx context.Context, env []string) (*session, error)
-	attach  func(ctx context.Context, env []string, address string) error
+	connect        func(ctx context.Context, env []string) (*session, error)
+	attach         func(ctx context.Context, env []string, address string) error
+	onNotification func()
 }
 
 func NewClient() *Client { return &Client{connect: connectHC, attach: attachHC} }
@@ -199,9 +200,14 @@ func (c *Client) List(ctx context.Context, all, unmanaged bool) ([]Terminal, err
 	var terminals []Terminal
 	err := c.do(ctx, nil, func(s *session) error {
 		var err error
-		terminals, err = s.list(ctx, all, !unmanaged)
+		terminals, err = listOn(ctx, s, all, unmanaged)
 		return err
 	})
+	return terminals, err
+}
+
+func listOn(ctx context.Context, s *session, all, unmanaged bool) ([]Terminal, error) {
+	terminals, err := s.list(ctx, all, !unmanaged)
 	if err != nil {
 		return nil, err
 	}
@@ -209,6 +215,83 @@ func (c *Client) List(ctx context.Context, all, unmanaged bool) ([]Terminal, err
 		terminals = slices.DeleteFunc(terminals, func(t Terminal) bool { return t.State == "finished" })
 	}
 	return terminals, nil
+}
+
+// Watch follows Core's event stream and invokes changed for the initial list
+// and each batch of notifications that may alter the requested listing.
+func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]Terminal) error) error {
+	watchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	return c.do(watchCtx, nil, func(events *session) error {
+		// Cancel watchCtx before c.do closes events and waits for hc connect,
+		// so a child still writing an oversized reply cannot block Wait.
+		defer cancel()
+		if err := events.subscribe(watchCtx); err != nil {
+			return err
+		}
+		dirty := make(chan struct{}, 1)
+		dirty <- struct{}{}
+		var readErr error
+		read := make(chan struct{})
+		go func() {
+			readErr = events.changes(watchCtx, dirty, c.onNotification)
+			close(read)
+			// Cancel watchCtx after closing read so a blocked handshake or
+			// relist unblocks immediately and always observes readErr.
+			cancel()
+		}()
+		// Cancellation closes the events transport, which ends the reader.
+		defer func() { cancel(); <-read }()
+		var ran bool
+		err := c.do(watchCtx, nil, func(s *session) error {
+			ran = true
+			// Cancel watchCtx before inner c.do closes s and waits for hc connect,
+			// so an oversized terminal.list reply cannot block Wait.
+			defer cancel()
+			for {
+				select {
+				case <-read:
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					return readErr
+				case <-watchCtx.Done():
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					<-read
+					return readErr
+				case <-dirty:
+					terminals, err := listOn(watchCtx, s, all, unmanaged)
+					if err != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						select {
+						case <-read:
+							return readErr
+						default:
+							return err
+						}
+					}
+					if err := changed(terminals); err != nil {
+						return err
+					}
+				}
+			}
+		})
+		if err != nil && !ran {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			select {
+			case <-read:
+				return readErr
+			default:
+			}
+		}
+		return err
+	})
 }
 
 // Resolve deliberately refuses ambiguous patterns. Exact immutable addresses
@@ -255,6 +338,31 @@ func (c *Client) Attach(ctx context.Context, address string) error {
 		return err
 	}
 	return c.attach(ctx, strippedEnvironment(nil), address)
+}
+
+// Rename changes only a kwt-managed terminal's identifier label. Core's
+// address, name, and running program remain unchanged.
+func (c *Client) Rename(ctx context.Context, address, identifier string) error {
+	if strings.TrimSpace(identifier) == "" {
+		return fmt.Errorf("a non-empty identifier is required")
+	}
+	err := c.do(ctx, nil, func(s *session) error {
+		terminal, err := getManaged(ctx, s, address)
+		if err != nil {
+			return err
+		}
+		if ReservedContext(terminal.Context()) {
+			return fmt.Errorf("workspace terminals cannot be renamed")
+		}
+		return s.call(ctx, "terminal.label", map[string]any{
+			"terminal": address,
+			"labels":   map[string]string{labelIdentifier: identifier},
+		}, nil)
+	})
+	if err != nil {
+		return fmt.Errorf("rename Core terminal %s: %w", address, err)
+	}
+	return nil
 }
 
 func (c *Client) Kill(ctx context.Context, address string) error {

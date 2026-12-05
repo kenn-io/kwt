@@ -12,6 +12,13 @@ description: Release history for kwt
 - `kwt herdr list --json` now includes Core terminal `title`, `turn`, child
   `records`, and status `kind`, `msg`, and `title`; pass `--include-unmanaged`
   to include local terminals that kwt did not start.
+- Add `kwt herdr rename` to change the identifier label of a managed Core
+  terminal without changing its address or Core name.
+
+### Herdr Core live listing
+
+- `kwt herdr list --watch` now follows Core's event stream and prints a new
+  listing only when a reported change alters the output, without polling.
 
 ### Rex session lifecycle and Program Status
 
