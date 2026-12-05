@@ -185,9 +185,10 @@ The JSON result returns `session_name`, `tmux_socket_name`, and
 
 ## Track agent status with hooks
 
-Install kwt's hooks so tmux panes record when an agent is `working`, waiting
-for `approval` or `input`, or `done`. Terminal front ends such as Ghosthub use
-these pane markers to show which sessions need your attention.
+Install kwt's hooks so tmux panes, Rex panes, and Herdr Core terminals record
+when an agent is `working`, waiting for `approval` or `input`, or `done`.
+Terminal front ends such as Ghosthub use these markers to show which sessions
+need your attention.
 
 Preview which agent configs kwt would touch before writing anything:
 

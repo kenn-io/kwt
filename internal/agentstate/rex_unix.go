@@ -38,6 +38,10 @@ const (
 	paneLookupBudget = time.Second
 )
 
+func isCoreServerName(name string) bool {
+	return name == "herdr-core" || name == "hc"
+}
+
 func validTTYName(tty string) bool {
 	if strings.Contains(tty, "..") {
 		return false
@@ -45,19 +49,26 @@ func validTTYName(tty string) bool {
 	return validTTYPattern.MatchString(tty)
 }
 
-// resolveRexPaneTTY walks ancestors from pid to find the controlling TTY of
-// the pane running beneath the rex server process. It refuses to return any
-// TTY unless a rex server process is strictly above the TTY holder, never uses
-// the rex server's own TTY, and rejects hooks spawned beneath Codex's shared
-// app-server daemon (which can serve other panes while remaining a child of
-// the pane that launched it). An ancestor whose command line cannot be read
-// might be that daemon, so it is rejected too. The rex server is recognized by
-// name alone, because one that runs as another account hides its command line.
-func resolveRexPaneTTY(
+// resolvePaneTTY walks ancestors from pid to find the controlling TTY of the
+// Rex pane or Herdr Core terminal beneath its nearest server process. It
+// refuses to return any TTY unless that nearest server matches targets, sits
+// strictly above the TTY holder, and every ancestor with a controlling TTY
+// below the server shares that single TTY (blocking nested terminals that
+// inherited the outer environment). It also rejects hooks spawned beneath
+// Codex's shared app-server daemon (which can serve other panes while
+// remaining a child of the pane that launched it). An ancestor whose command
+// line cannot be read might be that daemon, so it is rejected too. Servers are
+// recognized by name alone, because one that runs as another account hides its
+// command line.
+func resolvePaneTTY(
 	ctx context.Context,
 	pid int,
+	targets paneTargets,
 	lookup func(context.Context, int) (procInfo, error),
 ) (string, bool) {
+	if !targets.any() {
+		return "", false
+	}
 	var foundTTY string
 	for range maxAncestorHops {
 		if pid <= 1 {
@@ -67,14 +78,23 @@ func resolveRexPaneTTY(
 		if err != nil {
 			return "", false
 		}
-		if filepath.Base(strings.TrimSpace(info.comm)) == "rex" {
-			return foundTTY, foundTTY != ""
+		server := filepath.Base(strings.TrimSpace(info.comm))
+		if server == "rex" {
+			return foundTTY, targets.rex && foundTTY != ""
+		}
+		if isCoreServerName(server) {
+			return foundTTY, targets.core && foundTTY != ""
 		}
 		if len(info.argv) == 0 || IsCodexAppServer(info.name, info.argv) {
 			return "", false
 		}
-		if foundTTY == "" && validTTYName(info.tty) {
-			foundTTY = "/dev/" + info.tty
+		if validTTYName(info.tty) {
+			ttyPath := "/dev/" + info.tty
+			if foundTTY == "" {
+				foundTTY = ttyPath
+			} else if foundTTY != ttyPath {
+				return "", false
+			}
 		}
 		if info.ppid <= 1 || info.ppid == pid {
 			return "", false
@@ -137,10 +157,10 @@ func lookupProcess(ctx context.Context, pid int) (procInfo, error) {
 	return info, nil
 }
 
-func writeRexPaneTTY(ctx context.Context, seq string) error {
+func writePaneTTY(ctx context.Context, targets paneTargets, seq string) error {
 	ctx, cancel := context.WithTimeout(ctx, paneLookupBudget)
 	defer cancel()
-	ttyPath, ok := resolveRexPaneTTY(ctx, os.Getpid(), lookupProcess)
+	ttyPath, ok := resolvePaneTTY(ctx, os.Getpid(), targets, lookupProcess)
 	if !ok {
 		return nil
 	}

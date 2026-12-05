@@ -15,8 +15,11 @@ description: Release history for kwt
 - Add `kwt herdr rename` to change the identifier label of a managed Core
   terminal without changing its address or Core name.
 
-### Rex session lifecycle and Program Status
+### Rex, Core, and Program Status
 
+- `kwt agent-hook` now emits OSC 7501 child Program Status records (`id=kwt`)
+  when `HC_TERMINAL_ID` is set and an agent runs directly inside a Herdr Core
+  terminal, preserving the terminal's root record and other child records.
 - `kwt rex ls --json` now includes a top-level `sessions` array (including
   windowless sessions, with `active_window_id` and `windows`) and per-terminal
   OSC 7501 `statuses` records when supported by the Rex server.

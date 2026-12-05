@@ -58,18 +58,72 @@ func TestRexRecorderGatesOnEnvironmentAndMapsHookEvents(t *testing.T) {
 		"\x1b]7501;id=kwt:state=clear\x1b\\",
 	}, written)
 
-	// Nested tmux inside Rex skips Rex OSC reporting.
-	nested := rec
-	nested.tmux = "/tmp/tmux-501/default,1,0"
-	written = nil
-	require.NoError(t, nested.Record(t.Context(), "working 1800000000 claude"))
-	assert.Empty(t, written)
+	for _, tc := range []struct {
+		name string
+		rec  RexRecorder
+		want bool
+	}{
+		{
+			name: "nested tmux inside Rex",
+			rec: func() RexRecorder {
+				r := rec
+				r.tmux = "/tmp/tmux-501/default,1,0"
+				return r
+			}(),
+		},
+		{
+			name: "non-Rex terminal with inherited block ID",
+			rec: func() RexRecorder {
+				r := rec
+				r.termProgram = "ghosthub"
+				return r
+			}(),
+		},
+		{
+			name: "Core terminal with non-Rex program",
+			rec:  RexRecorder{coreTerminal: "t469", termProgram: "ghostty"},
+			want: true,
+		},
+		{
+			name: "Core terminal nested in tmux",
+			rec:  RexRecorder{coreTerminal: "t469", termProgram: "ghostty", tmux: "/tmp/tmux-501/default,1,0"},
+		},
+		{
+			name: "empty Core terminal with non-Rex program",
+			rec:  RexRecorder{termProgram: "ghosthub"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			written = nil
+			tc.rec.writeSequence = func(_ context.Context, seq string) error {
+				written = append(written, seq)
+				return nil
+			}
+			require.NoError(t, tc.rec.Record(t.Context(), "working 1800000000 claude"))
+			if tc.want {
+				assert.Equal(t, []string{"\x1b]7501;id=kwt:state=working:app=claude\x1b\\"}, written)
+			} else {
+				assert.Empty(t, written)
+			}
+		})
+	}
+}
 
-	// Non-Rex terminal that inherited REX_BLOCK skips reporting.
-	leaked := rec
-	leaked.termProgram = "ghosthub"
-	require.NoError(t, leaked.Record(t.Context(), "working 1800000000 claude"))
-	assert.Empty(t, written)
+func TestNewRexRecorderReadsCoreTerminalEnvironment(t *testing.T) {
+	var written []string
+	record := func() {
+		rec := NewRexRecorder()
+		rec.writeSequence = func(_ context.Context, seq string) error {
+			written = append(written, seq)
+			return nil
+		}
+		require.NoError(t, rec.Record(t.Context(), "approval 1800000000 claude"))
+	}
+	t.Setenv("TMUX", "")
+	t.Setenv("TERM_PROGRAM", "ghostty")
+	t.Setenv("HC_TERMINAL_ID", "t469")
+	record()
+	assert.Equal(t, []string{"\x1b]7501;id=kwt:state=blocked:kind=permission:app=claude\x1b\\"}, written)
 }
 
 func TestIsCodexAppServer(t *testing.T) {
