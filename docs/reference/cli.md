@@ -1787,8 +1787,13 @@ have an uncertain outcome: inspect `kwt herdr list --all` before retrying.
 includes the Core address, name, title, turn, labels, argv, cwd, state, creation
 timestamp, exit code, agent status (`state`, `kind`, `app`, `msg`, and `title`),
 and child `records` by ID when supplied by Core. Terminals started by kwt have
-`labels["kwt.managed"]` set to `"true"`. `--watch` refreshes every five seconds
-and stops on cancellation; JSON and CSV cannot be combined.
+`labels["kwt.managed"]` set to `"true"`. `--watch` prints the initial
+listing and prints it again when Core reports a change that alters the output;
+it stays quiet for heartbeats and stops on cancellation. Changes that arrive
+while it reads cost one more read, not one each. If Core goes away or a
+relist fails, it writes an error to stderr and exits non-zero. It does not
+reconnect, so a front end can treat exit as the end of the stream. JSON and
+CSV cannot be combined.
 
 `attach` and `kill` accept an exact immutable address or a case-insensitive
 substring of the identifier, context, or name. Multiple matches require a

@@ -15,6 +15,11 @@ description: Release history for kwt
 - Add `kwt herdr rename` to change the identifier label of a managed Core
   terminal without changing its address or Core name.
 
+### Herdr Core live listing
+
+- `kwt herdr list --watch` now follows Core's event stream and prints a new
+  listing only when a reported change alters the output, without polling.
+
 ### Rex, Core, and Program Status
 
 - `kwt agent-hook` now emits OSC 7501 child Program Status records (`id=kwt`)

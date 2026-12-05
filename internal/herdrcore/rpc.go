@@ -184,6 +184,43 @@ func (s *session) kill(ctx context.Context, address string) error {
 	return s.call(ctx, "terminal.kill", map[string]string{"terminal": address}, nil)
 }
 
+func (s *session) subscribe(ctx context.Context) error {
+	return s.call(ctx, "events.subscribe", map[string]any{}, nil)
+}
+
+func (s *session) changes(ctx context.Context, dirty chan<- struct{}, onNotification func()) error {
+	for {
+		if !s.scanner.Scan() {
+			err := s.scanner.Err()
+			if err == nil {
+				err = io.ErrUnexpectedEOF
+			}
+			return fmt.Errorf("herdr Core events: connection closed: %w", contextOr(ctx, err))
+		}
+		var message struct {
+			Method string `json:"method"`
+			Params struct {
+				Type     string `json:"type"`
+				Terminal string `json:"terminal"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal(s.scanner.Bytes(), &message); err != nil {
+			return fmt.Errorf("herdr Core events: decode notification: %w", err)
+		}
+		if message.Method == "missed" ||
+			(message.Method == "event" && ValidAddress(message.Params.Terminal) &&
+				message.Params.Type != "size" && message.Params.Type != "foreground") {
+			select {
+			case dirty <- struct{}{}:
+			default:
+			}
+		}
+		if onNotification != nil {
+			onNotification()
+		}
+	}
+}
+
 // remove deletes a finished record. A record already gone is not an error.
 func (s *session) remove(ctx context.Context, address string) error {
 	err := s.call(ctx, "terminal.rm", map[string]string{"terminal": address}, nil)
