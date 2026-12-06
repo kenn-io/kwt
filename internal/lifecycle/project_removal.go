@@ -396,10 +396,11 @@ func incompleteProtectedAuthority(cause error) error {
 
 func classifyProjectRemovalFailure(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		waitErr, details := lockWaitDetails(err, nil)
 		return projectRemovalError(
 			service.ProtectedEndpointInventoryIncomplete,
-			"project removal could not acquire endpoint authority",
-			true, nil, err,
+			formatLockWaitMessage("project removal could not acquire endpoint authority", waitErr),
+			true, details, err,
 		)
 	}
 	return projectRemovalInternal(err)

@@ -550,6 +550,11 @@ func snapshotCandidateWorktrees(
 		}
 	}
 	if err := ctx.Err(); err != nil {
+		for _, snapErr := range snapshotErrors {
+			if _, ok := errors.AsType[*shared.LockWaitError](snapErr); ok {
+				return nil, snapErr
+			}
+		}
 		return nil, err
 	}
 

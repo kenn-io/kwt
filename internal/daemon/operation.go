@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/kwt/service"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 const (
@@ -689,13 +690,26 @@ func (h *OperationHub) finish(
 }
 
 func operationFailure(err error) service.Descriptor {
-	var typed *service.Error
-	if errors.As(err, &typed) {
+	if _, ok := errors.AsType[*service.Error](err); ok {
 		return publicErrorDescriptor(err)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		message := "operation was canceled"
+		var details map[string]any
+		if waitErr, ok := errors.AsType[*shared.LockWaitError](err); ok && waitErr.Holder != nil && waitErr.Holder.PID > 0 {
+			details = map[string]any{"lock_holder_pid": waitErr.Holder.PID}
+			if waitErr.Holder.Command != "" {
+				details["lock_holder_command"] = waitErr.Holder.Command
+				message = fmt.Sprintf("%s (worktree lock held by pid %d, %s)", message, waitErr.Holder.PID, waitErr.Holder.Command)
+			} else {
+				message = fmt.Sprintf("%s (worktree lock held by pid %d)", message, waitErr.Holder.PID)
+			}
+		}
 		return service.Descriptor{
-			Code: service.OperationOutcomeUnknown, Message: "operation was canceled", Retryable: false,
+			Code:      service.OperationOutcomeUnknown,
+			Message:   message,
+			Retryable: false,
+			Details:   allowedProblemDetails(service.OperationOutcomeUnknown, details),
 		}
 	}
 	return publicErrorDescriptor(err)

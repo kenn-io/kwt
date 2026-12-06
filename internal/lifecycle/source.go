@@ -252,22 +252,56 @@ func inventorySourceFailure(message string, err error) error {
 	return service.NewError(service.InventoryFailed, message, false, nil, err)
 }
 
+func lockWaitDetails(err error, base map[string]any) (*shared.LockWaitError, map[string]any) {
+	waitErr, ok := errors.AsType[*shared.LockWaitError](err)
+	if !ok || waitErr.Holder == nil || waitErr.Holder.PID <= 0 {
+		return nil, base
+	}
+	details := make(map[string]any, len(base)+2)
+	for key, value := range base {
+		details[key] = value
+	}
+	details["lock_holder_pid"] = waitErr.Holder.PID
+	if waitErr.Holder.Command != "" {
+		details["lock_holder_command"] = waitErr.Holder.Command
+	}
+	return waitErr, details
+}
+
+func formatLockWaitMessage(prefix string, waitErr *shared.LockWaitError) string {
+	if waitErr == nil || waitErr.Holder == nil || waitErr.Holder.PID <= 0 {
+		return prefix
+	}
+	if waitErr.Holder.Command != "" {
+		return fmt.Sprintf("%s (worktree lock held by pid %d, %s)", prefix, waitErr.Holder.PID, waitErr.Holder.Command)
+	}
+	return fmt.Sprintf("%s (worktree lock held by pid %d)", prefix, waitErr.Holder.PID)
+}
+
 func classifyInventoryError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var typed *service.Error
-	if errors.As(err, &typed) {
+	if _, ok := errors.AsType[*service.Error](err); ok {
 		return err
 	}
+	waitErr, details := lockWaitDetails(err, nil)
 	if errors.Is(err, context.DeadlineExceeded) {
 		return service.NewError(
-			service.InventoryTimeout, "inventory refresh timed out", true, nil, err,
+			service.InventoryTimeout,
+			formatLockWaitMessage("inventory refresh timed out", waitErr),
+			true,
+			details,
+			err,
 		)
 	}
 	if errors.Is(err, context.Canceled) {
 		return service.NewError(
-			service.InventoryFailed, "inventory refresh canceled", true, nil, err,
+			service.InventoryFailed,
+			formatLockWaitMessage("inventory refresh canceled", waitErr),
+			true,
+			details,
+			err,
 		)
 	}
 	return service.NewError(
@@ -482,6 +516,11 @@ func scanRepositories(
 	}
 	workers.Wait()
 	if err := ctx.Err(); err != nil {
+		for _, result := range results {
+			if _, ok := errors.AsType[*shared.LockWaitError](result.err); ok {
+				return nil, result.err
+			}
+		}
 		return nil, err
 	}
 	return results, nil
