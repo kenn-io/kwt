@@ -5,54 +5,124 @@ description: Release history for kwt
 
 # Changelog
 
-## Unreleased
+## 0.11.0
+
+<small>2026-12-06</small>
+
+kwt 0.11.0 adds an opt-in Herdr Core workspace backend and standalone Core
+terminal commands, expands Rex session lifecycle management and exposes the
+`go.kenn.io/kwt/rex` Go client, extends agent status hooks to Rex and Herdr
+Core while protecting hooks managed by other tools, adds `.kwt.toml` trust
+reporting and `kwt config trust`, and isolates unreadable worktrees and stalled
+daemon refreshes.
+
+### Herdr Core workspaces and terminals
+
+- Run workspaces in Herdr Core instead of tmux by setting
+  `backend = "herdr-core"` and an absolute `core_socket` path in `[workspace]`
+  in the global config. `kwt add`, `kwt open`, registered directory workspaces,
+  PR workspaces, and the dashboard work without tmux. tmux stays the default,
+  and Core workspaces reject multi-pane layouts.
+- Start long-running commands in Herdr Core terminals with `kwt herdr run`, and
+  manage them with `kwt herdr list`, `kwt herdr attach`, and `kwt herdr kill`.
+- `kwt herdr list --json` includes each terminal's `title`, `turn`, status
+  `kind`, `msg`, and `title`, and child `records`. Pass `--include-unmanaged`
+  to include local terminals kwt did not start; `attach` and `kill` still act
+  only on terminals kwt manages.
+- Rename a managed Herdr Core terminal with
+  `kwt herdr rename <terminal> -- <name>`. The terminal keeps its address and
+  Core name; workspace terminals and empty names are refused.
+- `kwt herdr list --watch` follows Core's event stream and prints a new listing
+  only when a reported change alters the output, without polling every five
+  seconds. It exits non-zero when Core goes away.
+
+### Rex session lifecycle and Go client
+
+- `kwt rex ls --json` adds a top-level `sessions` array (including sessions
+  with no windows, with `active_window_id` and `windows`) and per-terminal
+  OSC 7501 `statuses` records when supported by the Rex server.
+- Follow an entire Rex session with `kwt rex control --session SESSION_ID`,
+  which rereads the session when a pane's Program Status changes and accepts
+  window switching, creation, closing (with an explicit `window_id`), and
+  session or window renaming. `kwt rex attach --session SESSION_ID` attaches
+  without scanning every session.
+- Rename, close, or kill Rex sessions and windows with `kwt rex rename`,
+  `kwt rex close`, and `kwt rex kill`, supporting `--json` output. They exit
+  with status `3` when the target does not exist, and `kill` exits with status
+  `4` when the connection drops after dispatching `session.destroy`.
+- Go applications can import `go.kenn.io/kwt/rex` to create, reattach to,
+  rename, close, and kill Rex shells and sessions. Keyed creates require a
+  server that negotiates API revision 31.
 
 ### Agent hooks
 
-- `kwt agent-hook install` and `kwt agent-hook uninstall` now leave hooks
-  written by another manager (such as Skillshare or dotfiles) alone by default,
-  name who owns them, and accept `--replace` to take over or remove them.
-  Pre-sidecar hooks whose `kwt` binary path changed since installation need
-  `kwt agent-hook install --replace` once.
-- `kwt agent-hook status` now reports foreign marker hooks as present but not
-  owned by kwt (including `foreign` entries in `--json` output).
+- `kwt agent-hook` reports agent status via OSC 7501 child Program Status
+  records (`id=kwt`) when an agent runs directly inside a Rex pane or Herdr
+  Core terminal (`HC_TERMINAL_ID`), as well as tmux panes, without disturbing
+  the root record or nested tmux behavior. Front ends such as Ghosthub can show
+  when Claude Code, Codex, or `agy` is working, waiting, or done there.
+- `kwt agent-hook install` and `kwt agent-hook uninstall` leave hooks managed by
+  another tool (such as Skillshare or dotfiles) intact, name the owner, and
+  exit non-zero. Pass `--replace` to take them over or remove them.
+- `kwt agent-hook status` reports hooks owned by another tool as present but
+  not owned by kwt, in a `foreign` array with `--json`, instead of failing.
 
-### Herdr Core terminal listing
+### Configuration, trust, and setup
 
-- `kwt herdr list --json` now includes Core terminal `title`, `turn`, child
-  `records`, and status `kind`, `msg`, and `title`; pass `--include-unmanaged`
-  to include local terminals that kwt did not start.
-- Add `kwt herdr rename` to change the identifier label of a managed Core
-  terminal without changing its address or Core name.
+- `kwt projects --json` and `kwt workspace list --json` report `config_trust`
+  as `trusted`, `untrusted`, or `unsafe` for entries that have a `.kwt.toml`.
+  Entries without the file omit the field.
+- Trust a repository's or directory workspace's `.kwt.toml` without running
+  `kwt open` using `kwt config trust [path]`, which shows the file and records
+  trust if you agree. Without a terminal it refuses unless you pass `--yes`.
+- Set `setup_unreviewed_checkouts = true` in `[[repository_settings]]` to run
+  `setup_commands` for worktrees created by `kwt add <branch>`,
+  `kwt add --from`, the dashboard `b` picker, and `kwt pr import`. The setting
+  is off by default because these checkouts hold unreviewed files. `copy_files`
+  still never applies to them.
 
-### Herdr Core live listing
+### Resilience, diagnostics, and fixes
 
-- `kwt herdr list --watch` now follows Core's event stream and prints a new
-  listing only when a reported change alters the output, without polling.
+- A worktree whose `.git` file stalls on a permission prompt (such as macOS
+  TCC) or fails with a permission or I/O error no longer blocks `kwt list`,
+  `kwt status`, `kwt doctor`, `kwt prune`, `kwt remove`, or dashboard refreshes
+  for other worktrees. kwt reports that worktree as `unreadable`, and commands
+  that modify worktrees refuse it by name.
+- A stalled daemon inventory refresh no longer leaves `kwt list` waiting until
+  the daemon restarts. The refresh fails with `inventory_timeout`, and the next
+  request starts fresh.
+- `kwt daemon status` shows how long the oldest active work item has been
+  running. `kwt daemon status --json` and `/api/v1/status` report it as
+  `oldest_active_work_seconds`, omitted when idle.
+- When a worktree command or daemon inventory refresh times out or is canceled
+  while waiting for `kwt-worktree.lock`, the error names the holding process's
+  PID and command.
+- `kwt session restore --continue` no longer restarts a Claude Code turn you
+  stopped with `Esc`. A turn still continues if you pressed `Esc` before Claude
+  replied, or if another entry follows the interruption.
+- `layouts.default` no longer follows a symlinked `.kwt.toml`.
 
-### Rex, Core, and Program Status
+### Upgrade notes
 
-- `kwt agent-hook` now emits OSC 7501 child Program Status records (`id=kwt`)
-  when `HC_TERMINAL_ID` is set and an agent runs directly inside a Herdr Core
-  terminal, preserving the terminal's root record and other child records.
-- `kwt rex ls --json` now includes a top-level `sessions` array (including
-  windowless sessions, with `active_window_id` and `windows`) and per-terminal
-  OSC 7501 `statuses` records when supported by the Rex server.
-- Follow an entire Rex session with `kwt rex control --session SESSION_ID`,
-  covering every window's pane metadata and Program Status updates and allowing
-  window switching, creation, closing (with an explicit `window_id`), and
-  session or window renaming. `kwt rex control WINDOW_ID` keeps its existing
-  single-window behavior.
-- Pass `--session SESSION_ID` to `kwt rex attach` to skip scanning every
-  session when the owning session is already known.
-- Add one-shot lifecycle commands `kwt rex rename`, `kwt rex close`, and
-  `kwt rex kill`, supporting `--json` output (returning Rex's effective stored
-  label on `rename`), exiting with status `3` when the target session or window
-  does not exist, and exiting with status `4` when `kill` loses the connection
-  after dispatching `session.destroy`.
-- `kwt agent-hook` now emits OSC 7501 child Program Status records (`id=kwt`)
-  when an agent runs directly inside a Rex pane (without disturbing the pane's
-  root record or nested tmux behavior).
+- Hooks installed before 0.11.0 that point at a moved `kwt` executable path
+  need `kwt agent-hook install --replace` once.
+- If you used a symlinked `.kwt.toml` for `layouts.default`, replace it with a
+  regular file and trust it with `kwt config trust`.
+
+### Dependencies
+
+- Updated `go.kenn.io/kit` to `v0.63.0`, then to commit `143d68dbb400`.
+
+### Contributors
+
+Thanks to everyone who contributed to 0.11.0:
+[@cpcloud](https://github.com/cpcloud),
+[@mariusvniekerk](https://github.com/mariusvniekerk),
+[@mempko](https://github.com/mempko),
+[@salmonumbrella](https://github.com/salmonumbrella), and
+[@wesm](https://github.com/wesm).
+
+[Compare v0.10.0...v0.11.0](https://github.com/kenn-io/kwt/compare/v0.10.0...v0.11.0)
 
 ## 0.10.0
 

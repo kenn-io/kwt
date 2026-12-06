@@ -7,22 +7,25 @@ can use them directly.
 
 ## Choose an integration boundary
 
-| Boundary               | Use it when                                                                                                     |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------- |
-| CLI and JSON           | An agent, script, or remote shell can invoke `kwt` for each action.                                             |
-| Go services            | Your Go app wants inventory, removal, change inspection, or SSH services in process (`go.kenn.io/kwt`).         |
-| Go worktree package    | Your Go app wants locked Git worktree creation, recovery, warm spares, and cleanup (`go.kenn.io/kwt/worktree`). |
-| Local daemon           | A separate same-machine process needs shared live inventory, one lifecycle owner, or streamed operation events. |
-| tmux and Rex endpoints | Your terminal client owns rendering and needs kwt to prepare tmux sessions or bridge Rex windows.               |
+| Boundary                  | Use it when                                                                                                      |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| CLI and JSON              | An agent, script, or remote shell can invoke `kwt` for each action.                                              |
+| Go services               | Your Go app wants inventory, removal, change inspection, or SSH services in process (`go.kenn.io/kwt`).          |
+| Go worktree package       | Your Go app wants locked Git worktree creation, recovery, warm spares, and cleanup (`go.kenn.io/kwt/worktree`).  |
+| Go Rex client             | Your Go app wants to create, reattach to, rename, close, or kill Rex shells and sessions (`go.kenn.io/kwt/rex`). |
+| Local daemon              | A separate same-machine process needs shared live inventory, one lifecycle owner, or streamed operation events.  |
+| Workspace and Rex bridges | Your terminal client owns rendering and needs kwt to prepare tmux or Core workspaces or bridge Rex sessions.     |
 
 Start with the CLI unless process startup overhead or in-process composition
 forces a tighter boundary. The CLI keeps kwt's command behavior, JSON schemas,
 and exit statuses without requiring your client to implement daemon discovery.
 
-Go clients can use [the Rex package](https://pkg.go.dev/go.kenn.io/kwt/rex) to create and attach to a shell.
-With Rex 1.0.1 or later, pass the same `IdempotencyKey` when retrying a recent create request.
-Save the returned session and block IDs and pass them to `Attach` on reconnect.
-Cancel the attach context or close its input channel to detach and leave the shell running.
+Go clients can import [`go.kenn.io/kwt/rex`](https://pkg.go.dev/go.kenn.io/kwt/rex)
+to create, reattach to, rename, close, and kill Rex shells and sessions. Keyed
+creates (`IdempotencyKey`) require a Rex server that negotiates API revision 31
+(Rex 1.0.1 or newer). Save the returned session and block IDs and pass them to
+`Attach` on reconnect. Cancel the attach context or close its input channel to
+detach and leave the shell running.
 
 ## Use the Go packages in process
 
@@ -68,10 +71,12 @@ application choose lock locations, identity markers, and Git execution policy.
 
 Supporting packages:
 
+- [`go.kenn.io/kwt/rex`](https://pkg.go.dev/go.kenn.io/kwt/rex): create,
+  reattach to, control, rename, close, and kill Rex shells and sessions.
 - [`go.kenn.io/kwt/service`](https://pkg.go.dev/go.kenn.io/kwt/service): stable
   error descriptors and operation-event contracts.
 - [`go.kenn.io/kwt/pkg/models`](https://pkg.go.dev/go.kenn.io/kwt/pkg/models):
-  shared wire models, including tmux attachment policy.
+  shared wire models, including tmux and Core attachment fields.
 - [`go.kenn.io/kwt`](https://pkg.go.dev/go.kenn.io/kwt): root constructor
   options and service types.
 
@@ -84,9 +89,13 @@ fixed port or expose the daemon over a network.
 
 The versioned HTTP API serves live worktree inventory, repository-config trust,
 worktree and project removal, operation event streams, and reviewed SSH route
-and lease management, alongside status and graceful shutdown endpoints. Check
-the daemon's advertised capabilities before using an optional feature (for
-example `ssh.lease.connections.v1`).
+and lease management, alongside status (including `oldest_active_work_seconds`
+when work is active) and graceful shutdown endpoints. Check the daemon's
+advertised capabilities before using an optional feature (for example
+`ssh.lease.connections.v1`). Stalled inventory refreshes fail with
+`inventory_timeout` so subsequent requests start fresh, and contended
+`kwt-worktree.lock` timeouts include `lock_holder_pid` and redacted
+`lock_holder_command` details.
 
 See [Local service daemon](../design/daemon.md) for discovery, authentication,
 replacement, capabilities, routes, and errors. On a remote host, invoke that
@@ -123,7 +132,21 @@ with guarded inventory flags when attaching from a user selection. See
 [Attaching from other tools](../reference/cli.md#attaching-from-other-tools)
 for direct, adopted, nested, and protected behavior.
 
+When the host sets `workspace.backend = "herdr-core"`, workspace and inventory
+JSON records add `workspace_runtime: "herdr-core"`, `workspace_address`, and
+`workspace_created_ms`, omit `tmux_socket_name`, and report
+`tmux_attach_mode: "none"` (or `"protected"` for an imported pull request).
+Treat `workspace_address` and `workspace_created_ms` together as the exact
+observed identity, and do not attach with tmux when `tmux_attach_mode` is
+`"none"`. See [Choose Herdr Core](../workflows/agent-workspaces.md#choose-herdr-core)
+and [`kwt herdr`](../reference/cli.md#kwt-herdr).
+
 Additional hooks for embedding terminal front ends:
+
+- **Config trust status:** `kwt projects --json` and `kwt workspace list --json`
+  report `config_trust` as `trusted`, `untrusted`, or `unsafe` whenever a
+  `.kwt.toml` exists. Run `kwt config trust [path]` (or pass `--yes` without a
+  terminal) to record trust without calling `kwt open`.
 
 - **Terminal features:** set `KWT_TMUX_CLIENT_FEATURES` (for example
   `hyperlinks,RGB`) to forward client features via `tmux -T` on new attachments

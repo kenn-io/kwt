@@ -10,7 +10,10 @@ Choose Homebrew, a Go install, a prebuilt release archive, or a source build.
   `kwt prune --merged`.
 - Git 2.42.0 or newer on macOS and Linux, or Git for Windows
   2.53.0.windows.3 or newer, for `kwt pr import`.
-- tmux 2.1 or newer for workspace launch and `kwt tmux`.
+- Herdr Core (`hc`) for the optional
+  [Core workspace backend](../workflows/agent-workspaces.md#choose-herdr-core)
+  and `kwt herdr` terminal commands.
+- tmux 2.1 or newer for the default workspace backend and `kwt tmux`.
 - tmux 3.0 or newer for `kwt open --pane`, `destroy-unattached` handling, and
   `kwt session` conversation saving.
 - tmux 3.2 or newer for `KWT_TMUX_CLIENT_FEATURES` (3.4 or newer for hyperlink
@@ -18,7 +21,7 @@ Choose Homebrew, a Go install, a prebuilt release archive, or a source build.
 - Go 1.27.4 or newer for `go install` and source builds.
 
 Worktree commands (`add --no-launch`, `list`, `status`, `changes`, `exec`,
-`remove`, `doctor`, `prune`) work without tmux.
+`remove`, `doctor`, `prune`) and Herdr Core workspaces work without tmux.
 
 ## Install with Homebrew
 
@@ -37,10 +40,10 @@ kwt version
 
 ## Install with Go
 
-Install v0.10.0:
+Install v0.11.0:
 
 ```sh
-go install go.kenn.io/kwt/cmd/kwt@v0.10.0
+go install go.kenn.io/kwt/cmd/kwt@v0.11.0
 ```
 
 Go places the binary in `$(go env GOPATH)/bin` by default. Make sure that
@@ -59,7 +62,7 @@ go install go.kenn.io/kwt/cmd/kwt@latest
 ## Download a release archive
 
 The [GitHub Releases](https://github.com/kenn-io/kwt/releases) page provides
-v0.10.0 archives for:
+v0.11.0 archives for:
 
 - macOS 13 or newer on Apple silicon and Intel
 - Linux on ARM64 and AMD64

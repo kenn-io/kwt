@@ -4,20 +4,20 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>kwt: Workspace engine for local and remote coding agents</title>
-    <meta name="description" content="One Go binary and local daemon for parallel AI-assisted development: isolated Git worktrees and plain folders, tmux and Rex sessions, coding-agent status and reboot recovery, safe PR checkouts, and reviewed OpenSSH leases across machines.">
+    <meta name="description" content="One Go binary and local daemon for parallel AI-assisted development: isolated Git worktrees and plain folders, tmux, Herdr Core, and Rex sessions, coding-agent status and reboot recovery, safe PR checkouts, and reviewed OpenSSH leases across machines.">
     <link rel="canonical" href="https://kwt.sh/">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <link rel="alternate" type="text/markdown" href="https://kwt.sh/index.md">
     <link rel="stylesheet" href="/styles/site.css">
     <meta property="og:type" content="website">
     <meta property="og:title" content="kwt: Workspace engine for local and remote coding agents">
-    <meta property="og:description" content="One Go binary and local daemon for parallel AI-assisted development: isolated Git worktrees and plain folders, tmux and Rex sessions, coding-agent status and reboot recovery, safe PR checkouts, and reviewed OpenSSH leases across machines.">
+    <meta property="og:description" content="One Go binary and local daemon for parallel AI-assisted development: isolated Git worktrees and plain folders, tmux, Herdr Core, and Rex sessions, coding-agent status and reboot recovery, safe PR checkouts, and reviewed OpenSSH leases across machines.">
     <meta property="og:url" content="https://kwt.sh/">
     <meta property="og:site_name" content="kwt">
     <meta property="og:image" content="https://kwt.sh/docs/assets/og.png">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="kwt: Workspace engine for local and remote coding agents">
-    <meta name="twitter:description" content="One Go binary and local daemon for parallel AI-assisted development: isolated Git worktrees and plain folders, tmux and Rex sessions, coding-agent status and reboot recovery, safe PR checkouts, and reviewed OpenSSH leases across machines.">
+    <meta name="twitter:description" content="One Go binary and local daemon for parallel AI-assisted development: isolated Git worktrees and plain folders, tmux, Herdr Core, and Rex sessions, coding-agent status and reboot recovery, safe PR checkouts, and reviewed OpenSSH leases across machines.">
     <meta name="twitter:image" content="https://kwt.sh/docs/assets/og.png">
   </head>
   <body>
@@ -94,11 +94,11 @@
     <main id="main">
       <section class="hero" aria-labelledby="hero-title">
         <a class="hero-kicker" href="/docs/changelog/">
-          <strong>v0.10.0</strong>
-          <span>Agent hooks, reboot-safe session restore, pane mode, Rex bridge, Windows SSH</span>
+          <strong>v0.11.0</strong>
+          <span>Herdr Core backend, Rex lifecycle &amp; Go client, config trust, unreadable-worktree isolation</span>
         </a>
         <h1 id="hero-title">A workspace engine for local and remote coding agents.</h1>
-        <p class="lede">One Go binary and local daemon for parallel AI-assisted development: isolated Git worktrees and plain folders, tmux and Rex sessions, live coding-agent status and reboot-safe conversation recovery (Claude Code, Codex, Antigravity), safe pull-request checkouts, and reviewed OpenSSH connections across machines. Use the built-in dashboard and JSON CLI directly, or embed it in front ends and Go tools.</p>
+        <p class="lede">One Go binary and local daemon for parallel AI-assisted development: isolated Git worktrees and plain folders, tmux, Herdr Core, and Rex sessions, live coding-agent status and reboot-safe conversation recovery (Claude Code, Codex, Antigravity), safe pull-request checkouts, and reviewed OpenSSH connections across machines. Use the built-in dashboard and JSON CLI directly, or embed it in front ends and Go tools.</p>
         <figure class="dash">
           <img src="/assets/dashboard.svg" width="849" height="265" alt="The kwt dashboard listing six worktrees across the widget and router repositories, with columns for repo, branch, changes, heads, activity, and workspace. fix/flaky-status has one modified and two untracked files and is one commit ahead; feature/new-ui has a live workspace; contrib/pr-17 is two commits behind.">
         </figure>
@@ -119,11 +119,11 @@
             <button class="button install-copy" type="button" data-install-copy>Copy</button>
           </div>
         </div>
-        <p class="install-hint">Single Go binary. Prebuilt macOS, Linux, and Windows archives with checksums are on <a href="https://github.com/kenn-io/kwt/releases">GitHub Releases</a>. Needs Git 2.20+ and tmux 2.1+ (tmux 3.0+ for pane mode and conversation restore). See <a href="/docs/get-started/install/">all install options</a>.<span data-install-status aria-live="polite"></span></p>
+        <p class="install-hint">Single Go binary. Prebuilt macOS, Linux, and Windows archives with checksums are on <a href="https://github.com/kenn-io/kwt/releases">GitHub Releases</a>. Needs Git 2.20+ and tmux 2.1+ (tmux 3.0+ for pane mode and conversation restore) or Herdr Core. See <a href="/docs/get-started/install/">all install options</a>.<span data-install-status aria-live="polite"></span></p>
         <div class="actions">
           <a class="button primary" href="/guide/">Read the guide</a>
           <a class="button" href="/docs/">Documentation</a>
-          <a class="button" href="/docs/changelog/">What's new in 0.10</a>
+          <a class="button" href="/docs/changelog/">What's new in 0.11</a>
         </div>
       </section>
 
@@ -137,9 +137,10 @@
           <figcaption class="caption">Workspaces run on kwt's own tmux server (<code>tmux -L kwt</code>), separate from personal sessions. Imported pull requests stay inert until you review and attach.</figcaption>
         </figure>
         <ul class="interface-list">
-          <li><strong>kwt add -b &lt;branch&gt;</strong><span>Creates the branch, worktree, and tmux layout in one step. Pass <code>--no-launch</code> to skip tmux.</span></li>
+          <li><strong>kwt add -b &lt;branch&gt;</strong><span>Creates the branch, worktree, and workspace layout in one step. Pass <code>--no-launch</code> to skip session startup.</span></li>
           <li><strong>kwt open &lt;branch&gt; --pane</strong><span>Splits your current tmux window into another worktree with a login shell or a configured <code>--agent</code>.</span></li>
-          <li><strong>kwt workspace</strong><span>Registers plain folders as tmux workspaces and browses local or remote folder trees without registering them.</span></li>
+          <li><strong>Herdr Core backend</strong><span>Set <code>backend = "herdr-core"</code> in <code>[workspace]</code> to run workspaces without tmux, or manage standalone terminals with <code>kwt herdr</code>.</span></li>
+          <li><strong>kwt workspace</strong><span>Registers plain folders as workspaces, reports <code>config_trust</code>, and browses local or remote folder trees without registering them.</span></li>
           <li><strong>KWT_HOME</strong><span>Keeps config, project registry, saved sessions, and pull-request provenance in one isolated directory.</span></li>
         </ul>
       </section>
@@ -147,7 +148,7 @@
       <section class="site-section" aria-labelledby="agents-title">
         <div class="section-heading">
           <h2 id="agents-title">Agent sessions that survive reboots</h2>
-          <p>Install kwt's hooks once to track live agent status across tmux panes. When a machine reboots or tmux crashes, <code>kwt session restore</code> rebuilds your windows, pane layouts, and running Claude Code, Codex, and Antigravity CLI (<code>agy</code>) conversations.</p>
+          <p>Install kwt's hooks once to track live agent status across tmux panes, Rex panes, and Herdr Core terminals. When a machine reboots or tmux crashes, <code>kwt session restore</code> rebuilds your windows, pane layouts, and running Claude Code, Codex, and Antigravity CLI (<code>agy</code>) conversations.</p>
         </div>
         <figure class="term pipeline" style="max-width: none;">
           <pre><code><span class="ps1">$</span> <span class="cmd">kwt agent-hook install --dry-run</span>
@@ -164,7 +165,7 @@
           <article class="proof">
             <p class="proof-tag">Status badges</p>
             <h3><code>kwt agent-hook install</code></h3>
-            <p>Writes <code>working</code>, <code>approval</code>, <code>input</code>, or <code>done</code> onto each pane so terminal front ends flag sessions that need you. Preview config edits first with <code>--dry-run</code>.</p>
+            <p>Reports <code>working</code>, <code>approval</code>, <code>input</code>, or <code>done</code> onto tmux panes, Rex panes, and Herdr Core terminals so front ends flag sessions that need you. Preserves foreign hooks unless you pass <code>--replace</code>.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Reboot recovery</p>
@@ -174,12 +175,12 @@
           <article class="proof">
             <p class="proof-tag">Resume mid-turn</p>
             <h3><code>--continue</code></h3>
-            <p>Asks Codex and Claude Code to pick up turns interrupted when tmux stopped, skipping turns that were waiting for your approval or input.</p>
+            <p>Asks Codex and Claude Code to pick up turns interrupted when tmux stopped, skipping turns waiting for your approval or input and Claude Code turns stopped with <code>Esc</code>.</p>
           </article>
           <article class="proof">
             <p class="proof-tag">Rex bridge</p>
             <h3><code>kwt rex</code></h3>
-            <p>Lists Rex terminals, attaches from an ordinary terminal, opens new windows, and controls tiled splits and floating layers locally or over <code>REX_SERVER</code>.</p>
+            <p>Lists Rex sessions and Program Status records, attaches from an ordinary terminal, follows whole sessions with <code>control --session</code>, and renames, closes, or kills sessions and windows locally or over <code>REX_SERVER</code>.</p>
           </article>
         </div>
       </section>
@@ -277,8 +278,8 @@
             <ul class="interface-list">
               <li><strong>Terminal dashboard</strong><span><code>kwt</code> or <code>kwt tui</code>. Manage every local repo, folder workspace, and remote fleet host.</span></li>
               <li><strong>JSON CLI</strong><span>Stable schemas, error envelopes, and exit codes for agents, editors, and shell scripts.</span></li>
-              <li><strong>Go packages</strong><span><code>go.kenn.io/kwt</code> for inventory, removal, inspection, and SSH; <code>go.kenn.io/kwt/worktree</code> for locked Git worktrees and warm spares.</span></li>
-              <li><strong>Terminal and SSH endpoints</strong><span><code>kwt open --start-session</code>, <code>kwt rex control</code>, and <code>kwt ssh lease --json</code> for custom front ends.</span></li>
+              <li><strong>Go packages</strong><span><code>go.kenn.io/kwt</code> for inventory, removal, inspection, and SSH; <code>go.kenn.io/kwt/worktree</code> for locked Git worktrees; <code>go.kenn.io/kwt/rex</code> for reconnectable Rex shells and sessions.</span></li>
+              <li><strong>Terminal and SSH endpoints</strong><span><code>kwt open --start-session</code>, <code>kwt herdr list --watch</code>, <code>kwt rex control --session</code>, and <code>kwt ssh lease --json</code> for custom front ends.</span></li>
             </ul>
             <div class="actions">
               <a class="button" href="/docs/integrations/embedding/">Embed and connect kwt</a>

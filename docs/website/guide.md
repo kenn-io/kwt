@@ -35,7 +35,10 @@ Define reusable commands under `[agents]` and combine them into pane presets
 under `[[layouts.presets]]` with `panes = ["agent:codex", "agent:roborev", ""]`.
 An empty string opens a plain shell pane. Select a layout with `--layout`, the
 dashboard `L` key, or `layouts.default`. Set `none` for a single blank pane. A
-trusted repository `.kwt.toml` can choose a project-specific default.
+trusted regular repository `.kwt.toml` (trusted interactively or with
+`kwt config trust`) can choose a project-specific default. To run workspaces in
+Herdr Core instead of tmux, set `backend = "herdr-core"` and `core_socket` in
+`[workspace]`.
 
 See [Configure a layout](https://kwt.sh/docs/workflows/agent-workspaces/#configure-a-layout).
 
@@ -55,14 +58,16 @@ and [kwt open](https://kwt.sh/docs/reference/cli/#kwt-open).
 ## 5. Track agents and restore sessions
 
 Run `kwt agent-hook install` to wire up hooks for Claude Code, Codex, and
-Antigravity CLI (`agy`) whenever their config directories exist. Each pane
-records `working`, `approval`, `input`, or `done` and keeps saved session state
-current. After a reboot or `tmux kill-server`, run `kwt session restore --all` to
-rebuild your saved windows, pane layouts, and agent conversations. Add
-`--continue` to ask Codex and Claude Code to resume turns cut short by the
-shutdown. For Claude Code or Codex panes started without hooks, run
-`kwt session snapshot` while tmux and those agents are still running so kwt
-records them before shutdown.
+Antigravity CLI (`agy`) whenever their config directories exist. Hooks report
+`working`, `approval`, `input`, or `done` onto tmux panes, Rex panes, and Herdr
+Core terminals while leaving hooks managed by other tools intact unless you pass
+`--replace`. After a reboot or `tmux kill-server`, run
+`kwt session restore --all` to rebuild your saved windows, pane layouts, and
+agent conversations. Add `--continue` to ask Codex and Claude Code to resume
+turns cut short by the shutdown (skipping turns waiting for approval or input
+and Claude Code turns stopped with `Esc`). For Claude Code or Codex panes
+started without hooks, run `kwt session snapshot` while tmux and those agents
+are still running so kwt records them before shutdown.
 
 See [Track agent status with hooks](https://kwt.sh/docs/workflows/agent-workspaces/#track-agent-status-with-hooks),
 [kwt agent-hook](https://kwt.sh/docs/reference/cli/#kwt-agent-hook), and
@@ -132,12 +137,14 @@ See [Multi-machine sync](https://kwt.sh/docs/multi-machine-sync/) and
 
 Start with the CLI and its JSON output for scripts, editors, and remote shells.
 Go applications can call `go.kenn.io/kwt` for inventory, removal, inspection,
-and SSH services, or `go.kenn.io/kwt/worktree` directly for locked Git worktree
-lifecycle operations. Terminal front ends can attach to tmux endpoints, list and
-control [Rex](https://kwt.sh/docs/reference/cli/#kwt-rex) windows locally or
-over the network, and lease reviewed OpenSSH routes including native
-Win32-OpenSSH and multi-connection pools. Ghosthub embeds these interfaces
-across local and SSH hosts.
+and SSH services, `go.kenn.io/kwt/worktree` for locked Git worktree lifecycle
+operations, or `go.kenn.io/kwt/rex` to create, reattach to, rename, close, and
+kill Rex shells and sessions. Terminal front ends can attach to tmux or Herdr
+Core workspace endpoints, stream [`kwt herdr list --watch`](https://kwt.sh/docs/reference/cli/#kwt-herdr),
+follow and manage whole [Rex](https://kwt.sh/docs/reference/cli/#kwt-rex)
+sessions locally or over the network, and lease reviewed OpenSSH routes
+including native Win32-OpenSSH and multi-connection pools. Ghosthub embeds
+these interfaces across local and SSH hosts.
 
 See [Embed and connect kwt](https://kwt.sh/docs/integrations/embedding/),
 [Design notes](https://kwt.sh/docs/design/), and
