@@ -24,14 +24,16 @@ import (
 // Inspector gathers local facts and classifies consistency findings. Its
 // injectable functions keep tests deterministic and the package provider-free.
 type Inspector struct {
-	Config               *models.Config
-	ProjectRegistrations []config.ProjectRegistration
-	RegistryEntries      []*registry.WorktreeEntry
-	InspectRepository    func(string) (RepositorySnapshot, error)
-	FindGlobalPaths      func(string) ([]string, error)
-	ReadDotGitTarget     func(string) (string, error)
-	PathExists           func(string) (bool, error)
-	CreationActive       func(string) (bool, error)
+	Config                 *models.Config
+	ProjectRegistrations   []config.ProjectRegistration
+	RegistryEntries        []*registry.WorktreeEntry
+	InspectRepository      func(string) (RepositorySnapshot, error)
+	FindGlobalPaths        func(string) ([]string, error)
+	ScanGlobalPaths        func(context.Context, string) (discovery.GlobalPathScan, error)
+	ReadDotGitTarget       func(string) (string, error)
+	PathExists             func(string) (bool, error)
+	CreationActive         func(string) (bool, error)
+	defaultInspectRepoFunc func(string) (RepositorySnapshot, error)
 }
 
 // NewInspector creates an inspector backed by the repository's real local Git
@@ -58,7 +60,33 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	reports := make(map[string]*RepositoryReport)
 	liveRepositoryIdentities := make(map[string]string)
 	configuredClaims := make(map[string]*configuredRepositoryClaims)
+	knownUnreadable := make(map[string]string)
 	inventoryComplete := true
+
+	inspectRepo := func(path string) (RepositorySnapshot, error) {
+		return i.InspectRepositoryContext(ctx, path)
+	}
+	readDotGit := func(path string) (string, error) {
+		if i.ReadDotGitTarget != nil {
+			return i.ReadDotGitTarget(path)
+		}
+		return shared.ReadWorktreeBacklink(ctx, path)
+	}
+	recordSnapshotUnreadable := func(snapshot RepositorySnapshot) {
+		for _, wt := range snapshot.Worktrees {
+			if wt.Unreadable {
+				inventoryComplete = false
+				reason := strings.TrimSpace(wt.UnreadableReason)
+				if reason == "" {
+					reason = "worktree path is unreadable"
+				}
+				knownUnreadable[shared.LexicalPathKey(wt.Path)] = reason
+			}
+		}
+	}
+	isKnownUnreadable := func(path string) bool {
+		return knownUnreadable[shared.LexicalPathKey(path)] != ""
+	}
 
 	registrations := append([]config.ProjectRegistration(nil), i.ProjectRegistrations...)
 	sort.Slice(registrations, func(left, right int) bool {
@@ -83,7 +111,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			missingProjects = append(missingProjects, registration)
 			continue
 		}
-		snapshot, err := i.InspectRepository(project.Path)
+		snapshot, err := inspectRepo(project.Path)
 		if err != nil || snapshot.CommonDir == "" {
 			inventoryComplete = false
 			message := "configured project could not be inspected"
@@ -93,6 +121,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			i.addUnreachableProject(reports, project, message)
 			continue
 		}
+		recordSnapshotUnreadable(snapshot)
 		if !shared.HasExactWorktreeRoot(snapshot.Worktrees, project.Path) {
 			inventoryComplete = false
 			i.addUnreachableProject(
@@ -117,11 +146,33 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	classifyConfiguredRepositoryClaims(reports, configuredClaims)
 
 	globalPaths := []string(nil)
+	var unreadableGlobal []discovery.UnreadablePath
 	if strings.TrimSpace(i.Config.Worktree.BaseDir) != "" {
-		var err error
-		globalPaths, err = i.FindGlobalPaths(i.Config.Worktree.BaseDir)
-		if err != nil {
-			return Report{}, fmt.Errorf("discover global worktree paths: %w", err)
+		if i.FindGlobalPaths != nil {
+			var err error
+			globalPaths, err = i.FindGlobalPaths(i.Config.Worktree.BaseDir)
+			if err != nil {
+				return Report{}, fmt.Errorf("discover global worktree paths: %w", err)
+			}
+		} else {
+			scanFn := i.ScanGlobalPaths
+			if scanFn == nil {
+				scanFn = discovery.ScanGlobalWorktreePathsContext
+			}
+			scan, err := scanFn(ctx, i.Config.Worktree.BaseDir)
+			if err != nil {
+				return Report{}, fmt.Errorf("discover global worktree paths: %w", err)
+			}
+			globalPaths = scan.Paths
+			unreadableGlobal = scan.Unreadable
+			for _, u := range unreadableGlobal {
+				inventoryComplete = false
+				reason := strings.TrimSpace(u.Reason)
+				if reason == "" {
+					reason = "worktree path is unreadable"
+				}
+				knownUnreadable[shared.LexicalPathKey(u.Path)] = reason
+			}
 		}
 	}
 	claims := make(map[string][]string)
@@ -129,7 +180,11 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		if err := ctx.Err(); err != nil {
 			return Report{}, err
 		}
-		target, targetErr := i.ReadDotGitTarget(path)
+		if isKnownUnreadable(path) {
+			inventoryComplete = false
+			continue
+		}
+		target, targetErr := readDotGit(path)
 		if targetErr != nil || target == "" {
 			inventoryComplete = false
 			report := reportForKey(reports, "unreachable:"+pathKey(path))
@@ -146,7 +201,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			continue
 		}
 		addClaim(claims, target, path)
-		snapshot, err := i.InspectRepository(path)
+		snapshot, err := inspectRepo(path)
 		if err != nil || snapshot.CommonDir == "" {
 			inventoryComplete = false
 			report := reportForKey(reports, "unreachable:"+pathKey(path))
@@ -162,6 +217,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			})
 			continue
 		}
+		recordSnapshotUnreadable(snapshot)
 		if !shared.HasExactWorktreeRoot(snapshot.Worktrees, path) {
 			inventoryComplete = false
 			report := reportForKey(reports, "unreachable:"+pathKey(path))
@@ -189,6 +245,10 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			inventoryComplete = false
 			continue
 		}
+		if isKnownUnreadable(entry.Path) {
+			inventoryComplete = false
+			continue
+		}
 		exists, statErr := i.PathExists(entry.Path)
 		if statErr != nil {
 			inventoryComplete = false
@@ -197,7 +257,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		if !exists {
 			continue
 		}
-		snapshot, err := i.InspectRepository(entry.Path)
+		snapshot, err := inspectRepo(entry.Path)
 		if err != nil || snapshot.CommonDir == "" {
 			inventoryComplete = false
 			report := reportForKey(reports, "registry-path:"+pathKey(entry.Path))
@@ -213,6 +273,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			})
 			continue
 		}
+		recordSnapshotUnreadable(snapshot)
 		if !shared.HasExactWorktreeRoot(snapshot.Worktrees, entry.Path) {
 			inventoryComplete = false
 			continue
@@ -220,31 +281,63 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		mergeSnapshot(reports, snapshot)
 		mergeLiveRepositoryIdentities(liveRepositoryIdentities, snapshot)
 	}
+	inspectedPaths := make(map[string]struct{})
 	for _, report := range reports {
 		for _, inspection := range report.Worktrees {
-			if inspection.DotGitTarget != "" {
-				addClaim(claims, inspection.DotGitTarget, inspection.Path)
+			inspectedPaths[shared.LexicalPathKey(inspection.Path)] = struct{}{}
+			if !inspection.Unreadable {
+				inspectedPaths[pathKey(inspection.Path)] = struct{}{}
+				if inspection.DotGitTarget != "" {
+					addClaim(claims, inspection.DotGitTarget, inspection.Path)
+				}
 			}
 		}
+	}
+	for _, u := range unreadableGlobal {
+		uLex := shared.LexicalPathKey(u.Path)
+		if _, covered := inspectedPaths[uLex]; covered {
+			continue
+		}
+		report := reportForKey(reports, "unreachable:"+uLex)
+		report.Root = u.Path
+		message := "global worktree path could not be read"
+		if strings.TrimSpace(u.Reason) != "" {
+			message = fmt.Sprintf("global worktree path could not be read: %s", u.Reason)
+		}
+		addFinding(report, Finding{
+			Code: ProjectUnreachable, Severity: SeverityError, Path: u.Path,
+			Message: message, Fixable: false,
+			Remediation: "Restore access to the worktree metadata and rerun kwt doctor.",
+		})
 	}
 	i.classifyMissingProjects(reports, missingProjects, inventoryComplete)
 
 	for _, report := range reports {
 		i.classifyRepository(report, claims)
 	}
-	i.classifyRegistry(reports, liveRepositoryIdentities)
+	i.classifyRegistry(reports, liveRepositoryIdentities, knownUnreadable)
 
+	safePathKey := func(path string) string {
+		if isKnownUnreadable(path) {
+			return shared.LexicalPathKey(path)
+		}
+		return pathKey(path)
+	}
 	result := Report{SchemaVersion: SchemaVersion, Command: "doctor"}
 	for _, report := range reports {
 		sort.Strings(report.ProjectNames)
 		sort.Slice(report.Worktrees, func(left, right int) bool {
-			return pathKey(report.Worktrees[left].Path) < pathKey(report.Worktrees[right].Path)
+			leftKey := safePathKey(report.Worktrees[left].Path)
+			rightKey := safePathKey(report.Worktrees[right].Path)
+			return leftKey < rightKey
 		})
 		sort.Slice(report.Findings, func(left, right int) bool {
-			if pathKey(report.Findings[left].Path) == pathKey(report.Findings[right].Path) {
+			leftKey := findingPathKey(report.Findings[left])
+			rightKey := findingPathKey(report.Findings[right])
+			if leftKey == rightKey {
 				return report.Findings[left].Code < report.Findings[right].Code
 			}
-			return pathKey(report.Findings[left].Path) < pathKey(report.Findings[right].Path)
+			return leftKey < rightKey
 		})
 		result.Repositories = append(result.Repositories, *report)
 	}
@@ -546,6 +639,18 @@ func (i *Inspector) classifyRepository(
 	claims map[string][]string,
 ) {
 	for _, inspection := range report.Worktrees {
+		if inspection.Unreadable {
+			message := "worktree path could not be read"
+			if strings.TrimSpace(inspection.UnreadableReason) != "" {
+				message = fmt.Sprintf("worktree path could not be read: %s", inspection.UnreadableReason)
+			}
+			addFinding(report, Finding{
+				Code: ProjectUnreachable, Severity: SeverityError, Path: inspection.Path,
+				Message: message, Fixable: false,
+				Remediation: "Restore filesystem access and rerun kwt doctor.",
+			})
+			continue
+		}
 		exists, statErr := i.PathExists(inspection.Path)
 		if statErr != nil {
 			addFinding(report, Finding{
@@ -622,6 +727,7 @@ func (i *Inspector) classifyRepository(
 func (i *Inspector) classifyRegistry(
 	reports map[string]*RepositoryReport,
 	liveRepositoryIdentities map[string]string,
+	knownUnreadable map[string]string,
 ) {
 	byPath := make(map[string]*RepositoryReport)
 	inspectionByPath := make(map[string]shared.Entry)
@@ -632,8 +738,14 @@ func (i *Inspector) classifyRegistry(
 			byIdentity[identity] = append(byIdentity[identity], report)
 		}
 		for _, inspection := range report.Worktrees {
-			byPath[pathKey(inspection.Path)] = report
-			inspectionByPath[pathKey(inspection.Path)] = inspection
+			lex := shared.LexicalPathKey(inspection.Path)
+			byPath[lex] = report
+			inspectionByPath[lex] = inspection
+			if !inspection.Unreadable {
+				key := pathKey(inspection.Path)
+				byPath[key] = report
+				inspectionByPath[key] = inspection
+			}
 		}
 	}
 	registryReports := make(map[string]*RepositoryReport)
@@ -673,6 +785,13 @@ func (i *Inspector) classifyRegistry(
 	groups := make(map[string][]*registry.WorktreeEntry)
 	for _, entry := range i.RegistryEntries {
 		if entry == nil {
+			continue
+		}
+		entryLex := shared.LexicalPathKey(entry.Path)
+		if knownUnreadable[entryLex] != "" {
+			continue
+		}
+		if inspection, ok := inspectionByPath[entryLex]; ok && inspection.Unreadable {
 			continue
 		}
 		active, err := i.registryCreationActive(entry)
@@ -799,8 +918,18 @@ func (i *Inspector) classifyRegistry(
 			})
 			continue
 		}
+		entryLex := shared.LexicalPathKey(entry.Path)
+		if knownUnreadable[entryLex] != "" {
+			continue
+		}
+		if inspection, ok := inspectionByPath[entryLex]; ok && inspection.Unreadable {
+			continue
+		}
 		key := pathKey(entry.Path)
 		if active || deferredGroups[key] || handledDuplicateGroups[key] {
+			continue
+		}
+		if inspection, ok := inspectionByPath[key]; ok && inspection.Unreadable {
 			continue
 		}
 		registryIdentity, registryIdentityOK :=
@@ -976,13 +1105,12 @@ func (i *Inspector) setDefaults() {
 		}
 	}
 	if i.InspectRepository == nil {
-		i.InspectRepository = i.inspectRepository
-	}
-	if i.FindGlobalPaths == nil {
-		i.FindGlobalPaths = discovery.FindGlobalWorktreePathsStrict
-	}
-	if i.ReadDotGitTarget == nil {
-		i.ReadDotGitTarget = readDotGitTarget
+		// Nil-context fallback for callers invoking the legacy InspectRepository callback directly.
+		fn := func(path string) (RepositorySnapshot, error) {
+			return i.inspectRepositoryContext(context.Background(), path)
+		}
+		i.InspectRepository = fn
+		i.defaultInspectRepoFunc = fn
 	}
 	if i.PathExists == nil {
 		i.PathExists = pathExists
@@ -992,6 +1120,17 @@ func (i *Inspector) setDefaults() {
 	}
 }
 
+// InspectRepositoryContext inspects one repository path while honoring ctx.
+func (i *Inspector) InspectRepositoryContext(ctx context.Context, path string) (RepositorySnapshot, error) {
+	i.setDefaults()
+	if i.InspectRepository != nil &&
+		(i.defaultInspectRepoFunc == nil ||
+			fmt.Sprintf("%p", i.InspectRepository) != fmt.Sprintf("%p", i.defaultInspectRepoFunc)) {
+		return i.InspectRepository(path)
+	}
+	return i.inspectRepositoryContext(ctx, path)
+}
+
 func (i *Inspector) registryCreationActive(entry *registry.WorktreeEntry) (bool, error) {
 	if entry.CreationToken == "" {
 		return false, nil
@@ -999,8 +1138,11 @@ func (i *Inspector) registryCreationActive(entry *registry.WorktreeEntry) (bool,
 	return i.CreationActive(entry.Path)
 }
 
-func (i *Inspector) inspectRepository(path string) (RepositorySnapshot, error) {
-	g := gitadapter.New(path)
+func (i *Inspector) inspectRepositoryContext(ctx context.Context, path string) (RepositorySnapshot, error) {
+	if _, backlinkErr := shared.ReadWorktreeBacklink(ctx, path); backlinkErr != nil {
+		return RepositorySnapshot{}, backlinkErr
+	}
+	g := gitadapter.NewWithContext(ctx, path)
 	root, err := g.GetMainRepositoryPath()
 	if err != nil {
 		return RepositorySnapshot{}, err
@@ -1013,19 +1155,26 @@ func (i *Inspector) inspectRepository(path string) (RepositorySnapshot, error) {
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Join(path, commonDir)
 	}
-	rootGit := gitadapter.New(root)
-	repo, err := rootGit.WorktreeRepository(context.Background(), nil)
+	repo, err := g.WorktreeRepository(ctx, nil)
 	if err != nil {
 		return RepositorySnapshot{}, err
 	}
-	inventory, err := repo.Inspect(context.Background())
+	inventory, err := repo.Inspect(ctx)
 	worktrees := inventory.Entries
 	if err != nil {
 		return RepositorySnapshot{}, err
 	}
+	rootUnreadable := false
+	rootLex := shared.LexicalPathKey(root)
+	for _, wt := range worktrees {
+		if wt.Unreadable && shared.LexicalPathKey(wt.Path) == rootLex {
+			rootUnreadable = true
+			break
+		}
+	}
 	identity := ""
 	for _, project := range i.Config.Projects {
-		if pathKey(project.Path) == pathKey(root) {
+		if shared.LexicalPathKey(project.Path) == rootLex || (!rootUnreadable && pathKey(project.Path) == pathKey(root)) {
 			identity = configuredRepositoryIdentity(project.Repository)
 			if identity != "" {
 				break
@@ -1033,7 +1182,19 @@ func (i *Inspector) inspectRepository(path string) (RepositorySnapshot, error) {
 		}
 	}
 	if identity == "" {
-		if remote, remoteErr := rootGit.GetRepositoryURL(); remoteErr == nil {
+		var remote string
+		var remoteErr error
+		if !rootUnreadable {
+			if _, backlinkErr := shared.ReadWorktreeBacklink(ctx, root); backlinkErr == nil {
+				remote, remoteErr = gitadapter.NewWithContext(ctx, root).GetRepositoryURL()
+			} else {
+				rootUnreadable = true
+			}
+		}
+		if rootUnreadable {
+			remote, remoteErr = gitadapter.NewWithContext(ctx, commonDir).GetRepositoryURL()
+		}
+		if remoteErr == nil {
 			identity, _ = repositoryurl.CanonicalRepositoryIdentityFromRemote(remote)
 		}
 	}
@@ -1044,7 +1205,10 @@ func (i *Inspector) inspectRepository(path string) (RepositorySnapshot, error) {
 	}
 	liveIdentities := make(map[string]string)
 	for _, inspection := range worktrees {
-		remote, remoteErr := gitadapter.New(inspection.Path).GetRepositoryURL()
+		if inspection.Unreadable || !inspection.Exists {
+			continue
+		}
+		remote, remoteErr := gitadapter.NewWithContext(ctx, inspection.Path).GetRepositoryURL()
 		if remoteErr != nil {
 			continue
 		}
@@ -1123,9 +1287,17 @@ func appendProjectName(report *RepositoryReport, name string) {
 	report.ProjectNames = append(report.ProjectNames, name)
 }
 
+func findingPathKey(finding Finding) string {
+	if finding.Code == ProjectUnreachable {
+		return shared.LexicalPathKey(finding.Path)
+	}
+	return pathKey(finding.Path)
+}
+
 func addFinding(report *RepositoryReport, finding Finding) {
+	key := findingPathKey(finding)
 	for _, existing := range report.Findings {
-		if existing.Code == finding.Code && pathKey(existing.Path) == pathKey(finding.Path) {
+		if existing.Code == finding.Code && findingPathKey(existing) == key {
 			return
 		}
 	}
@@ -1162,30 +1334,6 @@ func claimantPaths(
 	}
 	sort.Strings(result)
 	return result
-}
-
-func readDotGitTarget(path string) (string, error) {
-	dotGit := filepath.Join(path, ".git")
-	info, err := os.Stat(dotGit)
-	if err != nil {
-		return "", err
-	}
-	if info.IsDir() {
-		return filepath.Clean(dotGit), nil
-	}
-	data, err := os.ReadFile(dotGit)
-	if err != nil {
-		return "", err
-	}
-	target := strings.TrimSpace(string(data))
-	if !strings.HasPrefix(target, "gitdir: ") {
-		return "", fmt.Errorf("invalid .git file")
-	}
-	target = strings.TrimSpace(strings.TrimPrefix(target, "gitdir: "))
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(path, target)
-	}
-	return filepath.Clean(target), nil
 }
 
 func pathExists(path string) (bool, error) {

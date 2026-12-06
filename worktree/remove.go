@@ -58,14 +58,38 @@ type RemovalCheck struct {
 	Entry       Entry
 }
 
+func (r *Repository) preProbeForRemoval(ctx context.Context, reqPath string) (map[string]checkoutProbe, error) {
+	var snap inventorySnapshot
+	if err := r.WithLock(ctx, func(s *Scope) error {
+		var err error
+		snap, err = s.snapshotInventory(ctx, false)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	paths := append(snap.probePaths(), reqPath)
+	return r.probeCheckouts(ctx, paths)
+}
+
 func (r *Repository) InspectRemoval(ctx context.Context, req RemovalRequest) (check RemovalCheck, err error) {
-	err = r.WithLock(ctx, func(s *Scope) error { check, err = s.InspectRemoval(ctx, req); return err })
+	if !filepath.IsAbs(req.Path) {
+		return RemovalCheck{Disposition: CleanupWorktree}, errors.New("invalid worktree removal request")
+	}
+	probes, err := r.preProbeForRemoval(ctx, req.Path)
+	if err != nil {
+		return RemovalCheck{Disposition: CleanupWorktree}, err
+	}
+	err = r.WithLock(ctx, func(s *Scope) error { check, err = s.inspectRemoval(ctx, req, probes); return err })
 	return check, err
 }
 
 // InspectRemoval reports dirty state separately from identity/structural errors.
 // Force skips ordinary dirty inspection; an explicit RequireClean still applies.
 func (s *Scope) InspectRemoval(ctx context.Context, req RemovalRequest) (RemovalCheck, error) {
+	return s.inspectRemoval(ctx, req, nil)
+}
+
+func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes map[string]checkoutProbe) (RemovalCheck, error) {
 	check := RemovalCheck{Disposition: CleanupWorktree}
 	if err := s.check(ctx); err != nil {
 		return check, err
@@ -87,17 +111,63 @@ func (s *Scope) InspectRemoval(ctx context.Context, req RemovalRequest) (Removal
 	if req.Conditions != nil && (req.Conditions.RepositoryIdentity != "" || req.Conditions.UpstreamRepository != "") && req.Conditions.MatchRepositoryIdentity == nil {
 		return check, errors.New("repository identity conditions require a comparison policy")
 	}
+	reqKey := lexicalProbeKey(req.Path)
+	if preProbe, ok := probes[reqKey]; ok && preProbe.unreadable {
+		return check, &BacklinkUnreadableError{
+			Path:   req.Path,
+			Reason: preProbe.unreadableReason,
+			Err:    preProbe.unreadableErr,
+		}
+	}
 	info, statErr := os.Lstat(req.Path)
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 		return check, statErr
 	}
-	inventory, err := s.inspect(ctx, false)
+	snap, err := s.snapshotInventory(ctx, false)
 	if err != nil {
 		return check, err
 	}
+	// Copy or build the probe map; re-probe the removal target fresh when it was
+	// readable, while reusing pre-collected probes for sibling entries so stalled
+	// siblings are never re-probed under the repository lock.
+	activeProbes := make(map[string]checkoutProbe, len(probes)+1)
+	for k, v := range probes {
+		activeProbes[k] = v
+	}
+	var missingPaths []string
+	for _, p := range snap.probePaths() {
+		if _, ok := activeProbes[lexicalProbeKey(p)]; !ok {
+			missingPaths = append(missingPaths, p)
+		}
+	}
+	missingPaths = append(missingPaths, req.Path)
+	freshProbes, err := s.repo.probeCheckouts(ctx, missingPaths)
+	if err != nil {
+		return check, err
+	}
+	for k, v := range freshProbes {
+		activeProbes[k] = v
+	}
+	targetProbe := activeProbes[reqKey]
+	if targetProbe.unreadable {
+		return check, &BacklinkUnreadableError{
+			Path:   req.Path,
+			Reason: targetProbe.unreadableReason,
+			Err:    targetProbe.unreadableErr,
+		}
+	}
+	inventory, err := assembleInventory(ctx, s.repo, snap, activeProbes)
+	if err != nil {
+		return check, err
+	}
+	targetComparableKey := targetProbe.comparableKey
+	if targetComparableKey == "" {
+		targetComparableKey = reqKey
+	}
 	found := false
 	for _, entry := range inventory.Entries {
-		if comparableWorktreePath(entry.Path) != comparableWorktreePath(req.Path) {
+		entryKey := probeKeyFor(entry.Path, activeProbes)
+		if entryKey != targetComparableKey {
 			continue
 		}
 		if found {
@@ -119,6 +189,12 @@ func (s *Scope) InspectRemoval(ctx context.Context, req RemovalRequest) (Removal
 		return check, ErrWorktreeNotFound
 	}
 	entry := check.Entry
+	if entry.Unreadable {
+		return check, &BacklinkUnreadableError{
+			Path:   entry.Path,
+			Reason: entry.UnreadableReason,
+		}
+	}
 	if entry.IsMain {
 		return check, &ConditionError{Reason: ReasonMainWorktree, Path: req.Path}
 	}
@@ -133,7 +209,13 @@ func (s *Scope) InspectRemoval(ctx context.Context, req RemovalRequest) (Removal
 	if entry.GitDirError != "" {
 		return check, &IncompleteInventoryError{Path: req.Path, Err: entry.registrationError}
 	}
-	if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+	isSymlink := statErr == nil && info.Mode()&os.ModeSymlink != 0
+	if !isSymlink && lexicalProbeKey(entry.Path) != reqKey {
+		if entryInfo, entryErr := os.Lstat(entry.Path); entryErr == nil && entryInfo.Mode()&os.ModeSymlink != 0 {
+			isSymlink = true
+		}
+	}
+	if isSymlink {
 		if req.Authority != ExactRegisteredPath {
 			return check, errors.New("worktree identity does not authorize a symlink")
 		}
@@ -142,7 +224,7 @@ func (s *Scope) InspectRemoval(ctx context.Context, req RemovalRequest) (Removal
 		return check, errors.New("worktree path is not a directory")
 	}
 	if req.Authority == MatchingIdentity {
-		value, err := s.ReadIdentity(ctx, req.Path, req.Identity.FileName)
+		value, err := s.readIdentityFromDir(ctx, entry.GitDir, req.Identity.FileName)
 		if err != nil || value != req.Identity.Value {
 			return check, &ConditionError{Reason: ReasonGenerationChanged, Path: req.Path}
 		}
@@ -218,17 +300,28 @@ func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entr
 }
 
 func (r *Repository) Remove(ctx context.Context, req RemovalRequest) (result RemovalResult, err error) {
-	err = r.WithLock(ctx, func(s *Scope) error { result, err = s.Remove(ctx, req); return err })
+	if !filepath.IsAbs(req.Path) {
+		return RemovalResult{Disposition: CleanupWorktree}, errors.New("invalid worktree removal request")
+	}
+	probes, err := r.preProbeForRemoval(ctx, req.Path)
+	if err != nil {
+		return RemovalResult{Disposition: CleanupWorktree}, err
+	}
+	err = r.WithLock(ctx, func(s *Scope) error { result, err = s.removeWithProbes(ctx, req, probes); return err })
 	return result, err
 }
 
-func (s *Scope) Remove(ctx context.Context, req RemovalRequest) (result RemovalResult, err error) {
+func (s *Scope) Remove(ctx context.Context, req RemovalRequest) (RemovalResult, error) {
+	return s.removeWithProbes(ctx, req, nil)
+}
+
+func (s *Scope) removeWithProbes(ctx context.Context, req RemovalRequest, probes map[string]checkoutProbe) (result RemovalResult, err error) {
 	if req.Conditions != nil {
 		copied := *req.Conditions
 		req.Conditions = &copied
 	}
 	req.Branches = slices.Clone(req.Branches)
-	check, err := s.removalPreflight(ctx, req)
+	check, err := s.removalPreflight(ctx, req, probes)
 	result.Disposition = check.Disposition
 	result.Branch = check.Entry.Branch
 	result.Remaining = managed.RollbackResult{Path: req.Path, Registration: check.Entry.GitDir, Unverified: err != nil}
@@ -250,7 +343,7 @@ func (s *Scope) Remove(ctx context.Context, req RemovalRequest) (result RemovalR
 		if !active {
 			return errors.New("worktree removal claim has expired")
 		}
-		_, err := s.removalPreflight(ctx, req)
+		_, err := s.removalPreflight(ctx, req, probes)
 		return err
 	}
 	remove := func() error {
@@ -258,7 +351,7 @@ func (s *Scope) Remove(ctx context.Context, req RemovalRequest) (result RemovalR
 			return errors.New("worktree removal may run only once inside its claim")
 		}
 		invoked = true
-		check, err := s.removalPreflight(ctx, req)
+		check, err := s.removalPreflight(ctx, req, probes)
 		if err != nil {
 			result.Remaining.Unverified = true
 			return err
@@ -349,12 +442,12 @@ func (s *Scope) removeRequestedBranches(ctx context.Context, branches []managed.
 	return nil
 }
 
-func (s *Scope) removalPreflight(ctx context.Context, req RemovalRequest) (RemovalCheck, error) {
+func (s *Scope) removalPreflight(ctx context.Context, req RemovalRequest, probes map[string]checkoutProbe) (RemovalCheck, error) {
 	preflightReq := req
 	if req.DeferNativePreflight {
 		preflightReq.Force = true
 	}
-	check, err := s.InspectRemoval(ctx, preflightReq)
+	check, err := s.inspectRemoval(ctx, preflightReq, probes)
 	if err != nil {
 		return check, err
 	}

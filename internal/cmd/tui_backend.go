@@ -540,6 +540,7 @@ func dashboardInventoryEntry(entry kwt.Entry, coreSocket string) *discovery.Glob
 		RepositoryURL: entry.Repository.URL, RepositoryInfo: info,
 		Path: entry.Path, Branch: entry.Branch, CommitHash: entry.CommitHash,
 		IsMain: entry.IsMain, CreatedAt: entry.CreatedAt, Generation: entry.Generation,
+		Unreadable: entry.Unreadable, UnreadableReason: entry.UnreadableReason,
 		Endpoint: workspaceRuntime.Endpoint{
 			Runtime: entry.WorkspaceRuntime, CoreSocket: coreSocket,
 			Address: entry.WorkspaceAddress, CreatedMS: entry.WorkspaceCreatedMS,
@@ -1079,14 +1080,16 @@ func discoverLaunchRepoWorktrees(launchDir string) ([]*discovery.GlobalWorktreeE
 	entries := make([]*discovery.GlobalWorktreeEntry, 0, len(worktrees))
 	for _, wt := range worktrees {
 		entries = append(entries, &discovery.GlobalWorktreeEntry{
-			RepositoryURL:  repoURL,
-			RepositoryInfo: repoInfo,
-			Branch:         wt.Branch,
-			Path:           wt.Path,
-			CommitHash:     wt.CommitHash,
-			IsMain:         wt.IsMain,
-			CreatedAt:      wt.CreatedAt,
-			Generation:     wt.Generation,
+			RepositoryURL:    repoURL,
+			RepositoryInfo:   repoInfo,
+			Branch:           wt.Branch,
+			Path:             wt.Path,
+			CommitHash:       wt.CommitHash,
+			IsMain:           wt.IsMain,
+			CreatedAt:        wt.CreatedAt,
+			Generation:       wt.Generation,
+			Unreadable:       wt.Unreadable,
+			UnreadableReason: wt.UnreadableReason,
 		})
 	}
 	return entries, nil
@@ -1245,11 +1248,13 @@ func collectTUIStatuses(
 			repository = entry.RepositoryInfo.FullPath
 		}
 		worktrees = append(worktrees, &models.Worktree{
-			Path:       entry.Path,
-			Branch:     entry.Branch,
-			Repository: repository,
-			CommitHash: entry.CommitHash,
-			IsMain:     entry.IsMain,
+			Path:             entry.Path,
+			Branch:           entry.Branch,
+			Repository:       repository,
+			CommitHash:       entry.CommitHash,
+			IsMain:           entry.IsMain,
+			Unreadable:       entry.Unreadable,
+			UnreadableReason: entry.UnreadableReason,
 		})
 	}
 

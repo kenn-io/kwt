@@ -183,7 +183,7 @@ func (r *Repository) attemptCandidates(ctx context.Context, candidates []Checkou
 			acquired: &acquisition{repo: r, git: created, identity: identity, ready: identity.FileName == ""}}
 		if created.Path != "" {
 			// This is a report, not authority; Kit retains the acquisition proof.
-			result.acquired.registration, _ = r.registration(created.Path)
+			result.acquired.registration, _ = r.registration(ctx, created.Path)
 		}
 		if created.BranchCreated {
 			result.OwnedBranch = created.Branch
@@ -278,7 +278,7 @@ func (s *Scope) SetUpstream(ctx context.Context, opts managed.WorktreeUpstreamOp
 	if opts.ProjectRoot != "" && pathKey(opts.ProjectRoot) != pathKey(s.repo.path) {
 		return ErrWorktreeRepositoryMismatch
 	}
-	if _, err := s.repo.registration(opts.Path); err != nil {
+	if _, err := s.repo.registration(ctx, opts.Path); err != nil {
 		return err
 	}
 	opts.ProjectRoot, opts.Runner, opts.RunGit = s.repo.path, s.repo.runner, s.repo.runGit

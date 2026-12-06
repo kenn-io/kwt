@@ -841,7 +841,7 @@ func TestInspectRepositoryUsesMainRepositoryIdentityForLinkedRoot(t *testing.T) 
 	require.NoError(t, err)
 
 	inspector := NewInspector(&models.Config{}, nil, nil)
-	snapshot, err := inspector.inspectRepository(worktreePath)
+	snapshot, err := inspector.inspectRepositoryContext(t.Context(), worktreePath)
 
 	require.NoError(t, err)
 	assert.Equal(t, "github.com/acme/widget", snapshot.RepositoryIdentity)
@@ -858,7 +858,7 @@ func TestInspectRepositorySupportsSeparateGitDirectory(t *testing.T) {
 		Name: "widget", Path: mainPath, Repository: "github.com/acme/widget",
 	}}}, nil, nil)
 
-	snapshot, err := inspector.inspectRepository(mainPath)
+	snapshot, err := inspector.inspectRepositoryContext(t.Context(), mainPath)
 
 	require.NoError(t, err)
 	assert.Equal(t, pathKey(mainPath), pathKey(snapshot.Root))

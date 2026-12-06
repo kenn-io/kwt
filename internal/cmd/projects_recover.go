@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kwt/internal/maintenance"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/service"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 type projectRecoveryResult struct {
@@ -108,7 +109,7 @@ func recoverProject(
 	inspector := maintenance.NewInspector(snapshot.Config, nil, snapshot.Projects)
 	var finding maintenance.Finding
 	if destination != "" {
-		target, inspectErr := inspector.InspectRepository(destination)
+		target, inspectErr := inspector.InspectRepositoryContext(ctx, destination)
 		if inspectErr != nil || !lifecycle.EqualProjectIdentity(target.RepositoryIdentity, project.Repository) ||
 			utils.PathKey(target.Root) != utils.PathKey(destination) {
 			return result, service.NewError(service.InvalidRequest,
@@ -196,7 +197,7 @@ func recoveryInventoryError(ctx context.Context, err error) error {
 	if contextErr := ctx.Err(); contextErr != nil {
 		return contextErr
 	}
-	if _, ok := errors.AsType[*fs.PathError](err); ok {
+	if _, ok := errors.AsType[*fs.PathError](err); ok || shared.IsBacklinkUnreadable(err) {
 		return nil
 	}
 	return err

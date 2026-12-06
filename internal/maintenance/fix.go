@@ -279,7 +279,17 @@ func (f *Fixer) FixProject(ctx context.Context, finding Finding) (bool, error) {
 		}
 		return changed, nil
 	case RelocateProject:
-		target, err := f.InspectRepository(condition.TargetRoot)
+		var (
+			target RepositorySnapshot
+			err    error
+		)
+		if f.InspectRepository != nil {
+			target, err = f.InspectRepository(condition.TargetRoot)
+		} else {
+			inspector := &Inspector{Config: &models.Config{}}
+			inspector.setDefaults()
+			target, err = inspector.inspectRepositoryContext(ctx, condition.TargetRoot)
+		}
 		if err != nil {
 			return false, fmt.Errorf("recheck project relocation target %s: %w", condition.TargetRoot, err)
 		}
@@ -342,11 +352,6 @@ func (f *Fixer) setDefaults() {
 	}
 	if f.PathExists == nil {
 		f.PathExists = pathExists
-	}
-	if f.InspectRepository == nil {
-		inspector := &Inspector{Config: &models.Config{}}
-		inspector.setDefaults()
-		f.InspectRepository = inspector.inspectRepository
 	}
 	if f.WithIdentity == nil {
 		f.WithIdentity = func(ctx context.Context, path, expected string, operation func(*shared.Scope) error) error {
