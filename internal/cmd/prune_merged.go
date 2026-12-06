@@ -839,7 +839,7 @@ func defaultInspectPruneMergedCandidates(
 				appendRoot(inventoryRoot{path: path})
 			}
 			for _, u := range scan.Unreadable {
-				unreadableGlobal[shared.LexicalPathKey(u.Path)] = u
+				unreadableGlobal[utils.PathKey(u.Path)] = u
 			}
 		}
 	}
@@ -847,7 +847,7 @@ func defaultInspectPruneMergedCandidates(
 		if entry == nil || entry.CreationToken != "" {
 			continue
 		}
-		if _, isUnreadable := unreadableGlobal[shared.LexicalPathKey(entry.Path)]; isUnreadable {
+		if _, isUnreadable := unreadableGlobal[utils.PathKey(entry.Path)]; isUnreadable {
 			continue
 		}
 		appendRoot(inventoryRoot{path: entry.Path})
@@ -859,15 +859,11 @@ func defaultInspectPruneMergedCandidates(
 	backlinkClaims := make(map[string]map[string]string)
 	invalidInventoryRoots := make(map[string][]string)
 	appendDoctorCandidate := func(path, branch, head, generation, repoRoot, expectedGitDir, message string, unreadable bool) {
-		key := shared.LexicalPathKey(path)
-		if !unreadable {
-			key = utils.PathKey(path)
-		}
-		if seen[key] || seen[shared.LexicalPathKey(path)] {
+		key := utils.PathKey(path)
+		if seen[key] {
 			return
 		}
 		seen[key] = true
-		seen[shared.LexicalPathKey(path)] = true
 		policy := prunepolicy.MergedCandidate{
 			Path: path, Branch: branch, Head: head, Generation: generation,
 			MainRepositoryPath: repoRoot,
@@ -989,10 +985,7 @@ func defaultInspectPruneMergedCandidates(
 		}
 		configuredRepository, hasConfiguredRepository := repositoryurl.CanonicalRepositoryIdentity(root.repository)
 		for _, inspection := range inspections {
-			registeredWorktreePaths[shared.LexicalPathKey(inspection.Path)] = true
-			if !inspection.Unreadable {
-				registeredWorktreePaths[utils.PathKey(inspection.Path)] = true
-			}
+			registeredWorktreePaths[utils.PathKey(inspection.Path)] = true
 			if inspection.IsMain {
 				continue
 			}

@@ -80,12 +80,12 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 				if reason == "" {
 					reason = "worktree path is unreadable"
 				}
-				knownUnreadable[shared.LexicalPathKey(wt.Path)] = reason
+				knownUnreadable[pathKey(wt.Path)] = reason
 			}
 		}
 	}
 	isKnownUnreadable := func(path string) bool {
-		return knownUnreadable[shared.LexicalPathKey(path)] != ""
+		return knownUnreadable[pathKey(path)] != ""
 	}
 
 	registrations := append([]config.ProjectRegistration(nil), i.ProjectRegistrations...)
@@ -171,7 +171,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 				if reason == "" {
 					reason = "worktree path is unreadable"
 				}
-				knownUnreadable[shared.LexicalPathKey(u.Path)] = reason
+				knownUnreadable[pathKey(u.Path)] = reason
 			}
 		}
 	}
@@ -284,21 +284,18 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	inspectedPaths := make(map[string]struct{})
 	for _, report := range reports {
 		for _, inspection := range report.Worktrees {
-			inspectedPaths[shared.LexicalPathKey(inspection.Path)] = struct{}{}
-			if !inspection.Unreadable {
-				inspectedPaths[pathKey(inspection.Path)] = struct{}{}
-				if inspection.DotGitTarget != "" {
-					addClaim(claims, inspection.DotGitTarget, inspection.Path)
-				}
+			inspectedPaths[pathKey(inspection.Path)] = struct{}{}
+			if !inspection.Unreadable && inspection.DotGitTarget != "" {
+				addClaim(claims, inspection.DotGitTarget, inspection.Path)
 			}
 		}
 	}
 	for _, u := range unreadableGlobal {
-		uLex := shared.LexicalPathKey(u.Path)
-		if _, covered := inspectedPaths[uLex]; covered {
+		uKey := pathKey(u.Path)
+		if _, covered := inspectedPaths[uKey]; covered {
 			continue
 		}
-		report := reportForKey(reports, "unreachable:"+uLex)
+		report := reportForKey(reports, "unreachable:"+uKey)
 		report.Root = u.Path
 		message := "global worktree path could not be read"
 		if strings.TrimSpace(u.Reason) != "" {
@@ -317,23 +314,15 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	}
 	i.classifyRegistry(reports, liveRepositoryIdentities, knownUnreadable)
 
-	safePathKey := func(path string) string {
-		if isKnownUnreadable(path) {
-			return shared.LexicalPathKey(path)
-		}
-		return pathKey(path)
-	}
 	result := Report{SchemaVersion: SchemaVersion, Command: "doctor"}
 	for _, report := range reports {
 		sort.Strings(report.ProjectNames)
 		sort.Slice(report.Worktrees, func(left, right int) bool {
-			leftKey := safePathKey(report.Worktrees[left].Path)
-			rightKey := safePathKey(report.Worktrees[right].Path)
-			return leftKey < rightKey
+			return pathKey(report.Worktrees[left].Path) < pathKey(report.Worktrees[right].Path)
 		})
 		sort.Slice(report.Findings, func(left, right int) bool {
-			leftKey := findingPathKey(report.Findings[left])
-			rightKey := findingPathKey(report.Findings[right])
+			leftKey := pathKey(report.Findings[left].Path)
+			rightKey := pathKey(report.Findings[right].Path)
 			if leftKey == rightKey {
 				return report.Findings[left].Code < report.Findings[right].Code
 			}
@@ -738,14 +727,9 @@ func (i *Inspector) classifyRegistry(
 			byIdentity[identity] = append(byIdentity[identity], report)
 		}
 		for _, inspection := range report.Worktrees {
-			lex := shared.LexicalPathKey(inspection.Path)
-			byPath[lex] = report
-			inspectionByPath[lex] = inspection
-			if !inspection.Unreadable {
-				key := pathKey(inspection.Path)
-				byPath[key] = report
-				inspectionByPath[key] = inspection
-			}
+			key := pathKey(inspection.Path)
+			byPath[key] = report
+			inspectionByPath[key] = inspection
 		}
 	}
 	registryReports := make(map[string]*RepositoryReport)
@@ -787,16 +771,15 @@ func (i *Inspector) classifyRegistry(
 		if entry == nil {
 			continue
 		}
-		entryLex := shared.LexicalPathKey(entry.Path)
-		if knownUnreadable[entryLex] != "" {
+		key := pathKey(entry.Path)
+		if knownUnreadable[key] != "" {
 			continue
 		}
-		if inspection, ok := inspectionByPath[entryLex]; ok && inspection.Unreadable {
+		if inspection, ok := inspectionByPath[key]; ok && inspection.Unreadable {
 			continue
 		}
 		active, err := i.registryCreationActive(entry)
 		states[entry] = registryInspectionState{active: active, err: err}
-		key := pathKey(entry.Path)
 		groups[key] = append(groups[key], entry)
 	}
 	deferredGroups := make(map[string]bool)
@@ -918,18 +901,14 @@ func (i *Inspector) classifyRegistry(
 			})
 			continue
 		}
-		entryLex := shared.LexicalPathKey(entry.Path)
-		if knownUnreadable[entryLex] != "" {
-			continue
-		}
-		if inspection, ok := inspectionByPath[entryLex]; ok && inspection.Unreadable {
-			continue
-		}
 		key := pathKey(entry.Path)
-		if active || deferredGroups[key] || handledDuplicateGroups[key] {
+		if knownUnreadable[key] != "" {
 			continue
 		}
 		if inspection, ok := inspectionByPath[key]; ok && inspection.Unreadable {
+			continue
+		}
+		if active || deferredGroups[key] || handledDuplicateGroups[key] {
 			continue
 		}
 		registryIdentity, registryIdentityOK :=
@@ -1165,16 +1144,16 @@ func (i *Inspector) inspectRepositoryContext(ctx context.Context, path string) (
 		return RepositorySnapshot{}, err
 	}
 	rootUnreadable := false
-	rootLex := shared.LexicalPathKey(root)
+	rootKey := pathKey(root)
 	for _, wt := range worktrees {
-		if wt.Unreadable && shared.LexicalPathKey(wt.Path) == rootLex {
+		if wt.Unreadable && pathKey(wt.Path) == rootKey {
 			rootUnreadable = true
 			break
 		}
 	}
 	identity := ""
 	for _, project := range i.Config.Projects {
-		if shared.LexicalPathKey(project.Path) == rootLex || (!rootUnreadable && pathKey(project.Path) == pathKey(root)) {
+		if pathKey(project.Path) == rootKey {
 			identity = configuredRepositoryIdentity(project.Repository)
 			if identity != "" {
 				break
@@ -1287,17 +1266,10 @@ func appendProjectName(report *RepositoryReport, name string) {
 	report.ProjectNames = append(report.ProjectNames, name)
 }
 
-func findingPathKey(finding Finding) string {
-	if finding.Code == ProjectUnreachable {
-		return shared.LexicalPathKey(finding.Path)
-	}
-	return pathKey(finding.Path)
-}
-
 func addFinding(report *RepositoryReport, finding Finding) {
-	key := findingPathKey(finding)
+	key := pathKey(finding.Path)
 	for _, existing := range report.Findings {
-		if existing.Code == finding.Code && findingPathKey(existing) == key {
+		if existing.Code == finding.Code && pathKey(existing.Path) == key {
 			return
 		}
 	}

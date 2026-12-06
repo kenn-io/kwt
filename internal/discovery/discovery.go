@@ -58,6 +58,28 @@ type GlobalPathScan struct {
 	Unreadable []UnreadablePath
 }
 
+type globalScanMode int
+
+const (
+	// scanLenient continues past malformed metadata and records unreadable
+	// subdirectories or .git files instead of aborting.
+	scanLenient globalScanMode = iota
+	// scanStrictAllowUnreadable rejects malformed .git files, dangling .git
+	// symlinks, and unexpected metadata or traversal errors, while separating
+	// permission/I/O/timeout failures into Unreadable.
+	scanStrictAllowUnreadable
+	// scanStrictAll rejects every metadata, traversal, and unreadable error.
+	scanStrictAll
+)
+
+func (m globalScanMode) rejectMalformed() bool {
+	return m != scanLenient
+}
+
+func (m globalScanMode) rejectUnreadable() bool {
+	return m == scanStrictAll
+}
+
 type worktreeCandidate struct {
 	path             string
 	isMain           bool
@@ -93,7 +115,7 @@ func DiscoverGlobalWorktreesContext(
 	projects []models.Project,
 	protectedNames ...string,
 ) ([]*GlobalWorktreeEntry, error) {
-	candidates, unreadable, err := scanGlobalWorktreeCandidates(ctx, baseDir, false)
+	candidates, unreadable, err := scanGlobalWorktreeCandidates(ctx, baseDir, scanLenient)
 	if err != nil {
 		return nil, err
 	}
@@ -103,9 +125,9 @@ func DiscoverGlobalWorktreesContext(
 		return nil, err
 	}
 
-	unreadableByLex := make(map[string]string, len(unreadable))
+	unreadableByPath := make(map[string]string, len(unreadable))
 	for _, u := range unreadable {
-		unreadableByLex[shared.LexicalPathKey(u.Path)] = u.Reason
+		unreadableByPath[utils.PathKey(u.Path)] = u.Reason
 	}
 	allCandidates := make([]worktreeCandidate, 0, len(candidates)+len(unreadable))
 	allCandidates = append(allCandidates, candidates...)
@@ -126,12 +148,9 @@ func DiscoverGlobalWorktreesContext(
 			path string,
 			projects []models.Project,
 		) (*GlobalWorktreeEntry, error) {
-			lex := shared.LexicalPathKey(path)
-			unreadableReason, isUnreadable := unreadableByLex[lex]
-			snapshot, ok := snapshots[lex]
-			if !ok && !isUnreadable {
-				snapshot, ok = snapshots[utils.PathKey(path)]
-			}
+			key := utils.PathKey(path)
+			unreadableReason, isUnreadable := unreadableByPath[key]
+			snapshot, ok := snapshots[key]
 			if !ok {
 				if isUnreadable {
 					return &GlobalWorktreeEntry{
@@ -164,10 +183,10 @@ func DiscoverGlobalWorktreesContext(
 
 // ScanGlobalWorktreePathsContext traverses baseDir and returns readable
 // worktree paths alongside any unreadable candidate paths, using bounded
-// parallel backlink probes. An unreadable scan root returns an error so callers
-// never confuse an inaccessible root with an empty tree.
+// parallel backlink probes. Malformed .git files, dangling .git symlinks,
+// unexpected metadata errors, and an unreadable scan root return an error.
 func ScanGlobalWorktreePathsContext(ctx context.Context, baseDir string) (GlobalPathScan, error) {
-	candidates, unreadable, err := scanGlobalWorktreeCandidates(ctx, baseDir, false)
+	candidates, unreadable, err := scanGlobalWorktreeCandidates(ctx, baseDir, scanStrictAllowUnreadable)
 	if err != nil {
 		return GlobalPathScan{}, err
 	}
@@ -181,7 +200,7 @@ func ScanGlobalWorktreePathsContext(ctx context.Context, baseDir string) (Global
 // FindGlobalWorktreePaths returns filesystem worktree candidates without
 // snapshotting repositories or initializing durable generations.
 func FindGlobalWorktreePaths(baseDir string) ([]string, error) {
-	candidates, _, err := scanGlobalWorktreeCandidates(context.Background(), baseDir, false)
+	candidates, _, err := scanGlobalWorktreeCandidates(context.Background(), baseDir, scanLenient)
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +214,7 @@ func FindGlobalWorktreePaths(baseDir string) ([]string, error) {
 // FindGlobalWorktreePathsStrict returns filesystem worktree candidates only
 // when the complete configured tree can be traversed and inspected.
 func FindGlobalWorktreePathsStrict(baseDir string) ([]string, error) {
-	candidates, _, err := scanGlobalWorktreeCandidates(context.Background(), baseDir, true)
+	candidates, _, err := scanGlobalWorktreeCandidates(context.Background(), baseDir, scanStrictAll)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +228,7 @@ func FindGlobalWorktreePathsStrict(baseDir string) ([]string, error) {
 func scanGlobalWorktreeCandidates(
 	ctx context.Context,
 	baseDir string,
-	strict bool,
+	mode globalScanMode,
 ) ([]worktreeCandidate, []UnreadablePath, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -244,18 +263,18 @@ func scanGlobalWorktreeCandidates(
 	}
 
 	if walkGlobalWorktreePaths == nil && statGlobalWorktreeGit == nil && readGlobalWorktreeGit == nil {
-		return scanGlobalTreeBounded(ctx, baseDir, strict)
+		return scanGlobalTreeBounded(ctx, baseDir, mode)
 	}
-	return scanGlobalTreeWithHooks(ctx, baseDir, strict)
+	return scanGlobalTreeWithHooks(ctx, baseDir, mode)
 }
 
 // scanGlobalTreeBounded walks baseDir level-by-level using bounded directory
-// reads and bounded parallel .git probes so blocked mounts or permission-denied
+// listings and bounded parallel .git reads so slow or permission-gated
 // subdirectories cannot hang traversal or starve healthy worktrees.
 func scanGlobalTreeBounded(
 	ctx context.Context,
 	baseDir string,
-	strict bool,
+	mode globalScanMode,
 ) ([]worktreeCandidate, []UnreadablePath, error) {
 	type dirScanResult struct {
 		candidate  *worktreeCandidate
@@ -278,7 +297,7 @@ func scanGlobalTreeBounded(
 					Reason: probe.UnreadableReason,
 				}
 			}
-			if strict {
+			if mode.rejectUnreadable() {
 				return dirScanResult{err: fmt.Errorf("read linked worktree metadata %s: %w", gitPath, unreadableErr)}
 			}
 			if dir == baseDir {
@@ -287,11 +306,11 @@ func scanGlobalTreeBounded(
 			return dirScanResult{unreadable: &UnreadablePath{Path: dir, Reason: probe.UnreadableReason}}
 		}
 		if probe.Err != nil {
-			if strict {
+			if mode.rejectMalformed() {
 				return dirScanResult{err: fmt.Errorf("inspect worktree metadata %s: %w", gitPath, probe.Err)}
 			}
 		} else if probe.DanglingLink {
-			if strict {
+			if mode.rejectMalformed() {
 				return dirScanResult{err: fmt.Errorf("inspect worktree metadata %s: %w", gitPath, os.ErrNotExist)}
 			}
 		} else if probe.Exists {
@@ -299,7 +318,7 @@ func scanGlobalTreeBounded(
 				return dirScanResult{candidate: &worktreeCandidate{path: dir, isMain: true}}
 			}
 			if probe.Target == "" {
-				if strict {
+				if mode.rejectMalformed() {
 					return dirScanResult{err: fmt.Errorf("invalid linked worktree metadata %s", gitPath)}
 				}
 			} else if !isSubmoduleGitDir(probe.Target) {
@@ -309,7 +328,7 @@ func scanGlobalTreeBounded(
 
 		entries, readErr := shared.ReadDirBounded(ctx, dir)
 		if readErr != nil {
-			if strict {
+			if mode.rejectUnreadable() {
 				return dirScanResult{err: readErr}
 			}
 			if dir == baseDir {
@@ -320,6 +339,9 @@ func scanGlobalTreeBounded(
 					Path:   dir,
 					Reason: shared.BacklinkUnreadableReason(readErr),
 				}}
+			}
+			if mode.rejectMalformed() {
+				return dirScanResult{err: readErr}
 			}
 			return dirScanResult{}
 		}
@@ -397,10 +419,10 @@ func scanGlobalTreeBounded(
 	}
 
 	sort.Slice(candidates, func(i, j int) bool {
-		return shared.LexicalPathKey(candidates[i].path) < shared.LexicalPathKey(candidates[j].path)
+		return utils.PathKey(candidates[i].path) < utils.PathKey(candidates[j].path)
 	})
 	sort.Slice(unreadable, func(i, j int) bool {
-		return shared.LexicalPathKey(unreadable[i].Path) < shared.LexicalPathKey(unreadable[j].Path)
+		return utils.PathKey(unreadable[i].Path) < utils.PathKey(unreadable[j].Path)
 	})
 	return candidates, unreadable, nil
 }
@@ -408,7 +430,7 @@ func scanGlobalTreeBounded(
 func scanGlobalTreeWithHooks(
 	ctx context.Context,
 	baseDir string,
-	strict bool,
+	mode globalScanMode,
 ) ([]worktreeCandidate, []UnreadablePath, error) {
 	walkFn := walkGlobalWorktreePaths
 	if walkFn == nil {
@@ -427,11 +449,15 @@ func scanGlobalTreeWithHooks(
 			return contextErr
 		}
 		if err != nil {
-			if strict || path == baseDir {
+			if mode.rejectUnreadable() || path == baseDir {
 				return err
 			}
 			if shared.IsBacklinkUnreadable(err) {
 				unreadable = append(unreadable, UnreadablePath{Path: path, Reason: err.Error()})
+				return nil
+			}
+			if mode.rejectMalformed() {
+				return err
 			}
 			return nil // Skip errors and continue walking
 		}
@@ -448,22 +474,29 @@ func scanGlobalTreeWithHooks(
 		gitPath := filepath.Join(path, ".git")
 		gitInfo, err := statFn(gitPath)
 		if err != nil {
-			if strict && os.IsNotExist(err) {
+			if mode.rejectMalformed() && os.IsNotExist(err) {
 				_, linkErr := os.Lstat(gitPath)
 				if linkErr == nil {
 					return fmt.Errorf("inspect worktree metadata %s: %w", gitPath, err)
 				}
 				if !os.IsNotExist(linkErr) {
+					if !mode.rejectUnreadable() && shared.IsBacklinkUnreadable(linkErr) {
+						unreadable = append(unreadable, UnreadablePath{Path: path, Reason: linkErr.Error()})
+						return filepath.SkipDir
+					}
 					return fmt.Errorf("inspect worktree metadata %s: %w", gitPath, linkErr)
 				}
 			}
 			if !os.IsNotExist(err) {
-				if strict {
+				if mode.rejectUnreadable() {
 					return fmt.Errorf("inspect worktree metadata %s: %w", gitPath, err)
 				}
 				if shared.IsBacklinkUnreadable(err) {
 					unreadable = append(unreadable, UnreadablePath{Path: path, Reason: err.Error()})
 					return filepath.SkipDir
+				}
+				if mode.rejectMalformed() {
+					return fmt.Errorf("inspect worktree metadata %s: %w", gitPath, err)
 				}
 			}
 			return nil // No .git entry, continue
@@ -476,7 +509,7 @@ func scanGlobalTreeWithHooks(
 
 		// When a test overrides hooks, preserve non-strict descent past
 		// malformed or submodule .git files while still handling linked worktrees.
-		outcome := probeGlobalLinkedWorktree(ctx, path, strict)
+		outcome := probeGlobalLinkedWorktree(ctx, path, mode)
 		if outcome.err != nil {
 			return outcome.err
 		}
@@ -498,7 +531,7 @@ func scanGlobalTreeWithHooks(
 	return candidates, unreadable, nil
 }
 
-func probeGlobalLinkedWorktree(ctx context.Context, path string, strict bool) struct {
+func probeGlobalLinkedWorktree(ctx context.Context, path string, mode globalScanMode) struct {
 	candidate  *worktreeCandidate
 	unreadable *UnreadablePath
 	err        error
@@ -530,7 +563,7 @@ func probeGlobalLinkedWorktree(ctx context.Context, path string, strict bool) st
 		gitDir, err = shared.ReadWorktreeBacklink(ctx, path)
 	}
 	if err != nil {
-		if strict {
+		if mode.rejectUnreadable() {
 			return result{err: fmt.Errorf("read linked worktree metadata %s: %w", gitPath, err)}
 		}
 		if shared.IsBacklinkUnreadable(err) {
@@ -539,10 +572,13 @@ func probeGlobalLinkedWorktree(ctx context.Context, path string, strict bool) st
 				Reason: shared.BacklinkUnreadableReason(err),
 			}}
 		}
+		if mode.rejectMalformed() {
+			return result{err: fmt.Errorf("read linked worktree metadata %s: %w", gitPath, err)}
+		}
 		return result{}
 	}
 	if gitDir == "" {
-		if strict {
+		if mode.rejectMalformed() {
 			return result{err: fmt.Errorf("invalid linked worktree metadata %s", gitPath)}
 		}
 		return result{}
@@ -673,11 +709,7 @@ func snapshotCandidateWorktrees(
 
 	snapshots := make(map[string]snapshottedWorktree)
 	storeSnapshot := func(wt models.Worktree, execDir string) {
-		entry := snapshottedWorktree{worktree: wt, execDir: execDir}
-		snapshots[shared.LexicalPathKey(wt.Path)] = entry
-		if !wt.Unreadable {
-			snapshots[utils.PathKey(wt.Path)] = entry
-		}
+		snapshots[utils.PathKey(wt.Path)] = snapshottedWorktree{worktree: wt, execDir: execDir}
 	}
 
 	if len(repositories) > 0 {
@@ -747,7 +779,7 @@ func snapshotCandidateWorktrees(
 	// so locked or broken unrelated projects never fail healthy BaseDir results.
 	unmatched := make(map[string]struct{})
 	for _, u := range unreadable {
-		key := shared.LexicalPathKey(u.Path)
+		key := utils.PathKey(u.Path)
 		if _, ok := snapshots[key]; !ok {
 			unmatched[key] = struct{}{}
 		}
@@ -788,7 +820,7 @@ func snapshotCandidateWorktrees(
 				continue
 			}
 			for _, wt := range models.WorktreeModels(inventory.Entries) {
-				key := shared.LexicalPathKey(wt.Path)
+				key := utils.PathKey(wt.Path)
 				if _, needed := unmatched[key]; !needed {
 					continue
 				}

@@ -43,25 +43,11 @@ func (p IdentityPolicy) validate() error {
 
 // EnsureIdentity reads or initializes the selected registration identity.
 func (r *Repository) EnsureIdentity(ctx context.Context, path string, identity IdentityPolicy) (value string, err error) {
-	if err := identity.validate(); err != nil {
-		return "", err
-	}
-	if identity.FileName == "" {
-		return "", nil
-	}
-	probes, err := r.preProbeForPath(ctx, path)
-	if err != nil {
-		return "", err
-	}
-	err = r.WithLock(ctx, func(s *Scope) error { value, err = s.ensureIdentityWithProbes(ctx, path, identity, probes); return err })
+	err = r.WithLock(ctx, func(s *Scope) error { value, err = s.EnsureIdentity(ctx, path, identity); return err })
 	return value, err
 }
 
 func (s *Scope) EnsureIdentity(ctx context.Context, path string, identity IdentityPolicy) (string, error) {
-	return s.ensureIdentityWithProbes(ctx, path, identity, nil)
-}
-
-func (s *Scope) ensureIdentityWithProbes(ctx context.Context, path string, identity IdentityPolicy, probes map[string]checkoutProbe) (string, error) {
 	if err := s.check(ctx); err != nil {
 		return "", err
 	}
@@ -78,7 +64,7 @@ func (s *Scope) ensureIdentityWithProbes(ctx context.Context, path string, ident
 	if reserved != "" && comparableWorktreePath(path) == comparableWorktreePath(reserved) {
 		return "", errors.New("worktree creation in progress")
 	}
-	dir, err := s.repo.registrationWithProbes(ctx, path, probes)
+	dir, err := s.repo.registration(ctx, path)
 	if err != nil {
 		return "", err
 	}
@@ -124,29 +110,18 @@ func (s *Scope) ensureIdentityInDir(ctx context.Context, path, dir string, ident
 // ReadIdentity never creates a marker, including for a missing checkout whose
 // administrative registration still exists.
 func (r *Repository) ReadIdentity(ctx context.Context, path, fileName string) (value string, err error) {
-	if !validFileName(fileName) {
-		return "", errors.New("identity filename is required")
-	}
-	probes, err := r.preProbeForPath(ctx, path)
-	if err != nil {
-		return "", err
-	}
-	err = r.WithLock(ctx, func(s *Scope) error { value, err = s.readIdentityWithProbes(ctx, path, fileName, probes); return err })
+	err = r.WithLock(ctx, func(s *Scope) error { value, err = s.ReadIdentity(ctx, path, fileName); return err })
 	return value, err
 }
 
 func (s *Scope) ReadIdentity(ctx context.Context, path, fileName string) (string, error) {
-	return s.readIdentityWithProbes(ctx, path, fileName, nil)
-}
-
-func (s *Scope) readIdentityWithProbes(ctx context.Context, path, fileName string, probes map[string]checkoutProbe) (string, error) {
 	if err := s.check(ctx); err != nil {
 		return "", err
 	}
 	if !validFileName(fileName) {
 		return "", errors.New("identity filename is required")
 	}
-	dir, err := s.repo.registrationWithProbes(ctx, path, probes)
+	dir, err := s.repo.registration(ctx, path)
 	if err != nil {
 		return "", err
 	}
@@ -175,24 +150,10 @@ func (s *Scope) readIdentityFromDir(ctx context.Context, dir, fileName string) (
 
 // WithIdentity retains the lock across validation and the caller's operation.
 func (r *Repository) WithIdentity(ctx context.Context, path string, expected IdentityPolicy, fn func(*Scope) error) error {
-	if err := expected.validate(); err != nil {
-		return err
-	}
-	if expected.FileName == "" || expected.Generate || fn == nil {
-		return errors.New("identity guard requires an explicit identity and callback")
-	}
-	probes, err := r.preProbeForPath(ctx, path)
-	if err != nil {
-		return err
-	}
-	return r.WithLock(ctx, func(s *Scope) error { return s.withIdentityWithProbes(ctx, path, expected, probes, fn) })
+	return r.WithLock(ctx, func(s *Scope) error { return s.WithIdentity(ctx, path, expected, fn) })
 }
 
 func (s *Scope) WithIdentity(ctx context.Context, path string, expected IdentityPolicy, fn func(*Scope) error) error {
-	return s.withIdentityWithProbes(ctx, path, expected, nil, fn)
-}
-
-func (s *Scope) withIdentityWithProbes(ctx context.Context, path string, expected IdentityPolicy, probes map[string]checkoutProbe, fn func(*Scope) error) error {
 	if err := s.check(ctx); err != nil {
 		return err
 	}
@@ -209,7 +170,7 @@ func (s *Scope) withIdentityWithProbes(ctx context.Context, path string, expecte
 	if reserved != "" {
 		return errors.New("worktree creation in progress")
 	}
-	value, err := s.readIdentityWithProbes(ctx, path, expected.FileName, probes)
+	value, err := s.ReadIdentity(ctx, path, expected.FileName)
 	if err != nil || value != expected.Value {
 		return &ConditionError{Reason: ReasonGenerationChanged, Path: path}
 	}

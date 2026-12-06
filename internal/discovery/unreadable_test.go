@@ -168,7 +168,7 @@ func TestScanGlobalWorktreePathsRejectsUnreadableScanRoot(t *testing.T) {
 	})
 }
 
-func TestScanGlobalWorktreePathsContinuesPastMalformedGitFile(t *testing.T) {
+func TestFindGlobalWorktreePathsContinuesPastMalformedGitFile(t *testing.T) {
 	baseDir := discoveryResolvedTempDir(t)
 	parent := filepath.Join(baseDir, "wrapper")
 	nestedRepo := filepath.Join(parent, "nested-repo")
@@ -180,7 +180,62 @@ func TestScanGlobalWorktreePathsContinuesPastMalformedGitFile(t *testing.T) {
 	runDiscoveryTestGit(t, nestedRepo, "config", "user.email", "test@example.com")
 	runDiscoveryTestGit(t, nestedRepo, "commit", "--allow-empty", "-m", "init")
 
-	scan, err := ScanGlobalWorktreePathsContext(t.Context(), baseDir)
+	paths, err := FindGlobalWorktreePaths(baseDir)
 	require.NoError(t, err)
-	assert.Contains(t, scan.Paths, nestedRepo)
+	assert.Contains(t, paths, nestedRepo)
+}
+
+func TestScanGlobalWorktreePathsRejectsMalformedGitFileAndDanglingSymlink(t *testing.T) {
+	t.Run("rejects malformed .git file", func(t *testing.T) {
+		baseDir := discoveryResolvedTempDir(t)
+		badDir := filepath.Join(baseDir, "malformed")
+		require.NoError(t, os.MkdirAll(badDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(badDir, ".git"), []byte("not-a-gitdir\n"), 0o600))
+
+		_, err := ScanGlobalWorktreePathsContext(t.Context(), baseDir)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid linked worktree metadata")
+	})
+
+	t.Run("rejects dangling .git symlink", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("dangling symlink test requires POSIX symlinks")
+		}
+		baseDir := discoveryResolvedTempDir(t)
+		badDir := filepath.Join(baseDir, "dangling")
+		require.NoError(t, os.MkdirAll(badDir, 0o755))
+		require.NoError(t, os.Symlink(filepath.Join(baseDir, "missing-target"), filepath.Join(badDir, ".git")))
+
+		_, err := ScanGlobalWorktreePathsContext(t.Context(), baseDir)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "inspect worktree metadata")
+	})
+
+	t.Run("separates permission-denied .git file into Unreadable alongside healthy sibling", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("chmod 000 permission test requires non-root POSIX")
+		}
+		projectRoot := filepath.Join(discoveryResolvedTempDir(t), "project")
+		require.NoError(t, os.MkdirAll(projectRoot, 0o755))
+		runDiscoveryTestGit(t, projectRoot, "init", "-b", "main")
+		runDiscoveryTestGit(t, projectRoot, "config", "user.name", "Test")
+		runDiscoveryTestGit(t, projectRoot, "config", "user.email", "test@example.com")
+		runDiscoveryTestGit(t, projectRoot, "commit", "--allow-empty", "-m", "init")
+
+		baseDir := discoveryResolvedTempDir(t)
+		healthy := filepath.Join(baseDir, "healthy")
+		blocked := filepath.Join(baseDir, "blocked")
+		runDiscoveryTestGit(t, projectRoot, "worktree", "add", "-b", "healthy", healthy)
+		runDiscoveryTestGit(t, projectRoot, "worktree", "add", "-b", "blocked", blocked)
+
+		blockedDotGit := filepath.Join(blocked, ".git")
+		require.NoError(t, os.Chmod(blockedDotGit, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
+
+		scan, err := ScanGlobalWorktreePathsContext(t.Context(), baseDir)
+		require.NoError(t, err)
+		assert.Contains(t, scan.Paths, healthy)
+		require.Len(t, scan.Unreadable, 1)
+		assert.Equal(t, blocked, scan.Unreadable[0].Path)
+	})
 }

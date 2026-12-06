@@ -80,55 +80,30 @@ func (a *adminSnapshot) checkoutPaths() []string {
 }
 
 func (a *adminSnapshot) matchingAdminDirs(
-	ctx context.Context,
-	r *Repository,
 	targetComparableKey string,
 	targetLexicalKey string,
 	probes map[string]checkoutProbe,
-) ([]string, error) {
-	var missing []string
-	for _, reg := range a.entries {
-		if reg.lexicalKey == targetLexicalKey {
-			continue
-		}
-		if probes != nil {
-			if p, ok := probes[reg.lexicalKey]; ok && p.comparableKey != "" {
-				continue
-			}
-		}
-		missing = append(missing, reg.registeredPath)
-	}
-	var resolvedKeys map[string]string
-	if len(missing) > 0 {
-		var err error
-		resolvedKeys, err = r.probePathKeys(ctx, missing)
-		if err != nil {
-			return nil, err
-		}
-	}
+) []string {
 	matches := make([]string, 0, 1)
 	for _, reg := range a.entries {
 		var regKey string
 		switch {
-		case probes != nil && probes[reg.lexicalKey].comparableKey != "":
+		case probes[reg.lexicalKey].comparableKey != "":
 			regKey = probes[reg.lexicalKey].comparableKey
 		case reg.lexicalKey == targetLexicalKey:
 			regKey = targetComparableKey
-		case resolvedKeys[reg.lexicalKey] != "":
-			regKey = resolvedKeys[reg.lexicalKey]
 		default:
-			regKey = reg.lexicalKey
+			// Compare sibling paths only, as Git does; never read a sibling's .git.
+			regKey = comparableWorktreePath(reg.registeredPath)
 		}
 		if regKey == targetComparableKey {
 			matches = append(matches, reg.adminDir)
 		}
 	}
-	return matches, nil
+	return matches
 }
 
 func (a *adminSnapshot) resolveWithProbe(
-	ctx context.Context,
-	r *Repository,
 	path string,
 	probe checkoutProbe,
 	probes map[string]checkoutProbe,
@@ -182,10 +157,7 @@ func (a *adminSnapshot) resolveWithProbe(
 	if targetKey == "" {
 		targetKey = lexicalProbeKey(path)
 	}
-	matches, err := a.matchingAdminDirs(ctx, r, targetKey, lexicalProbeKey(path), probes)
-	if err != nil {
-		return "", err
-	}
+	matches := a.matchingAdminDirs(targetKey, lexicalProbeKey(path), probes)
 	if directCommonClaim {
 		if len(matches) != 0 {
 			return "", fmt.Errorf(
@@ -210,51 +182,10 @@ func (a *adminSnapshot) resolveWithProbe(
 	)
 }
 
-func (r *Repository) preProbeForPath(ctx context.Context, path string) (map[string]checkoutProbe, error) {
-	var admin *adminSnapshot
-	if err := r.WithLock(ctx, func(s *Scope) error {
-		admin = s.repo.buildAdminSnapshot()
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	probes := make(map[string]checkoutProbe, len(admin.entries)+1)
-	targetProbe, err := r.probeCheckout(ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	probes[lexicalProbeKey(path)] = targetProbe
-	if len(admin.entries) > 0 {
-		siblingKeys, err := r.probePathKeys(ctx, admin.checkoutPaths())
-		if err != nil {
-			return nil, err
-		}
-		for lex, comp := range siblingKeys {
-			if _, exists := probes[lex]; !exists {
-				probes[lex] = checkoutProbe{comparableKey: comp}
-			}
-		}
-	}
-	return probes, nil
-}
-
 func (r *Repository) registration(ctx context.Context, path string) (string, error) {
-	return r.registrationWithProbes(ctx, path, nil)
-}
-
-func (r *Repository) registrationWithProbes(ctx context.Context, path string, probes map[string]checkoutProbe) (string, error) {
-	targetLex := lexicalProbeKey(path)
-	var (
-		probe checkoutProbe
-		err   error
-	)
-	if pre, ok := probes[targetLex]; ok && (pre.unreadable || pre.exists || pre.dotGitExists || pre.err != nil) {
-		probe = pre
-	} else {
-		probe, err = r.probeCheckout(ctx, path)
-		if err != nil {
-			return "", err
-		}
+	probe, err := r.probeCheckout(ctx, path)
+	if err != nil {
+		return "", err
 	}
 	if probe.unreadable {
 		return "", &BacklinkUnreadableError{
@@ -267,7 +198,7 @@ func (r *Repository) registrationWithProbes(ctx context.Context, path string, pr
 		return "", probe.err
 	}
 	admin := r.buildAdminSnapshot()
-	return admin.resolveWithProbe(ctx, r, path, probe, probes)
+	return admin.resolveWithProbe(path, probe, nil)
 }
 
 func (r *Repository) linkedRegistrations(ctx context.Context, path string) ([]string, error) {
@@ -283,7 +214,7 @@ func (r *Repository) linkedRegistrations(ctx context.Context, path string) ([]st
 	if targetKey == "" {
 		targetKey = lexicalProbeKey(path)
 	}
-	return admin.matchingAdminDirs(ctx, r, targetKey, lexicalProbeKey(path), nil)
+	return admin.matchingAdminDirs(targetKey, lexicalProbeKey(path), nil), nil
 }
 
 func readWorktreeAdminBacklink(adminDir string) (string, bool, error) {

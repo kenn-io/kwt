@@ -85,7 +85,6 @@ type inventorySnapshot struct {
 	raw            []gitworktree.PorcelainEntry
 	excluded       string
 	main           string
-	bareMainAnchor string
 	admin          *adminSnapshot
 	headContents   map[string]string
 	generations    map[string]generationSnapshot
@@ -197,9 +196,6 @@ func (snap inventorySnapshot) probePaths() []string {
 	}
 	if snap.main != "" {
 		paths = append(paths, snap.main)
-	}
-	if snap.bareMainAnchor != "" {
-		paths = append(paths, snap.bareMainAnchor)
 	}
 	paths = append(paths, snap.admin.checkoutPaths()...)
 	return paths
@@ -428,16 +424,11 @@ func (s *Scope) snapshotInventory(ctx context.Context, expire bool) (inventorySn
 	if len(raw) > 0 && !raw[0].Bare {
 		raw[0].Path = main
 	}
-	bareMainAnchor := ""
-	if len(raw) > 0 && raw[0].Bare && filepath.Base(s.repo.commonDir) == ".bare" {
-		bareMainAnchor = filepath.Join(filepath.Dir(s.repo.commonDir), "main")
-	}
 	admin := s.repo.buildAdminSnapshot()
 	return inventorySnapshot{
 		raw:            raw,
 		excluded:       excluded,
 		main:           main,
-		bareMainAnchor: bareMainAnchor,
 		admin:          admin,
 		headContents:   captureHeadContents(s.repo.commonDir, admin),
 		generations:    captureGenerations(s.repo.commonDir, admin),
@@ -476,15 +467,6 @@ func assembleInventory(
 ) (Inventory, error) {
 	excludedKey := probeKeyFor(snap.excluded, probes)
 	mainKey := probeKeyFor(snap.main, probes)
-	if snap.bareMainAnchor != "" {
-		anchorKey := probeKeyFor(snap.bareMainAnchor, probes)
-		for _, entry := range snap.raw[1:] {
-			if !entry.Bare && probeKeyFor(entry.Path, probes) == anchorKey {
-				mainKey = anchorKey
-				break
-			}
-		}
-	}
 
 	inventory := Inventory{Entries: make([]Entry, 0, len(snap.raw))}
 	hasUnreadable := false
@@ -538,7 +520,7 @@ func assembleInventory(
 			hasUnreadable = true
 			e.Unreadable = true
 			e.UnreadableReason = probe.unreadableReason
-			if dir, regErr := snap.admin.resolveWithProbe(ctx, r, e.Path, probe, probes); regErr == nil {
+			if dir, regErr := snap.admin.resolveWithProbe(e.Path, probe, probes); regErr == nil {
 				e.GitDir = dir
 				if gen, ok := snap.generations[dir]; ok {
 					e.Generation, e.GenerationStatus = gen.value, gen.status
@@ -553,7 +535,7 @@ func assembleInventory(
 		e.Exists = probe.exists
 		e.CreatedAt = probe.modTime
 
-		dir, regErr := snap.admin.resolveWithProbe(ctx, r, e.Path, probe, probes)
+		dir, regErr := snap.admin.resolveWithProbe(e.Path, probe, probes)
 		if regErr != nil {
 			e.GitDirError = regErr.Error()
 			e.registrationError = regErr
@@ -593,15 +575,9 @@ func (r *Repository) mainRoot(ctx context.Context, entries []gitworktree.Porcela
 	if entries[0].Bare {
 		// Container-style repositories treat their main linked checkout as primary.
 		if filepath.Base(r.commonDir) == ".bare" {
-			parentDir := filepath.Dir(r.commonDir)
-			anchorLex := lexicalProbeKey(filepath.Join(parentDir, "main"))
-			resolvedAnchorLex := ""
-			if resolvedParent, err := filepath.EvalSymlinks(parentDir); err == nil {
-				resolvedAnchorLex = lexicalProbeKey(filepath.Join(resolvedParent, "main"))
-			}
+			anchor := filepath.Join(filepath.Dir(r.commonDir), "main")
 			for _, entry := range entries[1:] {
-				entryLex := lexicalProbeKey(entry.Path)
-				if entryLex == anchorLex || (resolvedAnchorLex != "" && entryLex == resolvedAnchorLex) {
+				if pathKey(entry.Path) == pathKey(anchor) {
 					return entry.Path, nil
 				}
 			}
@@ -645,15 +621,8 @@ func (r *Repository) mainRoot(ctx context.Context, entries []gitworktree.Porcela
 // HasExactWorktreeRoot requires a unique inventory entry at the selected path.
 func HasExactWorktreeRoot(entries []Entry, path string) bool {
 	targetKey := pathKey(path)
-	targetLex := lexicalProbeKey(path)
 	count := 0
 	for _, entry := range entries {
-		if entry.Unreadable {
-			if lexicalProbeKey(entry.Path) == targetLex {
-				count++
-			}
-			continue
-		}
 		if pathKey(entry.Path) == targetKey {
 			count++
 		}
@@ -687,26 +656,7 @@ func (r *Repository) PrimaryPath(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	raw := gitworktree.ParsePorcelain(string(out))
-	if len(raw) > 0 && raw[0].Bare && filepath.Base(r.commonDir) == ".bare" {
-		anchor := filepath.Join(filepath.Dir(r.commonDir), "main")
-		paths := make([]string, 0, len(raw))
-		paths = append(paths, anchor)
-		for _, entry := range raw[1:] {
-			if !entry.Bare {
-				paths = append(paths, entry.Path)
-			}
-		}
-		if keys, keyErr := r.probePathKeys(ctx, paths); keyErr == nil {
-			anchorKey := keys[lexicalProbeKey(anchor)]
-			for _, entry := range raw[1:] {
-				if !entry.Bare && keys[lexicalProbeKey(entry.Path)] == anchorKey {
-					return entry.Path, nil
-				}
-			}
-		}
-	}
-	primary, err := r.mainRoot(ctx, raw)
+	primary, err := r.mainRoot(ctx, gitworktree.ParsePorcelain(string(out)))
 	if err == nil && primary == "" {
 		err = fmt.Errorf("primary worktree path is unavailable for %s", r.commonDir)
 	}

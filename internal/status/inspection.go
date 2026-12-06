@@ -118,15 +118,8 @@ func (s *inspectionService) Inspect(
 		return InspectionResult{}, inspectionFailure(err)
 	}
 	pathKey := utils.PathKey(request.Path)
-	pathLex := shared.LexicalPathKey(request.Path)
 	matches := make([]lifecycle.Entry, 0, 1)
 	for _, entry := range inventory.Snapshot.Entries {
-		if entry.Unreadable {
-			if shared.LexicalPathKey(entry.Path) == pathLex {
-				matches = append(matches, entry)
-			}
-			continue
-		}
 		if utils.PathKey(entry.Path) == pathKey {
 			matches = append(matches, entry)
 		}

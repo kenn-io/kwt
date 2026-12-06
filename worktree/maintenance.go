@@ -35,19 +35,12 @@ func (s *Scope) Maintain(ctx context.Context, req MaintenanceRequest) (Inventory
 		return current, err
 	}
 	if req.Repair || req.Prune {
-		for _, inspection := range current.Entries {
-			if inspection.Unreadable {
-				op := "repository-wide metadata pruning"
-				if req.Repair {
-					op = "repository-wide repair"
-				}
-				return current, fmt.Errorf(
-					"unreadable worktree %s prevents %s: %s",
-					inspection.Path,
-					op,
-					inspection.UnreadableReason,
-				)
-			}
+		op := "repository-wide metadata pruning"
+		if req.Repair {
+			op = "repository-wide repair"
+		}
+		if err := rejectUnreadableForMaintenance(current.Entries, op); err != nil {
+			return current, err
 		}
 	}
 	if err := validateStructuralConditions(current.Entries, req.Expected); err != nil {
@@ -76,19 +69,24 @@ func (s *Scope) Maintain(ctx context.Context, req MaintenanceRequest) (Inventory
 	return s.Inspect(ctx)
 }
 
-func validateRepairScope(
-	current []Entry,
-	expected []StructuralCondition,
-) error {
+func rejectUnreadableForMaintenance(current []Entry, op string) error {
 	for _, inspection := range current {
 		if inspection.Unreadable {
 			return fmt.Errorf(
-				"unreadable worktree %s prevents repository-wide repair: %s",
+				"unreadable worktree %s prevents %s: %s",
 				inspection.Path,
+				op,
 				inspection.UnreadableReason,
 			)
 		}
 	}
+	return nil
+}
+
+func validateRepairScope(
+	current []Entry,
+	expected []StructuralCondition,
+) error {
 	expectedRepair := make(map[string]bool, len(expected))
 	for _, condition := range expected {
 		if condition.Exists &&
@@ -115,14 +113,8 @@ func validatePruneScope(
 	current []Entry,
 	expected []StructuralCondition,
 ) error {
-	for _, inspection := range current {
-		if inspection.Unreadable {
-			return fmt.Errorf(
-				"unreadable worktree %s prevents repository-wide metadata pruning: %s",
-				inspection.Path,
-				inspection.UnreadableReason,
-			)
-		}
+	if err := rejectUnreadableForMaintenance(current, "repository-wide metadata pruning"); err != nil {
+		return err
 	}
 	expectedMissing := make(map[string]StructuralCondition, len(expected))
 	for _, condition := range expected {
@@ -158,21 +150,10 @@ func validateStructuralConditions(
 	expected []StructuralCondition,
 ) error {
 	byPath := make(map[string]Entry, len(current))
-	unreadableByLex := make(map[string]Entry)
 	for _, inspection := range current {
-		if inspection.Unreadable {
-			unreadableByLex[lexicalProbeKey(inspection.Path)] = inspection
-			continue
-		}
 		byPath[comparableWorktreePath(inspection.Path)] = inspection
 	}
 	for _, condition := range expected {
-		if _, isUnreadable := unreadableByLex[lexicalProbeKey(condition.Path)]; isUnreadable {
-			return fmt.Errorf(
-				"worktree structural state changed for %s",
-				condition.Path,
-			)
-		}
 		inspection, ok := byPath[comparableWorktreePath(condition.Path)]
 		if !ok ||
 			inspection.Unreadable ||

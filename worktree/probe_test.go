@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -243,6 +244,12 @@ func TestListDoesNotPairStaleHeadWithRecreatedWorktreeBetweenLocks(t *testing.T)
 			topic := filepath.Join(probeTestResolvedDir(t), "topic")
 			runProbeTestGit(t, root, "worktree", "add", "-b", "old-branch", topic)
 			oldHead := runProbeTestGit(t, topic, "rev-parse", "HEAD")
+
+			// Initialize root's generation before installing the blocking probe hook
+			// so only topic lacks a generation at Lock 1. Otherwise root's missing
+			// generation forces needsInit == true regardless of topic's replacement state.
+			_, err := repo.EnsureIdentity(t.Context(), root, IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
 
 			topicKey := lexicalProbeKey(topic)
 			enteredProbe := make(chan struct{})
@@ -518,4 +525,76 @@ func TestReadIdentityDoesNotReadSiblingDotGitOrHoldLockDuringSiblingProbes(t *te
 	got, err := repo.ReadIdentity(ctx, healthy, "kwt-generation")
 	require.NoError(t, err)
 	assert.Equal(t, gen, got)
+}
+
+func TestWithIdentityRejectsForeignRepositoryReplacement(t *testing.T) {
+	t.Run("rejects checkout already replaced by foreign repository", func(t *testing.T) {
+		root, repo := newProbeTestRepo(t)
+		topic := filepath.Join(probeTestResolvedDir(t), "topic")
+		runProbeTestGit(t, root, "worktree", "add", "-b", "topic", topic)
+		generation, err := repo.EnsureIdentity(t.Context(), topic, IdentityPolicy{FileName: "kwt-generation", Generate: true})
+		require.NoError(t, err)
+
+		require.NoError(t, os.RemoveAll(topic))
+		require.NoError(t, os.MkdirAll(topic, 0o755))
+		runProbeTestGit(t, topic, "init", "-b", "main")
+
+		ran := false
+		err = repo.WithIdentity(t.Context(), topic, IdentityPolicy{FileName: "kwt-generation", Value: generation}, func(*Scope) error {
+			ran = true
+			return nil
+		})
+		assert.False(t, ran, "WithIdentity must not invoke callback on a foreign repository")
+		var condition *ConditionError
+		require.True(t, errors.As(err, &condition))
+		assert.Equal(t, ReasonGenerationChanged, condition.Reason)
+	})
+
+	t.Run("holds lock across probe so concurrent lock-respecting replacement cannot race callback", func(t *testing.T) {
+		root, repo := newProbeTestRepo(t)
+		topic := filepath.Join(probeTestResolvedDir(t), "topic")
+		runProbeTestGit(t, root, "worktree", "add", "-b", "topic", topic)
+		generation, err := repo.EnsureIdentity(t.Context(), topic, IdentityPolicy{FileName: "kwt-generation", Generate: true})
+		require.NoError(t, err)
+
+		topicKey := lexicalProbeKey(topic)
+		lockPath := filepath.Join(repo.lockDir, repo.coordinator.policy.FileName)
+		testCtx := t.Context()
+		var swappedOutsideLock atomic.Bool
+
+		repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+			res := doProbeCheckout(path)
+			if lexicalProbeKey(path) == topicKey {
+				// Simulate a lock-respecting writer that acquires kwt-worktree.lock
+				// after the probe reads the old checkout and swaps in a foreign repo.
+				// WithIdentity must already hold the lock when probing, so TryAcquire
+				// must fail here.
+				lock := repo.coordinator.lock(lockPath)
+				if lock.local.TryAcquire(1) {
+					swappedOutsideLock.Store(true)
+					_ = os.RemoveAll(topic)
+					_ = os.MkdirAll(topic, 0o755)
+					cmd := exec.CommandContext(testCtx, "git", "-C", topic, "init", "-q", "-b", "main")
+					cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+					_ = cmd.Run()
+					lock.local.Release(1)
+				}
+			}
+			return res
+		})
+
+		ran := false
+		callbackSawForeignRepo := false
+		err = repo.WithIdentity(t.Context(), topic, IdentityPolicy{FileName: "kwt-generation", Value: generation}, func(*Scope) error {
+			ran = true
+			if info, statErr := os.Stat(filepath.Join(topic, ".git")); statErr == nil && info.IsDir() {
+				callbackSawForeignRepo = true
+			}
+			return nil
+		})
+		assert.False(t, swappedOutsideLock.Load(), "WithIdentity must hold kwt-worktree.lock while probing the target checkout")
+		assert.False(t, callbackSawForeignRepo, "WithIdentity callback must never run against a foreign repository")
+		require.NoError(t, err)
+		assert.True(t, ran)
+	})
 }
