@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 // StatusCollectorOptions contains optional parameters for StatusCollector.
@@ -171,7 +172,10 @@ func (c *StatusCollector) collectOne(ctx context.Context, worktree *models.Workt
 		if reason == "" {
 			reason = "worktree path is unreadable"
 		}
-		return nil, fmt.Errorf("worktree unreadable: %s", reason)
+		return nil, &shared.BacklinkUnreadableError{
+			Path:   worktree.Path,
+			Reason: reason,
+		}
 	}
 	repository := strings.TrimSpace(worktree.Repository)
 	g := git.NewForInventory(ctx, worktree.Path, c.protectedNames)

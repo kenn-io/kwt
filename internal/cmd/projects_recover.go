@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kwt/internal/maintenance"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/service"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 type projectRecoveryResult struct {
@@ -196,7 +197,7 @@ func recoveryInventoryError(ctx context.Context, err error) error {
 	if contextErr := ctx.Err(); contextErr != nil {
 		return contextErr
 	}
-	if _, ok := errors.AsType[*fs.PathError](err); ok {
+	if _, ok := errors.AsType[*fs.PathError](err); ok || shared.IsBacklinkUnreadable(err) {
 		return nil
 	}
 	return err

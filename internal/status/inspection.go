@@ -118,8 +118,15 @@ func (s *inspectionService) Inspect(
 		return InspectionResult{}, inspectionFailure(err)
 	}
 	pathKey := utils.PathKey(request.Path)
+	pathLex := shared.LexicalPathKey(request.Path)
 	matches := make([]lifecycle.Entry, 0, 1)
 	for _, entry := range inventory.Snapshot.Entries {
+		if entry.Unreadable {
+			if shared.LexicalPathKey(entry.Path) == pathLex {
+				matches = append(matches, entry)
+			}
+			continue
+		}
 		if utils.PathKey(entry.Path) == pathKey {
 			matches = append(matches, entry)
 		}
@@ -138,6 +145,12 @@ func (s *inspectionService) Inspect(
 		return InspectionResult{}, inspectionFailure(nil)
 	}
 	entry := matches[0]
+	if entry.Unreadable {
+		return InspectionResult{}, inspectionFailure(&shared.BacklinkUnreadableError{
+			Path:   entry.Path,
+			Reason: entry.UnreadableReason,
+		})
+	}
 	if entry.Path == "" ||
 		!validInspectionRepositoryIdentity(entry.Repository.FullPath) ||
 		shared.ValidateWorktreeGeneration(entry.Generation) != nil {

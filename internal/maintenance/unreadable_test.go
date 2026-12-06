@@ -93,3 +93,65 @@ func TestInspectorSkipsGitInsideUnreadableWorktreeAndPreservesRegistryRecord(t *
 	}
 	assert.True(t, foundUnreachable, "expected ProjectUnreachable finding for unreadable worktree")
 }
+
+func TestInspectorHandlesBareContainerWithUnreadableMain(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod 000 permission test requires non-root POSIX")
+	}
+	originDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	origin := filepath.Join(originDir, "origin")
+	require.NoError(t, os.MkdirAll(origin, 0o755))
+	runMaintenanceGit(t, origin, "init", "-b", "main")
+	runMaintenanceGit(t, origin, "config", "user.name", "Test")
+	runMaintenanceGit(t, origin, "config", "user.email", "test@example.com")
+	runMaintenanceGit(t, origin, "commit", "--allow-empty", "-m", "init")
+
+	baseDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	container := filepath.Join(baseDir, "repo-container")
+	bare := filepath.Join(container, ".bare")
+	mainWT := filepath.Join(container, "main")
+	linkedWT := filepath.Join(container, "feature")
+	require.NoError(t, os.MkdirAll(container, 0o755))
+	runMaintenanceGit(t, origin, "clone", "--bare", origin, bare)
+	runMaintenanceGit(t, bare, "worktree", "add", mainWT, "main")
+	runMaintenanceGit(t, bare, "worktree", "add", "-b", "feature", linkedWT)
+
+	mainDotGit := filepath.Join(mainWT, ".git")
+	require.NoError(t, os.Chmod(mainDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(mainDotGit, 0o600) })
+
+	cfg := &models.Config{
+		Worktree: models.WorktreeConfig{BaseDir: baseDir},
+	}
+	inspector := NewInspector(cfg, nil, nil)
+	report, err := inspector.Inspect(t.Context())
+	require.NoError(t, err)
+
+	foundRepo := false
+	foundHealthyLinked := false
+	foundMainUnreachable := false
+	for _, repo := range report.Repositories {
+		if repo.CommonDir == "" {
+			continue
+		}
+		foundRepo = true
+		for _, wt := range repo.Worktrees {
+			if pathKey(wt.Path) == pathKey(linkedWT) {
+				foundHealthyLinked = !wt.Unreadable
+			}
+		}
+		for _, finding := range repo.Findings {
+			if finding.Code == ProjectUnreachable {
+				assert.NotEqual(t, pathKey(linkedWT), findingPathKey(finding), "healthy linked worktree must not be reported unreachable")
+				if findingPathKey(finding) == findingPathKey(Finding{Code: ProjectUnreachable, Path: mainWT}) {
+					foundMainUnreachable = true
+				}
+			}
+		}
+	}
+	assert.True(t, foundRepo, "expected repository report for .bare container via healthy linked worktree")
+	assert.True(t, foundHealthyLinked, "expected healthy linked worktree to remain readable in repository report")
+	assert.True(t, foundMainUnreachable, "expected unreadable main worktree to be reported as ProjectUnreachable")
+}

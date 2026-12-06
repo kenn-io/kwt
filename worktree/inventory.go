@@ -76,13 +76,30 @@ func IsIncompleteInventory(err error) bool {
 	return ok
 }
 
+type generationSnapshot struct {
+	value  string
+	status GenerationStatus
+}
+
 type inventorySnapshot struct {
 	raw            []gitworktree.PorcelainEntry
 	excluded       string
 	main           string
 	admin          *adminSnapshot
 	headContents   map[string]string
+	generations    map[string]generationSnapshot
 	packedRefsStat fileStamp
+}
+
+func captureGenerations(commonDir string, admin *adminSnapshot) map[string]generationSnapshot {
+	gens := make(map[string]generationSnapshot, len(admin.entries)+1)
+	value, status := inspectGeneration(commonDir)
+	gens[commonDir] = generationSnapshot{value: value, status: status}
+	for _, reg := range admin.entries {
+		v, st := inspectGeneration(reg.adminDir)
+		gens[reg.adminDir] = generationSnapshot{value: v, status: st}
+	}
+	return gens
 }
 
 type fileStamp struct {
@@ -247,7 +264,7 @@ func (r *Repository) List(ctx context.Context, identity IdentityPolicy) ([]Entry
 		return nil, err
 	}
 
-	const maxAttempts = 2
+	const maxAttempts = 3
 	for attempt := range maxAttempts {
 		probes, err := r.probeCheckouts(ctx, snap.probePaths())
 		if err != nil {
@@ -294,11 +311,7 @@ func (r *Repository) List(ctx context.Context, identity IdentityPolicy) ([]Entry
 					retryNeeded = true
 					return nil
 				}
-				freshProbes, probeErr := r.probeCheckouts(ctx, freshSnap.probePaths())
-				if probeErr != nil {
-					return probeErr
-				}
-				probes = freshProbes
+				return errors.New("worktree inventory changed concurrently during identity initialization")
 			}
 			freshInventory, assembleErr := assembleInventory(ctx, r, freshSnap, probes)
 			if assembleErr != nil {
@@ -418,6 +431,7 @@ func (s *Scope) snapshotInventory(ctx context.Context, expire bool) (inventorySn
 		main:           main,
 		admin:          admin,
 		headContents:   captureHeadContents(s.repo.commonDir, admin),
+		generations:    captureGenerations(s.repo.commonDir, admin),
 		packedRefsStat: statFileStamp(filepath.Join(s.repo.commonDir, "packed-refs")),
 	}, nil
 }
@@ -508,7 +522,11 @@ func assembleInventory(
 			e.UnreadableReason = probe.unreadableReason
 			if dir, regErr := snap.admin.resolveWithProbe(ctx, r, e.Path, probe, probes); regErr == nil {
 				e.GitDir = dir
-				e.Generation, e.GenerationStatus = inspectGeneration(dir)
+				if gen, ok := snap.generations[dir]; ok {
+					e.Generation, e.GenerationStatus = gen.value, gen.status
+				} else {
+					e.Generation, e.GenerationStatus = inspectGeneration(dir)
+				}
 			}
 			inventory.Entries = append(inventory.Entries, e)
 			continue
@@ -523,7 +541,11 @@ func assembleInventory(
 			e.registrationError = regErr
 		} else {
 			e.GitDir = dir
-			e.Generation, e.GenerationStatus = inspectGeneration(dir)
+			if gen, ok := snap.generations[dir]; ok {
+				e.Generation, e.GenerationStatus = gen.value, gen.status
+			} else {
+				e.Generation, e.GenerationStatus = inspectGeneration(dir)
+			}
 		}
 		inventory.Entries = append(inventory.Entries, e)
 	}
@@ -553,9 +575,15 @@ func (r *Repository) mainRoot(ctx context.Context, entries []gitworktree.Porcela
 	if entries[0].Bare {
 		// Container-style repositories treat their main linked checkout as primary.
 		if filepath.Base(r.commonDir) == ".bare" {
-			anchor := filepath.Join(filepath.Dir(r.commonDir), "main")
+			parentDir := filepath.Dir(r.commonDir)
+			anchorLex := lexicalProbeKey(filepath.Join(parentDir, "main"))
+			resolvedAnchorLex := ""
+			if resolvedParent, err := filepath.EvalSymlinks(parentDir); err == nil {
+				resolvedAnchorLex = lexicalProbeKey(filepath.Join(resolvedParent, "main"))
+			}
 			for _, entry := range entries[1:] {
-				if lexicalProbeKey(entry.Path) == lexicalProbeKey(anchor) || pathKey(entry.Path) == pathKey(anchor) {
+				entryLex := lexicalProbeKey(entry.Path)
+				if entryLex == anchorLex || (resolvedAnchorLex != "" && entryLex == resolvedAnchorLex) {
 					return entry.Path, nil
 				}
 			}
@@ -598,9 +626,17 @@ func (r *Repository) mainRoot(ctx context.Context, entries []gitworktree.Porcela
 
 // HasExactWorktreeRoot requires a unique inventory entry at the selected path.
 func HasExactWorktreeRoot(entries []Entry, path string) bool {
+	targetKey := pathKey(path)
+	targetLex := lexicalProbeKey(path)
 	count := 0
 	for _, entry := range entries {
-		if pathKey(entry.Path) == pathKey(path) {
+		if entry.Unreadable {
+			if lexicalProbeKey(entry.Path) == targetLex {
+				count++
+			}
+			continue
+		}
+		if pathKey(entry.Path) == targetKey {
 			count++
 		}
 	}

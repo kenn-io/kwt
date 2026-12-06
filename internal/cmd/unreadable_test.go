@@ -92,6 +92,69 @@ func TestPruneMergedHandlesRegisteredAndUnregisteredUnreadableWorktrees(t *testi
 		require.NotNil(t, byPath[healthy].InitialOutcome, "unregistered unreadable copy could claim healthy's GitDir and must fail closed")
 		assert.Equal(t, prunepolicy.DoctorRequired, byPath[healthy].InitialOutcome.Reason)
 	})
+
+	t.Run("unreadable scan root fails instead of returning empty global scan", func(t *testing.T) {
+		lockedBase, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		lockedRoot := filepath.Join(lockedBase, "locked-worktrees")
+		require.NoError(t, os.MkdirAll(lockedRoot, 0o755))
+		require.NoError(t, os.Chmod(lockedRoot, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(lockedRoot, 0o755) })
+
+		lockedCfg := &models.Config{
+			Worktree: models.WorktreeConfig{BaseDir: lockedRoot},
+			Projects: cfg.Projects,
+		}
+		_, err = defaultInspectPruneMergedCandidates(t.Context(), lockedCfg, nil, nil)
+		require.Error(t, err)
+	})
+}
+
+func TestCollectWorktreeStatusesRetainsHealthyAndUnknownOnUnreadableWorktree(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod 000 permission test requires non-root POSIX")
+	}
+	baseDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repoDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repoRoot := filepath.Join(repoDir, "repo")
+	require.NoError(t, os.MkdirAll(repoRoot, 0o755))
+	runCmdUnreadableTestGit(t, repoRoot, "init", "-b", "main")
+	runCmdUnreadableTestGit(t, repoRoot, "config", "user.name", "Test")
+	runCmdUnreadableTestGit(t, repoRoot, "config", "user.email", "test@example.com")
+	runCmdUnreadableTestGit(t, repoRoot, "commit", "--allow-empty", "-m", "init")
+
+	healthy := filepath.Join(baseDir, "healthy")
+	blocked := filepath.Join(baseDir, "blocked")
+	runCmdUnreadableTestGit(t, repoRoot, "worktree", "add", "-b", "healthy", healthy)
+	runCmdUnreadableTestGit(t, repoRoot, "worktree", "add", "-b", "blocked", blocked)
+
+	blockedDotGit := filepath.Join(blocked, ".git")
+	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
+
+	prevGlobal, prevNoFetch, prevJSON, prevCSV := statusGlobal, statusNoFetch, statusJSON, statusCSV
+	statusGlobal, statusNoFetch, statusJSON, statusCSV = true, true, true, false
+	t.Cleanup(func() {
+		statusGlobal, statusNoFetch, statusJSON, statusCSV = prevGlobal, prevNoFetch, prevJSON, prevCSV
+	})
+
+	cfg := &models.Config{
+		Worktree: models.WorktreeConfig{BaseDir: baseDir},
+		Projects: []models.Project{{Name: "repo", Path: repoRoot}},
+	}
+	statuses, err := collectWorktreeStatuses(t.Context(), cfg, nil)
+	require.NoError(t, err)
+
+	byPath := make(map[string]*models.WorktreeStatus, len(statuses))
+	for _, st := range statuses {
+		byPath[filepath.FromSlash(st.Path)] = st
+	}
+	require.Contains(t, byPath, healthy)
+	assert.Equal(t, models.WorktreeStatusClean, byPath[healthy].Status)
+	require.Contains(t, byPath, blocked)
+	assert.Equal(t, models.WorktreeStatusUnknown, byPath[blocked].Status)
 }
 
 func TestExpiredWorktreeGitDirRejectsUnreadableCheckout(t *testing.T) {

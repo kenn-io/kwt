@@ -150,121 +150,166 @@ func TestListAndInspectDegradeUnreadableWorktreeWithoutHoldingLock(t *testing.T)
 	runProbeTestGit(t, root, "worktree", "add", "-b", "stalled", stalled)
 
 	stalledKey := lexicalProbeKey(stalled)
-	probingStalled := make(chan struct{}, 1)
-	allowFinish := make(chan struct{})
-	var releaseOnce sync.Once
-	t.Cleanup(func() { releaseOnce.Do(func() { close(allowFinish) }) })
 
-	repo.probeTimeout = 80 * time.Millisecond
-	repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
-		if lexicalProbeKey(path) == stalledKey {
-			select {
-			case probingStalled <- struct{}{}:
-			default:
+	// Subtest 1: prove kwt-worktree.lock is NOT held while probing a stalled checkout.
+	// probeTimeout (2s) is far longer than lockCtx (200ms), so WithLock can only
+	// succeed if List released the lock before probing.
+	t.Run("lock is released while probing stalled checkout", func(t *testing.T) {
+		probingStalled := make(chan struct{}, 1)
+		allowFinish := make(chan struct{})
+		var releaseOnce sync.Once
+		t.Cleanup(func() { releaseOnce.Do(func() { close(allowFinish) }) })
+
+		repo.probeTimeout = 2 * time.Second
+		repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+			if lexicalProbeKey(path) == stalledKey {
+				select {
+				case probingStalled <- struct{}{}:
+				default:
+				}
+				<-allowFinish
 			}
-			<-allowFinish
+			return doProbeCheckout(path)
+		})
+
+		type listOutcome struct {
+			entries []Entry
+			err     error
 		}
-		return doProbeCheckout(path)
+		listDone := make(chan listOutcome, 1)
+		go func() {
+			entries, err := repo.List(t.Context(), IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			listDone <- listOutcome{entries: entries, err: err}
+		}()
+
+		<-probingStalled
+
+		lockCtx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		require.NoError(t, repo.WithLock(lockCtx, func(*Scope) error { return nil }))
+
+		releaseOnce.Do(func() { close(allowFinish) })
+		outcome := <-listDone
+		require.NoError(t, outcome.err)
+		require.Len(t, outcome.entries, 3)
 	})
 
-	type listOutcome struct {
-		entries []Entry
-		err     error
-	}
-	listDone := make(chan listOutcome, 1)
-	go func() {
+	// Subtest 2: prove timed-out checkout degrades cleanly while healthy siblings still work.
+	t.Run("timed-out checkout degrades without blocking healthy siblings", func(t *testing.T) {
+		allowFinish := make(chan struct{})
+		t.Cleanup(func() { close(allowFinish) })
+
+		repo.probeTimeout = 80 * time.Millisecond
+		repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+			if lexicalProbeKey(path) == stalledKey {
+				<-allowFinish
+			}
+			return doProbeCheckout(path)
+		})
+
 		entries, err := repo.List(t.Context(), IdentityPolicy{FileName: "kwt-generation", Generate: true})
-		listDone <- listOutcome{entries: entries, err: err}
-	}()
+		require.NoError(t, err)
+		require.Len(t, entries, 3)
 
-	<-probingStalled
+		byBase := make(map[string]Entry, len(entries))
+		for _, entry := range entries {
+			byBase[filepath.Base(filepath.FromSlash(entry.Path))] = entry
+		}
+		assert.False(t, byBase["healthy"].Unreadable)
+		assert.Equal(t, GenerationValid, byBase["healthy"].GenerationStatus)
+		assert.NotEmpty(t, byBase["healthy"].Generation)
+		assert.True(t, byBase["stalled"].Unreadable)
+		assert.NotEmpty(t, byBase["stalled"].UnreadableReason)
 
-	// While List is probing the stalled checkout, the repository lock must NOT be held.
-	lockCtx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	require.NoError(t, repo.WithLock(lockCtx, func(*Scope) error { return nil }))
+		inv, err := repo.Inspect(t.Context())
+		require.NoError(t, err)
+		assert.False(t, inv.Complete)
+		require.Len(t, inv.Entries, 3)
 
-	outcome := <-listDone
-	require.NoError(t, outcome.err)
-	require.Len(t, outcome.entries, 3)
-
-	byBase := make(map[string]Entry, len(outcome.entries))
-	for _, entry := range outcome.entries {
-		byBase[filepath.Base(filepath.FromSlash(entry.Path))] = entry
-	}
-	assert.False(t, byBase["healthy"].Unreadable)
-	assert.Equal(t, GenerationValid, byBase["healthy"].GenerationStatus)
-	assert.NotEmpty(t, byBase["healthy"].Generation)
-	assert.True(t, byBase["stalled"].Unreadable)
-	assert.NotEmpty(t, byBase["stalled"].UnreadableReason)
-
-	// Inspect also succeeds with Complete == false.
-	inv, err := repo.Inspect(t.Context())
-	require.NoError(t, err)
-	assert.False(t, inv.Complete)
-	require.Len(t, inv.Entries, 3)
-
-	// EnsureIdentity / ReadIdentity on the healthy sibling must not hang on the stalled sibling.
-	gen, err := repo.ReadIdentity(t.Context(), healthy, "kwt-generation")
-	require.NoError(t, err)
-	assert.Equal(t, byBase["healthy"].Generation, gen)
+		gen, err := repo.ReadIdentity(t.Context(), healthy, "kwt-generation")
+		require.NoError(t, err)
+		assert.Equal(t, byBase["healthy"].Generation, gen)
+	})
 }
 
 func TestListDoesNotPairStaleHeadWithRecreatedWorktreeBetweenLocks(t *testing.T) {
-	root, repo := newProbeTestRepo(t)
-	topic := filepath.Join(probeTestResolvedDir(t), "topic")
-	runProbeTestGit(t, root, "worktree", "add", "-b", "old-branch", topic)
-	oldHead := runProbeTestGit(t, topic, "rev-parse", "HEAD")
-
-	topicKey := lexicalProbeKey(topic)
-	enteredProbe := make(chan struct{})
-	proceedProbe := make(chan struct{})
-	var firstProbe atomic.Bool
-
-	repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
-		if lexicalProbeKey(path) == topicKey && firstProbe.CompareAndSwap(false, true) {
-			close(enteredProbe)
-			<-proceedProbe
+	for _, initReplacementIdentity := range []bool{false, true} {
+		name := "without replacement identity"
+		if initReplacementIdentity {
+			name = "with replacement identity already initialized"
 		}
-		return doProbeCheckout(path)
-	})
+		t.Run(name, func(t *testing.T) {
+			root, repo := newProbeTestRepo(t)
+			topic := filepath.Join(probeTestResolvedDir(t), "topic")
+			runProbeTestGit(t, root, "worktree", "add", "-b", "old-branch", topic)
+			oldHead := runProbeTestGit(t, topic, "rev-parse", "HEAD")
 
-	type listOutcome struct {
-		entries []Entry
-		err     error
+			topicKey := lexicalProbeKey(topic)
+			enteredProbe := make(chan struct{})
+			proceedProbe := make(chan struct{})
+			var firstProbe atomic.Bool
+
+			repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+				if lexicalProbeKey(path) == topicKey && firstProbe.CompareAndSwap(false, true) {
+					close(enteredProbe)
+					<-proceedProbe
+				}
+				return doProbeCheckout(path)
+			})
+
+			type listOutcome struct {
+				entries []Entry
+				err     error
+			}
+			done := make(chan listOutcome, 1)
+			go func() {
+				entries, err := repo.List(t.Context(), IdentityPolicy{FileName: "kwt-generation", Generate: true})
+				done <- listOutcome{entries: entries, err: err}
+			}()
+
+			<-enteredProbe
+
+			// Between Lock 1 and Lock 2, remove and recreate the worktree at the same path
+			// on a new branch with a new commit, reusing the admin dir name.
+			runProbeTestGit(t, root, "worktree", "remove", "--force", topic)
+			runProbeTestGit(t, root, "worktree", "add", "-b", "new-branch", topic)
+			runProbeTestGit(t, topic, "commit", "--allow-empty", "-m", "new commit on replacement")
+			newHead := runProbeTestGit(t, topic, "rev-parse", "HEAD")
+			require.NotEqual(t, oldHead, newHead)
+
+			var expectedReplacementGen string
+			if initReplacementIdentity {
+				// Simulate another process initializing kwt-generation on the replacement
+				// before Lock 1's probe even finishes.
+				otherCoord, err := NewCoordinator(LockPolicy{FileName: "kwt-worktree.lock"})
+				require.NoError(t, err)
+				otherRepo, err := otherCoord.Open(t.Context(), RepositoryOptions{Path: root, Runner: probeTestGitRunner()})
+				require.NoError(t, err)
+				expectedReplacementGen, err = otherRepo.EnsureIdentity(t.Context(), topic, IdentityPolicy{FileName: "kwt-generation", Generate: true})
+				require.NoError(t, err)
+			}
+
+			close(proceedProbe)
+			outcome := <-done
+			require.NoError(t, outcome.err)
+
+			var found *Entry
+			for i := range outcome.entries {
+				if lexicalProbeKey(filepath.FromSlash(outcome.entries[i].Path)) == topicKey {
+					found = &outcome.entries[i]
+					break
+				}
+			}
+			require.NotNil(t, found)
+			assert.Equal(t, "new-branch", found.Branch)
+			assert.Equal(t, newHead, found.Head)
+			assert.Equal(t, GenerationValid, found.GenerationStatus)
+			assert.NotEmpty(t, found.Generation)
+			if initReplacementIdentity {
+				assert.Equal(t, expectedReplacementGen, found.Generation)
+			}
+		})
 	}
-	done := make(chan listOutcome, 1)
-	go func() {
-		entries, err := repo.List(t.Context(), IdentityPolicy{FileName: "kwt-generation", Generate: true})
-		done <- listOutcome{entries: entries, err: err}
-	}()
-
-	<-enteredProbe
-
-	// Between Lock 1 and Lock 2, remove and recreate the worktree at the same path
-	// on a new branch with a new commit, reusing the admin dir name.
-	runProbeTestGit(t, root, "worktree", "remove", "--force", topic)
-	runProbeTestGit(t, root, "worktree", "add", "-b", "new-branch", topic)
-	runProbeTestGit(t, topic, "commit", "--allow-empty", "-m", "new commit on replacement")
-	newHead := runProbeTestGit(t, topic, "rev-parse", "HEAD")
-	require.NotEqual(t, oldHead, newHead)
-
-	close(proceedProbe)
-	outcome := <-done
-	require.NoError(t, outcome.err)
-
-	var found *Entry
-	for i := range outcome.entries {
-		if lexicalProbeKey(filepath.FromSlash(outcome.entries[i].Path)) == topicKey {
-			found = &outcome.entries[i]
-			break
-		}
-	}
-	require.NotNil(t, found)
-	assert.Equal(t, "new-branch", found.Branch)
-	assert.Equal(t, newHead, found.Head)
-	assert.Equal(t, GenerationValid, found.GenerationStatus)
-	assert.NotEmpty(t, found.Generation)
 }
 
 func TestRemoveAlongsideStalledSiblingAndDuplicateAliases(t *testing.T) {

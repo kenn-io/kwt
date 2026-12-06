@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 func TestCollectAllSkipsGitInsideUnreadableWorktree(t *testing.T) {
@@ -52,6 +53,7 @@ func TestCollectAllSkipsGitInsideUnreadableWorktree(t *testing.T) {
 	assert.Equal(t, models.WorktreeStatusUnknown, collection.Statuses[1].Status)
 	require.Len(t, collection.Diagnostics, 1)
 	assert.Equal(t, blocked, collection.Diagnostics[0].Path)
+	assert.True(t, shared.IsBacklinkUnreadable(collection.Diagnostics[0].Err))
 	assert.Contains(t, collection.Diagnostics[0].Err.Error(), "permission denied")
 
 	logBytes, err := os.ReadFile(logFile)

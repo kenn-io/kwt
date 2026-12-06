@@ -51,6 +51,7 @@ type pruneMergedCandidate struct {
 	RegistryEntry    *registry.WorktreeEntry
 	InitialOutcome   *prunepolicy.Outcome
 	ProtectedNames   []string
+	Unreadable       bool
 }
 
 type pruneMergedMutationResult struct {
@@ -838,7 +839,7 @@ func defaultInspectPruneMergedCandidates(
 				appendRoot(inventoryRoot{path: path})
 			}
 			for _, u := range scan.Unreadable {
-				unreadableGlobal[utils.PathKey(u.Path)] = u
+				unreadableGlobal[shared.LexicalPathKey(u.Path)] = u
 			}
 		}
 	}
@@ -854,12 +855,16 @@ func defaultInspectPruneMergedCandidates(
 	configuredClaims := make(map[string]map[string]struct{})
 	backlinkClaims := make(map[string]map[string]string)
 	invalidInventoryRoots := make(map[string][]string)
-	appendDoctorCandidate := func(path, branch, head, generation, repoRoot, expectedGitDir, message string) {
-		pathKey := utils.PathKey(path)
-		if seen[pathKey] {
+	appendDoctorCandidate := func(path, branch, head, generation, repoRoot, expectedGitDir, message string, unreadable bool) {
+		key := shared.LexicalPathKey(path)
+		if !unreadable {
+			key = utils.PathKey(path)
+		}
+		if seen[key] || seen[shared.LexicalPathKey(path)] {
 			return
 		}
-		seen[pathKey] = true
+		seen[key] = true
+		seen[shared.LexicalPathKey(path)] = true
 		policy := prunepolicy.MergedCandidate{
 			Path: path, Branch: branch, Head: head, Generation: generation,
 			MainRepositoryPath: repoRoot,
@@ -870,9 +875,12 @@ func defaultInspectPruneMergedCandidates(
 			ExpectedGitDir: expectedGitDir,
 			ProtectedNames: append([]string(nil), protectedNames...),
 			InitialOutcome: initialMergedOutcome(policy, prunepolicy.DoctorRequired, message),
+			Unreadable:     unreadable,
 		}
-		attachMergedRegistrySnapshot(&candidate, registryEntries)
-		attachMergedProvenance(&candidate, records)
+		if !unreadable {
+			attachMergedRegistrySnapshot(&candidate, registryEntries)
+			attachMergedProvenance(&candidate, records)
+		}
 		candidates = append(candidates, candidate)
 	}
 	configuredClaimKey := func(raw string) string {
@@ -894,6 +902,7 @@ func defaultInspectPruneMergedCandidates(
 			appendDoctorCandidate(
 				root.path, "", "", "", root.path, "",
 				fmt.Sprintf("worktree path could not be inspected: %v", backlinkErr),
+				true,
 			)
 			continue
 		}
@@ -920,6 +929,7 @@ func defaultInspectPruneMergedCandidates(
 			appendDoctorCandidate(
 				root.path, "", "", "", root.path, "",
 				fmt.Sprintf("worktree path could not be inspected: %v", err),
+				false,
 			)
 			continue
 		}
@@ -976,7 +986,10 @@ func defaultInspectPruneMergedCandidates(
 		}
 		configuredRepository, hasConfiguredRepository := repositoryurl.CanonicalRepositoryIdentity(root.repository)
 		for _, inspection := range inspections {
-			registeredWorktreePaths[utils.PathKey(inspection.Path)] = true
+			registeredWorktreePaths[shared.LexicalPathKey(inspection.Path)] = true
+			if !inspection.Unreadable {
+				registeredWorktreePaths[utils.PathKey(inspection.Path)] = true
+			}
 			if inspection.IsMain {
 				continue
 			}
@@ -989,6 +1002,7 @@ func defaultInspectPruneMergedCandidates(
 					inspection.Path, inspection.Branch, inspection.Head, inspection.Generation,
 					mainRepositoryPath, inspection.GitDir,
 					fmt.Sprintf("worktree path could not be inspected: %s", reason),
+					true,
 				)
 				continue
 			}
@@ -1083,11 +1097,15 @@ func defaultInspectPruneMergedCandidates(
 		appendDoctorCandidate(
 			u.Path, "", "", "", u.Path, "",
 			fmt.Sprintf("worktree path could not be inspected: %s", reason),
+			true,
 		)
 	}
 	sort.Strings(unregisteredUnreadable)
 	for index := range candidates {
 		candidate := &candidates[index]
+		if candidate.Unreadable {
+			continue
+		}
 		if len(unregisteredUnreadable) > 0 && candidate.InitialOutcome == nil {
 			candidate.InitialOutcome = initialMergedOutcome(
 				candidate.Policy,

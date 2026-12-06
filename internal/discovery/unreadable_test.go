@@ -143,3 +143,27 @@ func TestDiscoverGlobalWorktreesSurvivesBareContainerWithUnreadableMain(t *testi
 	require.Contains(t, byPath, mainWT)
 	assert.True(t, byPath[mainWT].Unreadable)
 }
+
+func TestScanGlobalWorktreePathsRejectsUnreadableScanRoot(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod 000 permission test requires non-root POSIX")
+	}
+
+	t.Run("absent base directory remains empty", func(t *testing.T) {
+		absent := filepath.Join(t.TempDir(), "does-not-exist")
+		scan, err := ScanGlobalWorktreePathsContext(t.Context(), absent)
+		require.NoError(t, err)
+		assert.Empty(t, scan.Paths)
+		assert.Empty(t, scan.Unreadable)
+	})
+
+	t.Run("unreadable base directory fails instead of returning empty", func(t *testing.T) {
+		unreadableBase := filepath.Join(discoveryResolvedTempDir(t), "locked-root")
+		require.NoError(t, os.MkdirAll(unreadableBase, 0o755))
+		require.NoError(t, os.Chmod(unreadableBase, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(unreadableBase, 0o755) })
+
+		_, err := ScanGlobalWorktreePathsContext(t.Context(), unreadableBase)
+		require.Error(t, err)
+	})
+}

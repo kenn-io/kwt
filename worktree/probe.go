@@ -71,17 +71,133 @@ func BacklinkUnreadableReason(err error) string {
 }
 
 type checkoutProbe struct {
-	path             string
-	exists           bool
-	modTime          time.Time
-	comparableKey    string
-	dotGitExists     bool
-	dotGitIsDir      bool
-	dotGitTarget     string
-	unreadable       bool
-	unreadableReason string
-	unreadableErr    error
-	err              error
+	path                  string
+	exists                bool
+	modTime               time.Time
+	comparableKey         string
+	dotGitExists          bool
+	dotGitIsDir           bool
+	dotGitDanglingLink    bool
+	dotGitTarget          string
+	dotGitTargetIsDir     bool
+	dotGitTargetKey       string
+	dotGitTargetParentKey string
+	unreadable            bool
+	unreadableReason      string
+	unreadableErr         error
+	err                   error
+}
+
+// DotGitProbe describes the bounded inspection result of a single candidate
+// directory's .git metadata.
+type DotGitProbe struct {
+	Exists           bool
+	IsDir            bool
+	DanglingLink     bool
+	Target           string
+	Unreadable       bool
+	UnreadableReason string
+	UnreadableErr    error
+	Err              error
+}
+
+// LexicalPathKey normalizes a path without touching the filesystem so callers
+// can safely key or match paths that are known unreadable or may stall.
+func LexicalPathKey(path string) string {
+	return lexicalProbeKey(path)
+}
+
+// ProbeWorktreeDotGit inspects path and path/.git under the shared bounded
+// probe tracker without holding any repository lock.
+func ProbeWorktreeDotGit(ctx context.Context, path string) (DotGitProbe, error) {
+	res, err := defaultProbeTracker.probe(ctx, path, DefaultBacklinkProbeTimeout)
+	if err != nil {
+		return DotGitProbe{}, err
+	}
+	return DotGitProbe{
+		Exists:           res.dotGitExists,
+		IsDir:            res.dotGitIsDir,
+		DanglingLink:     res.dotGitDanglingLink,
+		Target:           res.dotGitTarget,
+		Unreadable:       res.unreadable,
+		UnreadableReason: res.unreadableReason,
+		UnreadableErr:    res.unreadableErr,
+		Err:              res.err,
+	}, nil
+}
+
+var (
+	readDirMu       sync.Mutex
+	readDirInFlight = make(map[string]*readDirFlight)
+)
+
+type readDirFlight struct {
+	done      chan struct{}
+	startedAt time.Time
+	entries   []os.DirEntry
+	err       error
+}
+
+// ReadDirBounded reads directory entries under DefaultBacklinkProbeTimeout so
+// a hung mount or inaccessible directory cannot stall global discovery. Repeat
+// calls against an already-stalled directory fast-fail immediately without
+// spawning additional goroutines.
+func ReadDirBounded(ctx context.Context, dir string) ([]os.DirEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	key := lexicalProbeKey(dir)
+	readDirMu.Lock()
+	if flight := readDirInFlight[key]; flight != nil {
+		elapsed := time.Since(flight.startedAt)
+		readDirMu.Unlock()
+		if elapsed >= DefaultBacklinkProbeTimeout {
+			return nil, readDirTimeoutError(dir)
+		}
+		return waitForReadDirFlight(ctx, dir, flight, DefaultBacklinkProbeTimeout-elapsed)
+	}
+	flight := &readDirFlight{done: make(chan struct{}), startedAt: time.Now()}
+	readDirInFlight[key] = flight
+	readDirMu.Unlock()
+
+	go func() {
+		entries, err := os.ReadDir(dir)
+		readDirMu.Lock()
+		flight.entries = entries
+		flight.err = err
+		if readDirInFlight[key] == flight {
+			delete(readDirInFlight, key)
+		}
+		readDirMu.Unlock()
+		close(flight.done)
+	}()
+
+	return waitForReadDirFlight(ctx, dir, flight, DefaultBacklinkProbeTimeout)
+}
+
+func waitForReadDirFlight(ctx context.Context, dir string, flight *readDirFlight, wait time.Duration) ([]os.DirEntry, error) {
+	if wait <= 0 {
+		return nil, readDirTimeoutError(dir)
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-flight.done:
+		return flight.entries, flight.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, readDirTimeoutError(dir)
+	}
+}
+
+func readDirTimeoutError(dir string) error {
+	reason := fmt.Sprintf("timed out after %s reading directory", DefaultBacklinkProbeTimeout)
+	return &BacklinkUnreadableError{
+		Path:   dir,
+		Reason: reason,
+		Err:    fmt.Errorf("%w: %s", ErrBacklinkProbeTimeout, reason),
+	}
 }
 
 type probeFlight struct {
@@ -373,6 +489,17 @@ func doProbeCheckout(path string) checkoutProbe {
 	dotGitInfo, dotGitErr := os.Stat(dotGit)
 	if dotGitErr != nil {
 		if os.IsNotExist(dotGitErr) {
+			if _, linkErr := os.Lstat(dotGit); linkErr == nil {
+				result.dotGitDanglingLink = true
+			} else if !os.IsNotExist(linkErr) {
+				if isUnreadableProbeError(linkErr) {
+					result.unreadable = true
+					result.unreadableReason = linkErr.Error()
+					result.unreadableErr = linkErr
+				} else {
+					result.err = linkErr
+				}
+			}
 			return result
 		}
 		if isUnreadableProbeError(dotGitErr) {
@@ -389,6 +516,8 @@ func doProbeCheckout(path string) checkoutProbe {
 	if dotGitInfo.IsDir() {
 		result.dotGitIsDir = true
 		result.dotGitTarget = filepath.Clean(dotGit)
+		result.dotGitTargetIsDir = true
+		result.dotGitTargetKey = pathKey(result.dotGitTarget)
 		return result
 	}
 
@@ -409,6 +538,13 @@ func doProbeCheckout(path string) checkoutProbe {
 	}
 	target := parseDotGitTarget(path, string(data))
 	result.dotGitTarget = target
+	if target != "" {
+		if gitDirInfo, statErr := os.Stat(target); statErr == nil && gitDirInfo.IsDir() {
+			result.dotGitTargetIsDir = true
+			result.dotGitTargetKey = pathKey(target)
+			result.dotGitTargetParentKey = pathKey(filepath.Dir(target))
+		}
+	}
 	return result
 }
 

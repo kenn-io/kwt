@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -16,6 +17,7 @@ import (
 	"go.kenn.io/kwt/internal/ui"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 var (
@@ -244,9 +246,17 @@ func collectWorktreeStatuses(ctx context.Context, cfg *models.Config, printer *u
 	if len(collection.Diagnostics) > 0 {
 		diagnostics := make([]error, 0, len(collection.Diagnostics))
 		for _, diagnostic := range collection.Diagnostics {
+			if shared.IsBacklinkUnreadable(diagnostic.Err) {
+				if !statusJSON && !statusCSV {
+					_, _ = fmt.Fprintf(os.Stderr, "warning: status unavailable for %s: %v\n", diagnostic.Path, diagnostic.Err)
+				}
+				continue
+			}
 			diagnostics = append(diagnostics, fmt.Errorf("status unavailable for %s: %w", diagnostic.Path, diagnostic.Err))
 		}
-		return nil, errors.Join(diagnostics...)
+		if len(diagnostics) > 0 {
+			return nil, errors.Join(diagnostics...)
+		}
 	}
 	return collection.Statuses, nil
 }

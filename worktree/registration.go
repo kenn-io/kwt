@@ -128,7 +128,11 @@ func (a *adminSnapshot) resolveWithProbe(
 
 	if !probe.unreadable && probe.dotGitExists {
 		if probe.dotGitIsDir {
-			if pathKey(probe.dotGitTarget) == a.commonDirKey {
+			dotGitKey := probe.dotGitTargetKey
+			if dotGitKey == "" {
+				dotGitKey = lexicalProbeKey(probe.dotGitTarget)
+			}
+			if dotGitKey == a.commonDirKey {
 				directCommonClaim = true
 			} else {
 				return "", fmt.Errorf(
@@ -136,21 +140,20 @@ func (a *adminSnapshot) resolveWithProbe(
 					path, ErrWorktreeRepositoryMismatch,
 				)
 			}
-		} else if probe.dotGitTarget != "" {
+		} else if probe.dotGitTarget != "" && probe.dotGitTargetIsDir {
 			gitDir := probe.dotGitTarget
-			if gitDirInfo, statErr := os.Stat(gitDir); statErr == nil && gitDirInfo.IsDir() {
-				gitDirKey := pathKey(gitDir)
-				if gitDirKey == a.commonDirKey {
-					directCommonClaim = true
-				} else if pathKey(filepath.Dir(gitDir)) != a.worktreesDirKey {
-					pointsOutsideCommon = true
-				} else if _, indexed := a.adminDirs[gitDirKey]; !indexed {
-					if _, _, matchErr := readWorktreeAdminBacklink(gitDir); matchErr != nil {
-						return "", fmt.Errorf(
-							"resolve worktree Git directory: incomplete administrative inventory: %w",
-							matchErr,
-						)
-					}
+			gitDirKey := probe.dotGitTargetKey
+			gitDirParentKey := probe.dotGitTargetParentKey
+			if gitDirKey == a.commonDirKey {
+				directCommonClaim = true
+			} else if gitDirParentKey != a.worktreesDirKey {
+				pointsOutsideCommon = true
+			} else if _, indexed := a.adminDirs[gitDirKey]; !indexed {
+				if _, _, matchErr := readWorktreeAdminBacklink(gitDir); matchErr != nil {
+					return "", fmt.Errorf(
+						"resolve worktree Git directory: incomplete administrative inventory: %w",
+						matchErr,
+					)
 				}
 			}
 		}
