@@ -261,8 +261,30 @@ func classifyInventoryError(err error) error {
 		return err
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
+		message := "inventory refresh timed out"
+		var details map[string]any
+		if lockTimeout, ok := errors.AsType[*shared.LockTimeoutError](err); ok &&
+			lockTimeout.Holder != nil && lockTimeout.Holder.PID > 0 {
+			details = map[string]any{
+				"lock_holder_pid": lockTimeout.Holder.PID,
+			}
+			if lockTimeout.Holder.Command != "" {
+				command := boundedDiagnostic(errors.New(lockTimeout.Holder.Command))
+				details["lock_holder_command"] = command
+				message = fmt.Sprintf(
+					"inventory refresh timed out waiting for repository lock held by pid %d (%s)",
+					lockTimeout.Holder.PID,
+					command,
+				)
+			} else {
+				message = fmt.Sprintf(
+					"inventory refresh timed out waiting for repository lock held by pid %d",
+					lockTimeout.Holder.PID,
+				)
+			}
+		}
 		return service.NewError(
-			service.InventoryTimeout, "inventory refresh timed out", true, nil, err,
+			service.InventoryTimeout, message, true, details, err,
 		)
 	}
 	if errors.Is(err, context.Canceled) {
@@ -482,6 +504,11 @@ func scanRepositories(
 	}
 	workers.Wait()
 	if err := ctx.Err(); err != nil {
+		for _, result := range results {
+			if _, ok := errors.AsType[*shared.LockTimeoutError](result.err); ok {
+				return nil, errors.Join(result.err, err)
+			}
+		}
 		return nil, err
 	}
 	return results, nil
@@ -527,6 +554,7 @@ func publicEntries(entries []*discovery.GlobalWorktreeEntry) []Entry {
 		public := Entry{
 			Path: entry.Path, Branch: entry.Branch, CommitHash: entry.CommitHash,
 			IsMain: entry.IsMain, CreatedAt: entry.CreatedAt, Generation: entry.Generation,
+			Unreadable: entry.Unreadable, UnreadableReason: entry.UnreadableReason,
 			Repository: Repository{URL: entry.RepositoryURL},
 		}
 		if entry.RepositoryInfo != nil {
@@ -545,6 +573,7 @@ func modelEntry(worktree models.Worktree, repositoryURL string, info *repository
 	entry := Entry{
 		Path: worktree.Path, Branch: worktree.Branch, CommitHash: worktree.CommitHash,
 		IsMain: worktree.IsMain, CreatedAt: worktree.CreatedAt, Generation: worktree.Generation,
+		Unreadable: worktree.Unreadable, UnreadableReason: worktree.UnreadableReason,
 		Repository: Repository{URL: repositoryURL},
 	}
 	if info != nil {

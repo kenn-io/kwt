@@ -340,7 +340,7 @@ func expiredWorktreeGitDir(g *git.Git, path string) (string, error) {
 		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
 	}
 	inspection := matches[0]
-	if inspection.GitDirError != "" || inspection.GitDir == "" ||
+	if inspection.Unreadable || inspection.GitDirError != "" || inspection.GitDir == "" ||
 		inspection.DotGitTarget == "" ||
 		utils.PathKey(inspection.DotGitTarget) != utils.PathKey(inspection.GitDir) {
 		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}

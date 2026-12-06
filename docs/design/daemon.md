@@ -75,7 +75,9 @@ and optional typed `details`. Adapters preserve the descriptor; they do not
 infer a failure from prose or HTTP status. HTTP uses the same message as its
 RFC problem `detail`. Unknown HTTP codes become `daemon_transport_failed`
 instead of being guessed. Detail keys are allowlisted per code: draining may
-carry an RFC3339 `drain_deadline`, and repository trust interaction carries
+carry an RFC3339 `drain_deadline`, `inventory_timeout` may carry
+`lock_holder_pid` and `lock_holder_command` when waiting for a repository lock
+timed out, and repository trust interaction carries
 its typed digest-bound prompt fields. Within API major 1, draining responses
 also mirror the deadline in the legacy top-level `drain_deadline` field, and
 clients recognize a legacy `busy` response only when it carries a valid drain

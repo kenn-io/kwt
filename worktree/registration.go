@@ -8,9 +8,42 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 
 	"go.kenn.io/kit/fslink"
 )
+
+const (
+	defaultCheckoutProbeTimeout = 5 * time.Second
+	maxCheckoutProbeWorkers     = 8
+)
+
+type adminRegistration struct {
+	adminDir               string
+	registeredWorktreePath string
+}
+
+type adminSnapshot struct {
+	commonDir       string
+	commonDirKey    string
+	worktreesDirKey string
+	adminDirs       map[string]struct{}
+	entries         []adminRegistration
+	err             error
+}
+
+type checkoutProbe struct {
+	exists            bool
+	modTime           time.Time
+	comparableKey     string
+	dotGitTarget      string
+	dotGitIsDir       bool
+	dotGitTargetIsDir bool
+	dotGitTargetKey   string
+	unreadable        bool
+	reason            string
+}
 
 type registrationIndex struct {
 	commonDir       string
@@ -21,21 +54,34 @@ type registrationIndex struct {
 	err             error
 }
 
-func (r *Repository) buildRegistrationIndex() *registrationIndex {
+func (r *Repository) checkoutProbeTimeout() time.Duration {
+	if r != nil && r.probeTimeout > 0 {
+		return r.probeTimeout
+	}
+	return defaultCheckoutProbeTimeout
+}
+
+func (r *Repository) backlinkReader() func(string) (string, bool, error) {
+	if r != nil && r.readBacklink != nil {
+		return r.readBacklink
+	}
+	return readWorktreeBacklinkDirect
+}
+
+func (r *Repository) snapshotAdminRegistrations() adminSnapshot {
 	worktreesDir := filepath.Join(r.commonDir, "worktrees")
-	idx := &registrationIndex{
+	snap := adminSnapshot{
 		commonDir:       r.commonDir,
 		commonDirKey:    pathKey(r.commonDir),
 		worktreesDirKey: pathKey(worktreesDir),
 		adminDirs:       make(map[string]struct{}),
-		byPath:          make(map[string][]string),
 	}
 	entries, readDirErr := os.ReadDir(worktreesDir)
 	if readDirErr != nil {
 		if !os.IsNotExist(readDirErr) {
-			idx.err = fmt.Errorf("resolve worktree Git directory: %w", readDirErr)
+			snap.err = fmt.Errorf("resolve worktree Git directory: %w", readDirErr)
 		}
-		return idx
+		return snap
 	}
 	for _, entry := range entries {
 		// A stray file cannot be a registration; Git's own prune removes it.
@@ -45,30 +91,169 @@ func (r *Repository) buildRegistrationIndex() *registrationIndex {
 		adminDir := filepath.Join(worktreesDir, entry.Name())
 		registeredWorktreePath, ok, err := readWorktreeAdminBacklink(adminDir)
 		if err != nil {
-			idx.err = fmt.Errorf(
+			snap.err = fmt.Errorf(
 				"resolve worktree Git directory: incomplete administrative inventory: %w",
 				err,
 			)
-			return idx
+			return snap
 		}
-		idx.adminDirs[pathKey(adminDir)] = struct{}{}
+		snap.adminDirs[pathKey(adminDir)] = struct{}{}
 		if !ok {
 			continue
 		}
-		key := comparableWorktreePath(registeredWorktreePath)
-		idx.byPath[key] = append(idx.byPath[key], adminDir)
+		snap.entries = append(snap.entries, adminRegistration{
+			adminDir:               adminDir,
+			registeredWorktreePath: registeredWorktreePath,
+		})
+	}
+	return snap
+}
+
+func (r *Repository) probeCheckout(ctx context.Context, path string) (checkoutProbe, error) {
+	if err := ctx.Err(); err != nil {
+		return checkoutProbe{}, err
+	}
+	timeout := r.checkoutProbeTimeout()
+	reader := r.backlinkReader()
+	done := make(chan checkoutProbe, 1)
+	go func() {
+		done <- probeCheckoutDirect(path, reader)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case result := <-done:
+		return result, nil
+	case <-ctx.Done():
+		return checkoutProbe{}, ctx.Err()
+	case <-timer.C:
+		return checkoutProbe{
+			comparableKey: lexicalPathKey(path),
+			unreadable:    true,
+			reason:        fmt.Sprintf("inspect worktree backlink: timed out after %s", timeout),
+		}, nil
+	}
+}
+
+func probeCheckoutDirect(path string, reader func(string) (string, bool, error)) checkoutProbe {
+	info, statErr := os.Stat(path)
+	if os.IsNotExist(statErr) {
+		return checkoutProbe{
+			exists:        false,
+			comparableKey: pathKey(filepath.Join(pathKey(filepath.Dir(path)), filepath.Base(path))),
+		}
+	}
+	if statErr != nil {
+		return checkoutProbe{
+			comparableKey: lexicalPathKey(path),
+			unreadable:    true,
+			reason:        statErr.Error(),
+		}
+	}
+	probe := checkoutProbe{
+		exists:        true,
+		modTime:       info.ModTime(),
+		comparableKey: pathKey(path),
+	}
+	target, isDir, backlinkErr := reader(path)
+	if backlinkErr != nil {
+		probe.exists = false
+		probe.unreadable = true
+		probe.reason = fmt.Sprintf("inspect worktree backlink: %v", backlinkErr)
+		return probe
+	}
+	probe.dotGitTarget = target
+	probe.dotGitIsDir = isDir
+	if isDir && target != "" {
+		probe.dotGitTargetKey = pathKey(target)
+	} else if !isDir && target != "" {
+		if gitDirInfo, err := os.Stat(target); err == nil && gitDirInfo.IsDir() {
+			probe.dotGitTargetIsDir = true
+			probe.dotGitTargetKey = pathKey(target)
+		}
+	}
+	return probe
+}
+
+func (r *Repository) probeCheckouts(ctx context.Context, paths []string) (map[string]checkoutProbe, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	unique := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		unique = append(unique, path)
+	}
+	results := make(map[string]checkoutProbe, len(unique))
+	if len(unique) == 0 {
+		return results, nil
+	}
+	probed := make([]checkoutProbe, len(unique))
+	jobs := make(chan int, len(unique))
+	for index := range unique {
+		jobs <- index
+	}
+	close(jobs)
+	workerCount := min(len(unique), maxCheckoutProbeWorkers)
+	var workers sync.WaitGroup
+	workers.Add(workerCount)
+	for range workerCount {
+		go func() {
+			defer workers.Done()
+			for index := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				probe, err := r.probeCheckout(ctx, unique[index])
+				if err != nil {
+					return
+				}
+				probed[index] = probe
+			}
+		}()
+	}
+	workers.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for index, path := range unique {
+		results[path] = probed[index]
+	}
+	return results, nil
+}
+
+func buildRegistrationIndexFromProbes(snap adminSnapshot, probes map[string]checkoutProbe) *registrationIndex {
+	idx := &registrationIndex{
+		commonDir:       snap.commonDir,
+		commonDirKey:    snap.commonDirKey,
+		worktreesDirKey: snap.worktreesDirKey,
+		adminDirs:       snap.adminDirs,
+		byPath:          make(map[string][]string, len(snap.entries)),
+		err:             snap.err,
+	}
+	for _, entry := range snap.entries {
+		key := lexicalPathKey(entry.registeredWorktreePath)
+		if probe, ok := probes[entry.registeredWorktreePath]; ok && probe.comparableKey != "" {
+			key = probe.comparableKey
+		}
+		idx.byPath[key] = append(idx.byPath[key], entry.adminDir)
 	}
 	return idx
 }
 
-func (idx *registrationIndex) resolve(path, pathComparableKey string) (string, error) {
-	dotGitPath := filepath.Join(path, ".git")
+func (idx *registrationIndex) resolveWithProbe(path string, probe checkoutProbe) (string, error) {
 	directCommonClaim := false
 	pointsOutsideCommon := false
-	info, err := os.Stat(dotGitPath)
-	if err == nil {
-		if info.IsDir() {
-			if pathKey(dotGitPath) == idx.commonDirKey {
+	if !probe.unreadable && probe.dotGitTarget != "" {
+		if probe.dotGitIsDir {
+			if probe.dotGitTargetKey == idx.commonDirKey {
 				directCommonClaim = true
 			} else {
 				return "", fmt.Errorf(
@@ -76,34 +261,18 @@ func (idx *registrationIndex) resolve(path, pathComparableKey string) (string, e
 					path, ErrWorktreeRepositoryMismatch,
 				)
 			}
-		} else {
-			data, readErr := fslink.ReadFile(dotGitPath)
-			if readErr == nil {
-				gitDir := strings.TrimSpace(string(data))
-				if strings.HasPrefix(gitDir, "gitdir: ") {
-					gitDir = strings.TrimSpace(
-						strings.TrimPrefix(gitDir, "gitdir: "),
+		} else if probe.dotGitTargetIsDir {
+			gitDirKey := probe.dotGitTargetKey
+			if gitDirKey == idx.commonDirKey {
+				directCommonClaim = true
+			} else if pathKey(filepath.Dir(probe.dotGitTarget)) != idx.worktreesDirKey {
+				pointsOutsideCommon = true
+			} else if _, indexed := idx.adminDirs[gitDirKey]; !indexed {
+				if _, _, matchErr := readWorktreeAdminBacklink(probe.dotGitTarget); matchErr != nil {
+					return "", fmt.Errorf(
+						"resolve worktree Git directory: incomplete administrative inventory: %w",
+						matchErr,
 					)
-					if !filepath.IsAbs(gitDir) {
-						gitDir = filepath.Join(path, gitDir)
-					}
-					gitDir = filepath.Clean(gitDir)
-					if gitDirInfo, statErr := os.Stat(gitDir); statErr == nil &&
-						gitDirInfo.IsDir() {
-						gitDirKey := pathKey(gitDir)
-						if gitDirKey == idx.commonDirKey {
-							directCommonClaim = true
-						} else if pathKey(filepath.Dir(gitDir)) != idx.worktreesDirKey {
-							pointsOutsideCommon = true
-						} else if _, indexed := idx.adminDirs[gitDirKey]; !indexed {
-							if _, _, matchErr := readWorktreeAdminBacklink(gitDir); matchErr != nil {
-								return "", fmt.Errorf(
-									"resolve worktree Git directory: incomplete administrative inventory: %w",
-									matchErr,
-								)
-							}
-						}
-					}
 				}
 			}
 		}
@@ -118,7 +287,7 @@ func (idx *registrationIndex) resolve(path, pathComparableKey string) (string, e
 		return "", idx.err
 	}
 
-	matches := idx.byPath[pathComparableKey]
+	matches := idx.byPath[probe.comparableKey]
 	if directCommonClaim {
 		if len(matches) != 0 {
 			return "", fmt.Errorf(
@@ -303,6 +472,19 @@ func readWorktreeAdminBacklink(adminDir string) (string, bool, error) {
 	return filepath.Dir(registeredDotGit), true, nil
 }
 
+// lexicalPathKey normalizes a path without performing filesystem calls, so a
+// stalled or unreadable path still compares consistently against Git metadata.
+func lexicalPathKey(path string) string {
+	if absolute, err := filepath.Abs(path); err == nil {
+		path = absolute
+	}
+	path = filepath.Clean(path)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
+	}
+	return path
+}
+
 // pathKey preserves the existing inventory identity comparison; lock recipes
 // deliberately resolve paths separately.
 func pathKey(path string) string {
@@ -326,33 +508,60 @@ func comparableWorktreePath(path string) string {
 	return pathKey(filepath.Join(pathKey(filepath.Dir(path)), filepath.Base(path)))
 }
 
+type backlinkReadResult struct {
+	target string
+	err    error
+}
+
 // ReadWorktreeBacklink reads the direct .git claim without consulting Git.
+// The filesystem read is bounded so a stalled path cannot block indefinitely.
 func ReadWorktreeBacklink(ctx context.Context, path string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	done := make(chan backlinkReadResult, 1)
+	go func() {
+		target, _, err := readWorktreeBacklinkDirect(path)
+		done <- backlinkReadResult{target: target, err: err}
+	}()
+	timer := time.NewTimer(defaultCheckoutProbeTimeout)
+	defer timer.Stop()
+	select {
+	case result := <-done:
+		return result.target, result.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-timer.C:
+		return "", fmt.Errorf("read worktree backlink %s: timed out after %s", path, defaultCheckoutProbeTimeout)
+	}
+}
+
+func readWorktreeBacklinkDirect(path string) (string, bool, error) {
 	dotGit := filepath.Join(path, ".git")
 	info, err := os.Stat(dotGit)
 	if os.IsNotExist(err) {
-		return "", nil
+		return "", false, nil
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if info.IsDir() {
-		return filepath.Clean(dotGit), nil
+		return filepath.Clean(dotGit), true, nil
 	}
 	data, err := fslink.ReadFile(dotGit)
 	if err != nil {
-		return "", err
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
 	}
 	target := strings.TrimSpace(string(data))
 	if !strings.HasPrefix(target, "gitdir: ") {
-		return "", nil
+		return "", false, nil
 	}
 	target = strings.TrimSpace(strings.TrimPrefix(target, "gitdir: "))
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(path, target)
 	}
-	return filepath.Clean(target), nil
+	return filepath.Clean(target), false, nil
 }

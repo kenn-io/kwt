@@ -556,3 +556,26 @@ func newOperationHTTPTestServer(
 	server.Start()
 	return server
 }
+
+func TestInventoryTimeoutProblemPreservesLockHolderDetails(t *testing.T) {
+	err := service.NewError(
+		service.InventoryTimeout,
+		"inventory refresh timed out waiting for repository lock held by pid 4321 (kwt remove feat)",
+		true,
+		map[string]any{
+			"lock_holder_pid":     4321,
+			"lock_holder_command": "kwt remove feat",
+			"unexpected":          "dropped",
+		},
+		context.DeadlineExceeded,
+	)
+
+	problem := problemFromError(err)
+	assert.Equal(t, http.StatusServiceUnavailable, problem.Status)
+	assert.Equal(t, service.InventoryTimeout, problem.Code)
+	assert.Contains(t, problem.Detail, "pid 4321")
+	assert.Contains(t, problem.Detail, "kwt remove feat")
+	assert.Equal(t, 4321, problem.Details["lock_holder_pid"])
+	assert.Equal(t, "kwt remove feat", problem.Details["lock_holder_command"])
+	assert.NotContains(t, problem.Details, "unexpected")
+}

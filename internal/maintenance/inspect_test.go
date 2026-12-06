@@ -226,6 +226,45 @@ func TestInspectorReportsGitDirInspectionAmbiguity(t *testing.T) {
 	assert.Equal(t, gitDirError, finding.Evidence["git_dir_error"])
 }
 
+func TestInspectorReportsUnreadableWorktreeWithoutStattingPath(t *testing.T) {
+	const path = "/worktrees/unreadable"
+	inspector := fakeInspector(
+		[]models.Project{{
+			Name: "widget", Repository: "github.com/acme/widget", Path: "/repos/widget",
+		}},
+		nil,
+		map[string]RepositorySnapshot{
+			"/repos/widget": repositorySnapshot(
+				"/repos/widget",
+				shared.Entry{
+					Path:             path,
+					Exists:           false,
+					Unreadable:       true,
+					UnreadableReason: "inspect worktree backlink: timed out after 5s",
+					GenerationStatus: shared.GenerationUnreadable,
+				},
+			),
+		},
+		nil, nil, nil, nil,
+	)
+	inspector.PathExists = func(candidate string) (bool, error) {
+		if candidate == path {
+			t.Fatalf("PathExists should not re-stat unreadable path %s", candidate)
+		}
+		return true, nil
+	}
+
+	report, err := inspector.Inspect(t.Context())
+
+	require.NoError(t, err)
+	require.Len(t, report.Repositories, 1)
+	require.Len(t, report.Repositories[0].Findings, 1)
+	finding := report.Repositories[0].Findings[0]
+	assert.Equal(t, ProjectUnreachable, finding.Code)
+	assert.Equal(t, path, finding.Path)
+	assert.Contains(t, finding.Message, "timed out after 5s")
+}
+
 func TestInspectorTreatsDanglingSymlinksAsUnreachable(t *testing.T) {
 	t.Run("configured project", func(t *testing.T) {
 		path := newDanglingInspectionSymlink(t)

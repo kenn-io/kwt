@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -265,6 +266,12 @@ func TestExistingLockHoldersExcludeRepositoryScopes(t *testing.T) {
 			called := false
 			err = repo.WithLock(ctx, func(*worktree.Scope) error { called = true; return nil })
 			require.ErrorIs(t, err, context.DeadlineExceeded)
+			if runtime.GOOS == "linux" {
+				lockErr, ok := errors.AsType[*worktree.LockTimeoutError](err)
+				require.True(t, ok)
+				require.NotNil(t, lockErr.Holder)
+				require.Equal(t, cmd.Process.Pid, lockErr.Holder.PID)
+			}
 			require.False(t, called)
 			require.NoError(t, stdin.Close())
 			require.NoError(t, cmd.Wait())
@@ -286,6 +293,90 @@ func TestLegacyLockHolderProcess(t *testing.T) {
 	_, err = io.Copy(io.Discard, os.Stdin)
 	require.NoError(t, err)
 	require.NoError(t, lock.Unlock())
+}
+
+func TestLockTimeoutReportsHolderPIDAndCommand(t *testing.T) {
+	t.Parallel()
+	root, _ := fixture(t)
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCoordinatorLockHolderProcess$")
+	cmd.Env = append(os.Environ(), "KWT_TEST_COORDINATOR_LOCK_ROOT="+root)
+	stdout, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	cmd.Stderr = os.Stderr
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Wait() })
+
+	ready, err := bufio.NewReader(stdout).ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "locked\n", ready)
+
+	repo := open(t, root, kwtPolicy())
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	err = repo.WithLock(ctx, func(*worktree.Scope) error {
+		t.Fatal("lock callback ran while held by child process")
+		return nil
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	lockErr, ok := errors.AsType[*worktree.LockTimeoutError](err)
+	require.True(t, ok, "expected *worktree.LockTimeoutError, got %T: %v", err, err)
+	require.NotNil(t, lockErr.Holder)
+	require.Equal(t, cmd.Process.Pid, lockErr.Holder.PID)
+	require.Contains(t, lockErr.Holder.Command, "TestCoordinatorLockHolderProcess")
+	require.Contains(t, err.Error(), fmt.Sprintf("pid %d", cmd.Process.Pid))
+
+	require.NoError(t, stdin.Close())
+	require.NoError(t, cmd.Wait())
+}
+
+func TestInProcessLockTimeoutReportsCurrentHolder(t *testing.T) {
+	t.Parallel()
+	root, _ := fixture(t)
+	repo := open(t, root, kwtPolicy())
+	acquired := make(chan struct{})
+	release := make(chan struct{})
+	holderDone := make(chan error, 1)
+	go func() {
+		holderDone <- repo.WithLock(t.Context(), func(*worktree.Scope) error {
+			close(acquired)
+			<-release
+			return nil
+		})
+	}()
+	<-acquired
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	err := repo.WithLock(ctx, func(*worktree.Scope) error {
+		t.Fatal("second lock callback ran while first held the lock")
+		return nil
+	})
+	close(release)
+	require.NoError(t, <-holderDone)
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	lockErr, ok := errors.AsType[*worktree.LockTimeoutError](err)
+	require.True(t, ok)
+	require.NotNil(t, lockErr.Holder)
+	require.Equal(t, os.Getpid(), lockErr.Holder.PID)
+	require.NotEmpty(t, lockErr.Holder.Command)
+}
+
+func TestCoordinatorLockHolderProcess(t *testing.T) {
+	root := os.Getenv("KWT_TEST_COORDINATOR_LOCK_ROOT")
+	if root == "" {
+		return
+	}
+	repo := open(t, root, kwtPolicy())
+	require.NoError(t, repo.WithLock(t.Context(), func(*worktree.Scope) error {
+		if _, err := fmt.Fprintln(os.Stdout, "locked"); err != nil {
+			return err
+		}
+		_, err := io.Copy(io.Discard, os.Stdin)
+		return err
+	}))
 }
 
 func TestInventoryOpenedAtCommonGitDirectoryFindsPrimaryCheckout(t *testing.T) {

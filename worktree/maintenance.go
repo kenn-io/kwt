@@ -73,10 +73,13 @@ func validateRepairScope(
 		}
 	}
 	for _, inspection := range current {
+		if inspection.Unreadable {
+			continue
+		}
 		if inspection.Exists &&
 			comparableWorktreePath(inspection.DotGitTarget) !=
 				comparableWorktreePath(inspection.GitDir) &&
-			!expectedRepair[comparableWorktreePath(inspection.Path)] {
+			!expectedRepair[inspection.pathComparableKey()] {
 			return fmt.Errorf(
 				"unexpected repairable worktree %s prevents repository-wide repair",
 				inspection.Path,
@@ -100,7 +103,14 @@ func validatePruneScope(
 		if !inspection.Prunable {
 			continue
 		}
-		condition, expected := expectedMissing[comparableWorktreePath(inspection.Path)]
+		if inspection.Unreadable {
+			return fmt.Errorf(
+				"unreadable worktree %s prevents repository-wide metadata pruning: %s",
+				inspection.Path,
+				inspection.UnreadableReason,
+			)
+		}
+		condition, expected := expectedMissing[inspection.pathComparableKey()]
 		if !expected {
 			return fmt.Errorf(
 				"unexpected prunable worktree %s prevents repository-wide metadata pruning",
@@ -125,11 +135,12 @@ func validateStructuralConditions(
 ) error {
 	byPath := make(map[string]Entry, len(current))
 	for _, inspection := range current {
-		byPath[comparableWorktreePath(inspection.Path)] = inspection
+		byPath[inspection.pathComparableKey()] = inspection
 	}
 	for _, condition := range expected {
 		inspection, ok := byPath[comparableWorktreePath(condition.Path)]
 		if !ok ||
+			inspection.Unreadable ||
 			pathKey(inspection.GitDir) != pathKey(condition.GitDir) ||
 			filepath.Clean(inspection.DotGitTarget) != filepath.Clean(condition.DotGitTarget) ||
 			inspection.Generation != condition.Generation ||

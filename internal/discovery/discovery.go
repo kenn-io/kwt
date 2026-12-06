@@ -23,17 +23,19 @@ import (
 
 // GlobalWorktreeEntry represents a discovered worktree.
 type GlobalWorktreeEntry struct {
-	RepositoryURL   string              // Full repository URL
-	RepositoryInfo  *url.RepositoryInfo // Parsed repository information
-	Branch          string
-	Path            string
-	CommitHash      string
-	IsMain          bool
-	CreatedAt       time.Time // Worktree directory modification time
-	Generation      string    // Durable worktree registration identity
-	Endpoint        workspaceRuntime.Endpoint
-	TmuxSessionLive bool // Liveness from the same observation as TmuxEndpoint.
-	TmuxResolved    bool // Inventory supplied endpoint and liveness; do not probe again.
+	RepositoryURL    string              // Full repository URL
+	RepositoryInfo   *url.RepositoryInfo // Parsed repository information
+	Branch           string
+	Path             string
+	CommitHash       string
+	IsMain           bool
+	CreatedAt        time.Time // Worktree directory modification time
+	Generation       string    // Durable worktree registration identity
+	Unreadable       bool
+	UnreadableReason string
+	Endpoint         workspaceRuntime.Endpoint
+	TmuxSessionLive  bool // Liveness from the same observation as TmuxEndpoint.
+	TmuxResolved     bool // Inventory supplied endpoint and liveness; do not probe again.
 	// Protected is derived from the inventory attachment policy. Socket names
 	// are addresses and must not be used to infer workspace protection.
 	Protected bool
@@ -423,6 +425,11 @@ sendRepositories:
 	close(jobs)
 	workers.Wait()
 	if err := ctx.Err(); err != nil {
+		for _, snapErr := range snapshotErrors {
+			if _, ok := errors.AsType[*shared.LockTimeoutError](snapErr); ok {
+				return nil, errors.Join(snapErr, err)
+			}
+		}
 		return nil, err
 	}
 
@@ -480,14 +487,16 @@ func extractWorktreeInfoFromSnapshot(
 	repoInfo, _ := worktree.RepositoryInfoWithProjects(g, projects)
 
 	return &GlobalWorktreeEntry{
-		RepositoryURL:  repoURL,
-		RepositoryInfo: repoInfo,
-		Branch:         snapshot.Branch,
-		Path:           snapshot.Path,
-		CommitHash:     snapshot.CommitHash,
-		IsMain:         snapshot.IsMain,
-		CreatedAt:      snapshot.CreatedAt,
-		Generation:     snapshot.Generation,
+		RepositoryURL:    repoURL,
+		RepositoryInfo:   repoInfo,
+		Branch:           snapshot.Branch,
+		Path:             snapshot.Path,
+		CommitHash:       snapshot.CommitHash,
+		IsMain:           snapshot.IsMain,
+		CreatedAt:        snapshot.CreatedAt,
+		Generation:       snapshot.Generation,
+		Unreadable:       snapshot.Unreadable,
+		UnreadableReason: snapshot.UnreadableReason,
 	}, nil
 }
 
@@ -554,12 +563,14 @@ func isSubmoduleGitDir(gitDir string) bool {
 // not be identified.
 func (e *GlobalWorktreeEntry) Model() models.Worktree {
 	m := models.Worktree{
-		Path:       e.Path,
-		Branch:     e.Branch,
-		CommitHash: e.CommitHash,
-		IsMain:     e.IsMain,
-		CreatedAt:  e.CreatedAt,
-		Generation: e.Generation,
+		Path:             e.Path,
+		Branch:           e.Branch,
+		CommitHash:       e.CommitHash,
+		IsMain:           e.IsMain,
+		CreatedAt:        e.CreatedAt,
+		Generation:       e.Generation,
+		Unreadable:       e.Unreadable,
+		UnreadableReason: e.UnreadableReason,
 	}
 	if e.RepositoryInfo != nil {
 		m.Repository = e.RepositoryInfo.FullPath

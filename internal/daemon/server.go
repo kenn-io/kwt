@@ -488,6 +488,9 @@ const (
 var allowedProblemDetailTypes = map[service.Code]map[string]problemDetailType{
 	service.SSHConnectionFailed: {"exit_code": detailNumber},
 	service.DaemonDraining:      {"drain_deadline": detailRFC3339},
+	service.InventoryTimeout: {
+		"lock_holder_pid": detailNumber, "lock_holder_command": detailString,
+	},
 	service.InteractionRequired: {
 		"kind": detailString, "path": detailString, "digest": detailString,
 		"size": detailNumber, "preview": detailString, "truncated": detailBool,

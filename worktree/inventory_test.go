@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	gitcmd "go.kenn.io/kit/git/cmd"
@@ -283,4 +285,120 @@ func BenchmarkListWorktrees(b *testing.B) {
 		require.NoError(b, err)
 		require.Len(b, entries, 37)
 	}
+}
+
+func TestInventoryProbesBacklinksOutsideLockAndMarksStalledWorktreeUnreadable(t *testing.T) {
+	t.Parallel()
+	root, healthy := fixture(t)
+	stalled := filepath.Join(resolvedTempDir(t), "stalled")
+	git(t, root, "worktree", "add", "-b", "stalled", stalled)
+	repo := open(t, root, kwtPolicy())
+
+	probeStarted := make(chan struct{})
+	probeRelease := make(chan struct{})
+	t.Cleanup(func() { close(probeRelease) })
+	worktree.SetCheckoutProbeTimeoutForTest(repo, 100*time.Millisecond)
+	worktree.SetBacklinkReaderForTest(repo, func(path string) (string, bool, error) {
+		if filepath.Clean(path) == filepath.Clean(stalled) {
+			select {
+			case <-probeStarted:
+			default:
+				close(probeStarted)
+			}
+			<-probeRelease
+			return "", false, nil
+		}
+		return worktree.ReadBacklinkDirectForTest(path)
+	})
+
+	identity := worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true}
+	type listResult struct {
+		entries []worktree.Entry
+		err     error
+	}
+	done := make(chan listResult, 1)
+	go func() {
+		entries, err := repo.List(t.Context(), identity)
+		done <- listResult{entries: entries, err: err}
+	}()
+
+	select {
+	case <-probeStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stalled backlink probe never started")
+	}
+
+	// While the stalled backlink read is blocked, another caller must still
+	// acquire the repository lock immediately.
+	lockCtx, cancelLock := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancelLock()
+	acquired := false
+	require.NoError(t, repo.WithLock(lockCtx, func(*worktree.Scope) error {
+		acquired = true
+		return nil
+	}))
+	require.True(t, acquired)
+
+	got := <-done
+	require.NoError(t, got.err)
+	require.Len(t, got.entries, 3)
+
+	byPath := make(map[string]worktree.Entry, len(got.entries))
+	for _, entry := range got.entries {
+		byPath[filepath.FromSlash(entry.Path)] = entry
+	}
+	require.False(t, byPath[root].Unreadable)
+	require.NotEmpty(t, byPath[root].Generation)
+	require.False(t, byPath[healthy].Unreadable)
+	require.NotEmpty(t, byPath[healthy].Generation)
+	require.True(t, byPath[stalled].Unreadable)
+	require.Contains(t, byPath[stalled].UnreadableReason, "timed out")
+}
+
+func TestInventoryMarksPermissionDeniedBacklinkUnreadableWithoutFailingRepository(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode 0000 is not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission checks")
+	}
+	t.Parallel()
+	root, healthy := fixture(t)
+	blocked := filepath.Join(resolvedTempDir(t), "blocked")
+	git(t, root, "worktree", "add", "-b", "blocked", blocked)
+	blockedDotGit := filepath.Join(blocked, ".git")
+	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
+
+	repo := open(t, root, kwtPolicy())
+	identity := worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true}
+
+	entries, err := repo.List(t.Context(), identity)
+	require.NoError(t, err)
+	require.Len(t, entries, 3)
+	byPath := make(map[string]worktree.Entry, len(entries))
+	for _, entry := range entries {
+		byPath[filepath.FromSlash(entry.Path)] = entry
+	}
+	require.False(t, byPath[root].Unreadable)
+	require.False(t, byPath[healthy].Unreadable)
+	require.NotEmpty(t, byPath[healthy].Generation)
+	require.True(t, byPath[blocked].Unreadable)
+	require.NotEmpty(t, byPath[blocked].UnreadableReason)
+
+	// Removing another worktree in the same repository must still succeed.
+	_, err = repo.Remove(t.Context(), worktree.RemovalRequest{
+		Path:      healthy,
+		Authority: worktree.ExactRegisteredPath,
+	})
+	require.NoError(t, err)
+
+	// Removing the unreadable worktree itself must fail instead of treating it
+	// as a missing directory.
+	_, err = repo.Remove(t.Context(), worktree.RemovalRequest{
+		Path:      blocked,
+		Authority: worktree.ExactRegisteredPath,
+	})
+	require.Error(t, err)
+	require.True(t, worktree.IsIncompleteInventory(err))
 }

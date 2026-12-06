@@ -948,14 +948,14 @@ func defaultInspectPruneMergedCandidates(
 				continue
 			}
 			seen[pathKey] = true
-			backlinkMatches := !inspection.Exists ||
+			backlinkMatches := !inspection.Unreadable && (!inspection.Exists ||
 				(inspection.GitDirError == "" &&
 					inspection.GitDir != "" &&
 					inspection.DotGitTarget != "" &&
 					utils.PathKey(inspection.DotGitTarget) ==
-						utils.PathKey(inspection.GitDir))
+						utils.PathKey(inspection.GitDir)))
 			liveRepository := ""
-			if inspection.Exists && backlinkMatches {
+			if !inspection.Unreadable && inspection.Exists && backlinkMatches {
 				liveRepository = repositoryIdentityFromGit(
 					git.NewWithContext(ctx, inspection.Path),
 					protectedNames,
@@ -990,7 +990,13 @@ func defaultInspectPruneMergedCandidates(
 					"configured project repository identity is unavailable",
 				)
 			}
-			if !inspection.Exists {
+			if inspection.Unreadable {
+				candidate.InitialOutcome = initialMergedOutcome(
+					candidate.Policy,
+					prunepolicy.DoctorRequired,
+					fmt.Sprintf("worktree path could not be inspected: %s", inspection.UnreadableReason),
+				)
+			} else if !inspection.Exists {
 				candidate.InitialOutcome = initialMergedOutcome(candidate.Policy, prunepolicy.DoctorRequired, "Git records a worktree path that is absent")
 			}
 			if inspection.Locked && candidate.InitialOutcome == nil {

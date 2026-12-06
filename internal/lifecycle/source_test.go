@@ -21,6 +21,7 @@ import (
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 func TestPublishedProjectRegistrationsStopsWhenContextIsCanceled(t *testing.T) {
@@ -73,6 +74,27 @@ func TestClassifyInventoryErrorPreservesTimeoutAndCancellation(t *testing.T) {
 			assert.ErrorIs(t, err, test.cause)
 		})
 	}
+}
+
+func TestClassifyInventoryErrorPreservesLockHolderDetails(t *testing.T) {
+	cause := &shared.LockTimeoutError{
+		Path: "/repo/.git/kwt-worktree.lock",
+		Holder: &shared.LockHolder{
+			PID:     4321,
+			Command: "kwt remove feat",
+		},
+		Err: context.DeadlineExceeded,
+	}
+
+	err := classifyInventoryError(cause)
+	var typed *service.Error
+	require.ErrorAs(t, err, &typed)
+	assert.Equal(t, service.InventoryTimeout, typed.Code)
+	assert.True(t, typed.Retryable)
+	assert.Contains(t, typed.Message, "pid 4321")
+	assert.Contains(t, typed.Message, "kwt remove feat")
+	assert.Equal(t, 4321, typed.Details["lock_holder_pid"])
+	assert.Equal(t, "kwt remove feat", typed.Details["lock_holder_command"])
 }
 
 func TestClassifyInventoryErrorHidesUnexpectedCredentialBearingCause(t *testing.T) {

@@ -42,13 +42,26 @@ type Entry struct {
 	GenerationStatus  GenerationStatus `json:"generation_status"`
 	IsMain            bool             `json:"is_main"`
 	Exists            bool             `json:"exists"`
+	Unreadable        bool             `json:"unreadable,omitempty"`
+	UnreadableReason  string           `json:"unreadable_reason,omitempty"`
 	Locked            bool             `json:"locked"`
 	Prunable          bool             `json:"prunable"`
 	LockedReason      string           `json:"locked_reason"`
 	PrunableReason    string           `json:"prunable_reason"`
 	GitDirError       string           `json:"git_dir_error"`
 	CreatedAt         time.Time        `json:"created_at"`
+	comparableKey     string
 	registrationError error
+}
+
+func (e Entry) pathComparableKey() string {
+	if e.comparableKey != "" {
+		return e.comparableKey
+	}
+	if e.Unreadable {
+		return lexicalPathKey(e.Path)
+	}
+	return comparableWorktreePath(e.Path)
 }
 
 // Inventory reports whether all registered paths could be observed.
@@ -74,18 +87,71 @@ func IsIncompleteInventory(err error) bool {
 	return errors.As(err, &incomplete)
 }
 
-// Inspect lists registrations without initializing identity files.
-func (r *Repository) Inspect(ctx context.Context) (inventory Inventory, err error) {
-	err = r.WithLock(ctx, func(s *Scope) error { inventory, err = s.Inspect(ctx); return err })
-	return inventory, err
+type repoInventorySnapshot struct {
+	raw      []gitworktree.PorcelainEntry
+	excluded string
+	main     string
+	admin    adminSnapshot
 }
+
+// Inspect lists registrations without initializing identity files. Checkout
+// backlinks are probed outside the repository lock so one stalled path cannot
+// block other repository operations.
+func (r *Repository) Inspect(ctx context.Context) (Inventory, error) {
+	var snap repoInventorySnapshot
+	if err := r.WithLock(ctx, func(s *Scope) error {
+		var err error
+		snap, err = s.snapshotInventory(ctx, true)
+		return err
+	}); err != nil {
+		return Inventory{}, err
+	}
+	probes, err := r.probeInventoryCheckouts(ctx, snap)
+	if err != nil {
+		return Inventory{}, err
+	}
+	return r.buildInventory(snap, probes), nil
+}
+
 func (s *Scope) Inspect(ctx context.Context) (Inventory, error) { return s.inspect(ctx, true) }
 
-// List initializes the selected identity policy under the same inventory lock.
-func (r *Repository) List(ctx context.Context, identity IdentityPolicy) (entries []Entry, err error) {
-	err = r.WithLock(ctx, func(s *Scope) error { entries, err = s.List(ctx, identity); return err })
-	return entries, err
+// List initializes the selected identity policy while probing checkout
+// backlinks outside the repository lock.
+func (r *Repository) List(ctx context.Context, identity IdentityPolicy) ([]Entry, error) {
+	if err := identity.validate(); err != nil {
+		return nil, err
+	}
+	var snap repoInventorySnapshot
+	if err := r.WithLock(ctx, func(s *Scope) error {
+		var err error
+		snap, err = s.snapshotInventory(ctx, false)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	probes, err := r.probeInventoryCheckouts(ctx, snap)
+	if err != nil {
+		return nil, err
+	}
+	inventory := r.buildInventory(snap, probes)
+	if identity.FileName == "" {
+		return inventory.Entries, nil
+	}
+	needsInit, err := entriesNeedingIdentity(inventory.Entries, identity)
+	if err != nil {
+		return nil, err
+	}
+	if len(needsInit) == 0 {
+		return inventory.Entries, nil
+	}
+	if err := r.WithLock(ctx, func(s *Scope) error {
+		return s.initializeInventoryIdentities(ctx, inventory.Entries, needsInit, identity)
+	}); err != nil {
+		return nil, err
+	}
+	return inventory.Entries, nil
 }
+
 func (s *Scope) List(ctx context.Context, identity IdentityPolicy) ([]Entry, error) {
 	if err := identity.validate(); err != nil {
 		return nil, err
@@ -97,9 +163,29 @@ func (s *Scope) List(ctx context.Context, identity IdentityPolicy) ([]Entry, err
 	if identity.FileName == "" {
 		return inventory.Entries, nil
 	}
-	for i := range inventory.Entries {
-		e := &inventory.Entries[i]
-		// inspect already validated kwt-generation under this same scope lock.
+	needsInit, err := entriesNeedingIdentity(inventory.Entries, identity)
+	if err != nil {
+		return nil, err
+	}
+	if len(needsInit) == 0 {
+		return inventory.Entries, nil
+	}
+	if err := s.initializeInventoryIdentities(ctx, inventory.Entries, needsInit, identity); err != nil {
+		return nil, err
+	}
+	return inventory.Entries, nil
+}
+
+func entriesNeedingIdentity(entries []Entry, identity IdentityPolicy) ([]int, error) {
+	var indices []int
+	for i := range entries {
+		e := &entries[i]
+		// An unreadable worktree cannot be verified against repository mismatch,
+		// so skip initializing a new identity without failing the repository.
+		if e.Unreadable {
+			continue
+		}
+		// inspect already validated kwt-generation for this snapshot.
 		if identity.FileName == generationFileName && identity.Generate &&
 			e.registrationError == nil && e.GenerationStatus == GenerationValid {
 			continue
@@ -110,25 +196,64 @@ func (s *Scope) List(ctx context.Context, identity IdentityPolicy) ([]Entry, err
 				Err:  fmt.Errorf("initialize worktree identity: %w", e.registrationError),
 			}
 		}
+		indices = append(indices, i)
+	}
+	return indices, nil
+}
+
+func (s *Scope) initializeInventoryIdentities(
+	ctx context.Context,
+	entries []Entry,
+	indices []int,
+	identity IdentityPolicy,
+) error {
+	excluded, err := s.activeCreation()
+	if err != nil {
+		return err
+	}
+	excludedKey := ""
+	if excluded != "" {
+		excludedKey = comparableWorktreePath(excluded)
+	}
+	for _, i := range indices {
+		e := &entries[i]
+		if excludedKey != "" && e.pathComparableKey() == excludedKey {
+			continue
+		}
 		value, err := s.ensureIdentityInDir(ctx, e.Path, e.GitDir, identity)
 		if err != nil {
-			return nil, &IncompleteInventoryError{Path: e.Path, Err: fmt.Errorf("initialize worktree identity: %w", err)}
+			return &IncompleteInventoryError{
+				Path: e.Path,
+				Err:  fmt.Errorf("initialize worktree identity: %w", err),
+			}
 		}
 		if identity.FileName == generationFileName {
 			e.Generation = value
 			e.GenerationStatus = GenerationValid
 		}
 	}
-	return inventory.Entries, nil
+	return nil
 }
 
 func (s *Scope) inspect(ctx context.Context, expire bool) (Inventory, error) {
-	if err := s.check(ctx); err != nil {
+	snap, err := s.snapshotInventory(ctx, expire)
+	if err != nil {
 		return Inventory{}, err
+	}
+	probes, err := s.repo.probeInventoryCheckouts(ctx, snap)
+	if err != nil {
+		return Inventory{}, err
+	}
+	return s.repo.buildInventory(snap, probes), nil
+}
+
+func (s *Scope) snapshotInventory(ctx context.Context, expire bool) (repoInventorySnapshot, error) {
+	if err := s.check(ctx); err != nil {
+		return repoInventorySnapshot{}, err
 	}
 	excluded, err := s.activeCreation()
 	if err != nil {
-		return Inventory{}, err
+		return repoInventorySnapshot{}, err
 	}
 	args := []string{"worktree", "list", "--porcelain"}
 	if expire {
@@ -136,63 +261,129 @@ func (s *Scope) inspect(ctx context.Context, expire bool) (Inventory, error) {
 	}
 	output, err := s.repo.run(ctx, s.repo.path, args...)
 	if err != nil {
-		return Inventory{}, fmt.Errorf("list worktrees: %w", err)
+		return repoInventorySnapshot{}, fmt.Errorf("list worktrees: %w", err)
 	}
 	raw := gitworktree.ParsePorcelain(string(output))
-	main, err := s.repo.mainRoot(ctx, raw)
+	admin := s.repo.snapshotAdminRegistrations()
+	main, err := s.repo.mainRootFromSnapshot(ctx, raw, admin)
 	if err != nil {
-		return Inventory{}, err
+		return repoInventorySnapshot{}, err
 	}
 	if len(raw) > 0 && !raw[0].Bare {
 		raw[0].Path = main
 	}
+	return repoInventorySnapshot{
+		raw:      raw,
+		excluded: excluded,
+		main:     main,
+		admin:    admin,
+	}, nil
+}
+
+func (r *Repository) probeInventoryCheckouts(
+	ctx context.Context,
+	snap repoInventorySnapshot,
+) (map[string]checkoutProbe, error) {
+	paths := make([]string, 0, len(snap.raw)+len(snap.admin.entries)+2)
+	for _, entry := range snap.raw {
+		if !entry.Bare {
+			paths = append(paths, entry.Path)
+		}
+	}
+	if snap.excluded != "" {
+		paths = append(paths, snap.excluded)
+	}
+	if snap.main != "" {
+		paths = append(paths, snap.main)
+	}
+	for _, reg := range snap.admin.entries {
+		paths = append(paths, reg.registeredWorktreePath)
+	}
+	return r.probeCheckouts(ctx, paths)
+}
+
+func (r *Repository) buildInventory(
+	snap repoInventorySnapshot,
+	probes map[string]checkoutProbe,
+) Inventory {
 	excludedKey := ""
-	if excluded != "" {
-		excludedKey = comparableWorktreePath(excluded)
+	if snap.excluded != "" {
+		if probe, ok := probes[snap.excluded]; ok && probe.comparableKey != "" {
+			excludedKey = probe.comparableKey
+		} else {
+			excludedKey = lexicalPathKey(snap.excluded)
+		}
 	}
 	mainKey := ""
-	if main != "" {
-		mainKey = pathKey(main)
+	if snap.main != "" {
+		if probe, ok := probes[snap.main]; ok && probe.comparableKey != "" {
+			mainKey = probe.comparableKey
+		} else {
+			mainKey = lexicalPathKey(snap.main)
+		}
 	}
-	registrations := s.repo.buildRegistrationIndex()
-	inventory := Inventory{Entries: make([]Entry, 0, len(raw))}
-	for _, entry := range raw {
+	registrations := buildRegistrationIndexFromProbes(snap.admin, probes)
+	inventory := Inventory{Entries: make([]Entry, 0, len(snap.raw))}
+	complete := true
+	for _, entry := range snap.raw {
 		if entry.Bare {
 			continue
 		}
-		entryComparableKey := comparableWorktreePath(entry.Path)
+		probe, ok := probes[entry.Path]
+		if !ok {
+			probe = checkoutProbe{comparableKey: lexicalPathKey(entry.Path)}
+		}
+		entryComparableKey := probe.comparableKey
 		if excludedKey != "" && entryComparableKey == excludedKey {
 			continue
 		}
-		target, err := ReadWorktreeBacklink(ctx, entry.Path)
-		if err != nil {
-			return inventory, &IncompleteInventoryError{Path: entry.Path, Err: fmt.Errorf("inspect worktree backlink: %w", err)}
+		e := Entry{
+			Path:             entry.Path,
+			CommonDir:        r.commonDir,
+			Branch:           entry.Branch,
+			Head:             entry.Head,
+			DotGitTarget:     probe.dotGitTarget,
+			Detached:         entry.Detached,
+			Locked:           entry.Locked,
+			LockedReason:     entry.LockedReason,
+			Prunable:         entry.Prunable,
+			PrunableReason:   entry.PrunableReason,
+			GenerationStatus: GenerationUnreadable,
+			comparableKey:    entryComparableKey,
 		}
-		e := Entry{Path: entry.Path, CommonDir: s.repo.commonDir, Branch: entry.Branch, Head: entry.Head, DotGitTarget: target, Detached: entry.Detached, Locked: entry.Locked, LockedReason: entry.LockedReason, Prunable: entry.Prunable, PrunableReason: entry.PrunableReason, GenerationStatus: GenerationUnreadable}
 		if e.Branch == "" {
 			e.Branch = "HEAD"
 		}
-		if info, err := os.Stat(e.Path); err == nil {
-			e.Exists = true
-			e.CreatedAt = info.ModTime()
+		if probe.unreadable {
+			complete = false
+			e.Unreadable = true
+			e.UnreadableReason = probe.reason
+			e.Exists = false
 			e.IsMain = mainKey != "" && entryComparableKey == mainKey
-		} else if !os.IsNotExist(err) {
-			return inventory, &IncompleteInventoryError{Path: e.Path, Err: err}
+		} else if probe.exists {
+			e.Exists = true
+			e.CreatedAt = probe.modTime
+			e.IsMain = mainKey != "" && entryComparableKey == mainKey
 		} else {
-			e.IsMain = mainKey != "" && pathKey(e.Path) == mainKey
+			e.IsMain = mainKey != "" && (entryComparableKey == mainKey || lexicalPathKey(e.Path) == mainKey)
 		}
-		dir, err := registrations.resolve(e.Path, entryComparableKey)
+		dir, err := registrations.resolveWithProbe(e.Path, probe)
 		if err != nil {
-			e.GitDirError = err.Error()
-			e.registrationError = err
+			if e.Unreadable && e.IsMain && errors.Is(err, ErrWorktreeNotFound) {
+				e.GitDir = r.commonDir
+				e.Generation, e.GenerationStatus = inspectGeneration(r.commonDir)
+			} else {
+				e.GitDirError = err.Error()
+				e.registrationError = err
+			}
 		} else {
 			e.GitDir = dir
 			e.Generation, e.GenerationStatus = inspectGeneration(dir)
 		}
 		inventory.Entries = append(inventory.Entries, e)
 	}
-	inventory.Complete = true
-	return inventory, nil
+	inventory.Complete = complete
+	return inventory
 }
 
 func inspectGeneration(dir string) (string, GenerationStatus) {
@@ -210,7 +401,11 @@ func inspectGeneration(dir string) (string, GenerationStatus) {
 	return generation, GenerationValid
 }
 
-func (r *Repository) mainRoot(ctx context.Context, entries []gitworktree.PorcelainEntry) (string, error) {
+func (r *Repository) mainRootFromSnapshot(
+	ctx context.Context,
+	entries []gitworktree.PorcelainEntry,
+	admin adminSnapshot,
+) (string, error) {
 	if len(entries) == 0 {
 		return "", nil
 	}
@@ -218,8 +413,11 @@ func (r *Repository) mainRoot(ctx context.Context, entries []gitworktree.Porcela
 		// Container-style repositories treat their main linked checkout as primary.
 		if filepath.Base(r.commonDir) == ".bare" {
 			anchor := filepath.Join(filepath.Dir(r.commonDir), "main")
+			anchorKey := lexicalPathKey(anchor)
+			anchorResolved := pathKey(anchor)
 			for _, entry := range entries[1:] {
-				if pathKey(entry.Path) == pathKey(anchor) {
+				if lexicalPathKey(entry.Path) == anchorKey ||
+					(filepath.Base(entry.Path) == "main" && pathKey(entry.Path) == anchorResolved) {
 					return entry.Path, nil
 				}
 			}
@@ -236,7 +434,7 @@ func (r *Repository) mainRoot(ctx context.Context, entries []gitworktree.Porcela
 	}
 	if filepath.Base(r.commonDir) == ".git" {
 		root := filepath.Dir(r.commonDir)
-		if dir, err := r.registration(root); err == nil && pathKey(dir) == pathKey(r.commonDir) {
+		if !adminHasRegisteredPath(admin, root) {
 			return root, nil
 		}
 	}
@@ -255,6 +453,25 @@ func (r *Repository) mainRoot(ctx context.Context, entries []gitworktree.Porcela
 		return "", fmt.Errorf("configured core.worktree does not name the main worktree for %s", r.commonDir)
 	}
 	return "", fmt.Errorf("main worktree path is unavailable for separate Git directory %s", r.commonDir)
+}
+
+func adminHasRegisteredPath(admin adminSnapshot, root string) bool {
+	if admin.err != nil {
+		return true
+	}
+	rootLexical := lexicalPathKey(root)
+	rootResolved := pathKey(root)
+	for _, entry := range admin.entries {
+		if lexicalPathKey(entry.registeredWorktreePath) == rootLexical ||
+			lexicalPathKey(entry.registeredWorktreePath) == rootResolved {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Repository) mainRoot(ctx context.Context, entries []gitworktree.PorcelainEntry) (string, error) {
+	return r.mainRootFromSnapshot(ctx, entries, r.snapshotAdminRegistrations())
 }
 
 // HasExactWorktreeRoot requires a unique inventory entry at the selected path.

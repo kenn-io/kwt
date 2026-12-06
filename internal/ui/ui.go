@@ -48,7 +48,9 @@ func (p *Printer) PrintWorktrees(worktrees []models.Worktree, verbose bool) {
 		t = table.New().Headers("BRANCH", "PATH", "COMMIT", "CREATED", "TYPE")
 		for _, wt := range worktrees {
 			wtType := models.WorktreeTypeWorktree
-			if wt.IsMain {
+			if wt.Unreadable {
+				wtType = "unreadable"
+			} else if wt.IsMain {
 				wtType = models.WorktreeTypeMain
 			}
 
@@ -86,6 +88,9 @@ func (p *Printer) PrintWorktrees(worktrees []models.Worktree, verbose bool) {
 			path := wt.Path
 			if p.useTildeHome {
 				path = utils.TildePath(path)
+			}
+			if wt.Unreadable {
+				path += " (unreadable)"
 			}
 			t.Row(branchWithMarker, path)
 		}

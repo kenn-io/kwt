@@ -610,6 +610,11 @@ and session guard together.
 `kwt open` and dashboard open actions refuse protected pull-request imports
 and direct the user through `kwt pr attach`.
 `created_at` and `generation` are populated in both local and `-g` mode.
+If one worktree's checkout or `.git` file cannot be read or stalls past the
+probe timeout, `kwt list` still lists the repository and marks that entry
+unreadable (`unreadable: true` and `unreadable_reason` in `--json`). When an
+inventory refresh times out waiting for a repository mutation lock, the error
+includes the lock holder's PID and command when available.
 
 ## `kwt changes`
 

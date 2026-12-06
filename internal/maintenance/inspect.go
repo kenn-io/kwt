@@ -546,6 +546,14 @@ func (i *Inspector) classifyRepository(
 	claims map[string][]string,
 ) {
 	for _, inspection := range report.Worktrees {
+		if inspection.Unreadable {
+			addFinding(report, Finding{
+				Code: ProjectUnreachable, Severity: SeverityError, Path: inspection.Path,
+				Message:     fmt.Sprintf("worktree path could not be inspected: %s", inspection.UnreadableReason),
+				Remediation: "Restore filesystem access and rerun kwt doctor.",
+			})
+			continue
+		}
 		exists, statErr := i.PathExists(inspection.Path)
 		if statErr != nil {
 			addFinding(report, Finding{
@@ -710,8 +718,8 @@ func (i *Inspector) classifyRegistry(
 				}
 			}
 		}
-		existsKnown := matched
-		exists := matched && inspection.Exists
+		existsKnown := matched && !inspection.Unreadable
+		exists := matched && !inspection.Unreadable && inspection.Exists
 		if !matched {
 			present, absent := 0, 0
 			for _, entry := range entries {

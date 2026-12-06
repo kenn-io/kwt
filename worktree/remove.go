@@ -96,8 +96,9 @@ func (s *Scope) InspectRemoval(ctx context.Context, req RemovalRequest) (Removal
 		return check, err
 	}
 	found := false
+	reqComparableKey := comparableWorktreePath(req.Path)
 	for _, entry := range inventory.Entries {
-		if comparableWorktreePath(entry.Path) != comparableWorktreePath(req.Path) {
+		if entry.pathComparableKey() != reqComparableKey {
 			continue
 		}
 		if found {
@@ -124,6 +125,12 @@ func (s *Scope) InspectRemoval(ctx context.Context, req RemovalRequest) (Removal
 	}
 	if entry.Locked {
 		return check, lockedRemovalError(req.Path, entry.LockedReason)
+	}
+	if entry.Unreadable {
+		return check, &IncompleteInventoryError{
+			Path: req.Path,
+			Err:  fmt.Errorf("worktree is unreadable: %s", entry.UnreadableReason),
+		}
 	}
 	if req.Conditions != nil {
 		if err := s.validateRemovalConditions(ctx, req.Path, entry, *req.Conditions); err != nil {

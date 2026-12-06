@@ -120,6 +120,38 @@ func TestPrintWorktreesEmpty(t *testing.T) {
 	}
 }
 
+func TestPrintWorktreesMarksUnreadable(t *testing.T) {
+	capture := func(verbose bool) string {
+		oldStdout := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = w
+		p := New(&models.UIConfig{})
+		p.PrintWorktrees([]models.Worktree{{
+			Path:             "/path/to/blocked",
+			Branch:           "blocked",
+			CommitHash:       "abc123def456",
+			Unreadable:       true,
+			UnreadableReason: "permission denied",
+		}}, verbose)
+		_ = w.Close()
+		out, _ := io.ReadAll(r)
+		os.Stdout = oldStdout
+		return string(out)
+	}
+
+	compact := capture(false)
+	if !strings.Contains(compact, "/path/to/blocked (unreadable)") {
+		t.Fatalf("compact output missing unreadable marker: %q", compact)
+	}
+	verbose := capture(true)
+	if !strings.Contains(verbose, "unreadable") {
+		t.Fatalf("verbose output missing unreadable type: %q", verbose)
+	}
+}
+
 func TestPrintBranches(t *testing.T) {
 	// Capture stdout
 	oldStdout := os.Stdout
