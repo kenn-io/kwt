@@ -141,7 +141,7 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 		}
 	}
 	missingPaths = append(missingPaths, req.Path)
-	freshProbes, err := s.repo.probeCheckouts(ctx, missingPaths)
+	freshProbes, err := s.repo.probeCheckoutsFresh(ctx, missingPaths)
 	if err != nil {
 		return check, err
 	}

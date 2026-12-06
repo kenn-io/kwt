@@ -172,7 +172,7 @@ func (s *Scope) warmState(ctx context.Context, req WarmRequest) (string, string,
 	if pathKey(metadata) == pathKey(s.repo.commonDir) {
 		return "", "", nil
 	}
-	direct, err := ReadWorktreeBacklink(ctx, req.Path)
+	direct, err := s.repo.readWorktreeBacklinkFresh(ctx, req.Path)
 	if err != nil {
 		return "", "", err
 	}

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -596,5 +597,242 @@ func TestWithIdentityRejectsForeignRepositoryReplacement(t *testing.T) {
 		assert.False(t, callbackSawForeignRepo, "WithIdentity callback must never run against a foreign repository")
 		require.NoError(t, err)
 		assert.True(t, ran)
+	})
+
+	t.Run("does not trust an unlocked pre-lock probe paused before publishing", func(t *testing.T) {
+		root, repo := newProbeTestRepo(t)
+		topic := filepath.Join(probeTestResolvedDir(t), "topic")
+		runProbeTestGit(t, root, "worktree", "add", "-b", "topic", topic)
+		generation, err := repo.EnsureIdentity(t.Context(), topic, IdentityPolicy{FileName: "kwt-generation", Generate: true})
+		require.NoError(t, err)
+
+		topicKey := lexicalProbeKey(topic)
+		preLockReadDone := make(chan struct{})
+		releasePreLockProbe := make(chan struct{})
+		var releaseOnce sync.Once
+		releasePreLock := func() { releaseOnce.Do(func() { close(releasePreLockProbe) }) }
+		t.Cleanup(releasePreLock)
+
+		var topicProbes atomic.Int32
+		tracker := newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+			res := doProbeCheckout(path)
+			if lexicalProbeKey(path) == topicKey && topicProbes.Add(1) == 1 {
+				// Simulate an unlocked inventory read that already read the old
+				// valid .git file and paused right before publishing its result.
+				close(preLockReadDone)
+				<-releasePreLockProbe
+			}
+			return res
+		})
+		tracker.onInFlightWait = func(path string) {
+			if lexicalProbeKey(path) == topicKey {
+				releasePreLock()
+			}
+		}
+		repo.probeTracker = tracker
+
+		inspectDone := make(chan error, 1)
+		go func() {
+			_, inspectErr := repo.Inspect(t.Context())
+			inspectDone <- inspectErr
+		}()
+		<-preLockReadDone
+
+		// Replace the checkout with an unrelated repository while the original
+		// administrative registration and generation marker stay intact.
+		require.NoError(t, os.RemoveAll(topic))
+		require.NoError(t, os.MkdirAll(topic, 0o755))
+		runProbeTestGit(t, topic, "init", "-b", "main")
+
+		ran := false
+		err = repo.WithIdentity(t.Context(), topic, IdentityPolicy{FileName: "kwt-generation", Value: generation}, func(*Scope) error {
+			ran = true
+			return nil
+		})
+		require.NoError(t, <-inspectDone)
+		assert.False(t, ran, "WithIdentity must not authorize callback using a pre-lock probe")
+		var condition *ConditionError
+		require.True(t, errors.As(err, &condition))
+		assert.Equal(t, ReasonGenerationChanged, condition.Reason)
+	})
+}
+
+func TestProbeTrackerUsesSingleDeadlineAcrossSlotWaitAndExecution(t *testing.T) {
+	base := probeTestResolvedDir(t)
+
+	t.Run("completion wait and watchdog share one deadline with slot wait", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			blockerPath := filepath.Join(base, "blocker")
+			targetPath := filepath.Join(base, "target")
+			healthyPath := filepath.Join(base, "healthy")
+
+			blockerStarted := make(chan struct{})
+			releaseBlocker := make(chan struct{})
+			targetStarted := make(chan struct{})
+			releaseTarget := make(chan struct{})
+			var closeBlocker, closeTarget sync.Once
+			unblockBlocker := func() { closeBlocker.Do(func() { close(releaseBlocker) }) }
+			unblockTarget := func() { closeTarget.Do(func() { close(releaseTarget) }) }
+
+			tracker := newProbeFlightTracker(1, 16, func(path string) checkoutProbe {
+				switch filepath.Base(path) {
+				case "blocker":
+					close(blockerStarted)
+					<-releaseBlocker
+				case "target":
+					close(targetStarted)
+					<-releaseTarget
+				}
+				return checkoutProbe{
+					path:          path,
+					exists:        true,
+					comparableKey: lexicalProbeKey(path),
+				}
+			})
+
+			blockerDone := make(chan checkoutProbe, 1)
+			targetDone := make(chan checkoutProbe, 1)
+			defer func() {
+				unblockBlocker()
+				unblockTarget()
+				tracker.mu.Lock()
+				targetFlight := tracker.inFlight[lexicalProbeKey(targetPath)]
+				blockerFlight := tracker.inFlight[lexicalProbeKey(blockerPath)]
+				tracker.mu.Unlock()
+				if targetFlight != nil {
+					<-targetFlight.done
+				}
+				if blockerFlight != nil {
+					<-blockerFlight.done
+				}
+			}()
+
+			go func() {
+				res, err := tracker.probe(t.Context(), blockerPath, 10*time.Second)
+				assert.NoError(t, err)
+				blockerDone <- res
+			}()
+			<-blockerStarted
+
+			go func() {
+				res, err := tracker.probe(t.Context(), targetPath, 5*time.Second)
+				assert.NoError(t, err)
+				targetDone <- res
+			}()
+			synctest.Wait()
+
+			// Hold the single slot for 4s, leaving target 1s of its 5s budget.
+			time.Sleep(4 * time.Second)
+			unblockBlocker()
+			<-blockerDone
+			<-targetStarted
+			synctest.Wait()
+
+			// Advance 1s more (5s total since target entered probe). Target must
+			// time out here rather than restarting a fresh 5s timer.
+			time.Sleep(time.Second)
+			synctest.Wait()
+
+			select {
+			case res := <-targetDone:
+				assert.True(t, res.unreadable)
+				assert.ErrorIs(t, res.unreadableErr, ErrBacklinkProbeTimeout)
+			default:
+				t.Fatal("target probe did not time out within its single 5s deadline")
+			}
+
+			// The active slot must also be released at t=5s so a healthy path runs immediately.
+			healthy, err := tracker.probe(t.Context(), healthyPath, time.Second)
+			require.NoError(t, err)
+			assert.False(t, healthy.unreadable)
+			assert.True(t, healthy.exists)
+		})
+	})
+
+	t.Run("watchdog releases slot at single deadline even if caller cancels early", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			blockerPath := filepath.Join(base, "blocker")
+			targetPath := filepath.Join(base, "target")
+			healthyPath := filepath.Join(base, "healthy")
+
+			blockerStarted := make(chan struct{})
+			releaseBlocker := make(chan struct{})
+			targetStarted := make(chan struct{})
+			releaseTarget := make(chan struct{})
+			var closeBlocker, closeTarget sync.Once
+			unblockBlocker := func() { closeBlocker.Do(func() { close(releaseBlocker) }) }
+			unblockTarget := func() { closeTarget.Do(func() { close(releaseTarget) }) }
+
+			tracker := newProbeFlightTracker(1, 16, func(path string) checkoutProbe {
+				switch filepath.Base(path) {
+				case "blocker":
+					close(blockerStarted)
+					<-releaseBlocker
+				case "target":
+					close(targetStarted)
+					<-releaseTarget
+				}
+				return checkoutProbe{
+					path:          path,
+					exists:        true,
+					comparableKey: lexicalProbeKey(path),
+				}
+			})
+
+			blockerDone := make(chan struct{})
+			targetErrCh := make(chan error, 1)
+			defer func() {
+				unblockBlocker()
+				unblockTarget()
+				tracker.mu.Lock()
+				targetFlight := tracker.inFlight[lexicalProbeKey(targetPath)]
+				blockerFlight := tracker.inFlight[lexicalProbeKey(blockerPath)]
+				tracker.mu.Unlock()
+				if targetFlight != nil {
+					<-targetFlight.done
+				}
+				if blockerFlight != nil {
+					<-blockerFlight.done
+				}
+			}()
+
+			go func() {
+				_, err := tracker.probe(t.Context(), blockerPath, 10*time.Second)
+				assert.NoError(t, err)
+				close(blockerDone)
+			}()
+			<-blockerStarted
+
+			targetCtx, cancelTarget := context.WithCancel(t.Context())
+			go func() {
+				_, err := tracker.probe(targetCtx, targetPath, 5*time.Second)
+				targetErrCh <- err
+			}()
+			synctest.Wait()
+
+			// Release blocker at t=4s so target starts with 1s remaining.
+			time.Sleep(4 * time.Second)
+			unblockBlocker()
+			<-blockerDone
+			<-targetStarted
+			synctest.Wait()
+
+			// Cancel target caller at t=4.2s before its completion timer fires.
+			time.Sleep(200 * time.Millisecond)
+			cancelTarget()
+			require.ErrorIs(t, <-targetErrCh, context.Canceled)
+
+			// Advance to t=5s (0.8s later). Watchdog must release the active slot at
+			// the original 5s deadline, not at t=9s.
+			time.Sleep(800 * time.Millisecond)
+			synctest.Wait()
+
+			healthyCtx, cancelHealthy := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancelHealthy()
+			healthy, err := tracker.probe(healthyCtx, healthyPath, time.Second)
+			require.NoError(t, err)
+			assert.False(t, healthy.unreadable)
+			assert.True(t, healthy.exists)
+		})
 	})
 }

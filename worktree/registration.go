@@ -183,7 +183,7 @@ func (a *adminSnapshot) resolveWithProbe(
 }
 
 func (r *Repository) registration(ctx context.Context, path string) (string, error) {
-	probe, err := r.probeCheckout(ctx, path)
+	probe, err := r.probeCheckoutFresh(ctx, path)
 	if err != nil {
 		return "", err
 	}
@@ -202,7 +202,7 @@ func (r *Repository) registration(ctx context.Context, path string) (string, err
 }
 
 func (r *Repository) linkedRegistrations(ctx context.Context, path string) ([]string, error) {
-	probe, err := r.probeCheckout(ctx, path)
+	probe, err := r.probeCheckoutFresh(ctx, path)
 	if err != nil {
 		return nil, err
 	}

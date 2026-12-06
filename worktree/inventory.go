@@ -441,7 +441,7 @@ func (s *Scope) inspect(ctx context.Context, expire bool) (Inventory, error) {
 	if err != nil {
 		return Inventory{}, err
 	}
-	probes, err := s.repo.probeCheckouts(ctx, snap.probePaths())
+	probes, err := s.repo.probeCheckoutsFresh(ctx, snap.probePaths())
 	if err != nil {
 		return Inventory{}, err
 	}

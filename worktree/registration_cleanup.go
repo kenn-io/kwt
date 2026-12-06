@@ -77,7 +77,7 @@ func (r *Repository) ObserveRegistration(ctx context.Context, path, identityFile
 	if info == nil || !info.IsDir() {
 		return state, nil
 	}
-	backlink, err := ReadWorktreeBacklink(ctx, path)
+	backlink, err := r.readWorktreeBacklinkFresh(ctx, path)
 	if err != nil {
 		return state, err
 	}
@@ -127,7 +127,7 @@ func (s *Scope) PruneRegistration(ctx context.Context, path string) (bool, error
 	if state.Exists && !state.Symlink {
 		// Git keeps a registration whose checkout still links back to it, even
 		// when that checkout is unusable; pruning would lose its index and HEAD.
-		backlink, err := ReadWorktreeBacklink(ctx, path)
+		backlink, err := s.repo.readWorktreeBacklinkFresh(ctx, path)
 		if err != nil {
 			return false, err
 		}
