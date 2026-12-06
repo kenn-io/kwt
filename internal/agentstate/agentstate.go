@@ -10,6 +10,8 @@ package agentstate
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gofrs/flock"
 	"go.kenn.io/kit/agenthook"
 )
 
@@ -253,16 +256,25 @@ func Install(opts Options) ([]agenthook.Result, error) {
 	var foreignErr error
 	for _, agent := range targets {
 		operation := agenthook.Install
+		var unlock func()
 		if opts.DryRun {
 			operation = agenthook.PlanInstall
+		} else {
+			unlock, err = lockAgentConfig(agent)
+			if err != nil {
+				return results, err
+			}
 		}
 		hookOpts := installOptions(agent, opts.Executable, opts.Exact)
 		hookOpts.ReplaceForeign = opts.ReplaceForeign
 		result, err := operation(agent, hookOpts)
+		if unlock != nil {
+			unlock()
+		}
 		if err != nil {
 			if errors.Is(err, agenthook.ErrForeignHook) {
 				results = append(results, result)
-				foreignErr = agenthook.ErrForeignHook
+				foreignErr = joinForeignError(foreignErr, err)
 				continue
 			}
 			return results, err
@@ -285,16 +297,26 @@ func Uninstall(opts Options) ([]agenthook.Result, error) {
 	var foreignErr error
 	for _, agent := range agents {
 		operation := agenthook.Uninstall
+		var unlock func()
 		if opts.DryRun {
 			operation = agenthook.PlanUninstall
+		} else {
+			var err error
+			unlock, err = lockAgentConfig(agent)
+			if err != nil {
+				return results, err
+			}
 		}
 		result, err := operation(agent, uninstallOptions(agent, opts))
+		if unlock != nil {
+			unlock()
+		}
 		if err != nil {
 			if errors.Is(err, agenthook.ErrForeignHook) {
 				if result.Changed || len(result.Foreign) > 0 {
 					results = append(results, result)
 				}
-				foreignErr = agenthook.ErrForeignHook
+				foreignErr = joinForeignError(foreignErr, err)
 				continue
 			}
 			return results, err
@@ -310,8 +332,29 @@ func Uninstall(opts Options) ([]agenthook.Result, error) {
 // exact, hooks that run another kwt are not current. Foreign marker hooks are
 // reported in Status.Foreign without failing the status check.
 func Statuses(executable string, exact bool) ([]Status, error) {
+	return StatusesFor(executable, exact, nil)
+}
+
+// StatusesFor reports hook installation status for the selected agents, or
+// every supported agent when agents is empty.
+func StatusesFor(executable string, exact bool, agents []agenthook.Agent) ([]Status, error) {
+	profiles := agenthook.Profiles()
+	if len(agents) > 0 {
+		selected := make([]agenthook.Profile, 0, len(agents))
+		seen := make(map[agenthook.Agent]struct{}, len(agents))
+		for _, agent := range agents {
+			if _, ok := seen[agent]; ok {
+				continue
+			}
+			seen[agent] = struct{}{}
+			if profile, ok := agenthook.LookupProfile(agent); ok {
+				selected = append(selected, profile)
+			}
+		}
+		profiles = selected
+	}
 	statuses := []Status{}
-	for _, profile := range agenthook.Profiles() {
+	for _, profile := range profiles {
 		path, err := agenthook.ConfigPath(profile.Agent)
 		if err != nil {
 			return nil, err
@@ -345,6 +388,36 @@ func Statuses(executable string, exact bool) ([]Status, error) {
 		statuses = append(statuses, status)
 	}
 	return statuses, nil
+}
+
+func joinForeignError(existing, next error) error {
+	if existing == nil {
+		return next
+	}
+	if errors.Is(next, agenthook.ErrForeignHook) && next == agenthook.ErrForeignHook {
+		return existing
+	}
+	return errors.Join(existing, next)
+}
+
+// lockAgentConfig serializes concurrent install and uninstall mutations of the
+// same agent config file across processes, as required by kit/agenthook.
+func lockAgentConfig(agent agenthook.Agent) (func(), error) {
+	path, err := agenthook.ConfigPath(agent)
+	if err != nil {
+		return nil, err
+	}
+	cleaned := filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(filepath.Dir(cleaned)); err == nil {
+		cleaned = filepath.Join(resolved, filepath.Base(cleaned))
+	}
+	sum := sha256.Sum256([]byte(cleaned))
+	lockPath := filepath.Join(os.TempDir(), "kwt-agenthook-"+hex.EncodeToString(sum[:12])+".lock")
+	lock := flock.New(lockPath)
+	if err := lock.Lock(); err != nil {
+		return nil, fmt.Errorf("lock agent hook config %s: %w", path, err)
+	}
+	return func() { _ = lock.Unlock() }, nil
 }
 
 // ToForeignHooks converts agenthook.ForeignHook values into JSON-ready records.

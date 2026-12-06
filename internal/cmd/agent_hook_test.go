@@ -205,6 +205,28 @@ func TestAgentHookForeignEntryCLI(t *testing.T) {
 	afterForce, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.NotContains(t, string(afterForce), "kwt-tmux-agent-state")
+
+	// Targeted --agent claude --json still emits Claude's foreign-hook status
+	// even if an unrelated agent's config contains malformed JSON.
+	codexDir := filepath.Join(home, ".codex")
+	require.NoError(t, os.MkdirAll(codexDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(codexDir, "hooks.json"), []byte("{not valid json"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(foreignJSON), 0o600))
+	targetedJSON, err := runAllowError("install", "--agent", "claude", "--json")
+	require.Error(t, err)
+	var targetedPayload struct {
+		Agents []struct {
+			Agent   string `json:"agent"`
+			Foreign []struct {
+				ManagedBy string `json:"managed_by"`
+			} `json:"foreign"`
+		} `json:"agents"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(targetedJSON), &targetedPayload), targetedJSON)
+	require.Len(t, targetedPayload.Agents, 1)
+	assert.Equal(t, "claude", targetedPayload.Agents[0].Agent)
+	require.Len(t, targetedPayload.Agents[0].Foreign, 1)
+	assert.Equal(t, "skillshare", targetedPayload.Agents[0].Foreign[0].ManagedBy)
 }
 
 // TestAgentHookRunHelperProcess is the kwt process the tests below start. It

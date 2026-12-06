@@ -876,19 +876,24 @@ kwt agent-hook uninstall
 `install` adds kwt's hooks to each agent's user config. Without `--agent`, it
 updates every supported agent whose config directory already exists. Naming an
 agent whose config directory is missing is an error. Reinstalling replaces
-kwt's earlier hooks, including ones that point at a different kwt path, and
-leaves hooks containing kwt's marker written by another manager (such as
-Skillshare or a dotfiles repo) alone unless `--replace` is passed. `uninstall`
-similarly leaves foreign marker entries intact unless `--replace` is passed,
-reporting who owns each skipped entry and exiting non-zero. Codex asks you to
-trust new hooks once through `/hooks`.
+kwt's recorded hooks and leaves any agent holding hooks with kwt's marker
+written by another manager (such as Skillshare or a dotfiles repo) skipped,
+naming who owns them and exiting non-zero unless `--replace` is passed.
+`uninstall` removes kwt's recorded hooks and leaves foreign marker entries
+intact, naming who owns them and exiting non-zero unless `--replace` is passed.
+When upgrading from an older `kwt` before ownership sidecars existed, exact
+matches adopt automatically; hooks pointing at a moved `kwt` path need
+`kwt agent-hook install --replace` once. Codex asks you to trust new hooks once
+through `/hooks`.
 
 Use `--dry-run` with `install` or `uninstall` to preview config changes
 without writing files, running hooks, or granting trust. Preview JSON includes
 `dry_run: true`. With `--json`, install
-lists each agent checked, its config path, and whether it would change;
-uninstall lists agents with kwt hooks to remove. An uninstall preview with
-nothing to remove prints no text, or an empty agents list with `--json`.
+lists each agent checked, its config path, whether it would change, and any
+`foreign` marker hooks; uninstall lists agents with kwt hooks to remove or
+foreign marker hooks that would be kept. An uninstall preview with nothing to
+remove and no foreign hooks prints no text, or an empty agents list with
+`--json`.
 
 Each hook writes the tmux pane option `@kwt_agent` when running in tmux, or an
 OSC 7501 Program Status child record (`id=kwt`) to the pane's controlling TTY
@@ -933,7 +938,8 @@ never interrupts the agent.
 (hooks match this kwt executable and event set with no foreign marker hooks),
 and any `foreign` marker hooks present in that config (`event`, `matcher`,
 `command`, and `managed_by`). Pass `--executable` to install or compare a
-different kwt path.
+different kwt path (recorded hooks pointing at another kwt path move on
+reinstall; pre-sidecar hooks at a moved path need `--replace` once).
 
 A plain `install` leaves Claude Code and Codex hooks that run another kwt
 alone while that kwt still exists, so updating an app that ships its own kwt

@@ -141,7 +141,7 @@ func runAgentHookInstall(cmd *cobra.Command, _ []string) error {
 			if err := writeAgentHookPlan(cmd, results); err != nil {
 				return err
 			}
-		} else if err := writeAgentHookStatuses(cmd, executable, exact); err != nil {
+		} else if err := writeAgentHookStatuses(cmd, executable, exact, agents); err != nil {
 			return err
 		}
 		return finishForeignHookError(cmd, foreignErr)
@@ -221,7 +221,7 @@ func runAgentHookUninstall(cmd *cobra.Command, _ []string) error {
 			if err := writeAgentHookPlan(cmd, results); err != nil {
 				return err
 			}
-		} else if err := writeAgentHookStatuses(cmd, executable, exact); err != nil {
+		} else if err := writeAgentHookStatuses(cmd, executable, exact, agents); err != nil {
 			return err
 		}
 		return finishForeignHookError(cmd, foreignErr)
@@ -290,7 +290,7 @@ func runAgentHookStatus(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if agentHookJSON {
-		return writeAgentHookStatuses(cmd, executable, exact)
+		return writeAgentHookStatuses(cmd, executable, exact, nil)
 	}
 	statuses, err := agentstate.Statuses(executable, exact)
 	if err != nil {
@@ -310,7 +310,7 @@ func formatAgentHookStatus(status agentstate.Status) string {
 	case len(status.Foreign) > 0 && status.Installed:
 		return fmt.Sprintf(
 			"installed, plus %s (%s); reinstall with --replace to take over",
-			pluralForeignHook(len(status.Foreign)), foreignOwnerStatus(status.Foreign),
+			pluralForeignHook(len(status.Foreign)), foreignOwnerSummary(status.Foreign),
 		)
 	case len(status.Foreign) > 0:
 		return fmt.Sprintf(
@@ -403,8 +403,8 @@ func pluralForeignHook(n int) string {
 	return fmt.Sprintf("%d foreign hooks", n)
 }
 
-func writeAgentHookStatuses(cmd *cobra.Command, executable string, exact bool) error {
-	statuses, err := agentstate.Statuses(executable, exact)
+func writeAgentHookStatuses(cmd *cobra.Command, executable string, exact bool, agents []agenthook.Agent) error {
+	statuses, err := agentstate.StatusesFor(executable, exact, agents)
 	if err != nil {
 		return err
 	}

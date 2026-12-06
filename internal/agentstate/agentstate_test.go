@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -490,4 +491,103 @@ func TestPreSidecarHooksAdoptCleanlyWithoutReplace(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, removed, 1)
 	assert.True(t, removed[0].Changed)
+}
+
+func TestUnlabeledForeignAndPreSidecarMovedExecutableRequireReplace(t *testing.T) {
+	home := isolateAgentConfig(t)
+	claudeDir := filepath.Join(home, ".claude")
+	require.NoError(t, os.MkdirAll(claudeDir, 0o700))
+
+	// Unlabeled hand-written entry containing Marker (no _managedBy or comment).
+	settingsPath := filepath.Join(claudeDir, "settings.json")
+	unlabeledCmd := "custom-kwt agent-hook run --agent claude " + Marker
+	unlabeledJSON := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + unlabeledCmd + `"}]}]}}`
+	require.NoError(t, os.WriteFile(settingsPath, []byte(unlabeledJSON), 0o600))
+
+	res, err := Install(Options{
+		Executable: "/opt/kwt/bin/kwt",
+		Agents:     []agenthook.Agent{agenthook.AgentClaude},
+	})
+	require.ErrorIs(t, err, agenthook.ErrForeignHook)
+	require.Len(t, res, 1)
+	require.Len(t, res[0].Foreign, 1)
+	assert.Empty(t, res[0].Foreign[0].ManagedBy)
+
+	statuses, err := StatusesFor("/opt/kwt/bin/kwt", false, []agenthook.Agent{agenthook.AgentClaude})
+	require.NoError(t, err)
+	require.Len(t, statuses, 1)
+	assert.False(t, statuses[0].Installed)
+	require.Len(t, statuses[0].Foreign, 1)
+	assert.Empty(t, statuses[0].Foreign[0].ManagedBy)
+
+	// Pre-sidecar config pointing at a moved kwt path requires --replace once.
+	require.NoError(t, os.Remove(settingsPath))
+	planned, err := Install(Options{
+		Executable: "/old/kwt/bin/kwt",
+		Agents:     []agenthook.Agent{agenthook.AgentClaude},
+		DryRun:     true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(settingsPath, planned[0].Data, 0o600))
+	assert.NoFileExists(t, filepath.Join(claudeDir, ".settings.json.agenthook"))
+
+	_, err = Install(Options{
+		Executable: "/new/kwt/bin/kwt",
+		Agents:     []agenthook.Agent{agenthook.AgentClaude},
+	})
+	require.ErrorIs(t, err, agenthook.ErrForeignHook)
+
+	statuses, err = StatusesFor("/new/kwt/bin/kwt", false, []agenthook.Agent{agenthook.AgentClaude})
+	require.NoError(t, err)
+	assert.False(t, statuses[0].Installed)
+	assert.NotEmpty(t, statuses[0].Foreign)
+
+	_, err = Install(Options{
+		Executable:     "/new/kwt/bin/kwt",
+		Agents:         []agenthook.Agent{agenthook.AgentClaude},
+		ReplaceForeign: true,
+	})
+	require.NoError(t, err)
+	statuses, err = StatusesFor("/new/kwt/bin/kwt", false, []agenthook.Agent{agenthook.AgentClaude})
+	require.NoError(t, err)
+	assert.True(t, statuses[0].Installed)
+	assert.True(t, statuses[0].Current)
+	assert.Empty(t, statuses[0].Foreign)
+}
+
+func TestConcurrentInstallsSerializeConfigAndSidecar(t *testing.T) {
+	home := isolateAgentConfig(t)
+	claudeDir := filepath.Join(home, ".claude")
+	require.NoError(t, os.MkdirAll(claudeDir, 0o700))
+
+	executables := []string{
+		"/opt/kwt-a/bin/kwt",
+		"/opt/kwt-b/bin/kwt",
+		"/opt/kwt-c/bin/kwt",
+		"/opt/kwt-d/bin/kwt",
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, len(executables))
+	for i, exe := range executables {
+		wg.Add(1)
+		go func(idx int, path string) {
+			defer wg.Done()
+			_, errs[idx] = Install(Options{
+				Executable: path,
+				Exact:      true,
+				Agents:     []agenthook.Agent{agenthook.AgentClaude},
+			})
+		}(i, exe)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+
+	// Config and ownership sidecar must agree with zero spurious foreign hooks.
+	statuses, err := StatusesFor(executables[0], false, []agenthook.Agent{agenthook.AgentClaude})
+	require.NoError(t, err)
+	require.Len(t, statuses, 1)
+	assert.True(t, statuses[0].Installed)
+	assert.Empty(t, statuses[0].Foreign)
 }
