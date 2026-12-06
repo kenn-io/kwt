@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
@@ -40,13 +41,15 @@ type RepositoryOptions struct {
 
 // Repository holds repository paths and execution settings, never a context.
 type Repository struct {
-	coordinator *Coordinator
-	path        string
-	commonDir   string
-	lockDir     string
-	bare        bool
-	runner      gitcmd.Runner
-	runGit      managed.GitRunner
+	coordinator  *Coordinator
+	path         string
+	commonDir    string
+	lockDir      string
+	bare         bool
+	runner       gitcmd.Runner
+	runGit       managed.GitRunner
+	probeTracker *probeFlightTracker
+	probeTimeout time.Duration
 }
 
 // Scope permits synchronous operations under one repository lock. It expires

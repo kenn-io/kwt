@@ -185,17 +185,19 @@ type Entry struct {
 	WorkspaceAddress   string `json:"workspace_address,omitempty"`
 	WorkspaceCreatedMS int64  `json:"workspace_created_ms,omitempty"`
 
-	Path           string                `json:"path"`
-	Branch         string                `json:"branch"`
-	CommitHash     string                `json:"commit_hash"`
-	IsMain         bool                  `json:"is_main"`
-	CreatedAt      time.Time             `json:"created_at"`
-	Generation     string                `json:"generation"`
-	Repository     Repository            `json:"repository"`
-	SessionName    string                `json:"session_name"`
-	SessionLive    bool                  `json:"session_live"`
-	TmuxSocketName string                `json:"tmux_socket_name,omitempty"`
-	TmuxAttachMode models.TmuxAttachMode `json:"tmux_attach_mode"`
+	Path             string                `json:"path"`
+	Branch           string                `json:"branch"`
+	CommitHash       string                `json:"commit_hash"`
+	IsMain           bool                  `json:"is_main"`
+	CreatedAt        time.Time             `json:"created_at"`
+	Generation       string                `json:"generation"`
+	Repository       Repository            `json:"repository"`
+	SessionName      string                `json:"session_name"`
+	SessionLive      bool                  `json:"session_live"`
+	TmuxSocketName   string                `json:"tmux_socket_name,omitempty"`
+	TmuxAttachMode   models.TmuxAttachMode `json:"tmux_attach_mode"`
+	Unreadable       bool                  `json:"unreadable,omitempty"`
+	UnreadableReason string                `json:"unreadable_reason,omitempty"`
 }
 
 type Note struct {

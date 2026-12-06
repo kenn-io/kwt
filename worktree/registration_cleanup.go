@@ -49,7 +49,7 @@ func (r *Repository) ObserveRegistration(ctx context.Context, path, identityFile
 		state.Symlink = true
 		return state, nil
 	}
-	matches, err := r.linkedRegistrations(path)
+	matches, err := r.linkedRegistrations(ctx, path)
 	if err != nil {
 		return state, err
 	}

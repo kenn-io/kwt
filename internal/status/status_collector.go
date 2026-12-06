@@ -166,6 +166,13 @@ submit:
 }
 
 func (c *StatusCollector) collectOne(ctx context.Context, worktree *models.Worktree) (*models.WorktreeStatus, error) {
+	if worktree.Unreadable {
+		reason := strings.TrimSpace(worktree.UnreadableReason)
+		if reason == "" {
+			reason = "worktree path is unreadable"
+		}
+		return nil, fmt.Errorf("worktree unreadable: %s", reason)
+	}
 	repository := strings.TrimSpace(worktree.Repository)
 	g := git.NewForInventory(ctx, worktree.Path, c.protectedNames)
 	if repository == "" {

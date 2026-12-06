@@ -54,7 +54,7 @@ func (s *Scope) Recover(ctx context.Context, req RecoveryRequest) (result Create
 	if statErr != nil && req.Mode == AdoptExistingOnly {
 		return result, ErrWorktreeNotFound
 	}
-	metadata, err := s.repo.registration(req.Path)
+	metadata, err := s.repo.registration(ctx, req.Path)
 	if err != nil {
 		return result, err
 	}

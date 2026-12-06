@@ -473,6 +473,18 @@ func removeGlobalWorktree(
 		if entry.RepositoryInfo != nil {
 			repoName = entry.RepositoryInfo.Repository
 		}
+		if entry.Unreadable {
+			reason := strings.TrimSpace(entry.UnreadableReason)
+			if reason == "" {
+				reason = "worktree path is unreadable"
+			}
+			failures.add(ctx, fmt.Errorf(
+				"cannot remove unreadable worktree %s: %s",
+				entry.Path,
+				reason,
+			))
+			continue
+		}
 		repoPath, resolveErr := git.NewWithContext(commandContext, entry.Path).GetMainRepositoryPath()
 		if resolveErr != nil {
 			failures.add(ctx, fmt.Errorf(

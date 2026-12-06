@@ -1,0 +1,145 @@
+package discovery
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/gofrs/flock"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/pkg/models"
+)
+
+func runDiscoveryTestGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v in %s: %s", args, dir, string(out))
+	return strings.TrimSpace(string(out))
+}
+
+func discoveryResolvedTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	return resolved
+}
+
+func TestDiscoverGlobalWorktreesSurfacesUnreadableAndKeepsFallbackReadOnly(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod 000 permission test requires non-root POSIX")
+	}
+	baseDir := discoveryResolvedTempDir(t)
+	projectRoot := filepath.Join(discoveryResolvedTempDir(t), "project-a")
+	unrelatedProject := filepath.Join(discoveryResolvedTempDir(t), "project-unrelated")
+	lockedProject := filepath.Join(discoveryResolvedTempDir(t), "project-locked")
+
+	for _, dir := range []string{projectRoot, unrelatedProject, lockedProject} {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		runDiscoveryTestGit(t, dir, "init", "-b", "main")
+		runDiscoveryTestGit(t, dir, "config", "user.name", "Test")
+		runDiscoveryTestGit(t, dir, "config", "user.email", "test@example.com")
+		runDiscoveryTestGit(t, dir, "commit", "--allow-empty", "-m", "init")
+	}
+
+	healthyWT := filepath.Join(baseDir, "healthy")
+	blockedWT := filepath.Join(baseDir, "blocked")
+	runDiscoveryTestGit(t, projectRoot, "worktree", "add", "-b", "healthy", healthyWT)
+	runDiscoveryTestGit(t, projectRoot, "worktree", "add", "-b", "blocked", blockedWT)
+
+	// Make blockedWT/.git unreadable so discovery cannot read its backlink.
+	blockedDotGit := filepath.Join(blockedWT, ".git")
+	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
+
+	// Also place an unregistered unreadable worktree in baseDir so fallback configured
+	// project lookups run, AND hold kwt-worktree.lock on lockedProject.
+	orphanUnreadable := filepath.Join(baseDir, "orphan-unreadable")
+	require.NoError(t, os.MkdirAll(orphanUnreadable, 0o755))
+	orphanDotGit := filepath.Join(orphanUnreadable, ".git")
+	require.NoError(t, os.WriteFile(orphanDotGit, []byte("gitdir: /nonexistent/.git/worktrees/orphan\n"), 0o600))
+	require.NoError(t, os.Chmod(orphanDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(orphanDotGit, 0o600) })
+
+	lock := flock.New(filepath.Join(lockedProject, ".git", "kwt-worktree.lock"), flock.SetPermissions(0o600))
+	require.NoError(t, lock.Lock())
+	t.Cleanup(func() { _ = lock.Unlock() })
+
+	projects := []models.Project{
+		{Name: "project-a", Path: projectRoot},
+		{Name: "unrelated", Path: unrelatedProject},
+		{Name: "locked", Path: lockedProject},
+	}
+
+	entries, err := DiscoverGlobalWorktreesContext(t.Context(), baseDir, projects)
+	require.NoError(t, err)
+
+	byPath := make(map[string]*GlobalWorktreeEntry, len(entries))
+	for _, entry := range entries {
+		byPath[filepath.FromSlash(entry.Path)] = entry
+	}
+
+	// Healthy worktree is discovered normally even though lockedProject was locked.
+	require.Contains(t, byPath, healthyWT)
+	assert.False(t, byPath[healthyWT].Unreadable)
+	assert.Equal(t, "healthy", byPath[healthyWT].Branch)
+
+	// Blocked worktree is surfaced as unreadable with its branch from repo snapshot.
+	require.Contains(t, byPath, blockedWT)
+	assert.True(t, byPath[blockedWT].Unreadable)
+	assert.NotEmpty(t, byPath[blockedWT].UnreadableReason)
+	assert.Equal(t, "blocked", byPath[blockedWT].Branch)
+
+	// Unregistered unreadable worktree is surfaced as unreadable too.
+	require.Contains(t, byPath, orphanUnreadable)
+	assert.True(t, byPath[orphanUnreadable].Unreadable)
+	assert.NotEmpty(t, byPath[orphanUnreadable].UnreadableReason)
+
+	// Unrelated configured project was inspected read-only: no kwt-generation written!
+	assert.NoFileExists(t, filepath.Join(unrelatedProject, ".git", "kwt-generation"))
+}
+
+func TestDiscoverGlobalWorktreesSurvivesBareContainerWithUnreadableMain(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod 000 permission test requires non-root POSIX")
+	}
+	origin := filepath.Join(discoveryResolvedTempDir(t), "origin")
+	require.NoError(t, os.MkdirAll(origin, 0o755))
+	runDiscoveryTestGit(t, origin, "init", "-b", "main")
+	runDiscoveryTestGit(t, origin, "config", "user.name", "Test")
+	runDiscoveryTestGit(t, origin, "config", "user.email", "test@example.com")
+	runDiscoveryTestGit(t, origin, "commit", "--allow-empty", "-m", "init")
+
+	baseDir := discoveryResolvedTempDir(t)
+	container := filepath.Join(baseDir, "repo-container")
+	bare := filepath.Join(container, ".bare")
+	mainWT := filepath.Join(container, "main")
+	linkedWT := filepath.Join(container, "feature")
+	require.NoError(t, os.MkdirAll(container, 0o755))
+	runDiscoveryTestGit(t, origin, "clone", "--bare", origin, bare)
+	runDiscoveryTestGit(t, bare, "worktree", "add", mainWT, "main")
+	runDiscoveryTestGit(t, bare, "worktree", "add", "-b", "feature", linkedWT)
+
+	mainDotGit := filepath.Join(mainWT, ".git")
+	require.NoError(t, os.Chmod(mainDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(mainDotGit, 0o600) })
+
+	entries, err := DiscoverGlobalWorktreesContext(t.Context(), baseDir, nil)
+	require.NoError(t, err)
+
+	byPath := make(map[string]*GlobalWorktreeEntry, len(entries))
+	for _, entry := range entries {
+		byPath[filepath.FromSlash(entry.Path)] = entry
+	}
+	require.Contains(t, byPath, linkedWT)
+	assert.False(t, byPath[linkedWT].Unreadable)
+	assert.Equal(t, "feature", byPath[linkedWT].Branch)
+	require.Contains(t, byPath, mainWT)
+	assert.True(t, byPath[mainWT].Unreadable)
+}

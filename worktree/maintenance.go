@@ -73,6 +73,13 @@ func validateRepairScope(
 		}
 	}
 	for _, inspection := range current {
+		if inspection.Unreadable {
+			return fmt.Errorf(
+				"unreadable worktree %s prevents repository-wide repair: %s",
+				inspection.Path,
+				inspection.UnreadableReason,
+			)
+		}
 		if inspection.Exists &&
 			comparableWorktreePath(inspection.DotGitTarget) !=
 				comparableWorktreePath(inspection.GitDir) &&
@@ -97,6 +104,13 @@ func validatePruneScope(
 		}
 	}
 	for _, inspection := range current {
+		if inspection.Unreadable {
+			return fmt.Errorf(
+				"unreadable worktree %s prevents repository-wide metadata pruning: %s",
+				inspection.Path,
+				inspection.UnreadableReason,
+			)
+		}
 		if !inspection.Prunable {
 			continue
 		}
@@ -130,6 +144,7 @@ func validateStructuralConditions(
 	for _, condition := range expected {
 		inspection, ok := byPath[comparableWorktreePath(condition.Path)]
 		if !ok ||
+			inspection.Unreadable ||
 			pathKey(inspection.GitDir) != pathKey(condition.GitDir) ||
 			filepath.Clean(inspection.DotGitTarget) != filepath.Clean(condition.DotGitTarget) ||
 			inspection.Generation != condition.Generation ||

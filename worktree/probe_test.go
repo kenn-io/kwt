@@ -1,0 +1,397 @@
+package worktree
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	gitcmd "go.kenn.io/kit/git/cmd"
+)
+
+func probeTestGitRunner() gitcmd.Runner {
+	runner := gitcmd.New()
+	runner.DisableSafeDirectoryForward = true
+	return runner
+}
+
+func runProbeTestGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v in %s: %s", args, dir, string(out))
+	return strings.TrimSpace(string(out))
+}
+
+func probeTestResolvedDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	resolved, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	return resolved
+}
+
+func newProbeTestRepo(t *testing.T) (string, *Repository) {
+	t.Helper()
+	root := filepath.Join(probeTestResolvedDir(t), "repo")
+	require.NoError(t, os.MkdirAll(root, 0o755))
+	runProbeTestGit(t, root, "init", "-b", "main")
+	runProbeTestGit(t, root, "config", "user.name", "Test")
+	runProbeTestGit(t, root, "config", "user.email", "test@example.com")
+	runProbeTestGit(t, root, "commit", "--allow-empty", "-m", "initial")
+
+	coord, err := NewCoordinator(LockPolicy{FileName: "kwt-worktree.lock"})
+	require.NoError(t, err)
+	repo, err := coord.Open(t.Context(), RepositoryOptions{
+		Path:   root,
+		Runner: probeTestGitRunner(),
+	})
+	require.NoError(t, err)
+	return root, repo
+}
+
+func TestProbeTrackerDeduplicatesStalledPathAndFastFailsSubsequentCalls(t *testing.T) {
+	stalledPath := filepath.Join(probeTestResolvedDir(t), "stalled")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+
+	tracker := newProbeFlightTracker(4, 16, func(path string) checkoutProbe {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		return checkoutProbe{
+			path:          path,
+			exists:        true,
+			comparableKey: lexicalProbeKey(path),
+		}
+	})
+
+	// First call stalls past the probe timeout and reports unreadable.
+	first, err := tracker.probe(t.Context(), stalledPath, 60*time.Millisecond)
+	require.NoError(t, err)
+	assert.True(t, first.unreadable)
+	assert.Contains(t, first.unreadableReason, "timed out")
+	<-started
+
+	// Second call for the same already-stalled path fast-fails immediately
+	// without spawning another goroutine or waiting for the 30s probe timeout.
+	fastCtx, cancelFast := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancelFast()
+	second, err := tracker.probe(fastCtx, stalledPath, 30*time.Second)
+	require.NoError(t, err)
+	assert.True(t, second.unreadable)
+	assert.Equal(t, int32(1), calls.Load())
+
+	// Unblock the stalled flight and wait until the tracker clears it cleanly.
+	tracker.mu.Lock()
+	flight := tracker.inFlight[lexicalProbeKey(stalledPath)]
+	tracker.mu.Unlock()
+	require.NotNil(t, flight)
+
+	close(release)
+	<-flight.done
+
+	// After recovery, the next probe runs fresh and observes the readable path.
+	recovered, err := tracker.probe(t.Context(), stalledPath, time.Second)
+	require.NoError(t, err)
+	assert.False(t, recovered.unreadable)
+	assert.True(t, recovered.exists)
+	assert.Equal(t, int32(2), calls.Load())
+}
+
+func TestProbeTrackerStalledPathsDoNotStarveHealthyPaths(t *testing.T) {
+	base := probeTestResolvedDir(t)
+	healthyPath := filepath.Join(base, "healthy")
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	// Only 2 active slots, but 4 distinct paths stall past timeout.
+	tracker := newProbeFlightTracker(2, 16, func(path string) checkoutProbe {
+		if filepath.Base(path) != "healthy" {
+			<-release
+		}
+		return checkoutProbe{
+			path:          path,
+			exists:        true,
+			comparableKey: lexicalProbeKey(path),
+		}
+	})
+
+	for i := range 4 {
+		stalled := filepath.Join(base, "stalled-"+string(rune('a'+i)))
+		res, err := tracker.probe(t.Context(), stalled, 40*time.Millisecond)
+		require.NoError(t, err)
+		assert.True(t, res.unreadable)
+	}
+
+	// Healthy path must still complete promptly instead of starving behind the stalled paths.
+	res, err := tracker.probe(t.Context(), healthyPath, time.Second)
+	require.NoError(t, err)
+	assert.False(t, res.unreadable)
+	assert.True(t, res.exists)
+}
+
+func TestListAndInspectDegradeUnreadableWorktreeWithoutHoldingLock(t *testing.T) {
+	root, repo := newProbeTestRepo(t)
+	healthy := filepath.Join(probeTestResolvedDir(t), "healthy")
+	stalled := filepath.Join(probeTestResolvedDir(t), "stalled")
+	runProbeTestGit(t, root, "worktree", "add", "-b", "healthy", healthy)
+	runProbeTestGit(t, root, "worktree", "add", "-b", "stalled", stalled)
+
+	stalledKey := lexicalProbeKey(stalled)
+	probingStalled := make(chan struct{}, 1)
+	allowFinish := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(allowFinish) }) })
+
+	repo.probeTimeout = 80 * time.Millisecond
+	repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+		if lexicalProbeKey(path) == stalledKey {
+			select {
+			case probingStalled <- struct{}{}:
+			default:
+			}
+			<-allowFinish
+		}
+		return doProbeCheckout(path)
+	})
+
+	type listOutcome struct {
+		entries []Entry
+		err     error
+	}
+	listDone := make(chan listOutcome, 1)
+	go func() {
+		entries, err := repo.List(t.Context(), IdentityPolicy{FileName: "kwt-generation", Generate: true})
+		listDone <- listOutcome{entries: entries, err: err}
+	}()
+
+	<-probingStalled
+
+	// While List is probing the stalled checkout, the repository lock must NOT be held.
+	lockCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	require.NoError(t, repo.WithLock(lockCtx, func(*Scope) error { return nil }))
+
+	outcome := <-listDone
+	require.NoError(t, outcome.err)
+	require.Len(t, outcome.entries, 3)
+
+	byBase := make(map[string]Entry, len(outcome.entries))
+	for _, entry := range outcome.entries {
+		byBase[filepath.Base(filepath.FromSlash(entry.Path))] = entry
+	}
+	assert.False(t, byBase["healthy"].Unreadable)
+	assert.Equal(t, GenerationValid, byBase["healthy"].GenerationStatus)
+	assert.NotEmpty(t, byBase["healthy"].Generation)
+	assert.True(t, byBase["stalled"].Unreadable)
+	assert.NotEmpty(t, byBase["stalled"].UnreadableReason)
+
+	// Inspect also succeeds with Complete == false.
+	inv, err := repo.Inspect(t.Context())
+	require.NoError(t, err)
+	assert.False(t, inv.Complete)
+	require.Len(t, inv.Entries, 3)
+
+	// EnsureIdentity / ReadIdentity on the healthy sibling must not hang on the stalled sibling.
+	gen, err := repo.ReadIdentity(t.Context(), healthy, "kwt-generation")
+	require.NoError(t, err)
+	assert.Equal(t, byBase["healthy"].Generation, gen)
+}
+
+func TestListDoesNotPairStaleHeadWithRecreatedWorktreeBetweenLocks(t *testing.T) {
+	root, repo := newProbeTestRepo(t)
+	topic := filepath.Join(probeTestResolvedDir(t), "topic")
+	runProbeTestGit(t, root, "worktree", "add", "-b", "old-branch", topic)
+	oldHead := runProbeTestGit(t, topic, "rev-parse", "HEAD")
+
+	topicKey := lexicalProbeKey(topic)
+	enteredProbe := make(chan struct{})
+	proceedProbe := make(chan struct{})
+	var firstProbe atomic.Bool
+
+	repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+		if lexicalProbeKey(path) == topicKey && firstProbe.CompareAndSwap(false, true) {
+			close(enteredProbe)
+			<-proceedProbe
+		}
+		return doProbeCheckout(path)
+	})
+
+	type listOutcome struct {
+		entries []Entry
+		err     error
+	}
+	done := make(chan listOutcome, 1)
+	go func() {
+		entries, err := repo.List(t.Context(), IdentityPolicy{FileName: "kwt-generation", Generate: true})
+		done <- listOutcome{entries: entries, err: err}
+	}()
+
+	<-enteredProbe
+
+	// Between Lock 1 and Lock 2, remove and recreate the worktree at the same path
+	// on a new branch with a new commit, reusing the admin dir name.
+	runProbeTestGit(t, root, "worktree", "remove", "--force", topic)
+	runProbeTestGit(t, root, "worktree", "add", "-b", "new-branch", topic)
+	runProbeTestGit(t, topic, "commit", "--allow-empty", "-m", "new commit on replacement")
+	newHead := runProbeTestGit(t, topic, "rev-parse", "HEAD")
+	require.NotEqual(t, oldHead, newHead)
+
+	close(proceedProbe)
+	outcome := <-done
+	require.NoError(t, outcome.err)
+
+	var found *Entry
+	for i := range outcome.entries {
+		if lexicalProbeKey(filepath.FromSlash(outcome.entries[i].Path)) == topicKey {
+			found = &outcome.entries[i]
+			break
+		}
+	}
+	require.NotNil(t, found)
+	assert.Equal(t, "new-branch", found.Branch)
+	assert.Equal(t, newHead, found.Head)
+	assert.Equal(t, GenerationValid, found.GenerationStatus)
+	assert.NotEmpty(t, found.Generation)
+}
+
+func TestRemoveAlongsideStalledSiblingAndDuplicateAliases(t *testing.T) {
+	t.Run("removes healthy sibling with MatchingIdentity while another sibling stalls", func(t *testing.T) {
+		root, repo := newProbeTestRepo(t)
+		healthy := filepath.Join(probeTestResolvedDir(t), "healthy")
+		stalled := filepath.Join(probeTestResolvedDir(t), "stalled")
+		runProbeTestGit(t, root, "worktree", "add", "-b", "healthy", healthy)
+		runProbeTestGit(t, root, "worktree", "add", "-b", "stalled", stalled)
+
+		gen, err := repo.EnsureIdentity(t.Context(), healthy, IdentityPolicy{FileName: "kwt-generation", Generate: true})
+		require.NoError(t, err)
+
+		stalledKey := lexicalProbeKey(stalled)
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		repo.probeTimeout = 80 * time.Millisecond
+		repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+			if lexicalProbeKey(path) == stalledKey {
+				<-release
+			}
+			return doProbeCheckout(path)
+		})
+
+		res, err := repo.Remove(t.Context(), RemovalRequest{
+			Path:      healthy,
+			Authority: MatchingIdentity,
+			Identity:  IdentityPolicy{FileName: "kwt-generation", Value: gen},
+		})
+		require.NoError(t, err)
+		assert.True(t, res.RegistrationRemoved)
+		assert.True(t, res.CheckoutRemoved)
+	})
+
+	t.Run("detects duplicate symlink alias even when req.Path matches literal entry", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink registration alias test requires POSIX symlinks")
+		}
+		root, repo := newProbeTestRepo(t)
+		base := probeTestResolvedDir(t)
+		realPath := filepath.Join(base, "real-topic")
+		aliasPath := filepath.Join(base, "alias-topic")
+		runProbeTestGit(t, root, "worktree", "add", "-b", "topic", realPath)
+		require.NoError(t, os.Symlink(realPath, aliasPath))
+
+		// Plant a second admin dir whose gitdir points at the symlink alias.
+		dupAdmin := filepath.Join(root, ".git", "worktrees", "dup-alias")
+		require.NoError(t, os.MkdirAll(dupAdmin, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dupAdmin, "gitdir"), []byte(filepath.ToSlash(filepath.Join(aliasPath, ".git"))+"\n"), 0o600))
+		headBytes, err := os.ReadFile(filepath.Join(root, ".git", "worktrees", "real-topic", "HEAD"))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dupAdmin, "HEAD"), headBytes, 0o600))
+
+		_, err = repo.InspectRemoval(t.Context(), RemovalRequest{
+			Path:      realPath,
+			Authority: ExactRegisteredPath,
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "multiple worktree registrations match removal path")
+	})
+
+	t.Run("preserves target when registered entry path is a symlink to req.Path", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink registration alias test requires POSIX symlinks")
+		}
+		root, repo := newProbeTestRepo(t)
+		base := probeTestResolvedDir(t)
+		regPath := filepath.Join(base, "old-topic")
+		renamed := filepath.Join(base, "new-renamed")
+		runProbeTestGit(t, root, "worktree", "add", "-b", "topic", regPath)
+		require.NoError(t, os.Rename(regPath, renamed))
+		require.NoError(t, os.Symlink(renamed, regPath))
+
+		check, err := repo.InspectRemoval(t.Context(), RemovalRequest{
+			Path:      renamed,
+			Authority: ExactRegisteredPath,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, PreserveSymlinkTarget, check.Disposition)
+	})
+
+	t.Run("refuses removing unreadable target", func(t *testing.T) {
+		root, repo := newProbeTestRepo(t)
+		blocked := filepath.Join(probeTestResolvedDir(t), "blocked")
+		runProbeTestGit(t, root, "worktree", "add", "-b", "blocked", blocked)
+
+		blockedKey := lexicalProbeKey(blocked)
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		repo.probeTimeout = 60 * time.Millisecond
+		repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+			if lexicalProbeKey(path) == blockedKey {
+				<-release
+			}
+			return doProbeCheckout(path)
+		})
+
+		_, err := repo.InspectRemoval(t.Context(), RemovalRequest{
+			Path:      blocked,
+			Authority: ExactRegisteredPath,
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unreadable")
+	})
+}
+
+func TestMaintainRefusesRepairAndPruneWhenAnyWorktreeIsUnreadable(t *testing.T) {
+	root, repo := newProbeTestRepo(t)
+	blocked := filepath.Join(probeTestResolvedDir(t), "blocked")
+	runProbeTestGit(t, root, "worktree", "add", "-b", "blocked", blocked)
+
+	blockedKey := lexicalProbeKey(blocked)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	repo.probeTimeout = 60 * time.Millisecond
+	repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+		if lexicalProbeKey(path) == blockedKey {
+			<-release
+		}
+		return doProbeCheckout(path)
+	})
+
+	_, err := repo.Maintain(t.Context(), MaintenanceRequest{Repair: true})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unreadable")
+
+	_, err = repo.Maintain(t.Context(), MaintenanceRequest{Prune: true})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unreadable")
+}

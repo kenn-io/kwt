@@ -117,5 +117,6 @@ func listedWorktree(entry kwt.Entry) models.Worktree {
 		IsMain: entry.IsMain, CreatedAt: entry.CreatedAt, Generation: entry.Generation,
 		Repository: entry.Repository.FullPath, SessionName: entry.SessionName,
 		TmuxSocketName: entry.TmuxSocketName, TmuxAttachMode: entry.TmuxAttachMode,
+		Unreadable: entry.Unreadable, UnreadableReason: entry.UnreadableReason,
 	}
 }
