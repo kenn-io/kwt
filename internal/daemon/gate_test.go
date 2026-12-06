@@ -80,3 +80,35 @@ func TestGateIdleDecisionIgnoresHealthAndWarmResources(t *testing.T) {
 	assert.True(t, gate.ShouldStopForIdle(now.Add(2*time.Hour), 2*time.Hour))
 	assert.False(t, gate.ShouldStopForIdle(now.Add(24*time.Hour), 0))
 }
+
+func TestGateTracksOldestActiveWorkReservation(t *testing.T) {
+	base := time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC)
+	gate := NewGate(base)
+	assert.True(t, gate.Snapshot().OldestWorkStartedAt.IsZero())
+
+	releaseLease, err := gate.Reserve(ReservationLease, base.Add(time.Second))
+	require.NoError(t, err)
+	defer releaseLease()
+	assert.True(t, gate.Snapshot().OldestWorkStartedAt.IsZero())
+
+	firstStart := base.Add(10 * time.Second)
+	releaseFirst, err := gate.Reserve(ReservationWork, firstStart)
+	require.NoError(t, err)
+	secondStart := base.Add(25 * time.Second)
+	releaseSecond, err := gate.Reserve(ReservationWork, secondStart)
+	require.NoError(t, err)
+
+	snapshot := gate.Snapshot()
+	assert.Equal(t, 2, snapshot.ActiveWork)
+	assert.Equal(t, firstStart, snapshot.OldestWorkStartedAt)
+
+	releaseFirst()
+	snapshot = gate.Snapshot()
+	assert.Equal(t, 1, snapshot.ActiveWork)
+	assert.Equal(t, secondStart, snapshot.OldestWorkStartedAt)
+
+	releaseSecond()
+	snapshot = gate.Snapshot()
+	assert.Equal(t, 0, snapshot.ActiveWork)
+	assert.True(t, snapshot.OldestWorkStartedAt.IsZero())
+}

@@ -12,6 +12,13 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
+const defaultRefreshCancelGrace = time.Second
+
+type loadOutcome struct {
+	result Result
+	err    error
+}
+
 type InventoryServiceOptions struct {
 	Source         Source
 	Cache          Cache
@@ -81,7 +88,7 @@ func (s *InventoryService) Query(ctx context.Context, request Request) (Result, 
 				s.mu.Unlock()
 			}()
 		}
-		result, loadErr := s.source.Load(refreshContext, request)
+		result, loadErr := s.loadBounded(refreshContext, request)
 		loadErr = classifyInventoryError(loadErr)
 		if loadErr != nil {
 			if request.View == ViewDashboard {
@@ -111,6 +118,28 @@ func (s *InventoryService) Query(ctx context.Context, request Request) (Result, 
 			return Result{}, outcome.Err
 		}
 		return cloneResult(outcome.Val.(Result)), nil
+	}
+}
+
+func (s *InventoryService) loadBounded(ctx context.Context, request Request) (Result, error) {
+	done := make(chan loadOutcome, 1)
+	go func() {
+		result, err := s.source.Load(ctx, request)
+		done <- loadOutcome{result: result, err: err}
+	}()
+	select {
+	case outcome := <-done:
+		return outcome.result, outcome.err
+	case <-ctx.Done():
+	}
+	grace := min(defaultRefreshCancelGrace, max(s.refreshTimeout/5, 5*time.Millisecond))
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case outcome := <-done:
+		return outcome.result, outcome.err
+	case <-timer.C:
+		return Result{}, ctx.Err()
 	}
 }
 

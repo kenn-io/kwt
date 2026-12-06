@@ -188,7 +188,7 @@ func renderDaemonStatus(
 	_, err := fmt.Fprintf(
 		cmd.OutOrStdout(),
 		"pid: %d\nversion: %s\nendpoint: %s\nschema: %d (%s)\n"+
-			"uptime: %s\nactive work: %d\nactive leases: %d\n",
+			"uptime: %s\nactive work: %d\n",
 		status.PID,
 		status.Version,
 		status.Endpoint,
@@ -196,9 +196,24 @@ func renderDaemonStatus(
 		status.SchemaVersion,
 		time.Duration(status.UptimeSeconds)*time.Second,
 		status.ActiveWork,
-		status.ActiveLeases,
 	)
 	if err != nil {
+		return err
+	}
+	if status.OldestActiveWorkSeconds != nil {
+		if _, err := fmt.Fprintf(
+			cmd.OutOrStdout(),
+			"oldest active work: %s\n",
+			time.Duration(*status.OldestActiveWorkSeconds)*time.Second,
+		); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"active leases: %d\n",
+		status.ActiveLeases,
+	); err != nil {
 		return err
 	}
 	if status.DrainDeadline != nil {

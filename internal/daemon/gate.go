@@ -24,11 +24,17 @@ const (
 )
 
 type GateSnapshot struct {
-	Draining       bool
-	DrainDeadline  time.Time
-	ActiveWork     int
-	ActiveLeases   int
-	LastActivityAt time.Time
+	Draining            bool
+	DrainDeadline       time.Time
+	ActiveWork          int
+	ActiveLeases        int
+	OldestWorkStartedAt time.Time
+	LastActivityAt      time.Time
+}
+
+type gateReservation struct {
+	kind      ReservationKind
+	startedAt time.Time
 }
 
 type Gate struct {
@@ -39,14 +45,14 @@ type Gate struct {
 	activeWork     int
 	activeLeases   int
 	reservationSeq uint64
-	reservations   map[uint64]ReservationKind
+	reservations   map[uint64]gateReservation
 	changed        chan struct{}
 }
 
 func NewGate(now time.Time) *Gate {
 	return &Gate{
 		lastActivity: now,
-		reservations: make(map[uint64]ReservationKind),
+		reservations: make(map[uint64]gateReservation),
 		changed:      make(chan struct{}),
 	}
 }
@@ -80,7 +86,7 @@ func (g *Gate) Reserve(kind ReservationKind, now time.Time) (func(), error) {
 	}
 	g.reservationSeq++
 	id := g.reservationSeq
-	g.reservations[id] = kind
+	g.reservations[id] = gateReservation{kind: kind, startedAt: now}
 	if kind == ReservationLease {
 		g.activeLeases++
 	} else {
@@ -95,12 +101,12 @@ func (g *Gate) Reserve(kind ReservationKind, now time.Time) (func(), error) {
 		once.Do(func() {
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			kind, ok := g.reservations[id]
+			reservation, ok := g.reservations[id]
 			if !ok {
 				return
 			}
 			delete(g.reservations, id)
-			if kind == ReservationLease {
+			if reservation.kind == ReservationLease {
 				g.activeLeases--
 			} else {
 				g.activeWork--
@@ -128,12 +134,22 @@ func (g *Gate) Snapshot() GateSnapshot {
 }
 
 func (g *Gate) snapshotLocked() GateSnapshot {
+	var oldestWork time.Time
+	for _, reservation := range g.reservations {
+		if reservation.kind != ReservationWork {
+			continue
+		}
+		if oldestWork.IsZero() || reservation.startedAt.Before(oldestWork) {
+			oldestWork = reservation.startedAt
+		}
+	}
 	return GateSnapshot{
-		Draining:       g.draining,
-		DrainDeadline:  g.drainDeadline,
-		ActiveWork:     g.activeWork,
-		ActiveLeases:   g.activeLeases,
-		LastActivityAt: g.lastActivity,
+		Draining:            g.draining,
+		DrainDeadline:       g.drainDeadline,
+		ActiveWork:          g.activeWork,
+		ActiveLeases:        g.activeLeases,
+		OldestWorkStartedAt: oldestWork,
+		LastActivityAt:      g.lastActivity,
 	}
 }
 
