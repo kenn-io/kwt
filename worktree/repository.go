@@ -56,8 +56,10 @@ type Repository struct {
 // Scope permits synchronous operations under one repository lock. It expires
 // when WithLock returns; callers must not retain it or use it concurrently.
 type Scope struct {
-	repo   *Repository
-	active atomic.Bool
+	repo            *Repository
+	active          atomic.Bool
+	deferAliasProbe bool
+	aliasProbes     map[string]checkoutProbe
 }
 
 // NewCoordinator validates lock names before any files are touched.

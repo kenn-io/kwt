@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -2074,4 +2075,123 @@ func commandRepository(identity string) pullrequest.Repository {
 		return pullrequest.Repository{Provider: "github", Identity: identity, Host: "github.com", Owner: "octocat", Name: "widget"}
 	}
 	return pullrequest.Repository{Provider: "github", Identity: identity, Host: "github.com", Owner: "acme", Name: "widget"}
+}
+
+func TestDefaultInspectPruneMergedCandidatesSkipsGitInUnreadableRegistryCheckout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode 0000 is not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission checks")
+	}
+	resetPruneMergedDeps(t)
+
+	root := t.TempDir()
+	runTUITestGit(t, root, "init", "-b", "main")
+	runTUITestGit(t, root, "config", "user.name", "Test User")
+	runTUITestGit(t, root, "config", "user.email", "test@example.com")
+	runTUITestGit(t, root, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	runTUITestGit(t, root, "commit", "--allow-empty", "-m", "init")
+	healthy := filepath.Join(t.TempDir(), "healthy")
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	runTUITestGit(t, root, "worktree", "add", "-b", "healthy", healthy)
+	runTUITestGit(t, root, "worktree", "add", "-b", "blocked", blocked)
+
+	blockedDotGit := filepath.Join(blocked, ".git")
+	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
+
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	gitLog := filepath.Join(t.TempDir(), "git-cwd.log")
+	shimDir := t.TempDir()
+	shimScript := "#!/bin/sh\n" +
+		"pwd -P >> \"" + gitLog + "\"\n" +
+		"exec \"" + realGit + "\" \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(shimDir, "git"), []byte(shimScript), 0o755))
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	cfg := &models.Config{
+		Projects: []models.Project{{
+			Name:       "widget",
+			Repository: "github.com/acme/widget",
+			Path:       root,
+		}},
+	}
+	candidates, err := defaultInspectPruneMergedCandidates(
+		t.Context(),
+		cfg,
+		nil,
+		[]*registry.WorktreeEntry{{Path: blocked, Branch: "blocked", Repository: "github.com/acme/widget"}},
+	)
+	require.NoError(t, err)
+
+	byPath := make(map[string]pruneMergedCandidate, len(candidates))
+	for _, candidate := range candidates {
+		byPath[utils.PathKey(candidate.Policy.Path)] = candidate
+	}
+	healthyCandidate, ok := byPath[utils.PathKey(healthy)]
+	require.True(t, ok)
+	assert.Nil(t, healthyCandidate.InitialOutcome)
+
+	blockedCandidate, ok := byPath[utils.PathKey(blocked)]
+	require.True(t, ok)
+	require.NotNil(t, blockedCandidate.InitialOutcome)
+	assert.Equal(t, prunepolicy.DoctorRequired, blockedCandidate.InitialOutcome.Reason)
+
+	loggedBytes, err := os.ReadFile(gitLog)
+	require.NoError(t, err)
+	loggedDirs := strings.Split(strings.TrimSpace(string(loggedBytes)), "\n")
+	assert.Contains(t, loggedDirs, utils.PathKey(healthy))
+	assert.NotContains(t, loggedDirs, utils.PathKey(blocked), "Git must not run inside unreadable registry checkout")
+}
+
+func TestDefaultInspectPruneMergedCandidatesRetainsUnreadableGlobalWorktree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode 0000 is not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission checks")
+	}
+	resetPruneMergedDeps(t)
+
+	root := t.TempDir()
+	runTUITestGit(t, root, "init", "-b", "main")
+	runTUITestGit(t, root, "config", "user.name", "Test User")
+	runTUITestGit(t, root, "config", "user.email", "test@example.com")
+	runTUITestGit(t, root, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	runTUITestGit(t, root, "commit", "--allow-empty", "-m", "init")
+	baseDir := t.TempDir()
+	healthy := filepath.Join(baseDir, "healthy")
+	blocked := filepath.Join(baseDir, "blocked")
+	runTUITestGit(t, root, "worktree", "add", "-b", "healthy", healthy)
+	runTUITestGit(t, root, "worktree", "add", "-b", "blocked", blocked)
+
+	blockedDotGit := filepath.Join(blocked, ".git")
+	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
+
+	cfg := &models.Config{
+		Worktree: models.WorktreeConfig{BaseDir: baseDir},
+		Projects: []models.Project{{
+			Name:       "widget",
+			Repository: "github.com/acme/widget",
+			Path:       root,
+		}},
+	}
+	candidates, err := defaultInspectPruneMergedCandidates(t.Context(), cfg, nil, nil)
+	require.NoError(t, err)
+
+	byPath := make(map[string]pruneMergedCandidate, len(candidates))
+	for _, candidate := range candidates {
+		byPath[utils.PathKey(candidate.Policy.Path)] = candidate
+	}
+	healthyCandidate, ok := byPath[utils.PathKey(healthy)]
+	require.True(t, ok)
+	assert.Nil(t, healthyCandidate.InitialOutcome)
+
+	blockedCandidate, ok := byPath[utils.PathKey(blocked)]
+	require.True(t, ok)
+	require.NotNil(t, blockedCandidate.InitialOutcome)
+	assert.Equal(t, prunepolicy.DoctorRequired, blockedCandidate.InitialOutcome.Reason)
 }

@@ -58,8 +58,29 @@ type RemovalCheck struct {
 	Entry       Entry
 }
 
+func (r *Repository) withRemovalLock(ctx context.Context, fn func(*Scope) error) error {
+	var aliasProbes map[string]checkoutProbe
+	for attempt := range 2 {
+		err := r.WithLock(ctx, func(s *Scope) error {
+			s.deferAliasProbe = attempt == 0
+			s.aliasProbes = aliasProbes
+			return fn(s)
+		})
+		if needed, ok := errors.AsType[*aliasProbeNeededError](err); ok && attempt == 0 {
+			probes, probeErr := r.probeCheckouts(ctx, needed.candidates)
+			if probeErr != nil {
+				return probeErr
+			}
+			aliasProbes = probes
+			continue
+		}
+		return err
+	}
+	return nil
+}
+
 func (r *Repository) InspectRemoval(ctx context.Context, req RemovalRequest) (check RemovalCheck, err error) {
-	err = r.WithLock(ctx, func(s *Scope) error { check, err = s.InspectRemoval(ctx, req); return err })
+	err = r.withRemovalLock(ctx, func(s *Scope) error { check, err = s.InspectRemoval(ctx, req); return err })
 	return check, err
 }
 
@@ -225,7 +246,7 @@ func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entr
 }
 
 func (r *Repository) Remove(ctx context.Context, req RemovalRequest) (result RemovalResult, err error) {
-	err = r.WithLock(ctx, func(s *Scope) error { result, err = s.Remove(ctx, req); return err })
+	err = r.withRemovalLock(ctx, func(s *Scope) error { result, err = s.Remove(ctx, req); return err })
 	return result, err
 }
 

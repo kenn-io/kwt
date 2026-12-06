@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -334,6 +335,16 @@ func TestInspectRepositoryContextSkipsUnreadableWorktreesAndHonorsCancellation(t
 	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
 	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
 
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	gitLog := filepath.Join(t.TempDir(), "git-cwd.log")
+	shimDir := t.TempDir()
+	shimScript := "#!/bin/sh\n" +
+		"pwd -P >> \"" + gitLog + "\"\n" +
+		"exec \"" + realGit + "\" \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(shimDir, "git"), []byte(shimScript), 0o755))
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 	inspector := NewInspector(&models.Config{}, nil, nil)
 
 	canceledCtx, cancel := context.WithCancel(t.Context())
@@ -353,6 +364,69 @@ func TestInspectRepositoryContextSkipsUnreadableWorktreesAndHonorsCancellation(t
 		}
 	}
 	assert.True(t, sawBlocked)
+
+	loggedBytes, err := os.ReadFile(gitLog)
+	require.NoError(t, err)
+	loggedDirs := strings.Split(strings.TrimSpace(string(loggedBytes)), "\n")
+	assert.Contains(t, loggedDirs, pathKey(healthy), "expected Git invocation inside healthy checkout")
+	assert.NotContains(t, loggedDirs, pathKey(blocked), "Git must not run inside unreadable checkout")
+}
+
+func TestInspectorRetainsUnreadableGlobalWorktreeAndBlocksMissingProjectPrune(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode 0000 is not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission checks")
+	}
+	root := newMaintenanceTestRepository(t)
+	baseDir := t.TempDir()
+	healthy := filepath.Join(baseDir, "healthy")
+	blocked := filepath.Join(baseDir, "blocked")
+	g := gitadapter.New(root)
+	_, err := g.RunCommand("worktree", "add", "-b", "healthy", healthy)
+	require.NoError(t, err)
+	_, err = g.RunCommand("worktree", "add", "-b", "blocked", blocked)
+	require.NoError(t, err)
+
+	blockedDotGit := filepath.Join(blocked, ".git")
+	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
+
+	missingProjectPath := filepath.Join(t.TempDir(), "missing-project")
+	cfg := &models.Config{
+		Worktree: models.WorktreeConfig{BaseDir: baseDir},
+		Projects: []models.Project{{
+			Name:       "missing",
+			Repository: "github.com/acme/missing",
+			Path:       missingProjectPath,
+		}},
+	}
+	inspector := NewInspector(cfg, nil, nil)
+
+	report, err := inspector.Inspect(t.Context())
+	require.NoError(t, err)
+
+	var sawBlockedUnreachable, sawMissingUnreachable, sawMissingStale bool
+	for _, repo := range report.Repositories {
+		for _, finding := range repo.Findings {
+			if pathKey(finding.Path) == pathKey(blocked) && finding.Code == ProjectUnreachable {
+				sawBlockedUnreachable = true
+			}
+			if pathKey(finding.Path) == pathKey(missingProjectPath) {
+				if finding.Code == ProjectUnreachable {
+					sawMissingUnreachable = true
+					assert.False(t, finding.Fixable)
+				}
+				if finding.Code == StaleProjectRegistration {
+					sawMissingStale = true
+				}
+			}
+		}
+	}
+	assert.True(t, sawBlockedUnreachable, "unreadable global worktree should be reported as unreachable")
+	assert.True(t, sawMissingUnreachable, "missing project should be marked unreachable when global scan is incomplete")
+	assert.False(t, sawMissingStale, "missing project must not be marked fixable stale when global scan is incomplete")
 }
 
 func TestInspectorTreatsDanglingSymlinksAsUnreachable(t *testing.T) {

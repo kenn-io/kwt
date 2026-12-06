@@ -281,6 +281,14 @@ func (s *Scope) inspect(ctx context.Context, expire bool) (Inventory, error) {
 	return s.repo.buildInventory(snap, probes), nil
 }
 
+type aliasProbeNeededError struct {
+	candidates []string
+}
+
+func (e *aliasProbeNeededError) Error() string {
+	return "worktree path requires alias resolution outside lock"
+}
+
 // inspectForPath probes only the checkout(s) matching targetPath so operations
 // that hold the repository lock (such as worktree removal) never block on
 // unrelated stalled worktrees.
@@ -297,32 +305,58 @@ func (s *Scope) inspectForPath(ctx context.Context, expire bool, targetPath stri
 		lex := lexicalPathKey(p)
 		return lex == targetLex || lex == targetKey
 	}
+	matchesPreprobedAlias := func(p string) bool {
+		if s.aliasProbes == nil {
+			return false
+		}
+		probe, ok := s.aliasProbes[p]
+		return ok && probe.comparableKey == targetKey
+	}
+	matchesSelected := func(p string) bool {
+		return matchesExact(p) || matchesPreprobedAlias(p)
+	}
 
 	filteredRaw := make([]gitworktree.PorcelainEntry, 0, 1)
 	for _, entry := range snap.raw {
 		if entry.Bare {
 			continue
 		}
-		if matchesExact(entry.Path) {
+		if matchesSelected(entry.Path) {
 			filteredRaw = append(filteredRaw, entry)
 		}
 	}
-	if len(filteredRaw) == 0 {
-		for _, entry := range snap.raw {
-			if entry.Bare {
-				continue
+	matchedDirectly := len(filteredRaw) > 0
+	if !matchedDirectly && s.aliasProbes == nil {
+		if s.deferAliasProbe {
+			candidates := make([]string, 0, 2)
+			for _, entry := range snap.raw {
+				if !entry.Bare && filepath.Base(entry.Path) == targetBase {
+					candidates = append(candidates, entry.Path)
+				}
 			}
-			if filepath.Base(entry.Path) == targetBase {
-				filteredRaw = append(filteredRaw, entry)
+			for _, reg := range snap.admin.entries {
+				if filepath.Base(reg.registeredWorktreePath) == targetBase {
+					candidates = append(candidates, reg.registeredWorktreePath)
+				}
+			}
+			if len(candidates) > 0 {
+				return Inventory{}, &aliasProbeNeededError{candidates: candidates}
+			}
+		} else {
+			for _, entry := range snap.raw {
+				if !entry.Bare && filepath.Base(entry.Path) == targetBase {
+					filteredRaw = append(filteredRaw, entry)
+				}
 			}
 		}
 	}
 
+	useBaseFallback := !matchedDirectly && s.aliasProbes == nil
 	filteredAdmin := snap.admin
 	filteredAdmin.entries = make([]adminRegistration, 0, len(filteredRaw))
 	for _, reg := range snap.admin.entries {
-		if matchesExact(reg.registeredWorktreePath) ||
-			(len(filteredRaw) > 0 && filepath.Base(reg.registeredWorktreePath) == targetBase) {
+		if matchesSelected(reg.registeredWorktreePath) ||
+			(useBaseFallback && filepath.Base(reg.registeredWorktreePath) == targetBase) {
 			filteredAdmin.entries = append(filteredAdmin.entries, reg)
 		}
 	}
@@ -340,10 +374,10 @@ func (s *Scope) inspectForPath(ctx context.Context, expire bool, targetPath stri
 	for _, reg := range filteredAdmin.entries {
 		paths = append(paths, reg.registeredWorktreePath)
 	}
-	if snap.excluded != "" && (matchesExact(snap.excluded) || filepath.Base(snap.excluded) == targetBase) {
+	if snap.excluded != "" && (matchesSelected(snap.excluded) || (useBaseFallback && filepath.Base(snap.excluded) == targetBase)) {
 		paths = append(paths, snap.excluded)
 	}
-	if snap.main != "" && (matchesExact(snap.main) || filepath.Base(snap.main) == targetBase) {
+	if snap.main != "" && (matchesSelected(snap.main) || (useBaseFallback && filepath.Base(snap.main) == targetBase)) {
 		paths = append(paths, snap.main)
 	}
 	probes, err := s.repo.probeCheckouts(ctx, paths)

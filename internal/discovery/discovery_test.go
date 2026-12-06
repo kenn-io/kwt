@@ -1269,3 +1269,72 @@ func TestDiscoverGlobalWorktreesBoundsStalledGitFileRead(t *testing.T) {
 	require.NotNil(t, stalledEntry.RepositoryInfo)
 	require.Equal(t, "github.com/acme/widget", stalledEntry.RepositoryInfo.FullPath)
 }
+
+func TestDiscoverGlobalWorktreesSkipsNonRepoConfiguredProjectFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode 0000 is not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission checks")
+	}
+	repo := NewTestRepository(t)
+	baseDir := t.TempDir()
+	healthy := filepath.Join(baseDir, "healthy")
+	blocked := filepath.Join(baseDir, "blocked")
+	g := git.New(repo.Path)
+	_, err := g.RunCommand("worktree", "add", "-b", "healthy", healthy)
+	require.NoError(t, err)
+	_, err = g.RunCommand("worktree", "add", "-b", "blocked", blocked)
+	require.NoError(t, err)
+
+	blockedDotGit := filepath.Join(blocked, ".git")
+	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
+
+	staleNonRepoDir := t.TempDir()
+	entries, err := DiscoverGlobalWorktreesContext(t.Context(), baseDir, []models.Project{
+		{Name: "stale", Path: staleNonRepoDir, Repository: "github.com/acme/stale"},
+		{Name: "widget", Path: repo.Path, Repository: "github.com/acme/widget"},
+	})
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+}
+
+func TestScanGlobalWorktreePathsRetainsUnreadableAndPreservesTraversalErrors(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode 0000 is not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission checks")
+	}
+	repo := NewTestRepository(t)
+	baseDir := t.TempDir()
+	healthy := filepath.Join(baseDir, "healthy")
+	blocked := filepath.Join(baseDir, "blocked")
+	g := git.New(repo.Path)
+	_, err := g.RunCommand("worktree", "add", "-b", "healthy", healthy)
+	require.NoError(t, err)
+	_, err = g.RunCommand("worktree", "add", "-b", "blocked", blocked)
+	require.NoError(t, err)
+
+	blockedDotGit := filepath.Join(blocked, ".git")
+	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
+
+	scan, err := ScanGlobalWorktreePathsContext(t.Context(), baseDir)
+	require.NoError(t, err)
+	require.False(t, scan.Complete)
+	require.Equal(t, []string{healthy}, scan.Paths)
+	require.Len(t, scan.Unreadable, 1)
+	require.Equal(t, blocked, scan.Unreadable[0].Path)
+	require.NotEmpty(t, scan.Unreadable[0].Reason)
+
+	oldWalk := walkGlobalWorktreePaths
+	t.Cleanup(func() { walkGlobalWorktreePaths = oldWalk })
+	wantErr := errors.New("walk failed")
+	walkGlobalWorktreePaths = func(root string, walkFn filepath.WalkFunc) error {
+		return walkFn(filepath.Join(root, "unreadable-dir"), nil, wantErr)
+	}
+	_, err = ScanGlobalWorktreePathsContext(t.Context(), baseDir)
+	require.ErrorIs(t, err, wantErr)
+}

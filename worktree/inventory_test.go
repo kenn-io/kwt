@@ -490,6 +490,112 @@ func TestRemoveHealthyWorktreeDoesNotProbeUnrelatedStalledCheckout(t *testing.T)
 	require.Equal(t, int32(0), stalledProbed.Load(), "removing healthy worktree must not probe unrelated stalled checkout")
 }
 
+func TestRemoveHealthyWorktreeDoesNotProbeSameBasenameStalledCheckout(t *testing.T) {
+	t.Parallel()
+	root, _ := fixture(t)
+	healthyDir := filepath.Join(resolvedTempDir(t), "healthy-parent")
+	stalledDir := filepath.Join(resolvedTempDir(t), "stalled-parent")
+	require.NoError(t, os.MkdirAll(healthyDir, 0o700))
+	require.NoError(t, os.MkdirAll(stalledDir, 0o700))
+	healthy := filepath.Join(healthyDir, "shared-name")
+	stalled := filepath.Join(stalledDir, "shared-name")
+	git(t, root, "worktree", "add", "-b", "shared-healthy", healthy)
+	git(t, root, "worktree", "add", "-b", "shared-stalled", stalled)
+	repo := open(t, root, kwtPolicy())
+
+	var stalledProbed atomic.Int32
+	probeRelease := make(chan struct{})
+	t.Cleanup(func() { close(probeRelease) })
+	worktree.SetCheckoutProbeTimeoutForTest(repo, 5*time.Second)
+	worktree.SetBacklinkReaderForTest(repo, func(path string) (string, bool, error) {
+		if filepath.Clean(path) == filepath.Clean(stalled) {
+			stalledProbed.Add(1)
+			<-probeRelease
+			return "", false, nil
+		}
+		return worktree.ReadBacklinkDirectForTest(path)
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, err := repo.Remove(ctx, worktree.RemovalRequest{
+		Path:      healthy,
+		Authority: worktree.ExactRegisteredPath,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(0), stalledProbed.Load(), "removing healthy worktree must not probe same-basename stalled checkout")
+}
+
+func TestRemoveResolvesSymlinkAliasOutsideLockWhenSameBasenameStalls(t *testing.T) {
+	t.Parallel()
+	root, _ := fixture(t)
+	realParent := filepath.Join(resolvedTempDir(t), "real-parent")
+	aliasParent := filepath.Join(resolvedTempDir(t), "alias-parent")
+	stalledParent := filepath.Join(resolvedTempDir(t), "stalled-parent")
+	require.NoError(t, os.MkdirAll(realParent, 0o700))
+	require.NoError(t, os.MkdirAll(stalledParent, 0o700))
+	if err := os.Symlink(realParent, aliasParent); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	aliasPath := filepath.Join(aliasParent, "shared-alias")
+	realPath := filepath.Join(realParent, "shared-alias")
+	stalled := filepath.Join(stalledParent, "shared-alias")
+	git(t, root, "worktree", "add", "-b", "alias-branch", realPath)
+	git(t, root, "worktree", "add", "-b", "stalled-alias-branch", stalled)
+	// Point Git's administrative gitdir at the symlink alias so worktree list
+	// reports aliasPath while the caller removes realPath.
+	adminDir := git(t, realPath, "rev-parse", "--absolute-git-dir")
+	require.NoError(t, os.WriteFile(filepath.Join(adminDir, "gitdir"), []byte(filepath.Join(aliasPath, ".git")+"\n"), 0o600))
+	repo := open(t, root, kwtPolicy())
+
+	probeStarted := make(chan struct{})
+	probeRelease := make(chan struct{})
+	t.Cleanup(func() { close(probeRelease) })
+	worktree.SetCheckoutProbeTimeoutForTest(repo, 120*time.Millisecond)
+	worktree.SetBacklinkReaderForTest(repo, func(path string) (string, bool, error) {
+		if filepath.Clean(path) == filepath.Clean(stalled) {
+			select {
+			case <-probeStarted:
+			default:
+				close(probeStarted)
+			}
+			<-probeRelease
+			return "", false, nil
+		}
+		return worktree.ReadBacklinkDirectForTest(path)
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := repo.Remove(t.Context(), worktree.RemovalRequest{
+			Path:      realPath,
+			Authority: worktree.ExactRegisteredPath,
+		})
+		done <- err
+	}()
+
+	select {
+	case <-probeStarted:
+	case err := <-done:
+		t.Fatalf("removal finished before alias resolution probed stalled candidate: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("alias resolution never probed stalled candidate")
+	}
+
+	// Alias resolution must happen outside the repository lock so concurrent
+	// lock callers are not blocked by the stalled same-basename checkout.
+	lockCtx, cancelLock := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancelLock()
+	acquired := false
+	require.NoError(t, repo.WithLock(lockCtx, func(*worktree.Scope) error {
+		acquired = true
+		return nil
+	}))
+	require.True(t, acquired)
+
+	require.NoError(t, <-done)
+}
+
 func TestListDoesNotAdoptReusedAdminDirBetweenLocks(t *testing.T) {
 	t.Parallel()
 	root, topic := fixture(t)

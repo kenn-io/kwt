@@ -68,7 +68,7 @@ var (
 		return pullrequest.NewFileStore(prStorePath())
 	}
 	inspectPruneMergedCandidates = defaultInspectPruneMergedCandidates
-	findPruneMergedGlobalPaths   = discovery.FindGlobalWorktreePathsStrict
+	findPruneMergedGlobalPaths   func(string) ([]string, error)
 	newPruneMergedProvider       = func(ctx context.Context) (prunepolicy.MergedProvider, error) {
 		return pullrequest.NewAuthenticatedGitHubProvider(ctx)
 	}
@@ -819,13 +819,18 @@ func defaultInspectPruneMergedCandidates(
 			path: project.Path, repository: project.Repository, configured: true,
 		})
 	}
+	unreadablePaths := make(map[string]string)
 	if strings.TrimSpace(cfg.Worktree.BaseDir) != "" {
-		paths, err := findPruneMergedGlobalPaths(cfg.Worktree.BaseDir)
+		scan, err := scanPruneMergedGlobalPaths(ctx, cfg.Worktree.BaseDir)
 		if err != nil {
 			return nil, fmt.Errorf("discover global worktrees: %w", err)
 		}
-		for _, path := range paths {
+		for _, path := range scan.Paths {
 			appendRoot(inventoryRoot{path: path})
+		}
+		for _, unreadable := range scan.Unreadable {
+			unreadablePaths[utils.PathKey(unreadable.Path)] = unreadable.Reason
+			appendRoot(inventoryRoot{path: unreadable.Path})
 		}
 	}
 	for _, entry := range registryEntries {
@@ -850,22 +855,73 @@ func defaultInspectPruneMergedCandidates(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if target, backlinkErr := shared.ReadWorktreeBacklink(ctx, root.path); backlinkErr == nil && target != "" {
+		rootKey := utils.PathKey(root.path)
+		if reason, unreadable := unreadablePaths[rootKey]; unreadable {
+			if root.configured {
+				configuredInventoryIncomplete = true
+			}
+			if !seen[rootKey] {
+				seen[rootKey] = true
+				policy := prunepolicy.MergedCandidate{Path: root.path}
+				candidates = append(candidates, pruneMergedCandidate{
+					Policy:         policy,
+					RepositoryRoot: root.path,
+					ProtectedNames: append([]string(nil), protectedNames...),
+					InitialOutcome: initialMergedOutcome(
+						policy,
+						prunepolicy.DoctorRequired,
+						fmt.Sprintf("worktree path could not be inspected: %s", reason),
+					),
+				})
+			}
+			continue
+		}
+		target, backlinkErr := shared.ReadWorktreeBacklink(ctx, root.path)
+		if backlinkErr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			unreadablePaths[rootKey] = backlinkErr.Error()
+			if root.configured {
+				configuredInventoryIncomplete = true
+			}
+			if !seen[rootKey] {
+				seen[rootKey] = true
+				policy := prunepolicy.MergedCandidate{Path: root.path}
+				candidates = append(candidates, pruneMergedCandidate{
+					Policy:         policy,
+					RepositoryRoot: root.path,
+					ProtectedNames: append([]string(nil), protectedNames...),
+					InitialOutcome: initialMergedOutcome(
+						policy,
+						prunepolicy.DoctorRequired,
+						fmt.Sprintf("worktree path could not be inspected: %v", backlinkErr),
+					),
+				})
+			}
+			continue
+		}
+		if target != "" {
 			targetKey := utils.PathKey(target)
 			claimants := backlinkClaims[targetKey]
 			if claimants == nil {
 				claimants = make(map[string]string)
 				backlinkClaims[targetKey] = claimants
 			}
-			claimants[utils.PathKey(root.path)] = utils.CanonicalPath(root.path)
+			claimants[rootKey] = utils.CanonicalPath(root.path)
 		}
-		g := git.New(root.path)
+		g := git.NewWithContext(ctx, root.path)
 		repo, err := g.WorktreeRepository(ctx, protectedNames)
 		var inventory shared.Inventory
 		if err == nil {
 			inventory, err = repo.Inspect(ctx)
 		}
 		inspections := inventory.Entries
+		for _, inspection := range inspections {
+			if inspection.Unreadable {
+				unreadablePaths[utils.PathKey(inspection.Path)] = inspection.UnreadableReason
+			}
+		}
 		if err != nil {
 			if root.configured {
 				configuredInventoryIncomplete = true
@@ -1064,6 +1120,17 @@ func defaultInspectPruneMergedCandidates(
 		candidate.InitialOutcome.Evidence["claimants"] = strings.Join(conflicts, "\n")
 	}
 	return candidates, nil
+}
+
+func scanPruneMergedGlobalPaths(ctx context.Context, baseDir string) (discovery.GlobalPathScan, error) {
+	if findPruneMergedGlobalPaths != nil {
+		paths, err := findPruneMergedGlobalPaths(baseDir)
+		if err != nil {
+			return discovery.GlobalPathScan{}, err
+		}
+		return discovery.GlobalPathScan{Paths: paths, Complete: true}, nil
+	}
+	return discovery.ScanGlobalWorktreePathsContext(ctx, baseDir)
 }
 
 func repositoryIdentityFromGit(g *git.Git, protectedNames []string) string {

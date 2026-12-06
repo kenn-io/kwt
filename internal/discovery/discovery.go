@@ -144,7 +144,7 @@ func DiscoverGlobalWorktreesContext(
 	projects []models.Project,
 	protectedNames ...string,
 ) ([]*GlobalWorktreeEntry, error) {
-	candidates, err := findGlobalWorktreeCandidates(ctx, baseDir, false)
+	candidates, err := findGlobalWorktreeCandidates(ctx, baseDir, false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -198,10 +198,25 @@ func DiscoverGlobalWorktreesContext(
 	)
 }
 
+// UnreadableGlobalPath records a worktree under the global base directory
+// whose .git metadata could not be read within the probe bound.
+type UnreadableGlobalPath struct {
+	Path   string
+	Reason string
+}
+
+// GlobalPathScan holds readable and unreadable worktree paths found under the
+// configured global base directory.
+type GlobalPathScan struct {
+	Paths      []string
+	Unreadable []UnreadableGlobalPath
+	Complete   bool
+}
+
 // FindGlobalWorktreePaths returns filesystem worktree candidates without
 // snapshotting repositories or initializing durable generations.
 func FindGlobalWorktreePaths(baseDir string) ([]string, error) {
-	candidates, err := findGlobalWorktreeCandidates(context.Background(), baseDir, false)
+	candidates, err := findGlobalWorktreeCandidates(context.Background(), baseDir, false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +230,7 @@ func FindGlobalWorktreePaths(baseDir string) ([]string, error) {
 // FindGlobalWorktreePathsStrict returns filesystem worktree candidates only
 // when the complete configured tree can be traversed and inspected.
 func FindGlobalWorktreePathsStrict(baseDir string) ([]string, error) {
-	candidates, err := findGlobalWorktreeCandidates(context.Background(), baseDir, true)
+	candidates, err := findGlobalWorktreeCandidates(context.Background(), baseDir, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -226,10 +241,38 @@ func FindGlobalWorktreePathsStrict(baseDir string) ([]string, error) {
 	return paths, nil
 }
 
+// ScanGlobalWorktreePathsContext traverses the configured base directory
+// strictly for traversal and metadata errors, while retaining linked worktrees
+// whose .git file is unreadable or stalls past the probe bound so maintenance
+// commands can report them without aborting healthy worktrees.
+func ScanGlobalWorktreePathsContext(ctx context.Context, baseDir string) (GlobalPathScan, error) {
+	candidates, err := findGlobalWorktreeCandidates(ctx, baseDir, true, true)
+	if err != nil {
+		return GlobalPathScan{}, err
+	}
+	scan := GlobalPathScan{
+		Paths:    make([]string, 0, len(candidates)),
+		Complete: true,
+	}
+	for _, candidate := range candidates {
+		if candidate.unreadable {
+			scan.Complete = false
+			scan.Unreadable = append(scan.Unreadable, UnreadableGlobalPath{
+				Path:   candidate.path,
+				Reason: candidate.unreadableReason,
+			})
+			continue
+		}
+		scan.Paths = append(scan.Paths, candidate.path)
+	}
+	return scan, nil
+}
+
 func findGlobalWorktreeCandidates(
 	ctx context.Context,
 	baseDir string,
 	strict bool,
+	retainUnreadable bool,
 ) ([]worktreeCandidate, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -317,10 +360,10 @@ func findGlobalWorktreeCandidates(
 		// Linked worktree (.git is a file)
 		gitContent, err := readGlobalWorktreeGitBounded(ctx, gitPath)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return err
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-			if strict {
+			if strict && !retainUnreadable {
 				return fmt.Errorf("read linked worktree metadata %s: %w", gitPath, err)
 			}
 			candidates = append(candidates, worktreeCandidate{
@@ -454,7 +497,11 @@ func snapshotCandidateWorktrees(
 	projects []models.Project,
 	protectedNames []string,
 ) (map[string]candidateSnapshot, error) {
-	repositories := make(map[string]string)
+	type repositoryTarget struct {
+		root     string
+		fallback bool
+	}
+	repositories := make(map[string]repositoryTarget)
 	hasUnreadable := false
 	for _, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
@@ -472,7 +519,7 @@ func snapshotCandidateWorktrees(
 		if err != nil {
 			continue
 		}
-		repositories[utils.PathKey(mainRoot)] = mainRoot
+		repositories[utils.PathKey(mainRoot)] = repositoryTarget{root: mainRoot}
 	}
 	if hasUnreadable {
 		for _, project := range projects {
@@ -486,7 +533,10 @@ func snapshotCandidateWorktrees(
 				continue
 			}
 			if info, statErr := os.Stat(project.Path); statErr == nil && info.IsDir() {
-				repositories[utils.PathKey(project.Path)] = project.Path
+				repositories[utils.PathKey(project.Path)] = repositoryTarget{
+					root:     project.Path,
+					fallback: true,
+				}
 			}
 		}
 	}
@@ -501,7 +551,7 @@ func snapshotCandidateWorktrees(
 
 	const maxWorkers = 16
 	workerCount := min(len(repositories), maxWorkers)
-	jobs := make(chan string)
+	jobs := make(chan repositoryTarget)
 	var snapshotsMu sync.Mutex
 	var snapshotErrors []error
 	var workers sync.WaitGroup
@@ -509,23 +559,29 @@ func snapshotCandidateWorktrees(
 	for range workerCount {
 		go func() {
 			defer workers.Done()
-			for repositoryRoot := range jobs {
+			for target := range jobs {
 				if ctx.Err() != nil {
 					return
 				}
-				repo, err := git.NewForInventory(ctx, repositoryRoot, protectedNames).WorktreeRepository(ctx, nil)
+				repo, err := git.NewForInventory(ctx, target.root, protectedNames).WorktreeRepository(ctx, nil)
 				var listed []shared.Entry
 				if err == nil {
 					listed, err = repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 				}
 				worktrees := models.WorktreeModels(listed)
 				if err != nil {
+					// Fallback configured projects exist only to enrich unreadable
+					// worktrees discovered under baseDir; skip unavailable ones so
+					// they never discard healthy global entries.
+					if target.fallback {
+						continue
+					}
 					snapshotsMu.Lock()
 					snapshotErrors = append(
 						snapshotErrors,
 						fmt.Errorf(
 							"snapshot repository %s: %w",
-							repositoryRoot,
+							target.root,
 							err,
 						),
 					)
@@ -536,7 +592,7 @@ func snapshotCandidateWorktrees(
 				for _, snapshot := range worktrees {
 					snapshots[utils.PathKey(snapshot.Path)] = candidateSnapshot{
 						worktree:       snapshot,
-						repositoryRoot: repositoryRoot,
+						repositoryRoot: target.root,
 					}
 				}
 				snapshotsMu.Unlock()
@@ -544,11 +600,11 @@ func snapshotCandidateWorktrees(
 		}()
 	}
 sendRepositories:
-	for _, repositoryRoot := range repositories {
+	for _, target := range repositories {
 		select {
 		case <-ctx.Done():
 			break sendRepositories
-		case jobs <- repositoryRoot:
+		case jobs <- target:
 		}
 	}
 	close(jobs)

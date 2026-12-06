@@ -127,11 +127,19 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	classifyConfiguredRepositoryClaims(reports, configuredClaims)
 
 	globalPaths := []string(nil)
+	var unreadableGlobal []discovery.UnreadableGlobalPath
 	if strings.TrimSpace(i.Config.Worktree.BaseDir) != "" {
-		var err error
-		globalPaths, err = i.FindGlobalPaths(i.Config.Worktree.BaseDir)
+		scan, err := i.scanGlobalPaths(ctx, i.Config.Worktree.BaseDir)
 		if err != nil {
 			return Report{}, fmt.Errorf("discover global worktree paths: %w", err)
+		}
+		globalPaths = scan.Paths
+		unreadableGlobal = scan.Unreadable
+		if !scan.Complete {
+			inventoryComplete = false
+		}
+		for _, unreadable := range unreadableGlobal {
+			knownUnreadable[pathKey(unreadable.Path)] = struct{}{}
 		}
 	}
 	claims := make(map[string][]string)
@@ -239,6 +247,32 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		mergeSnapshot(reports, snapshot)
 		mergeLiveRepositoryIdentities(liveRepositoryIdentities, snapshot)
 	}
+	for _, unreadable := range unreadableGlobal {
+		key := pathKey(unreadable.Path)
+		covered := false
+		for _, report := range reports {
+			for _, wt := range report.Worktrees {
+				if pathKey(wt.Path) == key {
+					covered = true
+					break
+				}
+			}
+			if covered {
+				break
+			}
+		}
+		if covered {
+			continue
+		}
+		report := reportForKey(reports, "unreachable:"+key)
+		report.Root = unreadable.Path
+		addFinding(report, Finding{
+			Code: ProjectUnreachable, Severity: SeverityError, Path: unreadable.Path,
+			Message:     fmt.Sprintf("global worktree .git entry could not be inspected: %s", unreadable.Reason),
+			Fixable:     false,
+			Remediation: "Restore access to the linked worktree metadata and rerun kwt doctor.",
+		})
+	}
 	for _, report := range reports {
 		for _, inspection := range report.Worktrees {
 			if inspection.DotGitTarget != "" {
@@ -251,7 +285,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	for _, report := range reports {
 		i.classifyRepository(report, claims)
 	}
-	i.classifyRegistry(reports, liveRepositoryIdentities)
+	i.classifyRegistry(reports, liveRepositoryIdentities, knownUnreadable)
 
 	result := Report{SchemaVersion: SchemaVersion, Command: "doctor"}
 	for _, report := range reports {
@@ -649,6 +683,7 @@ func (i *Inspector) classifyRepository(
 func (i *Inspector) classifyRegistry(
 	reports map[string]*RepositoryReport,
 	liveRepositoryIdentities map[string]string,
+	knownUnreadable map[string]struct{},
 ) {
 	byPath := make(map[string]*RepositoryReport)
 	inspectionByPath := make(map[string]shared.Entry)
@@ -737,9 +772,10 @@ func (i *Inspector) classifyRegistry(
 				}
 			}
 		}
-		existsKnown := matched && !inspection.Unreadable
-		exists := matched && !inspection.Unreadable && inspection.Exists
-		if !matched {
+		_, unreadableKey := knownUnreadable[key]
+		existsKnown := matched && !inspection.Unreadable && !unreadableKey
+		exists := matched && !inspection.Unreadable && !unreadableKey && inspection.Exists
+		if !matched && !unreadableKey {
 			present, absent := 0, 0
 			for _, entry := range entries {
 				entryExists, err := i.PathExists(entry.Path)
@@ -834,7 +870,7 @@ func (i *Inspector) classifyRegistry(
 			repositoryurl.CanonicalRepositoryIdentity(entry.Repository)
 		report := reportForRegistryEntry(entry)
 		inspection, matchedInspection := inspectionByPath[key]
-		if matchedInspection && inspection.Unreadable {
+		if _, unreadable := knownUnreadable[key]; unreadable || (matchedInspection && inspection.Unreadable) {
 			continue
 		}
 		exists, err := i.PathExists(entry.Path)
@@ -1005,15 +1041,23 @@ func (i *Inspector) setDefaults() {
 			}
 		}
 	}
-	if i.FindGlobalPaths == nil {
-		i.FindGlobalPaths = discovery.FindGlobalWorktreePathsStrict
-	}
 	if i.PathExists == nil {
 		i.PathExists = pathExists
 	}
 	if i.CreationActive == nil {
 		i.CreationActive = func(string) (bool, error) { return true, nil }
 	}
+}
+
+func (i *Inspector) scanGlobalPaths(ctx context.Context, baseDir string) (discovery.GlobalPathScan, error) {
+	if i.FindGlobalPaths != nil {
+		paths, err := i.FindGlobalPaths(baseDir)
+		if err != nil {
+			return discovery.GlobalPathScan{}, err
+		}
+		return discovery.GlobalPathScan{Paths: paths, Complete: true}, nil
+	}
+	return discovery.ScanGlobalWorktreePathsContext(ctx, baseDir)
 }
 
 // InspectRepositoryContext inspects a repository using the caller's context,
