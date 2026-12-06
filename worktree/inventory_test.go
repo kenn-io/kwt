@@ -596,6 +596,114 @@ func TestRemoveResolvesSymlinkAliasOutsideLockWhenSameBasenameStalls(t *testing.
 	require.NoError(t, <-done)
 }
 
+func TestRemoveMatchingIdentityDoesNotProbeUnrelatedStalledCheckout(t *testing.T) {
+	t.Parallel()
+	root, healthy := fixture(t)
+	stalled := filepath.Join(resolvedTempDir(t), "stalled")
+	git(t, root, "worktree", "add", "-b", "stalled", stalled)
+	repo := open(t, root, kwtPolicy())
+
+	identity := worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true}
+	generation, err := repo.EnsureIdentity(t.Context(), healthy, identity)
+	require.NoError(t, err)
+
+	var stalledStatted atomic.Int32
+	var stalledProbed atomic.Int32
+	probeRelease := make(chan struct{})
+	t.Cleanup(func() { close(probeRelease) })
+	worktree.SetCheckoutProbeTimeoutForTest(repo, 5*time.Second)
+	worktree.SetStatPathForTest(repo, func(path string) (os.FileInfo, error) {
+		if filepath.Clean(path) == filepath.Clean(stalled) {
+			stalledStatted.Add(1)
+			return nil, os.ErrPermission
+		}
+		return os.Stat(path)
+	})
+	worktree.SetBacklinkReaderForTest(repo, func(path string) (string, bool, error) {
+		if filepath.Clean(path) == filepath.Clean(stalled) {
+			stalledProbed.Add(1)
+			<-probeRelease
+			return "", false, nil
+		}
+		return worktree.ReadBacklinkDirectForTest(path)
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, err = repo.Remove(ctx, worktree.RemovalRequest{
+		Path:      healthy,
+		Authority: worktree.MatchingIdentity,
+		Identity:  worktree.IdentityPolicy{FileName: "kwt-generation", Value: generation},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(0), stalledStatted.Load(), "MatchingIdentity removal must not stat unrelated checkouts under the lock")
+	require.Equal(t, int32(0), stalledProbed.Load())
+}
+
+func TestRemoveDifferentBasenameSymlinkRegistrationPreservesTarget(t *testing.T) {
+	t.Parallel()
+	root, oldPath := fixture(t)
+	newPath := filepath.Join(resolvedTempDir(t), "renamed-target")
+	require.NoError(t, os.Rename(oldPath, newPath))
+	if err := os.Symlink(newPath, oldPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	repo := open(t, root, kwtPolicy())
+
+	result, err := repo.Remove(t.Context(), worktree.RemovalRequest{
+		Path:      newPath,
+		Authority: worktree.ExactRegisteredPath,
+		Force:     true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, worktree.PreserveSymlinkTarget, result.Disposition)
+	require.False(t, result.CheckoutRemoved)
+	require.DirExists(t, newPath)
+}
+
+func TestMaintainRefusesRepairWhenAnotherWorktreeIsUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode 0000 is not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission checks")
+	}
+	t.Parallel()
+	root, broken := fixture(t)
+	blocked := filepath.Join(resolvedTempDir(t), "blocked")
+	git(t, root, "worktree", "add", "-b", "blocked", blocked)
+
+	// Make broken repairable (pointing at wrong gitdir) and blocked unreadable.
+	require.NoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: /nonexistent/worktree\n"), 0o600))
+	blockedDotGit := filepath.Join(blocked, ".git")
+	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
+
+	repo := open(t, root, kwtPolicy())
+	inventory, err := repo.Inspect(t.Context())
+	require.NoError(t, err)
+
+	var expected []worktree.StructuralCondition
+	for _, entry := range inventory.Entries {
+		if entry.Unreadable {
+			continue
+		}
+		expected = append(expected, worktree.StructuralCondition{
+			Path:         entry.Path,
+			GitDir:       entry.GitDir,
+			DotGitTarget: entry.DotGitTarget,
+			Generation:   entry.Generation,
+			Exists:       entry.Exists,
+		})
+	}
+	_, err = repo.Maintain(t.Context(), worktree.MaintenanceRequest{
+		Expected: expected,
+		Repair:   true,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "unreadable")
+}
+
 func TestListDoesNotAdoptReusedAdminDirBetweenLocks(t *testing.T) {
 	t.Parallel()
 	root, topic := fixture(t)

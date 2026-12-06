@@ -495,12 +495,26 @@ func (r *Repository) registration(path string) (string, error) {
 	)
 }
 
+func (r *Repository) stat(path string) (os.FileInfo, error) {
+	if r != nil && r.statPath != nil {
+		return r.statPath(path)
+	}
+	return os.Stat(path)
+}
+
+func (r *Repository) comparablePath(path string) string {
+	if _, err := r.stat(path); err == nil {
+		return pathKey(path)
+	}
+	return pathKey(filepath.Join(pathKey(filepath.Dir(path)), filepath.Base(path)))
+}
+
 func (r *Repository) linkedRegistrations(path string) ([]string, error) {
 	entries, readDirErr := os.ReadDir(filepath.Join(r.commonDir, "worktrees"))
 	if readDirErr != nil && !os.IsNotExist(readDirErr) {
 		return nil, fmt.Errorf("resolve worktree Git directory: %w", readDirErr)
 	}
-	targetKey := comparableWorktreePath(path)
+	targetKey := r.comparablePath(path)
 	matches := make([]string, 0, 1)
 	for _, entry := range entries {
 		// A stray file cannot be a registration; Git's own prune removes it.
@@ -515,7 +529,7 @@ func (r *Repository) linkedRegistrations(path string) ([]string, error) {
 				matchErr,
 			)
 		}
-		if ok && comparableWorktreePath(registeredWorktreePath) == targetKey {
+		if ok && r.comparablePath(registeredWorktreePath) == targetKey {
 			matches = append(matches, adminDir)
 		}
 	}

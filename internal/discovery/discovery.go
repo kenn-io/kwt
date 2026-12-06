@@ -49,8 +49,8 @@ type worktreeCandidate struct {
 }
 
 type candidateSnapshot struct {
-	worktree       models.Worktree
-	repositoryRoot string
+	worktree          models.Worktree
+	repositoryExecDir string
 }
 
 type inFlightGitRead struct {
@@ -189,7 +189,7 @@ func DiscoverGlobalWorktreesContext(
 			return extractWorktreeInfoFromSnapshot(
 				ctx,
 				path,
-				snapshot.repositoryRoot,
+				snapshot.repositoryExecDir,
 				projects,
 				wt,
 				protectedNames...,
@@ -491,6 +491,23 @@ sendCandidates:
 	return entries, nil
 }
 
+func readableProjectExecDir(ctx context.Context, projectPath string) string {
+	info, err := os.Stat(projectPath)
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+	if _, err := shared.ReadWorktreeBacklink(ctx, projectPath); err == nil {
+		return projectPath
+	}
+	if filepath.Base(projectPath) == "main" {
+		bare := filepath.Join(filepath.Dir(projectPath), ".bare")
+		if bareInfo, bareErr := os.Stat(bare); bareErr == nil && bareInfo.IsDir() {
+			return bare
+		}
+	}
+	return ""
+}
+
 func snapshotCandidateWorktrees(
 	ctx context.Context,
 	candidates []worktreeCandidate,
@@ -498,7 +515,7 @@ func snapshotCandidateWorktrees(
 	protectedNames []string,
 ) (map[string]candidateSnapshot, error) {
 	type repositoryTarget struct {
-		root     string
+		execDir  string
 		fallback bool
 	}
 	repositories := make(map[string]repositoryTarget)
@@ -511,15 +528,18 @@ func snapshotCandidateWorktrees(
 			hasUnreadable = true
 			continue
 		}
-		mainRoot, err := git.NewForInventory(
+		commonDir, err := git.NewForInventory(
 			ctx,
 			candidate.path,
 			protectedNames,
-		).GetMainRepositoryPath()
+		).GetCommonDir()
 		if err != nil {
 			continue
 		}
-		repositories[utils.PathKey(mainRoot)] = repositoryTarget{root: mainRoot}
+		key := utils.PathKey(commonDir)
+		if _, exists := repositories[key]; !exists || candidate.isMain {
+			repositories[key] = repositoryTarget{execDir: candidate.path}
+		}
 	}
 	if hasUnreadable {
 		for _, project := range projects {
@@ -529,14 +549,25 @@ func snapshotCandidateWorktrees(
 			if strings.TrimSpace(project.Path) == "" {
 				continue
 			}
-			if _, ok := repositories[utils.PathKey(project.Path)]; ok {
+			execDir := readableProjectExecDir(ctx, project.Path)
+			if execDir == "" {
 				continue
 			}
-			if info, statErr := os.Stat(project.Path); statErr == nil && info.IsDir() {
-				repositories[utils.PathKey(project.Path)] = repositoryTarget{
-					root:     project.Path,
-					fallback: true,
-				}
+			commonDir, err := git.NewForInventory(
+				ctx,
+				execDir,
+				protectedNames,
+			).GetCommonDir()
+			if err != nil {
+				continue
+			}
+			key := utils.PathKey(commonDir)
+			if _, ok := repositories[key]; ok {
+				continue
+			}
+			repositories[key] = repositoryTarget{
+				execDir:  execDir,
+				fallback: true,
 			}
 		}
 	}
@@ -563,7 +594,7 @@ func snapshotCandidateWorktrees(
 				if ctx.Err() != nil {
 					return
 				}
-				repo, err := git.NewForInventory(ctx, target.root, protectedNames).WorktreeRepository(ctx, nil)
+				repo, err := git.NewForInventory(ctx, target.execDir, protectedNames).WorktreeRepository(ctx, nil)
 				var listed []shared.Entry
 				if err == nil {
 					listed, err = repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
@@ -581,7 +612,7 @@ func snapshotCandidateWorktrees(
 						snapshotErrors,
 						fmt.Errorf(
 							"snapshot repository %s: %w",
-							target.root,
+							target.execDir,
 							err,
 						),
 					)
@@ -591,8 +622,8 @@ func snapshotCandidateWorktrees(
 				snapshotsMu.Lock()
 				for _, snapshot := range worktrees {
 					snapshots[utils.PathKey(snapshot.Path)] = candidateSnapshot{
-						worktree:       snapshot,
-						repositoryRoot: target.root,
+						worktree:          snapshot,
+						repositoryExecDir: target.execDir,
 					}
 				}
 				snapshotsMu.Unlock()
@@ -650,22 +681,22 @@ func extractWorktreeInfo(worktreePath string, projects []models.Project) (*Globa
 func extractWorktreeInfoFromSnapshot(
 	ctx context.Context,
 	worktreePath string,
-	repositoryRoot string,
+	repositoryExecDir string,
 	projects []models.Project,
 	snapshot models.Worktree,
 	protectedNames ...string,
 ) (*GlobalWorktreeEntry, error) {
 	// Never run Git inside an unreadable checkout; resolve repository identity
-	// from the readable repository root when available.
+	// from the readable execution directory when available.
 	gitDir := worktreePath
-	if snapshot.Unreadable && repositoryRoot != "" {
-		gitDir = repositoryRoot
+	if snapshot.Unreadable && repositoryExecDir != "" {
+		gitDir = repositoryExecDir
 	}
 	// The cached wrapper keeps the entry's recorded remote URL and the
 	// resolver's own reads to one subprocess per call kind.
 	var repoURL string
 	var repoInfo *url.RepositoryInfo
-	if !snapshot.Unreadable || repositoryRoot != "" {
+	if !snapshot.Unreadable || repositoryExecDir != "" {
 		g := worktree.NewCachedIdentityGit(
 			git.NewForInventory(ctx, gitDir, protectedNames),
 		)

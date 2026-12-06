@@ -50,6 +50,7 @@ type Repository struct {
 	runGit       managed.GitRunner
 	probeTimeout time.Duration
 	readBacklink func(string) (string, bool, error)
+	statPath     func(string) (os.FileInfo, error)
 	probeTracker *probeFlightTracker
 }
 

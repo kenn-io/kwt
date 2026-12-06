@@ -429,6 +429,82 @@ func TestInspectorRetainsUnreadableGlobalWorktreeAndBlocksMissingProjectPrune(t 
 	assert.False(t, sawMissingStale, "missing project must not be marked fixable stale when global scan is incomplete")
 }
 
+func TestInspectorBoundsUnreadableRegistryEntryWithoutRunningGit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode 0000 is not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission checks")
+	}
+	root := newMaintenanceTestRepository(t)
+	healthy := filepath.Join(t.TempDir(), "healthy")
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	g := gitadapter.New(root)
+	_, err := g.RunCommand("worktree", "add", "-b", "healthy", healthy)
+	require.NoError(t, err)
+	_, err = g.RunCommand("worktree", "add", "-b", "blocked", blocked)
+	require.NoError(t, err)
+
+	blockedDotGit := filepath.Join(blocked, ".git")
+	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
+
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	gitLog := filepath.Join(t.TempDir(), "git-cwd.log")
+	shimDir := t.TempDir()
+	shimScript := "#!/bin/sh\n" +
+		"pwd -P >> \"" + gitLog + "\"\n" +
+		"exec \"" + realGit + "\" \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(shimDir, "git"), []byte(shimScript), 0o755))
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Global discovery disabled and no configured project covers this repo;
+	// both checkouts arrive solely via saved registry entries.
+	missingProjectPath := filepath.Join(t.TempDir(), "missing-project")
+	cfg := &models.Config{
+		Projects: []models.Project{{
+			Name:       "missing",
+			Repository: "github.com/acme/missing",
+			Path:       missingProjectPath,
+		}},
+	}
+	inspector := NewInspector(cfg, []*registry.WorktreeEntry{
+		{Path: blocked, Branch: "blocked", Repository: "github.com/acme/widget"},
+		{Path: healthy, Branch: "healthy", Repository: "github.com/acme/widget"},
+	}, nil)
+
+	report, err := inspector.Inspect(t.Context())
+	require.NoError(t, err)
+
+	var sawBlockedUnreachable, sawMissingUnreachable, sawMissingStale bool
+	for _, repo := range report.Repositories {
+		for _, finding := range repo.Findings {
+			if pathKey(finding.Path) == pathKey(blocked) && finding.Code == ProjectUnreachable {
+				sawBlockedUnreachable = true
+			}
+			if pathKey(finding.Path) == pathKey(missingProjectPath) {
+				if finding.Code == ProjectUnreachable {
+					sawMissingUnreachable = true
+					assert.False(t, finding.Fixable)
+				}
+				if finding.Code == StaleProjectRegistration {
+					sawMissingStale = true
+				}
+			}
+		}
+	}
+	assert.True(t, sawBlockedUnreachable)
+	assert.True(t, sawMissingUnreachable)
+	assert.False(t, sawMissingStale)
+
+	loggedBytes, err := os.ReadFile(gitLog)
+	require.NoError(t, err)
+	loggedDirs := strings.Split(strings.TrimSpace(string(loggedBytes)), "\n")
+	assert.Contains(t, loggedDirs, pathKey(healthy))
+	assert.NotContains(t, loggedDirs, pathKey(blocked), "Git must not run inside unreadable registry checkout")
+}
+
 func TestInspectorTreatsDanglingSymlinksAsUnreachable(t *testing.T) {
 	t.Run("configured project", func(t *testing.T) {
 		path := newDanglingInspectionSymlink(t)

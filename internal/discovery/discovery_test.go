@@ -1338,3 +1338,40 @@ func TestScanGlobalWorktreePathsRetainsUnreadableAndPreservesTraversalErrors(t *
 	_, err = ScanGlobalWorktreePathsContext(t.Context(), baseDir)
 	require.ErrorIs(t, err, wantErr)
 }
+
+func TestDiscoverGlobalWorktreesSurvivesUnreadableMainInBareContainer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode 0000 is not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission checks")
+	}
+	origin := NewTestRepository(t)
+	container := t.TempDir()
+	bare := filepath.Join(container, ".bare")
+	mainCheckout := filepath.Join(container, "main")
+	baseDir := t.TempDir()
+	feature := filepath.Join(baseDir, "feature")
+
+	_, err := git.New(origin.Path).RunCommand("clone", "--bare", origin.Path, bare)
+	require.NoError(t, err)
+	_, err = git.New(bare).RunCommand("remote", "set-url", "origin", "https://github.com/acme/container.git")
+	require.NoError(t, err)
+	_, err = git.New(bare).RunCommand("worktree", "add", mainCheckout, "main")
+	require.NoError(t, err)
+	_, err = git.New(bare).RunCommand("worktree", "add", "-b", "feature", feature)
+	require.NoError(t, err)
+
+	mainDotGit := filepath.Join(mainCheckout, ".git")
+	require.NoError(t, os.Chmod(mainDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(mainDotGit, 0o600) })
+
+	entries, err := DiscoverGlobalWorktreesContext(t.Context(), baseDir, nil)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, utils.PathKey(feature), utils.PathKey(entries[0].Path))
+	require.Equal(t, "feature", entries[0].Branch)
+	require.False(t, entries[0].Unreadable)
+	require.NotNil(t, entries[0].RepositoryInfo)
+	require.Equal(t, "github.com/acme/container", entries[0].RepositoryInfo.FullPath)
+}

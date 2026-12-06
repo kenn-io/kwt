@@ -125,6 +125,19 @@ func (s *Scope) ReadIdentity(ctx context.Context, path, fileName string) (string
 	if err != nil {
 		return "", err
 	}
+	return s.readIdentityFromDir(ctx, dir, fileName)
+}
+
+func (s *Scope) readIdentityFromDir(ctx context.Context, dir, fileName string) (string, error) {
+	if err := s.check(ctx); err != nil {
+		return "", err
+	}
+	if !validFileName(fileName) {
+		return "", errors.New("identity filename is required")
+	}
+	if dir == "" {
+		return "", ErrWorktreeNotFound
+	}
 	data, err := fslink.ReadFile(filepath.Join(dir, fileName))
 	if os.IsNotExist(err) {
 		return "", errors.Join(ErrWorktreeGenerationNotFound, err)

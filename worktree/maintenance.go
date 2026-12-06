@@ -74,7 +74,11 @@ func validateRepairScope(
 	}
 	for _, inspection := range current {
 		if inspection.Unreadable {
-			continue
+			return fmt.Errorf(
+				"unreadable worktree %s prevents repository-wide repair; restore access first: %s",
+				inspection.Path,
+				inspection.UnreadableReason,
+			)
 		}
 		if inspection.Exists &&
 			comparableWorktreePath(inspection.DotGitTarget) !=

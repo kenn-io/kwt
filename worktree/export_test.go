@@ -1,6 +1,9 @@
 package worktree
 
-import "time"
+import (
+	"os"
+	"time"
+)
 
 // BareOverrideSet exposes the per-worktree config fast path to external tests.
 var BareOverrideSet = bareOverrideSet
@@ -16,6 +19,11 @@ func SetCheckoutProbeTimeoutForTest(repo *Repository, timeout time.Duration) {
 func SetBacklinkReaderForTest(repo *Repository, reader func(string) (string, bool, error)) {
 	repo.readBacklink = reader
 	repo.probeTracker = newProbeFlightTracker(maxInFlightProbes)
+}
+
+// SetStatPathForTest overrides a repository's path stat function for tests.
+func SetStatPathForTest(repo *Repository, statFn func(string) (os.FileInfo, error)) {
+	repo.statPath = statFn
 }
 
 // ReadBacklinkDirectForTest exposes the default direct .git backlink reader to

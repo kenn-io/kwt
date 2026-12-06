@@ -161,7 +161,13 @@ func (s *Scope) InspectRemoval(ctx context.Context, req RemovalRequest) (Removal
 	if entry.GitDirError != "" {
 		return check, &IncompleteInventoryError{Path: req.Path, Err: entry.registrationError}
 	}
-	if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+	isSymlink := statErr == nil && info.Mode()&os.ModeSymlink != 0
+	if !isSymlink && entry.Path != "" {
+		if entryInfo, entryStatErr := os.Lstat(entry.Path); entryStatErr == nil && entryInfo.Mode()&os.ModeSymlink != 0 {
+			isSymlink = true
+		}
+	}
+	if isSymlink {
 		if req.Authority != ExactRegisteredPath {
 			return check, errors.New("worktree identity does not authorize a symlink")
 		}
@@ -170,7 +176,7 @@ func (s *Scope) InspectRemoval(ctx context.Context, req RemovalRequest) (Removal
 		return check, errors.New("worktree path is not a directory")
 	}
 	if req.Authority == MatchingIdentity {
-		value, err := s.ReadIdentity(ctx, req.Path, req.Identity.FileName)
+		value, err := s.readIdentityFromDir(ctx, entry.GitDir, req.Identity.FileName)
 		if err != nil || value != req.Identity.Value {
 			return check, &ConditionError{Reason: ReasonGenerationChanged, Path: req.Path}
 		}

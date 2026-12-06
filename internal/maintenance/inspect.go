@@ -2,6 +2,7 @@ package maintenance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,6 +21,8 @@ import (
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
+
+var errWorktreeBacklinkUnreadable = errors.New("worktree backlink unreadable")
 
 // Inspector gathers local facts and classifies consistency findings. Its
 // injectable functions keep tests deterministic and the package provider-free.
@@ -95,6 +98,9 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		snapshot, err := i.InspectRepositoryContext(ctx, project.Path)
 		if err != nil || snapshot.CommonDir == "" {
 			inventoryComplete = false
+			if errors.Is(err, errWorktreeBacklinkUnreadable) {
+				knownUnreadable[pathKey(project.Path)] = struct{}{}
+			}
 			message := "configured project could not be inspected"
 			if err != nil {
 				message = fmt.Sprintf("configured project could not be inspected: %v", err)
@@ -226,6 +232,9 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		snapshot, err := i.InspectRepositoryContext(ctx, entry.Path)
 		if err != nil || snapshot.CommonDir == "" {
 			inventoryComplete = false
+			if errors.Is(err, errWorktreeBacklinkUnreadable) {
+				knownUnreadable[pathKey(entry.Path)] = struct{}{}
+			}
 			report := reportForKey(reports, "registry-path:"+pathKey(entry.Path))
 			report.Root = entry.Path
 			message := "live registry path could not be inspected as a Git repository"
@@ -1090,6 +1099,12 @@ func (i *Inspector) inspectRepository(path string) (RepositorySnapshot, error) {
 func (i *Inspector) inspectRepositoryContext(ctx context.Context, path string) (RepositorySnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return RepositorySnapshot{}, err
+	}
+	if _, err := shared.ReadWorktreeBacklink(ctx, path); err != nil {
+		if ctx.Err() != nil {
+			return RepositorySnapshot{}, ctx.Err()
+		}
+		return RepositorySnapshot{}, fmt.Errorf("%w: %w", errWorktreeBacklinkUnreadable, err)
 	}
 	g := gitadapter.NewWithContext(ctx, path)
 	root, err := g.GetMainRepositoryPath()
