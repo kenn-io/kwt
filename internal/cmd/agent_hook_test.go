@@ -101,6 +101,112 @@ func TestAgentHookDryRunJSONAndUninstall(t *testing.T) {
 	assert.Empty(t, plan.Agents)
 }
 
+func TestAgentHookForeignEntryCLI(t *testing.T) {
+	home, run := agentHookPreviewFixture(t)
+	runAllowError := func(args ...string) (string, error) {
+		t.Helper()
+		t.Setenv("KWT_TEST_ARGS", strings.Join(append([]string{"agent-hook"}, args...), "\n"))
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestKwtHelperProcess$")
+		output, err := cmd.CombinedOutput()
+		return string(output), err
+	}
+
+	path := filepath.Join(home, ".claude", "settings.json")
+	foreignCmd := "kwt agent-hook run --agent claude --source kwt-tmux-agent-state"
+	foreignJSON := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + foreignCmd + `","_managedBy":"skillshare:kwt"}]}]}}`
+	require.NoError(t, os.WriteFile(path, []byte(foreignJSON), 0o600))
+
+	// Status shows the foreign hook as present, naming its owner, and not owned by kwt.
+	statusOut := run("status")
+	assert.Contains(t, statusOut, "Claude Code")
+	assert.Contains(t, statusOut, "present, managed by skillshare (not owned by kwt)")
+	assert.Contains(t, statusOut, "--replace")
+
+	// Status JSON includes the foreign entry with installed=false and current=false.
+	statusJSON := run("status", "--json")
+	var statusPayload struct {
+		Agents []struct {
+			Agent     string `json:"agent"`
+			Installed bool   `json:"installed"`
+			Current   bool   `json:"current"`
+			Foreign   []struct {
+				Event     string `json:"event"`
+				Command   string `json:"command"`
+				ManagedBy string `json:"managed_by"`
+			} `json:"foreign"`
+		} `json:"agents"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(statusJSON), &statusPayload))
+	var foundClaude bool
+	for _, agent := range statusPayload.Agents {
+		if agent.Agent != "claude" {
+			continue
+		}
+		foundClaude = true
+		assert.False(t, agent.Installed)
+		assert.False(t, agent.Current)
+		require.Len(t, agent.Foreign, 1)
+		assert.Equal(t, "Stop", agent.Foreign[0].Event)
+		assert.Equal(t, foreignCmd, agent.Foreign[0].Command)
+		assert.Equal(t, "skillshare", agent.Foreign[0].ManagedBy)
+	}
+	require.True(t, foundClaude)
+
+	// Install without --replace exits non-zero, names skillshare, and leaves the file untouched.
+	installOut, err := runAllowError("install", "--agent", "claude")
+	require.Error(t, err)
+	assert.Contains(t, installOut, "Skipped Claude Code hooks")
+	assert.Contains(t, installOut, "managed by skillshare")
+	assert.Contains(t, installOut, "--replace")
+	afterInstall, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, foreignJSON, string(afterInstall))
+
+	// Install --dry-run --json reports foreign hooks as clean JSON and exits non-zero.
+	planOut, err := runAllowError("install", "--agent", "claude", "--dry-run", "--json")
+	require.Error(t, err)
+	var planPayload struct {
+		DryRun bool `json:"dry_run"`
+		Agents []struct {
+			Agent   string `json:"agent"`
+			Changed bool   `json:"changed"`
+			Foreign []struct {
+				ManagedBy string `json:"managed_by"`
+			} `json:"foreign"`
+		} `json:"agents"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(planOut), &planPayload), planOut)
+	require.True(t, planPayload.DryRun)
+	require.Len(t, planPayload.Agents, 1)
+	assert.False(t, planPayload.Agents[0].Changed)
+	require.Len(t, planPayload.Agents[0].Foreign, 1)
+	assert.Equal(t, "skillshare", planPayload.Agents[0].Foreign[0].ManagedBy)
+
+	// Uninstall without --replace exits non-zero, names skillshare, and leaves the file untouched.
+	uninstallOut, err := runAllowError("uninstall", "--agent", "claude")
+	require.Error(t, err)
+	assert.Contains(t, uninstallOut, "Kept 1 hook for Claude Code")
+	assert.Contains(t, uninstallOut, "managed by skillshare")
+	assert.Contains(t, uninstallOut, "--replace")
+	afterUninstall, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, foreignJSON, string(afterUninstall))
+
+	// Install --replace takes over the foreign hook.
+	replaceOut := run("install", "--agent", "claude", "--replace")
+	assert.Contains(t, replaceOut, "Installed Claude Code hooks")
+	statusAfter := run("status")
+	assert.Contains(t, statusAfter, "Claude Code          installed")
+
+	// Uninstall --replace removes a foreign hook when explicitly asked.
+	require.NoError(t, os.WriteFile(path, []byte(foreignJSON), 0o600))
+	forceUninstallOut := run("uninstall", "--agent", "claude", "--replace")
+	assert.Contains(t, forceUninstallOut, "Removed Claude Code hooks")
+	afterForce, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(afterForce), "kwt-tmux-agent-state")
+}
+
 // TestAgentHookRunHelperProcess is the kwt process the tests below start. It
 // goes through Execute with the real arguments, as an agent's hook would.
 func TestAgentHookRunHelperProcess(t *testing.T) {

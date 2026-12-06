@@ -204,6 +204,23 @@ func TmuxExecutable() (string, error) {
 	return "", errors.New("tmux not found")
 }
 
+// ForeignHook describes a hook containing kwt's marker that kwt did not write.
+type ForeignHook struct {
+	Event     string `json:"event"`
+	Matcher   string `json:"matcher,omitempty"`
+	Command   string `json:"command"`
+	ManagedBy string `json:"managed_by,omitempty"`
+}
+
+// Options configures hook installation and removal.
+type Options struct {
+	Executable     string
+	Exact          bool
+	Agents         []agenthook.Agent
+	DryRun         bool
+	ReplaceForeign bool
+}
+
 // Status reports one agent's hook installation.
 type Status struct {
 	Agent       agenthook.Agent `json:"agent"`
@@ -211,63 +228,87 @@ type Status struct {
 	ConfigPath  string          `json:"config_path"`
 	// Available reports whether the agent's config directory exists.
 	Available bool `json:"available"`
-	// Installed reports whether any kwt hook command is present.
+	// Installed reports whether any kwt-owned hook command is present.
 	Installed bool `json:"installed"`
 	// Current reports whether the installed hooks match this executable
-	// and event set exactly.
+	// and event set exactly, with no foreign marker hooks remaining.
 	Current bool `json:"current"`
+	// Foreign lists marker hooks present in ConfigPath that kwt did not write.
+	Foreign []ForeignHook `json:"foreign,omitempty"`
 }
 
 // Install writes kwt's hooks into each agent's user config. With no agents,
 // it targets every supported agent whose config directory already exists.
 // Claude Code and Codex hooks that run another kwt that still exists stay as
 // they are, so an update that moves kwt does not make Codex ask for trust
-// again; exact moves them to executable. dryRun only plans the changes.
-func Install(executable string, exact bool, agents []agenthook.Agent, dryRun bool) ([]agenthook.Result, error) {
-	targets, err := installTargets(agents)
+// again; Exact moves them to Executable. Foreign marker hooks are left alone
+// and returned in Result.Foreign with agenthook.ErrForeignHook unless
+// ReplaceForeign is set. DryRun only plans the changes.
+func Install(opts Options) ([]agenthook.Result, error) {
+	targets, err := installTargets(opts.Agents)
 	if err != nil {
 		return nil, err
 	}
 	results := make([]agenthook.Result, 0, len(targets))
+	var foreignErr error
 	for _, agent := range targets {
 		operation := agenthook.Install
-		if dryRun {
+		if opts.DryRun {
 			operation = agenthook.PlanInstall
 		}
-		result, err := operation(agent, installOptions(agent, executable, exact))
+		hookOpts := installOptions(agent, opts.Executable, opts.Exact)
+		hookOpts.ReplaceForeign = opts.ReplaceForeign
+		result, err := operation(agent, hookOpts)
 		if err != nil {
+			if errors.Is(err, agenthook.ErrForeignHook) {
+				results = append(results, result)
+				foreignErr = agenthook.ErrForeignHook
+				continue
+			}
 			return results, err
 		}
 		results = append(results, result)
 	}
-	return results, nil
+	return results, foreignErr
 }
 
 // Uninstall removes kwt's hooks. With no agents, it checks every supported
-// agent and reports only configs that changed. dryRun only plans the changes.
-func Uninstall(agents []agenthook.Agent, dryRun bool) ([]agenthook.Result, error) {
+// agent and reports only configs that changed or hold foreign marker hooks.
+// Foreign marker hooks stay untouched and return agenthook.ErrForeignHook
+// unless ReplaceForeign is set. DryRun only plans the changes.
+func Uninstall(opts Options) ([]agenthook.Result, error) {
+	agents := opts.Agents
 	if len(agents) == 0 {
 		agents = allAgents()
 	}
 	results := []agenthook.Result{}
+	var foreignErr error
 	for _, agent := range agents {
 		operation := agenthook.Uninstall
-		if dryRun {
+		if opts.DryRun {
 			operation = agenthook.PlanUninstall
 		}
-		result, err := operation(agent, "", Marker)
+		result, err := operation(agent, uninstallOptions(agent, opts))
 		if err != nil {
+			if errors.Is(err, agenthook.ErrForeignHook) {
+				if result.Changed || len(result.Foreign) > 0 {
+					results = append(results, result)
+				}
+				foreignErr = agenthook.ErrForeignHook
+				continue
+			}
 			return results, err
 		}
 		if result.Changed {
 			results = append(results, result)
 		}
 	}
-	return results, nil
+	return results, foreignErr
 }
 
 // Statuses reports every supported agent's installation for executable. With
-// exact, hooks that run another kwt are not current.
+// exact, hooks that run another kwt are not current. Foreign marker hooks are
+// reported in Status.Foreign without failing the status check.
 func Statuses(executable string, exact bool) ([]Status, error) {
 	statuses := []Status{}
 	for _, profile := range agenthook.Profiles() {
@@ -282,22 +323,57 @@ func Statuses(executable string, exact bool) ([]Status, error) {
 			Available:   isDirectory(filepath.Dir(path)),
 		}
 		if status.Available {
-			removal, err := agenthook.PlanUninstall(profile.Agent, "", Marker)
-			if err != nil {
+			hookOpts := installOptions(profile.Agent, executable, exact)
+			removal, err := agenthook.PlanUninstall(profile.Agent, hookOpts)
+			if err != nil && !errors.Is(err, agenthook.ErrForeignHook) {
 				return nil, err
 			}
 			status.Installed = removal.Changed
+			foreign := removal.Foreign
 			if status.Installed {
-				install, err := agenthook.PlanInstall(profile.Agent, installOptions(profile.Agent, executable, exact))
-				if err != nil {
+				install, err := agenthook.PlanInstall(profile.Agent, hookOpts)
+				if err != nil && !errors.Is(err, agenthook.ErrForeignHook) {
 					return nil, err
 				}
-				status.Current = !install.Changed
+				if len(foreign) == 0 {
+					foreign = install.Foreign
+				}
+				status.Current = !install.Changed && len(foreign) == 0
 			}
+			status.Foreign = ToForeignHooks(foreign)
 		}
 		statuses = append(statuses, status)
 	}
 	return statuses, nil
+}
+
+// ToForeignHooks converts agenthook.ForeignHook values into JSON-ready records.
+func ToForeignHooks(hooks []agenthook.ForeignHook) []ForeignHook {
+	if len(hooks) == 0 {
+		return nil
+	}
+	out := make([]ForeignHook, len(hooks))
+	for i, hook := range hooks {
+		out[i] = ForeignHook{
+			Event:     hook.Event,
+			Matcher:   hook.Matcher,
+			Command:   hook.Command,
+			ManagedBy: hook.ManagedBy,
+		}
+	}
+	return out
+}
+
+func uninstallOptions(agent agenthook.Agent, opts Options) agenthook.InstallOptions {
+	if strings.TrimSpace(opts.Executable) != "" {
+		hookOpts := installOptions(agent, opts.Executable, opts.Exact)
+		hookOpts.ReplaceForeign = opts.ReplaceForeign
+		return hookOpts
+	}
+	return agenthook.InstallOptions{
+		Marker:         Marker,
+		ReplaceForeign: opts.ReplaceForeign,
+	}
 }
 
 func installOptions(agent agenthook.Agent, executable string, exact bool) agenthook.InstallOptions {

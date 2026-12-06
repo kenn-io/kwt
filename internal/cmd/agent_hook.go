@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -22,6 +23,7 @@ var (
 	agentHookExecutable string
 	agentHookJSON       bool
 	agentHookDryRun     bool
+	agentHookReplace    bool
 	agentHookRunAgent   string
 	agentHookRunSource  string
 )
@@ -52,11 +54,13 @@ var agentHookInstallCmd = &cobra.Command{
 	Short: "Install agent hooks for this user",
 	Long: `Install kwt's hooks into each supported agent's user config. Without
 --agent, every supported agent whose config directory exists is updated.
-Reinstalling replaces kwt's earlier hooks and keeps hooks owned by others.
-Use --dry-run to preview changes without writing.`,
+Reinstalling replaces kwt's earlier hooks and leaves hooks written by other
+managers alone unless --replace is passed. Use --dry-run to preview changes
+without writing.`,
 	Example: `  kwt agent-hook install
   kwt agent-hook install --agent claude --agent codex
-  kwt agent-hook install --dry-run`,
+  kwt agent-hook install --dry-run
+  kwt agent-hook install --replace`,
 	Args: cobra.NoArgs,
 	RunE: runAgentHookInstall,
 }
@@ -64,9 +68,11 @@ Use --dry-run to preview changes without writing.`,
 var agentHookUninstallCmd = &cobra.Command{
 	Use:   "uninstall",
 	Short: "Remove kwt's agent hooks",
-	Long:  "Remove kwt's agent hooks. Use --dry-run to preview changes without writing.",
-	Args:  cobra.NoArgs,
-	RunE:  runAgentHookUninstall,
+	Long: `Remove kwt's agent hooks while leaving hooks written by other managers
+alone unless --replace is passed. Use --dry-run to preview changes without
+writing.`,
+	Args: cobra.NoArgs,
+	RunE: runAgentHookUninstall,
 }
 
 var agentHookStatusCmd = &cobra.Command{
@@ -95,6 +101,7 @@ func init() {
 	for _, command := range []*cobra.Command{agentHookInstallCmd, agentHookUninstallCmd} {
 		command.Flags().StringSliceVar(&agentHookAgents, "agent", nil, "Agent to update (repeatable)")
 		command.Flags().BoolVar(&agentHookDryRun, "dry-run", false, "Preview config changes without writing")
+		command.Flags().BoolVar(&agentHookReplace, "replace", false, "Take over or remove hooks containing kwt's marker written by another manager")
 	}
 	for _, command := range []*cobra.Command{agentHookInstallCmd, agentHookStatusCmd} {
 		command.Flags().StringVar(&agentHookExecutable, "executable", "", "kwt path written into hooks, replacing hooks that run another kwt (default: this executable)")
@@ -115,15 +122,29 @@ func runAgentHookInstall(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	results, err := agentstate.Install(executable, exact, agents, agentHookDryRun)
+	results, err := agentstate.Install(agentstate.Options{
+		Executable:     executable,
+		Exact:          exact,
+		Agents:         agents,
+		DryRun:         agentHookDryRun,
+		ReplaceForeign: agentHookReplace,
+	})
+	var foreignErr error
 	if err != nil {
-		return err
+		if !errors.Is(err, agenthook.ErrForeignHook) {
+			return err
+		}
+		foreignErr = err
 	}
 	if agentHookJSON {
 		if agentHookDryRun {
-			return writeAgentHookPlan(cmd, results)
+			if err := writeAgentHookPlan(cmd, results); err != nil {
+				return err
+			}
+		} else if err := writeAgentHookStatuses(cmd, executable, exact); err != nil {
+			return err
 		}
-		return writeAgentHookStatuses(cmd, executable, exact)
+		return finishForeignHookError(cmd, foreignErr)
 	}
 	if len(results) == 0 {
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), "No supported agent config directories found.")
@@ -131,6 +152,24 @@ func runAgentHookInstall(cmd *cobra.Command, _ []string) error {
 	}
 	for _, result := range results {
 		profile, _ := agenthook.LookupProfile(result.Agent)
+		if len(result.Foreign) > 0 {
+			verb := "Skipped"
+			if agentHookDryRun {
+				verb = "Would skip"
+			}
+			owner := foreignOwnerSummary(agentstate.ToForeignHooks(result.Foreign))
+			if _, err := fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"%s %s hooks in %s (%s; rerun with --replace to take over):\n",
+				verb, profile.DisplayName, result.ConfigPath, owner,
+			); err != nil {
+				return err
+			}
+			if err := writeForeignHookLines(cmd, result.Foreign); err != nil {
+				return err
+			}
+			continue
+		}
 		verb := "Installed"
 		if agentHookDryRun {
 			verb = "Would install"
@@ -151,7 +190,7 @@ func runAgentHookInstall(cmd *cobra.Command, _ []string) error {
 			}
 		}
 	}
-	return nil
+	return finishForeignHookError(cmd, foreignErr)
 }
 
 func runAgentHookUninstall(cmd *cobra.Command, _ []string) error {
@@ -159,44 +198,83 @@ func runAgentHookUninstall(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	results, err := agentstate.Uninstall(agents, agentHookDryRun)
+	executable, exact, err := hookExecutable()
 	if err != nil {
 		return err
 	}
-	if agentHookJSON {
-		if agentHookDryRun {
-			return writeAgentHookPlan(cmd, results)
-		}
-		executable, exact, err := hookExecutable()
-		if err != nil {
+	results, err := agentstate.Uninstall(agentstate.Options{
+		Executable:     executable,
+		Exact:          exact,
+		Agents:         agents,
+		DryRun:         agentHookDryRun,
+		ReplaceForeign: agentHookReplace,
+	})
+	var foreignErr error
+	if err != nil {
+		if !errors.Is(err, agenthook.ErrForeignHook) {
 			return err
 		}
-		return writeAgentHookStatuses(cmd, executable, exact)
+		foreignErr = err
+	}
+	if agentHookJSON {
+		if agentHookDryRun {
+			if err := writeAgentHookPlan(cmd, results); err != nil {
+				return err
+			}
+		} else if err := writeAgentHookStatuses(cmd, executable, exact); err != nil {
+			return err
+		}
+		return finishForeignHookError(cmd, foreignErr)
 	}
 	for _, result := range results {
 		profile, _ := agenthook.LookupProfile(result.Agent)
-		verb := "Removed"
-		if agentHookDryRun {
-			verb = "Would remove"
+		if result.Changed {
+			verb := "Removed"
+			if agentHookDryRun {
+				verb = "Would remove"
+			}
+			if _, err := fmt.Fprintf(
+				cmd.OutOrStdout(), "%s %s hooks from %s\n", verb, profile.DisplayName, result.ConfigPath,
+			); err != nil {
+				return err
+			}
 		}
-		if _, err := fmt.Fprintf(
-			cmd.OutOrStdout(), "%s %s hooks from %s\n", verb, profile.DisplayName, result.ConfigPath,
-		); err != nil {
-			return err
+		if len(result.Foreign) > 0 {
+			verb := "Kept"
+			if agentHookDryRun {
+				verb = "Would keep"
+			}
+			owner := foreignOwnerSummary(agentstate.ToForeignHooks(result.Foreign))
+			if _, err := fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"%s %s for %s in %s (%s; rerun with --replace to remove):\n",
+				verb, pluralHook(len(result.Foreign)), profile.DisplayName, result.ConfigPath, owner,
+			); err != nil {
+				return err
+			}
+			if err := writeForeignHookLines(cmd, result.Foreign); err != nil {
+				return err
+			}
 		}
 	}
-	return nil
+	return finishForeignHookError(cmd, foreignErr)
 }
 
 func writeAgentHookPlan(cmd *cobra.Command, results []agenthook.Result) error {
 	type change struct {
-		Agent      agenthook.Agent `json:"agent"`
-		ConfigPath string          `json:"config_path"`
-		Changed    bool            `json:"changed"`
+		Agent      agenthook.Agent          `json:"agent"`
+		ConfigPath string                   `json:"config_path"`
+		Changed    bool                     `json:"changed"`
+		Foreign    []agentstate.ForeignHook `json:"foreign,omitempty"`
 	}
 	changes := make([]change, 0, len(results))
 	for _, result := range results {
-		changes = append(changes, change{result.Agent, result.ConfigPath, result.Changed})
+		changes = append(changes, change{
+			Agent:      result.Agent,
+			ConfigPath: result.ConfigPath,
+			Changed:    result.Changed,
+			Foreign:    agentstate.ToForeignHooks(result.Foreign),
+		})
 	}
 	encoder := json.NewEncoder(cmd.OutOrStdout())
 	encoder.SetIndent("", "  ")
@@ -219,20 +297,110 @@ func runAgentHookStatus(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	for _, status := range statuses {
-		state := "not set up"
-		switch {
-		case status.Current:
-			state = "installed"
-		case status.Installed:
-			state = "installed for another kwt; reinstall to update"
-		case status.Available:
-			state = "not installed"
-		}
+		state := formatAgentHookStatus(status)
 		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%-20s %s\n", status.DisplayName, state); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func formatAgentHookStatus(status agentstate.Status) string {
+	switch {
+	case len(status.Foreign) > 0 && status.Installed:
+		return fmt.Sprintf(
+			"installed, plus %s (%s); reinstall with --replace to take over",
+			pluralForeignHook(len(status.Foreign)), foreignOwnerStatus(status.Foreign),
+		)
+	case len(status.Foreign) > 0:
+		return fmt.Sprintf(
+			"present, %s; reinstall with --replace to take over",
+			foreignOwnerStatus(status.Foreign),
+		)
+	case status.Current:
+		return "installed"
+	case status.Installed:
+		return "installed for another kwt; reinstall to update"
+	case status.Available:
+		return "not installed"
+	default:
+		return "not set up"
+	}
+}
+
+func finishForeignHookError(cmd *cobra.Command, foreignErr error) error {
+	if foreignErr == nil {
+		return nil
+	}
+	cmd.Root().SilenceErrors = true
+	cmd.SilenceUsage = true
+	return foreignErr
+}
+
+func writeForeignHookLines(cmd *cobra.Command, hooks []agenthook.ForeignHook) error {
+	for _, hook := range hooks {
+		owner := "not owned by kwt"
+		if hook.ManagedBy != "" {
+			owner = "managed by " + hook.ManagedBy
+		}
+		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "  %s: %s (%s)\n", hook.Event, hook.Command, owner); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func foreignOwnerSummary(hooks []agentstate.ForeignHook) string {
+	managers, hasUnknown := foreignManagers(hooks)
+	switch {
+	case len(managers) > 0 && !hasUnknown:
+		return "managed by " + strings.Join(managers, ", ")
+	case len(managers) > 0 && hasUnknown:
+		return "managed by " + strings.Join(managers, ", ") + " and another manager"
+	default:
+		return "not owned by kwt"
+	}
+}
+
+func foreignOwnerStatus(hooks []agentstate.ForeignHook) string {
+	managers, hasUnknown := foreignManagers(hooks)
+	switch {
+	case len(managers) > 0 && !hasUnknown:
+		return "managed by " + strings.Join(managers, ", ") + " (not owned by kwt)"
+	case len(managers) > 0 && hasUnknown:
+		return "managed by " + strings.Join(managers, ", ") + " and another manager (not owned by kwt)"
+	default:
+		return "not owned by kwt"
+	}
+}
+
+func foreignManagers(hooks []agentstate.ForeignHook) ([]string, bool) {
+	managers := []string{}
+	hasUnknown := false
+	for _, hook := range hooks {
+		if hook.ManagedBy != "" {
+			if !slices.Contains(managers, hook.ManagedBy) {
+				managers = append(managers, hook.ManagedBy)
+			}
+		} else {
+			hasUnknown = true
+		}
+	}
+	return managers, hasUnknown
+}
+
+func pluralHook(n int) string {
+	if n == 1 {
+		return "1 hook"
+	}
+	return fmt.Sprintf("%d hooks", n)
+}
+
+func pluralForeignHook(n int) string {
+	if n == 1 {
+		return "1 foreign hook"
+	}
+	return fmt.Sprintf("%d foreign hooks", n)
 }
 
 func writeAgentHookStatuses(cmd *cobra.Command, executable string, exact bool) error {

@@ -867,6 +867,7 @@ Herdr Core sessions have an agent waiting for you.
 kwt agent-hook install                  # every agent set up on this host
 kwt agent-hook install --agent codex
 kwt agent-hook install --dry-run        # preview changes
+kwt agent-hook install --replace        # take over hooks written by another manager
 kwt agent-hook uninstall --dry-run --json # list hooks that would be removed
 kwt agent-hook status --json
 kwt agent-hook uninstall
@@ -876,8 +877,11 @@ kwt agent-hook uninstall
 updates every supported agent whose config directory already exists. Naming an
 agent whose config directory is missing is an error. Reinstalling replaces
 kwt's earlier hooks, including ones that point at a different kwt path, and
-keeps hooks owned by other tools. Codex asks you to trust new hooks once
-through `/hooks`.
+leaves hooks containing kwt's marker written by another manager (such as
+Skillshare or a dotfiles repo) alone unless `--replace` is passed. `uninstall`
+similarly leaves foreign marker entries intact unless `--replace` is passed,
+reporting who owns each skipped entry and exiting non-zero. Codex asks you to
+trust new hooks once through `/hooks`.
 
 Use `--dry-run` with `install` or `uninstall` to preview config changes
 without writing files, running hooks, or granting trust. Preview JSON includes
@@ -924,10 +928,12 @@ session's hooks with the environment of the pane that started the server. The
 hook always exits successfully and ignores kwt configuration errors, so it
 never interrupts the agent.
 
-`status --json` reports each agent's `config_path` and whether it is
-`available` (config directory exists), `installed` (any kwt hook present), and
-`current` (hooks match this kwt executable and event set). Pass
-`--executable` to install or compare a different kwt path.
+`status --json` reports each agent's `config_path`, whether it is `available`
+(config directory exists), `installed` (any kwt-owned hook present), `current`
+(hooks match this kwt executable and event set with no foreign marker hooks),
+and any `foreign` marker hooks present in that config (`event`, `matcher`,
+`command`, and `managed_by`). Pass `--executable` to install or compare a
+different kwt path.
 
 A plain `install` leaves Claude Code and Codex hooks that run another kwt
 alone while that kwt still exists, so updating an app that ships its own kwt

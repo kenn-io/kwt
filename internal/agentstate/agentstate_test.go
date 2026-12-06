@@ -84,7 +84,7 @@ func TestInstallTargetsAgentsPresentOnHost(t *testing.T) {
 	home := isolateAgentConfig(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(home, ".claude"), 0o700))
 
-	results, err := Install("/opt/kwt/bin/kwt", false, nil, false)
+	results, err := Install(Options{Executable: "/opt/kwt/bin/kwt"})
 	require.NoError(t, err)
 
 	require.Len(t, results, 1)
@@ -109,7 +109,7 @@ func TestInstallTargetsAgentsPresentOnHost(t *testing.T) {
 	assert.True(t, claude.Installed)
 	assert.False(t, claude.Current, "a moved executable needs reinstalling")
 
-	removed, err := Uninstall(nil, false)
+	removed, err := Uninstall(Options{Executable: "/opt/kwt/bin/kwt"})
 	require.NoError(t, err)
 	require.Len(t, removed, 1)
 	statuses, err = Statuses("/opt/kwt/bin/kwt", false)
@@ -127,17 +127,17 @@ func TestExactInstallMovesHooksOffAnotherKwt(t *testing.T) {
 	require.NoError(t, err)
 	stable := filepath.Join(t.TempDir(), "kwt")
 	codex := []agenthook.Agent{agenthook.AgentCodex}
-	_, err = Install(pinned, false, codex, false)
+	_, err = Install(Options{Executable: pinned, Agents: codex})
 	require.NoError(t, err)
 
-	kept, err := Install(stable, false, codex, false)
+	kept, err := Install(Options{Executable: stable, Agents: codex})
 	require.NoError(t, err)
 	assert.False(t, kept[0].Changed)
 	statuses, err := Statuses(stable, true)
 	require.NoError(t, err)
 	assert.False(t, findStatus(t, statuses, agenthook.AgentCodex).Current, "the hooks still run the other kwt")
 
-	moved, err := Install(stable, true, codex, false)
+	moved, err := Install(Options{Executable: stable, Exact: true, Agents: codex})
 	require.NoError(t, err)
 	assert.True(t, moved[0].Changed)
 	commands := codexHookCommands(t, filepath.Join(home, ".codex", "hooks.json"))
@@ -178,7 +178,7 @@ func codexHookCommands(t *testing.T, path string) []string {
 func TestInstallRejectsNamedAgentWithoutConfigDirectory(t *testing.T) {
 	isolateAgentConfig(t)
 
-	_, err := Install("/opt/kwt/bin/kwt", false, []agenthook.Agent{agenthook.AgentCodex}, false)
+	_, err := Install(Options{Executable: "/opt/kwt/bin/kwt", Agents: []agenthook.Agent{agenthook.AgentCodex}})
 
 	require.ErrorContains(t, err, "Codex")
 }
@@ -267,26 +267,26 @@ func TestInstallUninstallDryRun(t *testing.T) {
 	}
 	executable, err := os.Executable()
 	require.NoError(t, err)
-	preview, err := Install(executable, false, nil, true)
+	preview, err := Install(Options{Executable: executable, DryRun: true})
 	require.NoError(t, err)
 	require.Len(t, preview, 2)
 	for _, result := range preview {
 		assert.True(t, result.Changed)
 		assert.NoFileExists(t, result.ConfigPath)
 	}
-	_, err = Install(executable, false, nil, false)
+	_, err = Install(Options{Executable: executable})
 	require.NoError(t, err)
-	preview, err = Install(executable, false, nil, true)
+	preview, err = Install(Options{Executable: executable, DryRun: true})
 	require.NoError(t, err)
 	for _, result := range preview {
 		assert.False(t, result.Changed)
 	}
 	codex := []agenthook.Agent{agenthook.AgentCodex}
 	moved := filepath.Join(t.TempDir(), "kwt")
-	kept, err := Install(moved, false, codex, true)
+	kept, err := Install(Options{Executable: moved, Agents: codex, DryRun: true})
 	require.NoError(t, err)
 	assert.False(t, kept[0].Changed)
-	changed, err := Install(moved, true, codex, true)
+	changed, err := Install(Options{Executable: moved, Exact: true, Agents: codex, DryRun: true})
 	require.NoError(t, err)
 	assert.True(t, changed[0].Changed)
 
@@ -301,16 +301,193 @@ func TestInstallUninstallDryRun(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, data, 0o600))
 	claude := []agenthook.Agent{agenthook.AgentClaude}
-	removed, err := Uninstall(claude, true)
+	removed, err := Uninstall(Options{Executable: executable, Agents: claude, DryRun: true})
 	require.NoError(t, err)
 	require.Len(t, removed, 1)
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, data, after)
-	_, err = Uninstall(claude, false)
+	_, err = Uninstall(Options{Executable: executable, Agents: claude})
 	require.NoError(t, err)
 	after, err = os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Contains(t, string(after), "other-tool")
 	assert.NotContains(t, string(after), Marker)
+}
+
+func TestForeignHookLeftAloneUntilReplaced(t *testing.T) {
+	home := isolateAgentConfig(t)
+	claudeDir := filepath.Join(home, ".claude")
+	codexDir := filepath.Join(home, ".codex")
+	require.NoError(t, os.MkdirAll(claudeDir, 0o700))
+	require.NoError(t, os.MkdirAll(codexDir, 0o700))
+
+	foreignCmd := "kwt agent-hook run --agent claude " + Marker
+	settingsPath := filepath.Join(claudeDir, "settings.json")
+	foreignJSON := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"` + foreignCmd + `","_managedBy":"skillshare:kwt"}]}]}}`
+	require.NoError(t, os.WriteFile(settingsPath, []byte(foreignJSON), 0o600))
+
+	// Install skips Claude (leaving the foreign entry untouched), reports its
+	// manager, and still installs Codex.
+	results, err := Install(Options{Executable: "/opt/kwt/bin/kwt"})
+	require.ErrorIs(t, err, agenthook.ErrForeignHook)
+	require.Len(t, results, 2)
+	var claudeRes, codexRes agenthook.Result
+	for _, res := range results {
+		switch res.Agent {
+		case agenthook.AgentClaude:
+			claudeRes = res
+		case agenthook.AgentCodex:
+			codexRes = res
+		}
+	}
+	assert.False(t, claudeRes.Changed)
+	require.Len(t, claudeRes.Foreign, 1)
+	assert.Equal(t, "Stop", claudeRes.Foreign[0].Event)
+	assert.Equal(t, foreignCmd, claudeRes.Foreign[0].Command)
+	assert.Equal(t, "skillshare", claudeRes.Foreign[0].ManagedBy)
+	assert.True(t, codexRes.Changed)
+
+	afterInstall, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	assert.Equal(t, foreignJSON, string(afterInstall))
+
+	// Statuses reports Claude's foreign entry as present but not owned without failing.
+	statuses, err := Statuses("/opt/kwt/bin/kwt", false)
+	require.NoError(t, err)
+	claudeStatus := findStatus(t, statuses, agenthook.AgentClaude)
+	assert.True(t, claudeStatus.Available)
+	assert.False(t, claudeStatus.Installed)
+	assert.False(t, claudeStatus.Current)
+	require.Len(t, claudeStatus.Foreign, 1)
+	assert.Equal(t, "skillshare", claudeStatus.Foreign[0].ManagedBy)
+	assert.True(t, findStatus(t, statuses, agenthook.AgentCodex).Current)
+
+	// Uninstall leaves Claude's foreign hook untouched and removes Codex's owned hooks.
+	uninstalled, err := Uninstall(Options{Executable: "/opt/kwt/bin/kwt"})
+	require.ErrorIs(t, err, agenthook.ErrForeignHook)
+	require.Len(t, uninstalled, 2)
+	afterUninstall, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	assert.Equal(t, foreignJSON, string(afterUninstall))
+
+	// Install with ReplaceForeign takes over Claude's foreign hook cleanly.
+	replaced, err := Install(Options{
+		Executable:     "/opt/kwt/bin/kwt",
+		Agents:         []agenthook.Agent{agenthook.AgentClaude},
+		ReplaceForeign: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, replaced, 1)
+	assert.True(t, replaced[0].Changed)
+	assert.Empty(t, replaced[0].Foreign)
+
+	statuses, err = Statuses("/opt/kwt/bin/kwt", false)
+	require.NoError(t, err)
+	claudeStatus = findStatus(t, statuses, agenthook.AgentClaude)
+	assert.True(t, claudeStatus.Installed)
+	assert.True(t, claudeStatus.Current)
+	assert.Empty(t, claudeStatus.Foreign)
+
+	// Uninstall with ReplaceForeign removes a foreign hook when explicitly asked.
+	require.NoError(t, os.WriteFile(settingsPath, []byte(foreignJSON), 0o600))
+	removed, err := Uninstall(Options{
+		Executable:     "/opt/kwt/bin/kwt",
+		Agents:         []agenthook.Agent{agenthook.AgentClaude},
+		ReplaceForeign: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, removed, 1)
+	assert.True(t, removed[0].Changed)
+	afterForceUninstall, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(afterForceUninstall), Marker)
+}
+
+func TestUninstallRemovesOwnedHooksWhileKeepingForeignEntry(t *testing.T) {
+	home := isolateAgentConfig(t)
+	claudeDir := filepath.Join(home, ".claude")
+	require.NoError(t, os.MkdirAll(claudeDir, 0o700))
+
+	_, err := Install(Options{
+		Executable: "/opt/kwt/bin/kwt",
+		Agents:     []agenthook.Agent{agenthook.AgentClaude},
+	})
+	require.NoError(t, err)
+
+	// Add a foreign marker entry alongside kwt's owned hooks.
+	settingsPath := filepath.Join(claudeDir, "settings.json")
+	data, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	var settings map[string]any
+	require.NoError(t, json.Unmarshal(data, &settings))
+	hooks := settings["hooks"].(map[string]any)
+	foreignCmd := "custom-wrapper agent-hook run --agent claude " + Marker
+	hooks["Stop"] = append(hooks["Stop"].([]any), map[string]any{
+		"hooks": []any{map[string]any{
+			"type":       "command",
+			"command":    foreignCmd,
+			"_managedBy": "dotfiles",
+		}},
+	})
+	mixed, err := json.Marshal(settings)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(settingsPath, mixed, 0o600))
+
+	// Status reports both kwt-owned installation and the foreign entry (not current).
+	statuses, err := Statuses("/opt/kwt/bin/kwt", false)
+	require.NoError(t, err)
+	claudeStatus := findStatus(t, statuses, agenthook.AgentClaude)
+	assert.True(t, claudeStatus.Installed)
+	assert.False(t, claudeStatus.Current)
+	require.Len(t, claudeStatus.Foreign, 1)
+	assert.Equal(t, "dotfiles", claudeStatus.Foreign[0].ManagedBy)
+
+	// Uninstall removes kwt's owned hooks while preserving the foreign entry.
+	removed, err := Uninstall(Options{
+		Executable: "/opt/kwt/bin/kwt",
+		Agents:     []agenthook.Agent{agenthook.AgentClaude},
+	})
+	require.ErrorIs(t, err, agenthook.ErrForeignHook)
+	require.Len(t, removed, 1)
+	assert.True(t, removed[0].Changed)
+	require.Len(t, removed[0].Foreign, 1)
+	assert.Equal(t, "dotfiles", removed[0].Foreign[0].ManagedBy)
+
+	after, err := os.ReadFile(settingsPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(after), foreignCmd)
+	assert.NotContains(t, string(after), "/opt/kwt/bin/kwt")
+}
+
+func TestPreSidecarHooksAdoptCleanlyWithoutReplace(t *testing.T) {
+	home := isolateAgentConfig(t)
+	claudeDir := filepath.Join(home, ".claude")
+	require.NoError(t, os.MkdirAll(claudeDir, 0o700))
+
+	// PlanInstall generates the exact pre-sidecar config without writing a sidecar.
+	planned, err := Install(Options{
+		Executable: "/opt/kwt/bin/kwt",
+		Agents:     []agenthook.Agent{agenthook.AgentClaude},
+		DryRun:     true,
+	})
+	require.NoError(t, err)
+	require.Len(t, planned, 1)
+	require.NoError(t, os.WriteFile(planned[0].ConfigPath, planned[0].Data, 0o600))
+	assert.NoFileExists(t, filepath.Join(claudeDir, ".settings.json.agenthook"))
+
+	statuses, err := Statuses("/opt/kwt/bin/kwt", false)
+	require.NoError(t, err)
+	claudeStatus := findStatus(t, statuses, agenthook.AgentClaude)
+	assert.True(t, claudeStatus.Installed)
+	assert.True(t, claudeStatus.Current)
+	assert.Empty(t, claudeStatus.Foreign)
+
+	removed, err := Uninstall(Options{
+		Executable: "/opt/kwt/bin/kwt",
+		Agents:     []agenthook.Agent{agenthook.AgentClaude},
+	})
+	require.NoError(t, err)
+	require.Len(t, removed, 1)
+	assert.True(t, removed[0].Changed)
 }
