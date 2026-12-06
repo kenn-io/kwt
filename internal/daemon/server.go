@@ -502,10 +502,23 @@ var allowedProblemDetailTypes = map[service.Code]map[string]problemDetailType{
 		"worktree_removed": detailBool, "branch_deleted": detailBool,
 		"registry_unregistered": detailBool,
 	},
+	service.InventoryTimeout: {
+		"lock_holder_pid": detailNumber, "lock_holder_command": detailString,
+	},
+	service.InventoryFailed: {
+		"lock_holder_pid": detailNumber, "lock_holder_command": detailString,
+	},
 	service.Busy: {
 		"path": detailString, "branch": detailString, "reason": detailString,
 		"worktree_removed": detailBool, "branch_deleted": detailBool,
 		"registry_unregistered": detailBool,
+		"lock_holder_pid":       detailNumber, "lock_holder_command": detailString,
+	},
+	service.ProtectedEndpointInventoryIncomplete: {
+		"lock_holder_pid": detailNumber, "lock_holder_command": detailString,
+	},
+	service.OperationOutcomeUnknown: {
+		"lock_holder_pid": detailNumber, "lock_holder_command": detailString,
 	},
 	service.Internal: {
 		"path": detailString, "branch": detailString, "worktree_removed": detailBool,
