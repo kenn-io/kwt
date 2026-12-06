@@ -42,23 +42,24 @@ type Failure struct {
 }
 
 type Status struct {
-	Service       string     `json:"service"`
-	State         State      `json:"state"`
-	Home          string     `json:"home"`
-	Endpoint      string     `json:"endpoint"`
-	PID           int        `json:"pid"`
-	Version       string     `json:"version"`
-	Revision      string     `json:"revision"`
-	RevisionTime  string     `json:"revision_time"`
-	SchemaMajor   int        `json:"schema_major"`
-	SchemaVersion string     `json:"schema_version"`
-	Capabilities  []string   `json:"capabilities"`
-	StartedAt     time.Time  `json:"started_at"`
-	UptimeSeconds int64      `json:"uptime_seconds"`
-	ActiveWork    int        `json:"active_work"`
-	ActiveLeases  int        `json:"active_leases"`
-	DrainDeadline *time.Time `json:"drain_deadline,omitempty"`
-	LastError     *Failure   `json:"last_error,omitempty"`
+	Service                 string     `json:"service"`
+	State                   State      `json:"state"`
+	Home                    string     `json:"home"`
+	Endpoint                string     `json:"endpoint"`
+	PID                     int        `json:"pid"`
+	Version                 string     `json:"version"`
+	Revision                string     `json:"revision"`
+	RevisionTime            string     `json:"revision_time"`
+	SchemaMajor             int        `json:"schema_major"`
+	SchemaVersion           string     `json:"schema_version"`
+	Capabilities            []string   `json:"capabilities"`
+	StartedAt               time.Time  `json:"started_at"`
+	UptimeSeconds           int64      `json:"uptime_seconds"`
+	ActiveWork              int        `json:"active_work"`
+	OldestActiveWorkSeconds *int64     `json:"oldest_active_work_seconds,omitempty"`
+	ActiveLeases            int        `json:"active_leases"`
+	DrainDeadline           *time.Time `json:"drain_deadline,omitempty"`
+	LastError               *Failure   `json:"last_error,omitempty"`
 }
 
 type ShutdownRequest struct {

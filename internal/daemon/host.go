@@ -58,6 +58,10 @@ func (s *hostStatus) Status(now time.Time) Status {
 	snapshot := s.gate.Snapshot()
 	status.ActiveWork = snapshot.ActiveWork
 	status.ActiveLeases = snapshot.ActiveLeases
+	if snapshot.ActiveWork > 0 && !snapshot.OldestWorkStartedAt.IsZero() {
+		age := max(now.Sub(snapshot.OldestWorkStartedAt), 0)
+		status.OldestActiveWorkSeconds = new(int64(age / time.Second))
+	}
 	status.UptimeSeconds = int64(now.Sub(status.StartedAt).Seconds())
 	if snapshot.Draining {
 		status.State = StateDraining

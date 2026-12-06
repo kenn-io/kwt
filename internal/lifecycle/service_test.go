@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -399,4 +400,64 @@ func TestServiceReportsRefreshingUntilEveryDashboardRefreshFinishes(t *testing.T
 
 	close(oneRelease)
 	require.NoError(t, <-oneDone)
+}
+
+func TestServiceStuckRefreshTimesOutAndAllowsNextRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		stuckRelease := make(chan struct{})
+		t.Cleanup(func() { close(stuckRelease) })
+		source := sourceFunc(func(_ context.Context, _ Request) (Result, error) {
+			if calls.Add(1) == 1 {
+				// Deliberately ignore ctx to simulate a blocked syscall.
+				<-stuckRelease
+				return Result{}, nil
+			}
+			return Result{Snapshot: Snapshot{Entries: []Entry{{Path: "/recovered"}}}}, nil
+		})
+		cache := &testCache{
+			ok:     true,
+			result: Result{Snapshot: Snapshot{Entries: []Entry{{Path: "/cached"}}}},
+		}
+		service := NewInventoryService(InventoryServiceOptions{
+			Source:         source,
+			Cache:          cache,
+			RefreshTimeout: 50 * time.Millisecond,
+		})
+		request := Request{View: ViewDashboard, RequireCurrent: true}
+
+		_, err := service.Query(t.Context(), request)
+		require.Error(t, err)
+		assert.True(t, servicecontract.IsCode(err, servicecontract.InventoryTimeout))
+
+		cached, cacheErr := service.Query(t.Context(), Request{View: ViewDashboard})
+		require.NoError(t, cacheErr)
+		assert.Equal(t, Stale, cached.Freshness)
+		require.NotNil(t, cached.RefreshError)
+
+		recovered, err := service.Query(t.Context(), request)
+		require.NoError(t, err)
+		require.Len(t, recovered.Snapshot.Entries, 1)
+		assert.Equal(t, "/recovered", recovered.Snapshot.Entries[0].Path)
+		assert.Equal(t, int32(2), calls.Load())
+	})
+}
+
+func TestServiceCooperativeTimeoutPreservesSourceError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sentinel := errors.New("lock held by pid 42")
+		source := sourceFunc(func(ctx context.Context, _ Request) (Result, error) {
+			<-ctx.Done()
+			return Result{}, errors.Join(sentinel, ctx.Err())
+		})
+		service := NewInventoryService(InventoryServiceOptions{
+			Source:         source,
+			RefreshTimeout: 50 * time.Millisecond,
+		})
+
+		_, err := service.Query(t.Context(), Request{View: ViewProjects, RequireCurrent: true})
+		require.Error(t, err)
+		assert.True(t, servicecontract.IsCode(err, servicecontract.InventoryTimeout))
+		assert.ErrorIs(t, err, sentinel)
+	})
 }

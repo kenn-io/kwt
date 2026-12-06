@@ -549,3 +549,34 @@ func TestBackgroundServeStopsAfterIdleButForegroundServeDoesNot(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, <-foregroundDone)
 }
+
+func TestHostStatusReportsOldestActiveWorkSeconds(t *testing.T) {
+	startedAt := time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC)
+	gate := NewGate(startedAt)
+	status := &hostStatus{
+		base: Status{
+			Service:   ServiceName,
+			State:     StateReady,
+			StartedAt: startedAt,
+		},
+		gate: gate,
+	}
+
+	assert.Nil(t, status.Status(startedAt.Add(10*time.Second)).OldestActiveWorkSeconds)
+
+	workStarted := startedAt.Add(15 * time.Second)
+	release, err := gate.Reserve(ReservationWork, workStarted)
+	require.NoError(t, err)
+	defer release()
+
+	immediate := status.Status(workStarted)
+	require.NotNil(t, immediate.OldestActiveWorkSeconds)
+	assert.Equal(t, int64(0), *immediate.OldestActiveWorkSeconds)
+
+	later := status.Status(workStarted.Add(45*time.Second + 900*time.Millisecond))
+	require.NotNil(t, later.OldestActiveWorkSeconds)
+	assert.Equal(t, int64(45), *later.OldestActiveWorkSeconds)
+
+	release()
+	assert.Nil(t, status.Status(workStarted.Add(time.Minute)).OldestActiveWorkSeconds)
+}
