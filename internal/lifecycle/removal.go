@@ -355,7 +355,18 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		return service.NewError(service.Conflict, processInspection.Error(), true, details, err)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return service.NewError(service.Busy, "worktree removal canceled", true, details, err)
+		prefix := "worktree removal canceled"
+		if errors.Is(err, context.DeadlineExceeded) {
+			prefix = "worktree removal timed out"
+		}
+		waitErr, waitDetails := lockWaitDetails(err, details)
+		return service.NewError(
+			service.Busy,
+			formatLockWaitMessage(prefix, waitErr),
+			true,
+			waitDetails,
+			err,
+		)
 	}
 	var commandError *gitcmd.GitError
 	isRemovalCommand := errors.As(err, &commandError) && len(commandError.Args) >= 2 &&
