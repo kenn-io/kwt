@@ -53,7 +53,7 @@ underlying tmux error.
 | `kwt herdr`      | Manage standalone Herdr Core terminals.                                          |
 | `kwt tmux`       | Manage standalone tmux sessions.                                                 |
 | `kwt workspace`  | Browse, add, list, and remove directory workspaces.                              |
-| `kwt config`     | Read and write config values.                                                    |
+| `kwt config`     | Read, write, and trust config values.                                            |
 | `kwt daemon`     | Manage the background local service daemon.                                      |
 | `kwt serve`      | Run the local service daemon in the foreground.                                  |
 | `kwt completion` | Generate shell completion and integration.                                       |
@@ -108,8 +108,12 @@ time. Use `kwt daemon stop` followed by `kwt daemon start` as the explicit
 override when you intend to install an otherwise unordered build. Replacement
 and restart print drain progress to stderr before waiting; JSON stdout and
 ordinary command exit behavior remain unchanged. When work is running, `kwt
-daemon status` reports `oldest active work`, and `kwt daemon status --json`
-includes `oldest_active_work_seconds`.
+daemon status` reports `oldest active work`, and `kwt daemon status --json` and
+`/api/v1/status` report `oldest_active_work_seconds` (omitted when idle). A
+stalled daemon inventory refresh fails with `inventory_timeout` so the next
+request starts fresh instead of waiting for a daemon restart. When a worktree
+command or daemon inventory refresh times out or is canceled while waiting for
+`kwt-worktree.lock`, the error names the holding process's PID and command.
 
 `kwt projects`, `kwt list`, `kwt changes`, `kwt remove`, and TUI
 inventory/removal auto-start or reuse a compatible local daemon. CLI inventory
@@ -566,9 +570,15 @@ identity for conditional removal), `repository` (the `host/owner/name` slug,
 or a `local/<path>` fallback for a repository without a usable remote, described
 below), `session_name`, `tmux_socket_name`, and `tmux_attach_mode`. When a
 registered checkout or its `.git` backlink cannot be read (for example due to
-permissions, I/O errors, or a timed-out probe), the entry remains in the list
-with `unreadable: true` and `unreadable_reason` instead of failing the rest of
-the repository or global listing.
+permissions, I/O errors, or a timed-out probe such as a macOS TCC prompt), the
+entry remains in the list with `unreadable: true` and `unreadable_reason`
+instead of failing the rest of the repository or global listing. `kwt status`
+warns on stderr while keeping healthy sibling output valid on stdout,
+`kwt doctor` skips Git inside unreadable checkouts and flags them as
+`project_unreachable`, `kwt remove` and `kwt prune --expired` refuse unreadable
+worktrees by name while still handling healthy siblings, and
+`kwt prune --merged` fails closed when an unreadable directory under `BaseDir`
+could hold a competing backlink.
 Core entries additionally report `workspace_runtime: "herdr-core"`,
 `workspace_address`, and `workspace_created_ms`; they omit `tmux_socket_name`
 and report `tmux_attach_mode: "none"`, or `"protected"` for an imported pull

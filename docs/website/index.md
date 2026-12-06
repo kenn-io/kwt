@@ -1,14 +1,14 @@
 # kwt: Workspace engine for local and remote coding agents
 
 One Go binary and local daemon for parallel AI-assisted development: isolated
-Git worktrees and plain folders, tmux and Rex sessions, live coding-agent
-status and reboot-safe conversation recovery (Claude Code, Codex, Antigravity),
-safe pull-request checkouts, and reviewed OpenSSH connections across machines.
-Use the built-in dashboard and JSON CLI directly, or embed it in front ends and
-Go tools.
+Git worktrees and plain folders, tmux, Herdr Core, and Rex sessions, live
+coding-agent status and reboot-safe conversation recovery (Claude Code, Codex,
+Antigravity), safe pull-request checkouts, and reviewed OpenSSH connections
+across machines. Use the built-in dashboard and JSON CLI directly, or embed it
+in front ends and Go tools.
 
-Latest release: [v0.10.0](https://kwt.sh/docs/changelog/) (agent hooks,
-reboot-safe session restore, pane mode, Rex bridge, Windows SSH).
+Latest release: [v0.11.0](https://kwt.sh/docs/changelog/) (Herdr Core backend,
+Rex lifecycle and Go client, config trust, unreadable-worktree isolation).
 
 ```sh
 brew install kenn-io/tap/kwt               # macOS and Linux
@@ -19,8 +19,8 @@ kwt          # registers the project and opens the dashboard
 
 Single Go binary. Prebuilt macOS, Linux, and Windows archives with checksums are
 on [GitHub Releases](https://github.com/kenn-io/kwt/releases). Needs Git 2.20+
-and tmux 2.1+ (tmux 3.0+ for pane mode and conversation restore). See
-[all install options](https://kwt.sh/docs/get-started/install/).
+and tmux 2.1+ (tmux 3.0+ for pane mode and conversation restore) or Herdr Core.
+See [all install options](https://kwt.sh/docs/get-started/install/).
 
 ## Workspaces across branches, folders, and PRs
 
@@ -29,21 +29,23 @@ kwt creates isolated Git worktrees, handles bare-container repositories,
 registers plain non-Git folders as workspaces, and lists every project in one
 live dashboard.
 
-- `kwt add -b <branch>` creates the branch, worktree, and tmux layout in one
-  step. Pass `--no-launch` to skip tmux.
+- `kwt add -b <branch>` creates the branch, worktree, and workspace layout in
+  one step. Pass `--no-launch` to skip session startup.
 - `kwt open <branch> --pane` splits your current tmux window into another
   worktree with a login shell or a configured `--agent`.
-- `kwt workspace` registers plain folders as tmux workspaces and browses local
-  or remote folder trees without registering them.
+- Herdr Core backend: set `backend = "herdr-core"` in `[workspace]` to run
+  workspaces without tmux, or manage standalone terminals with `kwt herdr`.
+- `kwt workspace` registers plain folders as workspaces, reports `config_trust`,
+  and browses local or remote folder trees without registering them.
 - `KWT_HOME` keeps config, project registry, saved sessions, and pull-request
   provenance in one isolated directory.
 
 ## Agent sessions that survive reboots
 
-Install kwt's hooks once to track live agent status across tmux panes. When a
-machine reboots or tmux crashes, `kwt session restore` rebuilds your windows,
-pane layouts, and running Claude Code, Codex, and Antigravity CLI (`agy`)
-conversations.
+Install kwt's hooks once to track live agent status across tmux panes, Rex
+panes, and Herdr Core terminals. When a machine reboots or tmux crashes,
+`kwt session restore` rebuilds your windows, pane layouts, and running Claude
+Code, Codex, and Antigravity CLI (`agy`) conversations.
 
 ```sh
 kwt agent-hook install --dry-run
@@ -53,18 +55,19 @@ kwt agent-hook install
 kwt session restore --all --continue
 ```
 
-- `kwt agent-hook install` writes `working`, `approval`, `input`, or `done` onto
-  each pane so terminal front ends flag sessions that need you. Preview config
-  edits first with `--dry-run`.
+- `kwt agent-hook install` reports `working`, `approval`, `input`, or `done`
+  onto tmux panes, Rex panes, and Herdr Core terminals so front ends flag
+  sessions that need you. Preserves foreign hooks unless you pass `--replace`.
 - `kwt session restore` rebuilds saved tmux windows, pane geometry, working
   directories, and Claude Code, Codex, or `agy` conversations. Without hooks,
   run `kwt session snapshot` while tmux and the agents are running so kwt
   records their panes before shutdown.
 - `--continue` asks Codex and Claude Code to pick up turns interrupted when
-  tmux stopped, skipping turns that were waiting for your approval or input.
-- `kwt rex` lists Rex terminals, attaches from an ordinary terminal, opens new
-  windows, and controls tiled splits and floating layers locally or over
-  `REX_SERVER`.
+  tmux stopped, skipping turns waiting for your approval or input and Claude
+  Code turns stopped with `Esc`.
+- `kwt rex` lists Rex sessions and Program Status records, attaches from an
+  ordinary terminal, follows whole sessions with `control --session`, and
+  renames, closes, or kills sessions and windows locally or over `REX_SERVER`.
 
 ## Remote hosts and multi-machine visibility
 
@@ -133,9 +136,11 @@ interfaces.
 - JSON CLI: stable schemas, error envelopes, and exit codes for agents,
   editors, and shell scripts.
 - Go packages: `go.kenn.io/kwt` for inventory, removal, inspection, and SSH;
-  `go.kenn.io/kwt/worktree` for locked Git worktrees and warm spares.
-- Terminal and SSH endpoints: `kwt open --start-session`, `kwt rex control`,
-  and `kwt ssh lease --json` for custom front ends.
+  `go.kenn.io/kwt/worktree` for locked Git worktrees; `go.kenn.io/kwt/rex` for
+  reconnectable Rex shells and sessions.
+- Terminal and SSH endpoints: `kwt open --start-session`,
+  `kwt herdr list --watch`, `kwt rex control --session`, and
+  `kwt ssh lease --json` for custom front ends.
 
 ## Get started
 

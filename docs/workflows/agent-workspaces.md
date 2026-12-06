@@ -199,8 +199,10 @@ kwt agent-hook install
 
 Without `--agent`, kwt installs hooks for every supported agent whose config
 directory already exists on the machine: Claude Code, Codex, and Antigravity
-CLI (`agy`). Pass `--agent <name>` to target one agent, `status --json` to
-inspect installed hooks, or `uninstall --dry-run` to preview removal.
+CLI (`agy`). Hooks managed by another tool (such as Skillshare or dotfiles) are
+left intact and named unless you pass `--replace`. Pass `--agent <name>` to
+target one agent, `status --json` to inspect installed and foreign hooks, or
+`uninstall --dry-run` to preview removal.
 
 See [`kwt agent-hook`](../reference/cli.md#kwt-agent-hook) for the exact pane
 option format and per-agent details.
@@ -227,7 +229,9 @@ kwt session restore --all --continue
 ```
 
 Turns recorded as waiting for your approval or input are skipped so `--continue`
-never answers a prompt on your behalf.
+never answers a prompt on your behalf. Claude Code turns you stopped with `Esc`
+are also skipped (unless you pressed `Esc` before Claude replied, or another
+entry followed the interruption).
 
 Two details make day-to-day recovery smooth:
 

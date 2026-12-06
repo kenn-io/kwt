@@ -53,7 +53,10 @@ worktree's `generation` before and after reading status so a replaced checkout
 never produces a stale snapshot.
 
 Both commands are read-only. Use `kwt list --json` when scripts need current
-inventory alongside session endpoints.
+inventory alongside session endpoints. If a linked worktree's `.git` file
+stalls on a permission prompt (such as macOS TCC) or fails with a permission or
+I/O error, healthy siblings still list and operate while that entry is marked
+`unreadable`.
 
 ## Diagnose structural problems
 
@@ -152,6 +155,14 @@ When kwt declines or cannot finish a mutation, it reports a specific outcome:
   before retrying unless you intend to use the force or confirmation path.
 - A live-process stop protects a shell, agent, or tool whose working directory
   is inside the checkout. Stop the listed PIDs before retrying.
+- An `unreadable` worktree means its `.git` file timed out or failed with a
+  permission or I/O error. Read-only commands keep working for healthy siblings,
+  and mutating commands (`remove`, `prune`, `doctor --fix`) refuse the
+  unreadable worktree by name.
+- A contended `kwt-worktree.lock` timeout or cancellation names the holding
+  process's PID and command so you can find what is holding the repository lock.
+- `inventory_timeout` means a stalled daemon inventory refresh hit its time
+  limit; the next request starts fresh without restarting the daemon.
 - A stale-generation, registration, or session error means the workspace
   changed after you listed it. Refresh inventory and decide again with the new
   values.

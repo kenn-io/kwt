@@ -110,10 +110,10 @@ On macOS and Linux, install with Homebrew:
 brew install kenn-io/tap/kwt
 ```
 
-Or install v0.10.0 with Go:
+Or install v0.11.0 with Go:
 
 ```sh
-go install go.kenn.io/kwt/cmd/kwt@v0.10.0
+go install go.kenn.io/kwt/cmd/kwt@v0.11.0
 ```
 
 Prebuilt macOS, Linux, and Windows archives with checksums are on
@@ -164,17 +164,20 @@ inspections := kwt.NewInspectionService(kwt.InspectionServiceOptions{
 
 Applications that need only locked Git worktree creation, inspection, recovery,
 and warm spares can import [`go.kenn.io/kwt/worktree`](https://pkg.go.dev/go.kenn.io/kwt/worktree)
-directly. See the [package documentation](https://pkg.go.dev/go.kenn.io/kwt)
+directly. Go applications that create, reattach to, rename, close, or kill Rex
+shells and sessions can import [`go.kenn.io/kwt/rex`](https://pkg.go.dev/go.kenn.io/kwt/rex).
+See the [package documentation](https://pkg.go.dev/go.kenn.io/kwt)
 and [Embed and connect kwt](docs/integrations/embedding.md) to pick between the
-CLI, Go packages, local daemon, tmux endpoints, Rex bridge, and SSH leases.
+CLI, Go packages, local daemon, workspace endpoints, Rex bridge, and SSH leases.
 
 ## Configuration
 
 Global configuration lives at `~/.config/kwt/config.toml`, or
 `$KWT_HOME/config.toml` when `KWT_HOME` is set. Repository-local `.kwt.toml`
-files require explicit trust before use. `KWT_HOME` also holds `registry.json`,
-`pull-requests.json`, and saved tmux sessions under `tmux/`, isolating kwt's
-state in one directory.
+files require explicit trust before use (run `kwt config trust [path]` to
+review and trust one without opening a workspace). `KWT_HOME` also holds
+`registry.json`, `pull-requests.json`, and saved tmux sessions under `tmux/`,
+isolating kwt's state in one directory.
 
 See the [configuration reference](docs/reference/configuration.md) for paths,
 layouts, agents, repository setup, trusted PR merge drivers, daemon and SSH
@@ -204,6 +207,7 @@ Thanks to everyone who has contributed code, fixes, and docs to kwt, including
 [@cpcloud](https://github.com/cpcloud),
 [@fmcmac](https://github.com/fmcmac),
 [@mariusvniekerk](https://github.com/mariusvniekerk),
+[@mempko](https://github.com/mempko),
 [@rodboev](https://github.com/rodboev),
 [@salmonumbrella](https://github.com/salmonumbrella),
 [@sarcasticbird](https://github.com/sarcasticbird), and

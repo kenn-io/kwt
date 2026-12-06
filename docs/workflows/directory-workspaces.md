@@ -1,8 +1,9 @@
 # Directory workspaces
 
-Use a directory workspace when you want a managed tmux session for notes,
-scratch space, or a non-Git project. Directory workspaces show up alongside Git
-worktrees in the dashboard without any Git behavior.
+Use a directory workspace when you want a managed workspace session (tmux or
+Herdr Core) for notes, scratch space, or a non-Git project. Directory
+workspaces show up alongside Git worktrees in the dashboard without any Git
+behavior.
 
 ## Register a directory
 
@@ -51,7 +52,8 @@ columns show `-`. Press `K` to stop its live session.
 
 Directory workspaces use the same layouts as worktrees. They start with one
 blank pane unless you pick a layout or configure a default. A trusted
-`.kwt.toml` inside the directory can set its own default:
+`.kwt.toml` inside the directory can set its own default (trust it with
+`kwt config trust ~/notes` or when opening interactively):
 
 ```toml
 [layouts]
@@ -71,7 +73,10 @@ kwt workspace list --json
 ```
 
 JSON returns each workspace's `name`, canonical absolute `path`, effective
-`session_name`, `session_live`, `tmux_socket_name`, and `tmux_attach_mode`. An
+`session_name`, `session_live`, `tmux_socket_name`, and `tmux_attach_mode`
+(plus `workspace_runtime`, `workspace_address`, and `workspace_created_ms` for
+Herdr Core). Entries with a `.kwt.toml` also include `config_trust`
+(`trusted`, `untrusted`, or `unsafe`); entries without the file omit it. An
 empty registry returns `[]`.
 
 You do not need a running tmux server first. When no server is running,
