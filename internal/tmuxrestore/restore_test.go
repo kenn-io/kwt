@@ -1,6 +1,7 @@
 package tmuxrestore
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -103,9 +104,11 @@ func (f *restoreFixture) handoffs(t *testing.T, paneID string) []string {
 	require.Eventually(t, func() bool {
 		var err error
 		data, err = os.ReadFile(path)
-		return err == nil
+		// The shell's >> redirection creates the log file before printf writes
+		// to it, so wait for a complete newline-terminated line.
+		return err == nil && bytes.HasSuffix(data, []byte("\n"))
 	}, 5*time.Second, 20*time.Millisecond, "pane %s never ran the handoff", paneID)
-	return strings.Split(strings.TrimSpace(string(data)), "\n")
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
 // settle waits until the pane's shell has run everything typed so far.
