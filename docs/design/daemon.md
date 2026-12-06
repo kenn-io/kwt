@@ -45,7 +45,11 @@ Draining rejects new operations with a retryable typed response that carries
 the deadline. The command requesting shutdown prints the returned drain state
 immediately, then continues reporting observed drain state while it waits.
 Active work and leases may finish until `daemon.replacement_grace`; the default
-is five minutes.
+is five minutes. When work is active, `GET /api/v1/status` reports
+`oldest_active_work_seconds` alongside `active_work`. Inventory refreshes
+enforce the refresh timeout even when an underlying source load ignores context
+cancellation, so a stalled refresh fails with `inventory_timeout` and lets later
+requests start fresh.
 
 The API schema is `1.12.0`. It exposes authenticated status, graceful shutdown,
 worktree inventory, repository-config approval, guarded worktree and project

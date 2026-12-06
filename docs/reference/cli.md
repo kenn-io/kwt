@@ -107,7 +107,9 @@ order is unknown, including distinct revisions with the same source commit
 time. Use `kwt daemon stop` followed by `kwt daemon start` as the explicit
 override when you intend to install an otherwise unordered build. Replacement
 and restart print drain progress to stderr before waiting; JSON stdout and
-ordinary command exit behavior remain unchanged.
+ordinary command exit behavior remain unchanged. When work is running, `kwt
+daemon status` reports `oldest active work`, and `kwt daemon status --json`
+includes `oldest_active_work_seconds`.
 
 `kwt projects`, `kwt list`, `kwt changes`, `kwt remove`, and TUI
 inventory/removal auto-start or reuse a compatible local daemon. CLI inventory
