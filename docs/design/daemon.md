@@ -85,42 +85,42 @@ deadline.
 
 The daemon and inventory paths currently emit these stable codes:
 
-| Code                                      | Meaning                                                           |
-| ----------------------------------------- | ----------------------------------------------------------------- |
-| `invalid_request`                         | The request is structurally invalid.                              |
-| `daemon_start_failed`                     | The daemon could not launch or become ready.                      |
-| `daemon_unresponsive`                     | A verified owner exists but cannot safely be reused or replaced.  |
-| `daemon_incompatible`                     | The owner lacks the required API major or capability.             |
+| Code                                      | Meaning                                                                   |
+| ----------------------------------------- | ------------------------------------------------------------------------- |
+| `invalid_request`                         | The request is structurally invalid.                                      |
+| `daemon_start_failed`                     | The daemon could not launch or become ready.                              |
+| `daemon_unresponsive`                     | A verified owner exists but cannot safely be reused or replaced.          |
+| `daemon_incompatible`                     | The owner lacks the required API major or capability.                     |
 | `client_outdated`                         | Inventory contracts differ and the invoking CLI is older than the daemon. |
-| `daemon_downgrade_refused`                | An older client attempted replacement.                            |
-| `daemon_build_order_unknown`              | Replacement order cannot be proved.                               |
-| `daemon_draining`                         | The owner is draining; retry according to its deadline.           |
-| `daemon_transport_failed`                 | The verified daemon exchange failed or was not understood.        |
-| `inventory_timeout`                       | A current inventory refresh exceeded its bound.                   |
-| `inventory_failed`                        | Inventory discovery failed for another known source cause.        |
-| `removal_failed`                          | A known worktree removal failure retained safe actionable detail. |
-| `project_not_found`                       | No exact persisted project path matched the request.              |
-| `registration_changed`                    | Project identity or registry state changed; retry from inventory. |
-| `unregistration_failed`                   | Project metadata could not be removed safely.                     |
-| `protected_session_live`                  | A live protected tmux endpoint still belongs to the project.      |
-| `protected_endpoint_inventory_incomplete` | Durable endpoint authority could not be verified.                 |
-| `interaction_required`                    | Repository configuration needs digest-bound approval.             |
-| `operation_id_conflict`                   | An operation identifier was reused for a different request.       |
-| `operation_capacity_exhausted`            | Bounded operation capacity was exhausted.                         |
-| `operation_outcome_unknown`               | The operation's terminal outcome can no longer be proved.         |
-| `ssh_invalid_target`                      | Structured SSH target validation failed.                          |
-| `ssh_resolution_failed`                   | Effective OpenSSH configuration could not be observed.            |
-| `ssh_route_unreviewable`                  | A proxy route cannot be bound to independently reviewed hops.     |
-| `ssh_configuration_changed`               | A later lifecycle request observed a different route identity.    |
-| `ssh_unsupported_version`                 | The installed OpenSSH cannot support the required prompt policy.  |
-| `ssh_interaction_required`                | Connection preparation needs a prompt-capable client.             |
-| `ssh_prompt_rejected`                     | The client rejected an OpenSSH prompt.                            |
-| `ssh_prompt_timed_out`                    | A bound OpenSSH prompt exceeded its response deadline.            |
-| `ssh_connection_failed`                   | OpenSSH could not establish the reviewed route.                   |
-| `ssh_connection_changed`                  | A generation-bound lease is no longer usable.                     |
-| `ssh_control_path_occupied`               | A verified private control path is occupied unexpectedly.         |
-| `ssh_cleanup_failed`                      | Verified SSH connection cleanup did not complete.                 |
-| `internal`                                | An unexpected failure was withheld from the public response.      |
+| `daemon_downgrade_refused`                | An older client attempted replacement.                                    |
+| `daemon_build_order_unknown`              | Replacement order cannot be proved.                                       |
+| `daemon_draining`                         | The owner is draining; retry according to its deadline.                   |
+| `daemon_transport_failed`                 | The verified daemon exchange failed or was not understood.                |
+| `inventory_timeout`                       | A current inventory refresh exceeded its bound.                           |
+| `inventory_failed`                        | Inventory discovery failed for another known source cause.                |
+| `removal_failed`                          | A known worktree removal failure retained safe actionable detail.         |
+| `project_not_found`                       | No exact persisted project path matched the request.                      |
+| `registration_changed`                    | Project identity or registry state changed; retry from inventory.         |
+| `unregistration_failed`                   | Project metadata could not be removed safely.                             |
+| `protected_session_live`                  | A live protected tmux endpoint still belongs to the project.              |
+| `protected_endpoint_inventory_incomplete` | Durable endpoint authority could not be verified.                         |
+| `interaction_required`                    | Repository configuration needs digest-bound approval.                     |
+| `operation_id_conflict`                   | An operation identifier was reused for a different request.               |
+| `operation_capacity_exhausted`            | Bounded operation capacity was exhausted.                                 |
+| `operation_outcome_unknown`               | The operation's terminal outcome can no longer be proved.                 |
+| `ssh_invalid_target`                      | Structured SSH target validation failed.                                  |
+| `ssh_resolution_failed`                   | Effective OpenSSH configuration could not be observed.                    |
+| `ssh_route_unreviewable`                  | A proxy route cannot be bound to independently reviewed hops.             |
+| `ssh_configuration_changed`               | A later lifecycle request observed a different route identity.            |
+| `ssh_unsupported_version`                 | The installed OpenSSH cannot support the required prompt policy.          |
+| `ssh_interaction_required`                | Connection preparation needs a prompt-capable client.                     |
+| `ssh_prompt_rejected`                     | The client rejected an OpenSSH prompt.                                    |
+| `ssh_prompt_timed_out`                    | A bound OpenSSH prompt exceeded its response deadline.                    |
+| `ssh_connection_failed`                   | OpenSSH could not establish the reviewed route.                           |
+| `ssh_connection_changed`                  | A generation-bound lease is no longer usable.                             |
+| `ssh_control_path_occupied`               | A verified private control path is occupied unexpectedly.                 |
+| `ssh_cleanup_failed`                      | Verified SSH connection cleanup did not complete.                         |
+| `internal`                                | An unexpected failure was withheld from the public response.              |
 
 `operation_journal_unavailable` remains reserved until kwt has a durable
 operation journal. The current operation stream is deliberately in-memory and
