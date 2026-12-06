@@ -591,3 +591,75 @@ func TestConcurrentInstallsSerializeConfigAndSidecar(t *testing.T) {
 	assert.True(t, statuses[0].Installed)
 	assert.Empty(t, statuses[0].Foreign)
 }
+
+func TestInstallLockSubprocessHelper(t *testing.T) {
+	if os.Getenv("KWT_TEST_AGENTSTATE_LOCK_HELPER") != "1" {
+		t.Skip("helper process")
+	}
+	_, err := Install(Options{
+		Executable: os.Getenv("KWT_TEST_LOCK_EXE"),
+		Exact:      true,
+		Agents:     []agenthook.Agent{agenthook.AgentClaude},
+	})
+	require.NoError(t, err)
+}
+
+func TestConcurrentInstallsWaitAcrossDifferentTempDirs(t *testing.T) {
+	home := isolateAgentConfig(t)
+	claudeDir := filepath.Join(home, ".claude")
+	require.NoError(t, os.MkdirAll(claudeDir, 0o700))
+
+	tmpA, tmpB := t.TempDir(), t.TempDir()
+	t.Setenv("TMPDIR", tmpA)
+	t.Setenv("TEMP", tmpA)
+	t.Setenv("TMP", tmpA)
+
+	unlock, err := lockAgentConfig(agenthook.AgentClaude)
+	require.NoError(t, err)
+	unlocked := false
+	t.Cleanup(func() {
+		if !unlocked {
+			unlock()
+		}
+	})
+
+	exe := "/opt/kwt-cross-tmp/bin/kwt"
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestInstallLockSubprocessHelper$")
+	cmd.Env = append(os.Environ(),
+		"KWT_TEST_AGENTSTATE_LOCK_HELPER=1",
+		"KWT_TEST_LOCK_EXE="+exe,
+		"TMPDIR="+tmpB,
+		"TEMP="+tmpB,
+		"TMP="+tmpB,
+	)
+	require.NoError(t, cmd.Start())
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	// While the parent holds the canonical config lock, the subprocess using a
+	// completely different temp directory must wait and must not write settings.
+	select {
+	case err := <-done:
+		t.Fatalf("subprocess finished before parent released config lock (err=%v)", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	assert.NoFileExists(t, filepath.Join(claudeDir, "settings.json"))
+
+	unlock()
+	unlocked = true
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("subprocess did not finish after parent released config lock")
+	}
+
+	statuses, err := StatusesFor(exe, false, []agenthook.Agent{agenthook.AgentClaude})
+	require.NoError(t, err)
+	require.Len(t, statuses, 1)
+	assert.True(t, statuses[0].Installed)
+	assert.True(t, statuses[0].Current)
+	assert.Empty(t, statuses[0].Foreign)
+}

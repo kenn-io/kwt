@@ -10,8 +10,6 @@ package agentstate
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -400,6 +398,15 @@ func joinForeignError(existing, next error) error {
 	return errors.Join(existing, next)
 }
 
+func configLockPath(path string) string {
+	cleaned := filepath.Clean(path)
+	dir := filepath.Dir(cleaned)
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	return filepath.Join(dir, "."+filepath.Base(cleaned)+".agenthook.lock")
+}
+
 // lockAgentConfig serializes concurrent install and uninstall mutations of the
 // same agent config file across processes, as required by kit/agenthook.
 func lockAgentConfig(agent agenthook.Agent) (func(), error) {
@@ -407,12 +414,10 @@ func lockAgentConfig(agent agenthook.Agent) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	cleaned := filepath.Clean(path)
-	if resolved, err := filepath.EvalSymlinks(filepath.Dir(cleaned)); err == nil {
-		cleaned = filepath.Join(resolved, filepath.Base(cleaned))
+	lockPath := configLockPath(path)
+	if !isDirectory(filepath.Dir(lockPath)) {
+		return func() {}, nil
 	}
-	sum := sha256.Sum256([]byte(cleaned))
-	lockPath := filepath.Join(os.TempDir(), "kwt-agenthook-"+hex.EncodeToString(sum[:12])+".lock")
 	lock := flock.New(lockPath)
 	if err := lock.Lock(); err != nil {
 		return nil, fmt.Errorf("lock agent hook config %s: %w", path, err)
