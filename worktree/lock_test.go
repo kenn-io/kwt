@@ -258,8 +258,13 @@ func TestLockHolderSidecarRefusesSymlinkAndBoundsReads(t *testing.T) {
 	})
 
 	t.Run("rejects oversized sidecar", func(t *testing.T) {
-		oversized := strings.Repeat("a", maxLockHolderBytes+1024)
-		require.NoError(t, os.WriteFile(holderPath, []byte(oversized), 0o600))
+		record := currentLockHolderRecord(t.Context())
+		require.Greater(t, record.CreateTimeMS, int64(0))
+		encoded, err := json.Marshal(record)
+		require.NoError(t, err)
+		padding := strings.Repeat(" ", maxLockHolderBytes+1)
+		oversized := append([]byte(padding), encoded...)
+		require.NoError(t, os.WriteFile(holderPath, oversized, 0o600))
 		t.Cleanup(func() { _ = os.Remove(holderPath) })
 
 		assert.Nil(t, readLockHolderFile(t.Context(), lockPath))

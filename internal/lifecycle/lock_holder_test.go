@@ -2,10 +2,17 @@ package lifecycle
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -116,4 +123,57 @@ func TestClassifyProjectRemovalFailureIncludesLockHolder(t *testing.T) {
 	assert.Contains(t, typed.Message, "kwt list")
 	assert.Equal(t, 3131, typed.Details["lock_holder_pid"])
 	assert.Equal(t, "kwt list", typed.Details["lock_holder_command"])
+}
+
+func TestGlobalInventoryRefreshTimeoutPreservesLockHolder(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Setenv("HOST_PROC", "/proc")
+	}
+	baseDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repoDir := filepath.Join(baseDir, "repo")
+	require.NoError(t, os.MkdirAll(repoDir, 0o755))
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+		{"commit", "--allow-empty", "-m", "initial"},
+	} {
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repoDir}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		out, runErr := cmd.CombinedOutput()
+		require.NoError(t, runErr, "git %v: %s", args, string(out))
+	}
+
+	repo, err := git.NewWithContext(t.Context(), repoDir).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	lockDone := make(chan error, 1)
+	go func() {
+		lockDone <- repo.WithLock(t.Context(), func(*shared.Scope) error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	t.Cleanup(func() {
+		close(release)
+		<-lockDone
+	})
+	<-locked
+
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+	defer cancel()
+
+	_, loadErr := (&currentSource{}).loadGlobal(ctx, &models.Config{
+		Worktree: models.WorktreeConfig{BaseDir: baseDir},
+	})
+	require.ErrorIs(t, loadErr, context.DeadlineExceeded)
+	classified := service.AsError(classifyInventoryError(loadErr))
+	require.NotNil(t, classified)
+	assert.Equal(t, service.InventoryTimeout, classified.Code)
+	assert.Equal(t, os.Getpid(), classified.Details["lock_holder_pid"])
+	assert.NotEmpty(t, classified.Details["lock_holder_command"])
 }
