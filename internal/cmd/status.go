@@ -247,9 +247,7 @@ func collectWorktreeStatuses(ctx context.Context, cfg *models.Config, printer *u
 		diagnostics := make([]error, 0, len(collection.Diagnostics))
 		for _, diagnostic := range collection.Diagnostics {
 			if shared.IsBacklinkUnreadable(diagnostic.Err) {
-				if !statusJSON && !statusCSV {
-					_, _ = fmt.Fprintf(os.Stderr, "warning: status unavailable for %s: %v\n", diagnostic.Path, diagnostic.Err)
-				}
+				_, _ = fmt.Fprintf(os.Stderr, "warning: status unavailable for %s: %v\n", diagnostic.Path, diagnostic.Err)
 				continue
 			}
 			diagnostics = append(diagnostics, fmt.Errorf("status unavailable for %s: %w", diagnostic.Path, diagnostic.Err))

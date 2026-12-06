@@ -92,7 +92,10 @@ func (c *StatusCollector) CollectAll(ctx context.Context, worktrees []*models.Wo
 	}
 	currentPath, _ := os.Getwd()
 	for index, worktreeStatus := range result.Statuses {
-		if worktreeStatus != nil && utils.IsSameOrChildPath(currentPath, worktrees[index].Path) {
+		if worktreeStatus == nil || worktrees[index].Unreadable {
+			continue
+		}
+		if utils.IsSameOrChildPath(currentPath, worktrees[index].Path) {
 			worktreeStatus.IsCurrent = true
 		}
 	}

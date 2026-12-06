@@ -648,18 +648,33 @@ func ProjectPathIssue(path string) string {
 	return ""
 }
 
+func entryPathKey(entry Entry) string {
+	if entry.Unreadable {
+		return shared.LexicalPathKey(entry.Path)
+	}
+	return utils.PathKey(entry.Path)
+}
+
 func mergeEntries(existing, incoming []Entry) []Entry {
 	result := append([]Entry(nil), existing...)
-	seen := make(map[string]struct{}, len(result))
+	seen := make(map[string]struct{}, len(result)*2)
 	for _, entry := range result {
-		seen[utils.PathKey(entry.Path)] = struct{}{}
+		seen[shared.LexicalPathKey(entry.Path)] = struct{}{}
+		if !entry.Unreadable {
+			seen[utils.PathKey(entry.Path)] = struct{}{}
+		}
 	}
 	for _, entry := range incoming {
-		key := utils.PathKey(entry.Path)
+		lex := shared.LexicalPathKey(entry.Path)
+		key := entryPathKey(entry)
+		if _, ok := seen[lex]; ok {
+			continue
+		}
 		if _, ok := seen[key]; ok {
 			continue
 		}
 		result = append(result, entry)
+		seen[lex] = struct{}{}
 		seen[key] = struct{}{}
 	}
 	return result
@@ -709,7 +724,13 @@ func annotateProtectedEntries(
 			if repository == "" {
 				repository = record.Project.Identity
 			}
-			if utils.PathKey(workspace.Path) != utils.PathKey(entries[index].Path) ||
+			samePath := false
+			if entries[index].Unreadable {
+				samePath = shared.LexicalPathKey(workspace.Path) == shared.LexicalPathKey(entries[index].Path)
+			} else {
+				samePath = utils.PathKey(workspace.Path) == utils.PathKey(entries[index].Path)
+			}
+			if !samePath ||
 				workspace.Branch != entries[index].Branch ||
 				(!pullrequest.EqualRepositoryIdentity(repository, entries[index].Repository.FullPath) &&
 					(!pullrequest.ProvenanceHasRepositoryIdentity(record, repository) ||

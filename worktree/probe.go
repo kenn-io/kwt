@@ -608,6 +608,93 @@ func (r *Repository) probeCheckouts(ctx context.Context, paths []string) (map[st
 	return r.effectiveProbeTracker().probeAll(ctx, paths, r.effectiveProbeTimeout())
 }
 
+// probePathKeys resolves comparableWorktreePath for paths concurrently under the
+// repository's probe timeout without reading checkout .git backlinks.
+func (r *Repository) probePathKeys(ctx context.Context, paths []string) (map[string]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	unique := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, path := range paths {
+		if strings.TrimSpace(path) == "" {
+			continue
+		}
+		key := lexicalProbeKey(path)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		unique = append(unique, path)
+	}
+	keys := make(map[string]string, len(unique))
+	if len(unique) == 0 {
+		return keys, nil
+	}
+	timeout := r.effectiveProbeTimeout()
+	resolveOne := func(path string) (string, error) {
+		lex := lexicalProbeKey(path)
+		// If a checkout probe for this path is already stalled, avoid spawning
+		// another blocked stat/EvalSymlinks syscall and fall back to lexical key.
+		tracker := r.effectiveProbeTracker()
+		tracker.mu.Lock()
+		if flight := tracker.inFlight[lex]; flight != nil && (flight.stalled || time.Since(flight.startedAt) >= timeout) {
+			tracker.mu.Unlock()
+			return lex, nil
+		}
+		tracker.mu.Unlock()
+
+		done := make(chan string, 1)
+		go func() {
+			done <- comparableWorktreePath(path)
+		}()
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case resolved := <-done:
+			return resolved, nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-timer.C:
+			return lex, nil
+		}
+	}
+	if len(unique) == 1 {
+		resolved, err := resolveOne(unique[0])
+		if err != nil {
+			return nil, err
+		}
+		keys[lexicalProbeKey(unique[0])] = resolved
+		return keys, nil
+	}
+	var (
+		mu       sync.Mutex
+		firstErr error
+		wg       sync.WaitGroup
+	)
+	for _, path := range unique {
+		wg.Add(1)
+		go func(target string) {
+			defer wg.Done()
+			resolved, err := resolveOne(target)
+			mu.Lock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+			} else {
+				keys[lexicalProbeKey(target)] = resolved
+			}
+			mu.Unlock()
+		}(path)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return keys, nil
+}
+
 // ReadWorktreeBacklink reads the direct .git claim without consulting Git,
 // using a bounded checkout probe so hung or permission-denied paths do not
 // block indefinitely.

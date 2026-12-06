@@ -847,6 +847,9 @@ func defaultInspectPruneMergedCandidates(
 		if entry == nil || entry.CreationToken != "" {
 			continue
 		}
+		if _, isUnreadable := unreadableGlobal[shared.LexicalPathKey(entry.Path)]; isUnreadable {
+			continue
+		}
 		appendRoot(inventoryRoot{path: entry.Path})
 	}
 	seen := make(map[string]bool)

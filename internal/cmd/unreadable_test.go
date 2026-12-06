@@ -144,8 +144,30 @@ func TestCollectWorktreeStatusesRetainsHealthyAndUnknownOnUnreadableWorktree(t *
 		Worktree: models.WorktreeConfig{BaseDir: baseDir},
 		Projects: []models.Project{{Name: "repo", Path: repoRoot}},
 	}
-	statuses, err := collectWorktreeStatuses(t.Context(), cfg, nil)
+	// Capture stderr to prove unreadable warnings are emitted even in --json mode.
+	origStderr := os.Stderr
+	r, w, err := os.Pipe()
 	require.NoError(t, err)
+	os.Stderr = w
+	t.Cleanup(func() { os.Stderr = origStderr })
+
+	statuses, err := collectWorktreeStatuses(t.Context(), cfg, nil)
+	require.NoError(t, w.Close())
+	os.Stderr = origStderr
+	var stderrBuf []byte
+	buf := make([]byte, 4096)
+	for {
+		n, readErr := r.Read(buf)
+		if n > 0 {
+			stderrBuf = append(stderrBuf, buf[:n]...)
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	require.NoError(t, r.Close())
+	require.NoError(t, err)
+	assert.Contains(t, string(stderrBuf), "warning: status unavailable")
 
 	byPath := make(map[string]*models.WorktreeStatus, len(statuses))
 	for _, st := range statuses {

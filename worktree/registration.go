@@ -86,28 +86,38 @@ func (a *adminSnapshot) matchingAdminDirs(
 	targetLexicalKey string,
 	probes map[string]checkoutProbe,
 ) ([]string, error) {
+	var missing []string
+	for _, reg := range a.entries {
+		if reg.lexicalKey == targetLexicalKey {
+			continue
+		}
+		if probes != nil {
+			if p, ok := probes[reg.lexicalKey]; ok && p.comparableKey != "" {
+				continue
+			}
+		}
+		missing = append(missing, reg.registeredPath)
+	}
+	var resolvedKeys map[string]string
+	if len(missing) > 0 {
+		var err error
+		resolvedKeys, err = r.probePathKeys(ctx, missing)
+		if err != nil {
+			return nil, err
+		}
+	}
 	matches := make([]string, 0, 1)
 	for _, reg := range a.entries {
 		var regKey string
 		switch {
-		case probes != nil:
-			if p, ok := probes[reg.lexicalKey]; ok && p.comparableKey != "" {
-				regKey = p.comparableKey
-			} else {
-				regKey = reg.lexicalKey
-			}
+		case probes != nil && probes[reg.lexicalKey].comparableKey != "":
+			regKey = probes[reg.lexicalKey].comparableKey
 		case reg.lexicalKey == targetLexicalKey:
 			regKey = targetComparableKey
+		case resolvedKeys[reg.lexicalKey] != "":
+			regKey = resolvedKeys[reg.lexicalKey]
 		default:
-			p, err := r.probeCheckout(ctx, reg.registeredPath)
-			if err != nil {
-				return nil, err
-			}
-			if p.comparableKey != "" {
-				regKey = p.comparableKey
-			} else {
-				regKey = reg.lexicalKey
-			}
+			regKey = reg.lexicalKey
 		}
 		if regKey == targetComparableKey {
 			matches = append(matches, reg.adminDir)
@@ -200,10 +210,51 @@ func (a *adminSnapshot) resolveWithProbe(
 	)
 }
 
-func (r *Repository) registration(ctx context.Context, path string) (string, error) {
-	probe, err := r.probeCheckout(ctx, path)
+func (r *Repository) preProbeForPath(ctx context.Context, path string) (map[string]checkoutProbe, error) {
+	var admin *adminSnapshot
+	if err := r.WithLock(ctx, func(s *Scope) error {
+		admin = s.repo.buildAdminSnapshot()
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	probes := make(map[string]checkoutProbe, len(admin.entries)+1)
+	targetProbe, err := r.probeCheckout(ctx, path)
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+	probes[lexicalProbeKey(path)] = targetProbe
+	if len(admin.entries) > 0 {
+		siblingKeys, err := r.probePathKeys(ctx, admin.checkoutPaths())
+		if err != nil {
+			return nil, err
+		}
+		for lex, comp := range siblingKeys {
+			if _, exists := probes[lex]; !exists {
+				probes[lex] = checkoutProbe{comparableKey: comp}
+			}
+		}
+	}
+	return probes, nil
+}
+
+func (r *Repository) registration(ctx context.Context, path string) (string, error) {
+	return r.registrationWithProbes(ctx, path, nil)
+}
+
+func (r *Repository) registrationWithProbes(ctx context.Context, path string, probes map[string]checkoutProbe) (string, error) {
+	targetLex := lexicalProbeKey(path)
+	var (
+		probe checkoutProbe
+		err   error
+	)
+	if pre, ok := probes[targetLex]; ok && (pre.unreadable || pre.exists || pre.dotGitExists || pre.err != nil) {
+		probe = pre
+	} else {
+		probe, err = r.probeCheckout(ctx, path)
+		if err != nil {
+			return "", err
+		}
 	}
 	if probe.unreadable {
 		return "", &BacklinkUnreadableError{
@@ -216,7 +267,7 @@ func (r *Repository) registration(ctx context.Context, path string) (string, err
 		return "", probe.err
 	}
 	admin := r.buildAdminSnapshot()
-	return admin.resolveWithProbe(ctx, r, path, probe, nil)
+	return admin.resolveWithProbe(ctx, r, path, probe, probes)
 }
 
 func (r *Repository) linkedRegistrations(ctx context.Context, path string) ([]string, error) {

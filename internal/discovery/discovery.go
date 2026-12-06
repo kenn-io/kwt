@@ -290,15 +290,11 @@ func scanGlobalTreeBounded(
 			if strict {
 				return dirScanResult{err: fmt.Errorf("inspect worktree metadata %s: %w", gitPath, probe.Err)}
 			}
-			return dirScanResult{}
-		}
-		if probe.DanglingLink {
+		} else if probe.DanglingLink {
 			if strict {
 				return dirScanResult{err: fmt.Errorf("inspect worktree metadata %s: %w", gitPath, os.ErrNotExist)}
 			}
-			return dirScanResult{}
-		}
-		if probe.Exists {
+		} else if probe.Exists {
 			if probe.IsDir {
 				return dirScanResult{candidate: &worktreeCandidate{path: dir, isMain: true}}
 			}
@@ -306,12 +302,9 @@ func scanGlobalTreeBounded(
 				if strict {
 					return dirScanResult{err: fmt.Errorf("invalid linked worktree metadata %s", gitPath)}
 				}
-				return dirScanResult{}
+			} else if !isSubmoduleGitDir(probe.Target) {
+				return dirScanResult{candidate: &worktreeCandidate{path: dir}}
 			}
-			if isSubmoduleGitDir(probe.Target) {
-				return dirScanResult{}
-			}
-			return dirScanResult{candidate: &worktreeCandidate{path: dir}}
 		}
 
 		entries, readErr := shared.ReadDirBounded(ctx, dir)
@@ -426,12 +419,7 @@ func scanGlobalTreeWithHooks(
 		statFn = os.Stat
 	}
 
-	type walkEntry struct {
-		path   string
-		isMain bool
-		linked bool
-	}
-	var walked []walkEntry
+	var candidates []worktreeCandidate
 	var unreadable []UnreadablePath
 
 	err := walkFn(baseDir, func(path string, info os.FileInfo, err error) error {
@@ -482,79 +470,29 @@ func scanGlobalTreeWithHooks(
 		}
 
 		if gitInfo.IsDir() {
-			walked = append(walked, walkEntry{path: path, isMain: true})
+			candidates = append(candidates, worktreeCandidate{path: path, isMain: true})
 			return filepath.SkipDir
 		}
 
-		walked = append(walked, walkEntry{path: path, linked: true})
-		return filepath.SkipDir
+		// When a test overrides hooks, preserve non-strict descent past
+		// malformed or submodule .git files while still handling linked worktrees.
+		outcome := probeGlobalLinkedWorktree(ctx, path, strict)
+		if outcome.err != nil {
+			return outcome.err
+		}
+		if outcome.unreadable != nil {
+			unreadable = append(unreadable, *outcome.unreadable)
+			return filepath.SkipDir
+		}
+		if outcome.candidate != nil {
+			candidates = append(candidates, *outcome.candidate)
+			return filepath.SkipDir
+		}
+		return nil
 	})
 
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to walk directory: %w", err)
-	}
-
-	type linkedProbeOutcome struct {
-		candidate  *worktreeCandidate
-		unreadable *UnreadablePath
-		err        error
-	}
-	linkedIndices := make([]int, 0, len(walked))
-	for i, entry := range walked {
-		if entry.linked {
-			linkedIndices = append(linkedIndices, i)
-		}
-	}
-	outcomes := make([]linkedProbeOutcome, len(walked))
-	if len(linkedIndices) > 0 {
-		const maxProbeWorkers = 16
-		workerCount := min(len(linkedIndices), maxProbeWorkers)
-		jobs := make(chan int)
-		var wg sync.WaitGroup
-		wg.Add(workerCount)
-		for range workerCount {
-			go func() {
-				defer wg.Done()
-				for walkIdx := range jobs {
-					if ctx.Err() != nil {
-						return
-					}
-					outcomes[walkIdx] = probeGlobalLinkedWorktree(ctx, walked[walkIdx].path, strict)
-				}
-			}()
-		}
-	sendLinked:
-		for _, walkIdx := range linkedIndices {
-			select {
-			case <-ctx.Done():
-				break sendLinked
-			case jobs <- walkIdx:
-			}
-		}
-		close(jobs)
-		wg.Wait()
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-	}
-
-	candidates := make([]worktreeCandidate, 0, len(walked))
-	for i, entry := range walked {
-		if entry.isMain {
-			candidates = append(candidates, worktreeCandidate{path: entry.path, isMain: true})
-			continue
-		}
-		outcome := outcomes[i]
-		if outcome.err != nil {
-			return nil, nil, fmt.Errorf("failed to walk directory: %w", outcome.err)
-		}
-		if outcome.unreadable != nil {
-			unreadable = append(unreadable, *outcome.unreadable)
-			continue
-		}
-		if outcome.candidate != nil {
-			candidates = append(candidates, *outcome.candidate)
-		}
 	}
 
 	return candidates, unreadable, nil

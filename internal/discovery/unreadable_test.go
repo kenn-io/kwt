@@ -167,3 +167,20 @@ func TestScanGlobalWorktreePathsRejectsUnreadableScanRoot(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+func TestScanGlobalWorktreePathsContinuesPastMalformedGitFile(t *testing.T) {
+	baseDir := discoveryResolvedTempDir(t)
+	parent := filepath.Join(baseDir, "wrapper")
+	nestedRepo := filepath.Join(parent, "nested-repo")
+	require.NoError(t, os.MkdirAll(nestedRepo, 0o755))
+	// Plant a malformed .git file on the parent directory.
+	require.NoError(t, os.WriteFile(filepath.Join(parent, ".git"), []byte("not-a-gitdir\n"), 0o600))
+	runDiscoveryTestGit(t, nestedRepo, "init", "-b", "main")
+	runDiscoveryTestGit(t, nestedRepo, "config", "user.name", "Test")
+	runDiscoveryTestGit(t, nestedRepo, "config", "user.email", "test@example.com")
+	runDiscoveryTestGit(t, nestedRepo, "commit", "--allow-empty", "-m", "init")
+
+	scan, err := ScanGlobalWorktreePathsContext(t.Context(), baseDir)
+	require.NoError(t, err)
+	assert.Contains(t, scan.Paths, nestedRepo)
+}

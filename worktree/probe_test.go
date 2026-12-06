@@ -440,3 +440,82 @@ func TestMaintainRefusesRepairAndPruneWhenAnyWorktreeIsUnreadable(t *testing.T) 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unreadable")
 }
+
+func TestBareContainerSymlinkedMainRetainsPrimaryAndMainStatus(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinked main checkout test requires POSIX symlinks")
+	}
+	origin := filepath.Join(probeTestResolvedDir(t), "origin")
+	require.NoError(t, os.MkdirAll(origin, 0o755))
+	runProbeTestGit(t, origin, "init", "-b", "main")
+	runProbeTestGit(t, origin, "config", "user.name", "Test")
+	runProbeTestGit(t, origin, "config", "user.email", "test@example.com")
+	runProbeTestGit(t, origin, "commit", "--allow-empty", "-m", "initial")
+
+	container := filepath.Join(probeTestResolvedDir(t), "container")
+	bare := filepath.Join(container, ".bare")
+	primaryTarget := filepath.Join(container, "primary-checkout")
+	mainLink := filepath.Join(container, "main")
+	linked := filepath.Join(container, "feature")
+	require.NoError(t, os.MkdirAll(container, 0o755))
+	runProbeTestGit(t, origin, "clone", "--bare", origin, bare)
+	runProbeTestGit(t, bare, "worktree", "add", primaryTarget, "main")
+	require.NoError(t, os.Symlink(primaryTarget, mainLink))
+	runProbeTestGit(t, bare, "worktree", "add", "-b", "feature", linked)
+
+	coord, err := NewCoordinator(LockPolicy{FileName: "kwt-worktree.lock"})
+	require.NoError(t, err)
+	repo, err := coord.Open(t.Context(), RepositoryOptions{Path: linked, Runner: probeTestGitRunner()})
+	require.NoError(t, err)
+
+	primary, err := repo.PrimaryPath(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, lexicalProbeKey(primaryTarget), lexicalProbeKey(primary))
+
+	inv, err := repo.Inspect(t.Context())
+	require.NoError(t, err)
+	foundMain := false
+	for _, entry := range inv.Entries {
+		if lexicalProbeKey(entry.Path) == lexicalProbeKey(primaryTarget) {
+			assert.True(t, entry.IsMain, "symlinked main target must keep IsMain=true")
+			foundMain = true
+		} else {
+			assert.False(t, entry.IsMain)
+		}
+	}
+	assert.True(t, foundMain)
+}
+
+func TestReadIdentityDoesNotReadSiblingDotGitOrHoldLockDuringSiblingProbes(t *testing.T) {
+	root, repo := newProbeTestRepo(t)
+	healthy := filepath.Join(probeTestResolvedDir(t), "healthy")
+	siblingA := filepath.Join(probeTestResolvedDir(t), "sibling-a")
+	siblingB := filepath.Join(probeTestResolvedDir(t), "sibling-b")
+	runProbeTestGit(t, root, "worktree", "add", "-b", "healthy", healthy)
+	runProbeTestGit(t, root, "worktree", "add", "-b", "sibling-a", siblingA)
+	runProbeTestGit(t, root, "worktree", "add", "-b", "sibling-b", siblingB)
+
+	gen, err := repo.EnsureIdentity(t.Context(), healthy, IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+
+	// Stall checkout probes for both siblings with a 5s timeout; ReadIdentity on
+	// healthy only resolves sibling path keys (never reading sibling .git files)
+	// and must complete well within 500ms.
+	siblingAKey := lexicalProbeKey(siblingA)
+	siblingBKey := lexicalProbeKey(siblingB)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	repo.probeTimeout = 5 * time.Second
+	repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+		if lexicalProbeKey(path) == siblingAKey || lexicalProbeKey(path) == siblingBKey {
+			<-release
+		}
+		return doProbeCheckout(path)
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	got, err := repo.ReadIdentity(ctx, healthy, "kwt-generation")
+	require.NoError(t, err)
+	assert.Equal(t, gen, got)
+}

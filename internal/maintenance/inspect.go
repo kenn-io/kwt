@@ -787,6 +787,13 @@ func (i *Inspector) classifyRegistry(
 		if entry == nil {
 			continue
 		}
+		entryLex := shared.LexicalPathKey(entry.Path)
+		if knownUnreadable[entryLex] != "" {
+			continue
+		}
+		if inspection, ok := inspectionByPath[entryLex]; ok && inspection.Unreadable {
+			continue
+		}
 		active, err := i.registryCreationActive(entry)
 		states[entry] = registryInspectionState{active: active, err: err}
 		key := pathKey(entry.Path)
