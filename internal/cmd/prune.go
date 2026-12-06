@@ -192,7 +192,7 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 				break
 			}
 			candidate.git = git.NewWithContext(cmd.Context(), entry.Path)
-			expectedGitDir, gitDirErr := expiredWorktreeGitDir(candidate.git, entry.Path)
+			expectedGitDir, gitDirErr := expiredWorktreeGitDir(cmd.Context(), candidate.git, entry.Path)
 			if gitDirErr != nil {
 				candidate.outcome = pruneOutcomeForError(entry.Path, entry.Branch, gitDirErr)
 				break
@@ -320,12 +320,15 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func expiredWorktreeGitDir(g *git.Git, path string) (string, error) {
-	repo, err := g.WorktreeRepository(context.Background(), nil)
+func expiredWorktreeGitDir(ctx context.Context, g *git.Git, path string) (string, error) {
+	if _, backlinkErr := shared.ReadWorktreeBacklink(ctx, path); backlinkErr != nil {
+		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
+	}
+	repo, err := g.WorktreeRepository(ctx, nil)
 	if err != nil {
 		return "", err
 	}
-	inventory, err := repo.Inspect(context.Background())
+	inventory, err := repo.Inspect(ctx)
 	inspections := inventory.Entries
 	if err != nil {
 		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
@@ -340,7 +343,7 @@ func expiredWorktreeGitDir(g *git.Git, path string) (string, error) {
 		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
 	}
 	inspection := matches[0]
-	if inspection.GitDirError != "" || inspection.GitDir == "" ||
+	if inspection.Unreadable || inspection.GitDirError != "" || inspection.GitDir == "" ||
 		inspection.DotGitTarget == "" ||
 		utils.PathKey(inspection.DotGitTarget) != utils.PathKey(inspection.GitDir) {
 		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}

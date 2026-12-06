@@ -71,7 +71,7 @@ func (r *Repository) PrepareWarm(ctx context.Context, req WarmRequest) error {
 				return err
 			} else {
 				// Only the exact missing checkout's stale registration is removed.
-				dir, err := r.registration(req.Path)
+				dir, err := r.registration(ctx, req.Path)
 				if err != nil && !errors.Is(err, ErrWorktreeNotFound) {
 					return err
 				}
@@ -97,7 +97,7 @@ func (r *Repository) PrepareWarm(ctx context.Context, req WarmRequest) error {
 				if err = ctx.Err(); err != nil {
 					return err
 				}
-				metadata, err = r.registration(req.Path)
+				metadata, err = r.registration(ctx, req.Path)
 				if err != nil {
 					return err
 				}
@@ -162,7 +162,7 @@ func (s *Scope) warmState(ctx context.Context, req WarmRequest) (string, string,
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return "", "", nil
 	}
-	metadata, err := s.repo.registration(req.Path)
+	metadata, err := s.repo.registration(ctx, req.Path)
 	if errors.Is(err, ErrWorktreeNotFound) || errors.Is(err, ErrWorktreeRepositoryMismatch) {
 		return "", "", nil
 	}
@@ -172,7 +172,7 @@ func (s *Scope) warmState(ctx context.Context, req WarmRequest) (string, string,
 	if pathKey(metadata) == pathKey(s.repo.commonDir) {
 		return "", "", nil
 	}
-	direct, err := ReadWorktreeBacklink(ctx, req.Path)
+	direct, err := s.repo.readWorktreeBacklinkFresh(ctx, req.Path)
 	if err != nil {
 		return "", "", err
 	}
@@ -380,7 +380,7 @@ func (s *Scope) ClaimWarm(ctx context.Context, req WarmClaimRequest) (CreateResu
 	if moved.BranchCreated {
 		result.OwnedBranch = moved.Branch
 	}
-	result.acquired.registration, _ = s.repo.registration(moved.Path)
+	result.acquired.registration, _ = s.repo.registration(ctx, moved.Path)
 	if moveErr != nil {
 		return result, true, moveErr
 	}
@@ -431,7 +431,7 @@ func (s *Scope) currentBranch(ctx context.Context, path string) (string, error) 
 func (s *Scope) configureBareLinked(ctx context.Context, path string) error {
 	// A prepared spare already carries its override, and moving it keeps the
 	// registration, so a claim need not ask Git to write it again.
-	if metadata, err := s.repo.registration(path); err == nil && bareOverrideSet(filepath.Join(metadata, "config.worktree")) {
+	if metadata, err := s.repo.registration(ctx, path); err == nil && bareOverrideSet(filepath.Join(metadata, "config.worktree")) {
 		return nil
 	}
 	for _, key := range []string{"core.bare", "extensions.worktreeConfig"} {
@@ -446,7 +446,7 @@ func (s *Scope) configureBareLinked(ctx context.Context, path string) error {
 			return nil
 		}
 	}
-	metadata, err := s.repo.registration(path)
+	metadata, err := s.repo.registration(ctx, path)
 	if err != nil {
 		return err
 	}

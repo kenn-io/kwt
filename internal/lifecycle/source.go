@@ -566,6 +566,7 @@ func publicEntries(entries []*discovery.GlobalWorktreeEntry) []Entry {
 		public := Entry{
 			Path: entry.Path, Branch: entry.Branch, CommitHash: entry.CommitHash,
 			IsMain: entry.IsMain, CreatedAt: entry.CreatedAt, Generation: entry.Generation,
+			Unreadable: entry.Unreadable, UnreadableReason: entry.UnreadableReason,
 			Repository: Repository{URL: entry.RepositoryURL},
 		}
 		if entry.RepositoryInfo != nil {
@@ -584,6 +585,7 @@ func modelEntry(worktree models.Worktree, repositoryURL string, info *repository
 	entry := Entry{
 		Path: worktree.Path, Branch: worktree.Branch, CommitHash: worktree.CommitHash,
 		IsMain: worktree.IsMain, CreatedAt: worktree.CreatedAt, Generation: worktree.Generation,
+		Unreadable: worktree.Unreadable, UnreadableReason: worktree.UnreadableReason,
 		Repository: Repository{URL: repositoryURL},
 	}
 	if info != nil {

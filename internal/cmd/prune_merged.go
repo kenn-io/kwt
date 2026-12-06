@@ -51,6 +51,7 @@ type pruneMergedCandidate struct {
 	RegistryEntry    *registry.WorktreeEntry
 	InitialOutcome   *prunepolicy.Outcome
 	ProtectedNames   []string
+	Unreadable       bool
 }
 
 type pruneMergedMutationResult struct {
@@ -68,7 +69,7 @@ var (
 		return pullrequest.NewFileStore(prStorePath())
 	}
 	inspectPruneMergedCandidates = defaultInspectPruneMergedCandidates
-	findPruneMergedGlobalPaths   = discovery.FindGlobalWorktreePathsStrict
+	findPruneMergedGlobalPaths   func(string) ([]string, error)
 	newPruneMergedProvider       = func(ctx context.Context) (prunepolicy.MergedProvider, error) {
 		return pullrequest.NewAuthenticatedGitHubProvider(ctx)
 	}
@@ -819,26 +820,68 @@ func defaultInspectPruneMergedCandidates(
 			path: project.Path, repository: project.Repository, configured: true,
 		})
 	}
+	unreadableGlobal := make(map[string]discovery.UnreadablePath)
 	if strings.TrimSpace(cfg.Worktree.BaseDir) != "" {
-		paths, err := findPruneMergedGlobalPaths(cfg.Worktree.BaseDir)
-		if err != nil {
-			return nil, fmt.Errorf("discover global worktrees: %w", err)
-		}
-		for _, path := range paths {
-			appendRoot(inventoryRoot{path: path})
+		if findPruneMergedGlobalPaths != nil {
+			paths, err := findPruneMergedGlobalPaths(cfg.Worktree.BaseDir)
+			if err != nil {
+				return nil, fmt.Errorf("discover global worktrees: %w", err)
+			}
+			for _, path := range paths {
+				appendRoot(inventoryRoot{path: path})
+			}
+		} else {
+			scan, err := discovery.ScanGlobalWorktreePathsContext(ctx, cfg.Worktree.BaseDir)
+			if err != nil {
+				return nil, fmt.Errorf("discover global worktrees: %w", err)
+			}
+			for _, path := range scan.Paths {
+				appendRoot(inventoryRoot{path: path})
+			}
+			for _, u := range scan.Unreadable {
+				unreadableGlobal[utils.PathKey(u.Path)] = u
+			}
 		}
 	}
 	for _, entry := range registryEntries {
 		if entry == nil || entry.CreationToken != "" {
 			continue
 		}
+		if _, isUnreadable := unreadableGlobal[utils.PathKey(entry.Path)]; isUnreadable {
+			continue
+		}
 		appendRoot(inventoryRoot{path: entry.Path})
 	}
 	seen := make(map[string]bool)
+	registeredWorktreePaths := make(map[string]bool)
 	var candidates []pruneMergedCandidate
 	configuredClaims := make(map[string]map[string]struct{})
 	backlinkClaims := make(map[string]map[string]string)
 	invalidInventoryRoots := make(map[string][]string)
+	appendDoctorCandidate := func(path, branch, head, generation, repoRoot, expectedGitDir, message string, unreadable bool) {
+		key := utils.PathKey(path)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		policy := prunepolicy.MergedCandidate{
+			Path: path, Branch: branch, Head: head, Generation: generation,
+			MainRepositoryPath: repoRoot,
+		}
+		candidate := pruneMergedCandidate{
+			Policy:         policy,
+			RepositoryRoot: repoRoot,
+			ExpectedGitDir: expectedGitDir,
+			ProtectedNames: append([]string(nil), protectedNames...),
+			InitialOutcome: initialMergedOutcome(policy, prunepolicy.DoctorRequired, message),
+			Unreadable:     unreadable,
+		}
+		if !unreadable {
+			attachMergedRegistrySnapshot(&candidate, registryEntries)
+			attachMergedProvenance(&candidate, records)
+		}
+		candidates = append(candidates, candidate)
+	}
 	configuredClaimKey := func(raw string) string {
 		identity, ok := repositoryurl.CanonicalRepositoryIdentity(raw)
 		if !ok {
@@ -850,7 +893,19 @@ func defaultInspectPruneMergedCandidates(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if target, backlinkErr := shared.ReadWorktreeBacklink(ctx, root.path); backlinkErr == nil && target != "" {
+		target, backlinkErr := shared.ReadWorktreeBacklink(ctx, root.path)
+		if backlinkErr != nil {
+			if root.configured {
+				configuredInventoryIncomplete = true
+			}
+			appendDoctorCandidate(
+				root.path, "", "", "", root.path, "",
+				fmt.Sprintf("worktree path could not be inspected: %v", backlinkErr),
+				true,
+			)
+			continue
+		}
+		if target != "" {
 			targetKey := utils.PathKey(target)
 			claimants := backlinkClaims[targetKey]
 			if claimants == nil {
@@ -859,7 +914,7 @@ func defaultInspectPruneMergedCandidates(
 			}
 			claimants[utils.PathKey(root.path)] = utils.CanonicalPath(root.path)
 		}
-		g := git.New(root.path)
+		g := git.NewWithContext(ctx, root.path)
 		repo, err := g.WorktreeRepository(ctx, protectedNames)
 		var inventory shared.Inventory
 		if err == nil {
@@ -870,21 +925,11 @@ func defaultInspectPruneMergedCandidates(
 			if root.configured {
 				configuredInventoryIncomplete = true
 			}
-			pathKey := utils.PathKey(root.path)
-			if !seen[pathKey] {
-				seen[pathKey] = true
-				policy := prunepolicy.MergedCandidate{Path: root.path}
-				candidates = append(candidates, pruneMergedCandidate{
-					Policy:         policy,
-					RepositoryRoot: root.path,
-					ProtectedNames: append([]string(nil), protectedNames...),
-					InitialOutcome: initialMergedOutcome(
-						policy,
-						prunepolicy.DoctorRequired,
-						fmt.Sprintf("worktree path could not be inspected: %v", err),
-					),
-				})
-			}
+			appendDoctorCandidate(
+				root.path, "", "", "", root.path, "",
+				fmt.Sprintf("worktree path could not be inspected: %v", err),
+				false,
+			)
 			continue
 		}
 		mainRepositoryPath, err := g.GetMainRepositoryPathWithoutCredentials(
@@ -940,7 +985,21 @@ func defaultInspectPruneMergedCandidates(
 		}
 		configuredRepository, hasConfiguredRepository := repositoryurl.CanonicalRepositoryIdentity(root.repository)
 		for _, inspection := range inspections {
+			registeredWorktreePaths[utils.PathKey(inspection.Path)] = true
 			if inspection.IsMain {
+				continue
+			}
+			if inspection.Unreadable {
+				reason := strings.TrimSpace(inspection.UnreadableReason)
+				if reason == "" {
+					reason = "worktree path is unreadable"
+				}
+				appendDoctorCandidate(
+					inspection.Path, inspection.Branch, inspection.Head, inspection.Generation,
+					mainRepositoryPath, inspection.GitDir,
+					fmt.Sprintf("worktree path could not be inspected: %s", reason),
+					true,
+				)
 				continue
 			}
 			pathKey := utils.PathKey(inspection.Path)
@@ -1017,8 +1076,40 @@ func defaultInspectPruneMergedCandidates(
 			candidates = append(candidates, candidate)
 		}
 	}
+	// Unreadable paths under BaseDir that do not belong to any inspected
+	// repository could be copied checkouts claiming another worktree's GitDir.
+	// Retain them as DoctorRequired and fail closed on other candidates until
+	// their backlinks can be verified.
+	var unregisteredUnreadable []string
+	for key, u := range unreadableGlobal {
+		if registeredWorktreePaths[key] {
+			continue
+		}
+		unregisteredUnreadable = append(unregisteredUnreadable, u.Path)
+		reason := strings.TrimSpace(u.Reason)
+		if reason == "" {
+			reason = "worktree path is unreadable"
+		}
+		appendDoctorCandidate(
+			u.Path, "", "", "", u.Path, "",
+			fmt.Sprintf("worktree path could not be inspected: %s", reason),
+			true,
+		)
+	}
+	sort.Strings(unregisteredUnreadable)
 	for index := range candidates {
 		candidate := &candidates[index]
+		if candidate.Unreadable {
+			continue
+		}
+		if len(unregisteredUnreadable) > 0 && candidate.InitialOutcome == nil {
+			candidate.InitialOutcome = initialMergedOutcome(
+				candidate.Policy,
+				prunepolicy.DoctorRequired,
+				"global worktree inventory includes an unreadable path whose Git backlink could not be verified; run kwt doctor before pruning",
+			)
+			candidate.InitialOutcome.Evidence["unreadable_paths"] = strings.Join(unregisteredUnreadable, "\n")
+		}
 		invalidRoots := invalidInventoryRoots[utils.PathKey(candidate.Policy.MainRepositoryPath)]
 		if len(invalidRoots) != 0 {
 			sort.Strings(invalidRoots)

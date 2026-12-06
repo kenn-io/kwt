@@ -54,7 +54,7 @@ func (s *Scope) Recover(ctx context.Context, req RecoveryRequest) (result Create
 	if statErr != nil && req.Mode == AdoptExistingOnly {
 		return result, ErrWorktreeNotFound
 	}
-	metadata, err := s.repo.registration(req.Path)
+	metadata, err := s.repo.registration(ctx, req.Path)
 	if err != nil {
 		return result, err
 	}
@@ -83,7 +83,7 @@ func (s *Scope) Recover(ctx context.Context, req RecoveryRequest) (result Create
 	}
 	result = CreateResult{Path: req.Path, CommonDir: s.repo.commonDir, Branch: branch, OwnedBranch: req.Branch, Disposition: Adopted}
 	if statErr == nil {
-		direct, readErr := ReadWorktreeBacklink(ctx, req.Path)
+		direct, readErr := s.repo.readWorktreeBacklinkFresh(ctx, req.Path)
 		if readErr != nil {
 			return result, readErr
 		}

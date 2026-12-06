@@ -564,7 +564,11 @@ conventional `.bare/` plus `main/` layout, the `main/` checkout retains
 `is_main`, `created_at` (worktree directory mtime), `generation` (the durable
 identity for conditional removal), `repository` (the `host/owner/name` slug,
 or a `local/<path>` fallback for a repository without a usable remote, described
-below), `session_name`, `tmux_socket_name`, and `tmux_attach_mode`.
+below), `session_name`, `tmux_socket_name`, and `tmux_attach_mode`. When a
+registered checkout or its `.git` backlink cannot be read (for example due to
+permissions, I/O errors, or a timed-out probe), the entry remains in the list
+with `unreadable: true` and `unreadable_reason` instead of failing the rest of
+the repository or global listing.
 Core entries additionally report `workspace_runtime: "herdr-core"`,
 `workspace_address`, and `workspace_created_ms`; they omit `tmux_socket_name`
 and report `tmux_attach_mode: "none"`, or `"protected"` for an imported pull

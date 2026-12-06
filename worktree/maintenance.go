@@ -34,6 +34,15 @@ func (s *Scope) Maintain(ctx context.Context, req MaintenanceRequest) (Inventory
 	if err != nil {
 		return current, err
 	}
+	if req.Repair || req.Prune {
+		op := "repository-wide metadata pruning"
+		if req.Repair {
+			op = "repository-wide repair"
+		}
+		if err := rejectUnreadableForMaintenance(current.Entries, op); err != nil {
+			return current, err
+		}
+	}
 	if err := validateStructuralConditions(current.Entries, req.Expected); err != nil {
 		return current, err
 	}
@@ -58,6 +67,20 @@ func (s *Scope) Maintain(ctx context.Context, req MaintenanceRequest) (Inventory
 		}
 	}
 	return s.Inspect(ctx)
+}
+
+func rejectUnreadableForMaintenance(current []Entry, op string) error {
+	for _, inspection := range current {
+		if inspection.Unreadable {
+			return fmt.Errorf(
+				"unreadable worktree %s prevents %s: %s",
+				inspection.Path,
+				op,
+				inspection.UnreadableReason,
+			)
+		}
+	}
+	return nil
 }
 
 func validateRepairScope(
@@ -90,6 +113,9 @@ func validatePruneScope(
 	current []Entry,
 	expected []StructuralCondition,
 ) error {
+	if err := rejectUnreadableForMaintenance(current, "repository-wide metadata pruning"); err != nil {
+		return err
+	}
 	expectedMissing := make(map[string]StructuralCondition, len(expected))
 	for _, condition := range expected {
 		if !condition.Exists {
@@ -130,6 +156,7 @@ func validateStructuralConditions(
 	for _, condition := range expected {
 		inspection, ok := byPath[comparableWorktreePath(condition.Path)]
 		if !ok ||
+			inspection.Unreadable ||
 			pathKey(inspection.GitDir) != pathKey(condition.GitDir) ||
 			filepath.Clean(inspection.DotGitTarget) != filepath.Clean(condition.DotGitTarget) ||
 			inspection.Generation != condition.Generation ||

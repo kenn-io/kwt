@@ -51,6 +51,9 @@ func (p *Printer) PrintWorktrees(worktrees []models.Worktree, verbose bool) {
 			if wt.IsMain {
 				wtType = models.WorktreeTypeMain
 			}
+			if wt.Unreadable {
+				wtType += " (unreadable)"
+			}
 
 			// Apply marker with consistent spacing
 			var branchWithMarker string
@@ -86,6 +89,9 @@ func (p *Printer) PrintWorktrees(worktrees []models.Worktree, verbose bool) {
 			path := wt.Path
 			if p.useTildeHome {
 				path = utils.TildePath(path)
+			}
+			if wt.Unreadable {
+				path += " (unreadable)"
 			}
 			t.Row(branchWithMarker, path)
 		}

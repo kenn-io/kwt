@@ -64,7 +64,7 @@ func (s *Scope) EnsureIdentity(ctx context.Context, path string, identity Identi
 	if reserved != "" && comparableWorktreePath(path) == comparableWorktreePath(reserved) {
 		return "", errors.New("worktree creation in progress")
 	}
-	dir, err := s.repo.registration(path)
+	dir, err := s.repo.registration(ctx, path)
 	if err != nil {
 		return "", err
 	}
@@ -121,8 +121,15 @@ func (s *Scope) ReadIdentity(ctx context.Context, path, fileName string) (string
 	if !validFileName(fileName) {
 		return "", errors.New("identity filename is required")
 	}
-	dir, err := s.repo.registration(path)
+	dir, err := s.repo.registration(ctx, path)
 	if err != nil {
+		return "", err
+	}
+	return s.readIdentityFromDir(ctx, dir, fileName)
+}
+
+func (s *Scope) readIdentityFromDir(ctx context.Context, dir, fileName string) (string, error) {
+	if err := s.check(ctx); err != nil {
 		return "", err
 	}
 	data, err := fslink.ReadFile(filepath.Join(dir, fileName))
