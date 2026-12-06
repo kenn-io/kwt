@@ -214,14 +214,17 @@ func TestOpenPaneMasksEnvironment(t *testing.T) {
 	run("set-environment", "-t", "fixture", "VSCODE_GIT_ASKPASS_NODE", "synthetic-launcher")
 	run("set-environment", "-g", "GIT_ASKPASS", "/vscode-server/extensions/git/dist/askpass.sh")
 	agentMarker := filepath.Join(home, "agent-started")
-	cfg := &CommandContext{Config: &models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_SECRET"}, Agents: map[string]string{"demo;": "printf '#{session_name},%s,%s,%s,%s,%s,%s,%s,%s' \"${KWT_GITHUB_TOKEN-unset}\" \"${kwt_fleet_token-unset}\" \"${CuStOm_SeCrEt-unset}\" \"$ORDINARY_VALUE\" \"${EDITOR-unset}\" \"${VIRTUAL_ENV-unset}\" \"${VSCODE_GIT_ASKPASS_NODE-unset}\" \"${GIT_ASKPASS-unset}\" > " + agentMarker + "; sleep 30;"}}}
+	agentTemp := agentMarker + ".tmp"
+	// Write to a sibling temp file and rename so polling never observes an
+	// empty file created by shell redirection before printf writes to it.
+	cfg := &CommandContext{Config: &models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_SECRET"}, Agents: map[string]string{"demo;": "printf '#{session_name},%s,%s,%s,%s,%s,%s,%s,%s' \"${KWT_GITHUB_TOKEN-unset}\" \"${kwt_fleet_token-unset}\" \"${CuStOm_SeCrEt-unset}\" \"$ORDINARY_VALUE\" \"${EDITOR-unset}\" \"${VIRTUAL_ENV-unset}\" \"${VSCODE_GIT_ASKPASS_NODE-unset}\" \"${GIT_ASKPASS-unset}\" > " + agentTemp + " && mv " + agentTemp + " " + agentMarker + "; sleep 30;"}}}
 	require.NoError(t, runOpenPane(t.Context(), cfg, []string{"feature-branch"}, " demo;", true))
+	var contents []byte
 	require.Eventually(t, func() bool {
-		_, err := os.Stat(agentMarker)
+		var err error
+		contents, err = os.ReadFile(agentMarker)
 		return err == nil
 	}, 5*time.Second, 50*time.Millisecond)
-	contents, err := os.ReadFile(agentMarker)
-	require.NoError(t, err)
 	require.Equal(t, "#{session_name},unset,unset,unset,preserved,session-editor,session-venv,unset,unset", string(contents))
 	require.Contains(t, run("show-environment", "-g", "KWT_GITHUB_TOKEN"), "synthetic-global")
 	require.Contains(t, run("show-environment", "-t", "fixture", "kwt_fleet_token"), "synthetic-session")
