@@ -7,6 +7,16 @@ description: Release history for kwt
 
 ## Unreleased
 
+### Agent hooks
+
+- `kwt agent-hook install` and `kwt agent-hook uninstall` now leave hooks
+  written by another manager (such as Skillshare or dotfiles) alone by default,
+  name who owns them, and accept `--replace` to take over or remove them.
+  Pre-sidecar hooks whose `kwt` binary path changed since installation need
+  `kwt agent-hook install --replace` once.
+- `kwt agent-hook status` now reports foreign marker hooks as present but not
+  owned by kwt (including `foreign` entries in `--json` output).
+
 ### Herdr Core terminal listing
 
 - `kwt herdr list --json` now includes Core terminal `title`, `turn`, child
