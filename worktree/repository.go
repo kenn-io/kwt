@@ -50,6 +50,7 @@ type Repository struct {
 	runGit       managed.GitRunner
 	probeTimeout time.Duration
 	readBacklink func(string) (string, bool, error)
+	probeTracker *probeFlightTracker
 }
 
 // Scope permits synchronous operations under one repository lock. It expires

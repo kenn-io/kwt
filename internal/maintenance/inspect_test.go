@@ -1,10 +1,12 @@
 package maintenance
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -263,6 +265,94 @@ func TestInspectorReportsUnreadableWorktreeWithoutStattingPath(t *testing.T) {
 	assert.Equal(t, ProjectUnreachable, finding.Code)
 	assert.Equal(t, path, finding.Path)
 	assert.Contains(t, finding.Message, "timed out after 5s")
+}
+
+func TestInspectorSkipsRegistryPathAlreadyReportedUnreadable(t *testing.T) {
+	const path = "/worktrees/unreadable"
+	inspector := fakeInspector(
+		[]models.Project{{
+			Name: "widget", Repository: "github.com/acme/widget", Path: "/repos/widget",
+		}},
+		[]*registry.WorktreeEntry{{
+			Path:       path,
+			Branch:     "blocked",
+			Repository: "github.com/acme/widget",
+		}},
+		map[string]RepositorySnapshot{
+			"/repos/widget": repositorySnapshot(
+				"/repos/widget",
+				shared.Entry{
+					Path:             path,
+					Exists:           false,
+					Unreadable:       true,
+					UnreadableReason: "inspect worktree backlink: timed out after 5s",
+					GenerationStatus: shared.GenerationUnreadable,
+				},
+			),
+		},
+		nil, nil, nil, nil,
+	)
+	baseInspect := inspector.InspectRepository
+	inspector.InspectRepository = func(candidate string) (RepositorySnapshot, error) {
+		if candidate == path {
+			t.Fatalf("InspectRepository must not run on unreadable path %s", candidate)
+		}
+		return baseInspect(candidate)
+	}
+	inspector.PathExists = func(candidate string) (bool, error) {
+		if candidate == path {
+			t.Fatalf("PathExists must not re-stat unreadable path %s", candidate)
+		}
+		return true, nil
+	}
+
+	report, err := inspector.Inspect(t.Context())
+
+	require.NoError(t, err)
+	require.Contains(t, findingCodes(report), ProjectUnreachable)
+}
+
+func TestInspectRepositoryContextSkipsUnreadableWorktreesAndHonorsCancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode 0000 is not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission checks")
+	}
+	root := newMaintenanceTestRepository(t)
+	g := gitadapter.New(root)
+	_, err := g.RunCommand("remote", "set-url", "origin", "https://github.com/acme/widget.git")
+	require.NoError(t, err)
+	healthy := filepath.Join(t.TempDir(), "healthy")
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	_, err = g.RunCommand("worktree", "add", "-b", "healthy", healthy)
+	require.NoError(t, err)
+	_, err = g.RunCommand("worktree", "add", "-b", "blocked", blocked)
+	require.NoError(t, err)
+
+	blockedDotGit := filepath.Join(blocked, ".git")
+	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
+
+	inspector := NewInspector(&models.Config{}, nil, nil)
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = inspector.inspectRepositoryContext(canceledCtx, root)
+	require.ErrorIs(t, err, context.Canceled)
+
+	snapshot, err := inspector.inspectRepositoryContext(t.Context(), root)
+	require.NoError(t, err)
+	assert.Equal(t, "github.com/acme/widget", snapshot.LiveRepositoryIdentities[pathKey(healthy)])
+	assert.NotContains(t, snapshot.LiveRepositoryIdentities, pathKey(blocked))
+	var sawBlocked bool
+	for _, wt := range snapshot.Worktrees {
+		if pathKey(wt.Path) == pathKey(blocked) {
+			sawBlocked = true
+			assert.True(t, wt.Unreadable)
+		}
+	}
+	assert.True(t, sawBlocked)
 }
 
 func TestInspectorTreatsDanglingSymlinksAsUnreachable(t *testing.T) {

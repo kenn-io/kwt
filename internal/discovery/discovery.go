@@ -42,15 +42,90 @@ type GlobalWorktreeEntry struct {
 }
 
 type worktreeCandidate struct {
-	path   string
-	isMain bool
+	path             string
+	isMain           bool
+	unreadable       bool
+	unreadableReason string
+}
+
+type candidateSnapshot struct {
+	worktree       models.Worktree
+	repositoryRoot string
+}
+
+type inFlightGitRead struct {
+	done chan struct{}
+	data []byte
+	err  error
 }
 
 var (
 	walkGlobalWorktreePaths = filepath.Walk
 	statGlobalWorktreeGit   = os.Stat
 	readGlobalWorktreeGit   = os.ReadFile
+	globalGitReadTimeout    = 5 * time.Second
+
+	globalGitReadsMu sync.Mutex
+	globalGitReads   = make(map[string]*inFlightGitRead)
+	globalGitSlots   = make(chan struct{}, 32)
 )
+
+func readGlobalWorktreeGitBounded(ctx context.Context, gitPath string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	timeout := globalGitReadTimeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	key := utils.PathKey(gitPath)
+	globalGitReadsMu.Lock()
+	flight := globalGitReads[key]
+	globalGitReadsMu.Unlock()
+
+	if flight == nil {
+		select {
+		case globalGitSlots <- struct{}{}:
+			globalGitReadsMu.Lock()
+			if existing := globalGitReads[key]; existing != nil {
+				flight = existing
+				globalGitReadsMu.Unlock()
+				<-globalGitSlots
+			} else {
+				readFn := readGlobalWorktreeGit
+				flight = &inFlightGitRead{done: make(chan struct{})}
+				globalGitReads[key] = flight
+				globalGitReadsMu.Unlock()
+				go func() {
+					defer func() {
+						globalGitReadsMu.Lock()
+						delete(globalGitReads, key)
+						globalGitReadsMu.Unlock()
+						<-globalGitSlots
+						close(flight.done)
+					}()
+					flight.data, flight.err = readFn(gitPath)
+				}()
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+			return nil, fmt.Errorf("read worktree metadata %s: timed out after %s", gitPath, timeout)
+		}
+	}
+
+	select {
+	case <-flight.done:
+		return flight.data, flight.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, fmt.Errorf("read worktree metadata %s: timed out after %s", gitPath, timeout)
+	}
+}
 
 // DiscoverGlobalWorktrees finds all worktrees in the configured base
 // directory. projects carries the registered projects so repository identity
@@ -74,9 +149,15 @@ func DiscoverGlobalWorktreesContext(
 		return nil, err
 	}
 
-	snapshots, err := snapshotCandidateWorktrees(ctx, candidates, protectedNames)
+	snapshots, err := snapshotCandidateWorktrees(ctx, candidates, projects, protectedNames)
 	if err != nil {
 		return nil, err
+	}
+	unreadableCandidates := make(map[string]worktreeCandidate)
+	for _, candidate := range candidates {
+		if candidate.unreadable {
+			unreadableCandidates[utils.PathKey(candidate.path)] = candidate
+		}
 	}
 	return extractWorktreeCandidates(
 		ctx,
@@ -87,15 +168,30 @@ func DiscoverGlobalWorktreesContext(
 			path string,
 			projects []models.Project,
 		) (*GlobalWorktreeEntry, error) {
-			snapshot, ok := snapshots[utils.PathKey(path)]
+			key := utils.PathKey(path)
+			unreadableCandidate, wasUnreadable := unreadableCandidates[key]
+			snapshot, ok := snapshots[key]
 			if !ok {
+				if wasUnreadable {
+					return &GlobalWorktreeEntry{
+						Path:             path,
+						Unreadable:       true,
+						UnreadableReason: unreadableCandidate.unreadableReason,
+					}, nil
+				}
 				return nil, fmt.Errorf("worktree disappeared during discovery")
+			}
+			wt := snapshot.worktree
+			if wasUnreadable && !wt.Unreadable {
+				wt.Unreadable = true
+				wt.UnreadableReason = unreadableCandidate.unreadableReason
 			}
 			return extractWorktreeInfoFromSnapshot(
 				ctx,
 				path,
+				snapshot.repositoryRoot,
 				projects,
-				snapshot,
+				wt,
 				protectedNames...,
 			)
 		},
@@ -219,12 +315,20 @@ func findGlobalWorktreeCandidates(
 		}
 
 		// Linked worktree (.git is a file)
-		gitContent, err := readGlobalWorktreeGit(gitPath)
+		gitContent, err := readGlobalWorktreeGitBounded(ctx, gitPath)
 		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
 			if strict {
 				return fmt.Errorf("read linked worktree metadata %s: %w", gitPath, err)
 			}
-			return nil
+			candidates = append(candidates, worktreeCandidate{
+				path:             path,
+				unreadable:       true,
+				unreadableReason: err.Error(),
+			})
+			return filepath.SkipDir
 		}
 
 		gitContentStr := strings.TrimSpace(string(gitContent))
@@ -347,12 +451,18 @@ sendCandidates:
 func snapshotCandidateWorktrees(
 	ctx context.Context,
 	candidates []worktreeCandidate,
+	projects []models.Project,
 	protectedNames []string,
-) (map[string]models.Worktree, error) {
+) (map[string]candidateSnapshot, error) {
 	repositories := make(map[string]string)
+	hasUnreadable := false
 	for _, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if candidate.unreadable {
+			hasUnreadable = true
+			continue
 		}
 		mainRoot, err := git.NewForInventory(
 			ctx,
@@ -364,11 +474,27 @@ func snapshotCandidateWorktrees(
 		}
 		repositories[utils.PathKey(mainRoot)] = mainRoot
 	}
+	if hasUnreadable {
+		for _, project := range projects {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(project.Path) == "" {
+				continue
+			}
+			if _, ok := repositories[utils.PathKey(project.Path)]; ok {
+				continue
+			}
+			if info, statErr := os.Stat(project.Path); statErr == nil && info.IsDir() {
+				repositories[utils.PathKey(project.Path)] = project.Path
+			}
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	snapshots := make(map[string]models.Worktree)
+	snapshots := make(map[string]candidateSnapshot)
 	if len(repositories) == 0 {
 		return snapshots, nil
 	}
@@ -408,7 +534,10 @@ func snapshotCandidateWorktrees(
 				}
 				snapshotsMu.Lock()
 				for _, snapshot := range worktrees {
-					snapshots[utils.PathKey(snapshot.Path)] = snapshot
+					snapshots[utils.PathKey(snapshot.Path)] = candidateSnapshot{
+						worktree:       snapshot,
+						repositoryRoot: repositoryRoot,
+					}
 				}
 				snapshotsMu.Unlock()
 			}
@@ -459,32 +588,42 @@ func extractWorktreeInfo(worktreePath string, projects []models.Project) (*Globa
 	if snapshot == nil {
 		return nil, fmt.Errorf("worktree disappeared during discovery")
 	}
-	return extractWorktreeInfoFromSnapshot(context.Background(), worktreePath, projects, *snapshot)
+	return extractWorktreeInfoFromSnapshot(context.Background(), worktreePath, "", projects, *snapshot)
 }
 
 func extractWorktreeInfoFromSnapshot(
 	ctx context.Context,
 	worktreePath string,
+	repositoryRoot string,
 	projects []models.Project,
 	snapshot models.Worktree,
 	protectedNames ...string,
 ) (*GlobalWorktreeEntry, error) {
+	// Never run Git inside an unreadable checkout; resolve repository identity
+	// from the readable repository root when available.
+	gitDir := worktreePath
+	if snapshot.Unreadable && repositoryRoot != "" {
+		gitDir = repositoryRoot
+	}
 	// The cached wrapper keeps the entry's recorded remote URL and the
 	// resolver's own reads to one subprocess per call kind.
-	g := worktree.NewCachedIdentityGit(
-		git.NewForInventory(ctx, worktreePath, protectedNames),
-	)
-	repoURL := ""
-	if gotURL, err := g.GetRepositoryURL(); err == nil {
-		repoURL = gotURL
+	var repoURL string
+	var repoInfo *url.RepositoryInfo
+	if !snapshot.Unreadable || repositoryRoot != "" {
+		g := worktree.NewCachedIdentityGit(
+			git.NewForInventory(ctx, gitDir, protectedNames),
+		)
+		if gotURL, err := g.GetRepositoryURL(); err == nil {
+			repoURL = gotURL
+		}
+		// Route through the single canonical resolver (with registered-identity
+		// precedence) so a no-remote repository gets the same "local/..."
+		// identity here as kwt list and project registration report, and a
+		// registered project's canonical identity wins over a fork origin,
+		// keeping the JSON surfaces joinable. The resolver returns nil info on
+		// error; a worktree without resolvable identity still lists.
+		repoInfo, _ = worktree.RepositoryInfoWithProjects(g, projects)
 	}
-	// Route through the single canonical resolver (with registered-identity
-	// precedence) so a no-remote repository gets the same "local/..."
-	// identity here as kwt list and project registration report, and a
-	// registered project's canonical identity wins over a fork origin,
-	// keeping the JSON surfaces joinable. The resolver returns nil info on
-	// error; a worktree without resolvable identity still lists.
-	repoInfo, _ := worktree.RepositoryInfoWithProjects(g, projects)
 
 	return &GlobalWorktreeEntry{
 		RepositoryURL:    repoURL,

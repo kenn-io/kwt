@@ -1163,3 +1163,109 @@ func BenchmarkFilterGlobalWorktrees(b *testing.B) {
 		FilterGlobalWorktrees(entries, "branch-500")
 	}
 }
+
+func TestDiscoverGlobalWorktreesRetainsUnreadableWorktreeWithRepositoryMetadata(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file mode 0000 is not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission checks")
+	}
+	repo := NewTestRepository(t)
+	g := git.New(repo.Path)
+	_, err := g.RunCommand("remote", "add", "origin", "https://github.com/acme/widget.git")
+	require.NoError(t, err)
+
+	baseDir := t.TempDir()
+	healthy := filepath.Join(baseDir, "healthy")
+	blocked := filepath.Join(baseDir, "blocked")
+	_, err = g.RunCommand("worktree", "add", "-b", "healthy", healthy)
+	require.NoError(t, err)
+	_, err = g.RunCommand("worktree", "add", "-b", "blocked", blocked)
+	require.NoError(t, err)
+
+	blockedDotGit := filepath.Join(blocked, ".git")
+	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
+
+	entries, err := DiscoverGlobalWorktreesContext(t.Context(), baseDir, []models.Project{{
+		Name:       "widget",
+		Path:       repo.Path,
+		Repository: "github.com/acme/widget",
+	}})
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+
+	byPath := make(map[string]*GlobalWorktreeEntry, len(entries))
+	for _, entry := range entries {
+		byPath[utils.PathKey(entry.Path)] = entry
+	}
+	healthyEntry := byPath[utils.PathKey(healthy)]
+	require.NotNil(t, healthyEntry)
+	require.False(t, healthyEntry.Unreadable)
+	require.Equal(t, "healthy", healthyEntry.Branch)
+	require.NotNil(t, healthyEntry.RepositoryInfo)
+	require.Equal(t, "github.com/acme/widget", healthyEntry.RepositoryInfo.FullPath)
+
+	blockedEntry := byPath[utils.PathKey(blocked)]
+	require.NotNil(t, blockedEntry)
+	require.True(t, blockedEntry.Unreadable)
+	require.NotEmpty(t, blockedEntry.UnreadableReason)
+	require.Equal(t, "blocked", blockedEntry.Branch)
+	require.NotNil(t, blockedEntry.RepositoryInfo)
+	require.Equal(t, "github.com/acme/widget", blockedEntry.RepositoryInfo.FullPath)
+}
+
+func TestDiscoverGlobalWorktreesBoundsStalledGitFileRead(t *testing.T) {
+	repo := NewTestRepository(t)
+	g := git.New(repo.Path)
+	_, err := g.RunCommand("remote", "add", "origin", "https://github.com/acme/widget.git")
+	require.NoError(t, err)
+
+	baseDir := t.TempDir()
+	healthy := filepath.Join(baseDir, "healthy")
+	stalled := filepath.Join(baseDir, "stalled")
+	_, err = g.RunCommand("worktree", "add", "-b", "healthy", healthy)
+	require.NoError(t, err)
+	_, err = g.RunCommand("worktree", "add", "-b", "stalled", stalled)
+	require.NoError(t, err)
+
+	stalledDotGit := filepath.Join(stalled, ".git")
+	oldRead := readGlobalWorktreeGit
+	oldTimeout := globalGitReadTimeout
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		close(release)
+		readGlobalWorktreeGit = oldRead
+		globalGitReadTimeout = oldTimeout
+	})
+	globalGitReadTimeout = 50 * time.Millisecond
+	readGlobalWorktreeGit = func(path string) ([]byte, error) {
+		if utils.PathKey(path) == utils.PathKey(stalledDotGit) {
+			<-release
+			return nil, errors.New("stalled")
+		}
+		return os.ReadFile(path)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	entries, err := DiscoverGlobalWorktreesContext(ctx, baseDir, nil)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+
+	byPath := make(map[string]*GlobalWorktreeEntry, len(entries))
+	for _, entry := range entries {
+		byPath[utils.PathKey(entry.Path)] = entry
+	}
+	require.NotNil(t, byPath[utils.PathKey(healthy)])
+	require.False(t, byPath[utils.PathKey(healthy)].Unreadable)
+
+	stalledEntry := byPath[utils.PathKey(stalled)]
+	require.NotNil(t, stalledEntry)
+	require.True(t, stalledEntry.Unreadable)
+	require.Contains(t, stalledEntry.UnreadableReason, "timed out")
+	require.Equal(t, "stalled", stalledEntry.Branch)
+	require.NotNil(t, stalledEntry.RepositoryInfo)
+	require.Equal(t, "github.com/acme/widget", stalledEntry.RepositoryInfo.FullPath)
+}

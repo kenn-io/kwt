@@ -91,7 +91,7 @@ func (s *Scope) InspectRemoval(ctx context.Context, req RemovalRequest) (Removal
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 		return check, statErr
 	}
-	inventory, err := s.inspect(ctx, false)
+	inventory, err := s.inspectForPath(ctx, false, req.Path)
 	if err != nil {
 		return check, err
 	}

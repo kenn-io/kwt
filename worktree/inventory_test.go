@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -401,4 +402,123 @@ func TestInventoryMarksPermissionDeniedBacklinkUnreadableWithoutFailingRepositor
 	})
 	require.Error(t, err)
 	require.True(t, worktree.IsIncompleteInventory(err))
+}
+
+func TestCheckoutProbeDeduplicatesStalledPathAcrossRequests(t *testing.T) {
+	t.Parallel()
+	root, _ := fixture(t)
+	stalled := filepath.Join(resolvedTempDir(t), "stalled")
+	git(t, root, "worktree", "add", "-b", "stalled", stalled)
+	repo := open(t, root, kwtPolicy())
+
+	var stalledCalls atomic.Int32
+	probeRelease := make(chan struct{})
+	probeFinished := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-probeRelease:
+		default:
+			close(probeRelease)
+		}
+	})
+	worktree.SetCheckoutProbeTimeoutForTest(repo, 40*time.Millisecond)
+	worktree.SetBacklinkReaderForTest(repo, func(path string) (string, bool, error) {
+		if filepath.Clean(path) == filepath.Clean(stalled) {
+			if stalledCalls.Add(1) == 1 {
+				<-probeRelease
+				defer close(probeFinished)
+			}
+			return worktree.ReadBacklinkDirectForTest(path)
+		}
+		return worktree.ReadBacklinkDirectForTest(path)
+	})
+
+	for range 2 {
+		inventory, err := repo.Inspect(t.Context())
+		require.NoError(t, err)
+		var found bool
+		for _, entry := range inventory.Entries {
+			if filepath.FromSlash(entry.Path) == stalled {
+				found = true
+				require.True(t, entry.Unreadable)
+			}
+		}
+		require.True(t, found)
+	}
+	require.Equal(t, int32(1), stalledCalls.Load(), "repeated timed-out requests must share one in-flight probe")
+
+	close(probeRelease)
+	<-probeFinished
+
+	inventory, err := repo.Inspect(t.Context())
+	require.NoError(t, err)
+	for _, entry := range inventory.Entries {
+		if filepath.FromSlash(entry.Path) == stalled {
+			require.False(t, entry.Unreadable)
+		}
+	}
+	require.Equal(t, int32(2), stalledCalls.Load())
+}
+
+func TestRemoveHealthyWorktreeDoesNotProbeUnrelatedStalledCheckout(t *testing.T) {
+	t.Parallel()
+	root, healthy := fixture(t)
+	stalled := filepath.Join(resolvedTempDir(t), "stalled")
+	git(t, root, "worktree", "add", "-b", "stalled", stalled)
+	repo := open(t, root, kwtPolicy())
+
+	var stalledProbed atomic.Int32
+	probeRelease := make(chan struct{})
+	t.Cleanup(func() { close(probeRelease) })
+	worktree.SetCheckoutProbeTimeoutForTest(repo, 5*time.Second)
+	worktree.SetBacklinkReaderForTest(repo, func(path string) (string, bool, error) {
+		if filepath.Clean(path) == filepath.Clean(stalled) {
+			stalledProbed.Add(1)
+			<-probeRelease
+			return "", false, nil
+		}
+		return worktree.ReadBacklinkDirectForTest(path)
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, err := repo.Remove(ctx, worktree.RemovalRequest{
+		Path:      healthy,
+		Authority: worktree.ExactRegisteredPath,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(0), stalledProbed.Load(), "removing healthy worktree must not probe unrelated stalled checkout")
+}
+
+func TestListDoesNotAdoptReusedAdminDirBetweenLocks(t *testing.T) {
+	t.Parallel()
+	root, topic := fixture(t)
+	replacement := filepath.Join(resolvedTempDir(t), "replacement")
+	require.NoError(t, os.MkdirAll(replacement, 0o700))
+	repo := open(t, root, kwtPolicy())
+
+	adminDir := git(t, topic, "rev-parse", "--absolute-git-dir")
+	const replacementGen = "11112222333344445555666677778888"
+	var swapped atomic.Bool
+	worktree.SetBacklinkReaderForTest(repo, func(path string) (string, bool, error) {
+		target, isDir, err := worktree.ReadBacklinkDirectForTest(path)
+		if filepath.Clean(path) == filepath.Clean(topic) && swapped.CompareAndSwap(false, true) {
+			// Simulate concurrent removal of topic and reuse of its adminDir
+			// by a replacement checkout with its own generation.
+			require.NoError(t, os.WriteFile(filepath.Join(adminDir, "gitdir"), []byte(filepath.Join(replacement, ".git")+"\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(adminDir, "kwt-generation"), []byte(replacementGen+"\n"), 0o600))
+		}
+		return target, isDir, err
+	})
+
+	entries, err := repo.List(t.Context(), worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	for _, entry := range entries {
+		if filepath.FromSlash(entry.Path) == topic {
+			t.Fatalf("stale topic entry must not inherit replacement generation %q", entry.Generation)
+		}
+	}
+	persisted, err := os.ReadFile(filepath.Join(adminDir, "kwt-generation"))
+	require.NoError(t, err)
+	require.Equal(t, replacementGen+"\n", string(persisted))
 }

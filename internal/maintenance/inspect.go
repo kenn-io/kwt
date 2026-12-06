@@ -68,6 +68,15 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		return registrations[left].Effective.Path < registrations[right].Effective.Path
 	})
 	missingProjects := make([]config.ProjectRegistration, 0)
+	knownUnreadable := make(map[string]struct{})
+	recordUnreadable := func(snapshot RepositorySnapshot) {
+		for _, wt := range snapshot.Worktrees {
+			if wt.Unreadable {
+				inventoryComplete = false
+				knownUnreadable[pathKey(wt.Path)] = struct{}{}
+			}
+		}
+	}
 	for _, registration := range registrations {
 		if err := ctx.Err(); err != nil {
 			return Report{}, err
@@ -83,7 +92,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			missingProjects = append(missingProjects, registration)
 			continue
 		}
-		snapshot, err := i.InspectRepository(project.Path)
+		snapshot, err := i.InspectRepositoryContext(ctx, project.Path)
 		if err != nil || snapshot.CommonDir == "" {
 			inventoryComplete = false
 			message := "configured project could not be inspected"
@@ -102,6 +111,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			)
 			continue
 		}
+		recordUnreadable(snapshot)
 		report := mergeSnapshot(reports, snapshot)
 		mergeLiveRepositoryIdentities(liveRepositoryIdentities, snapshot)
 		addConfiguredRepositoryClaim(
@@ -129,7 +139,10 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		if err := ctx.Err(); err != nil {
 			return Report{}, err
 		}
-		target, targetErr := i.ReadDotGitTarget(path)
+		if _, unreadable := knownUnreadable[pathKey(path)]; unreadable {
+			continue
+		}
+		target, targetErr := i.readDotGitTargetContext(ctx, path)
 		if targetErr != nil || target == "" {
 			inventoryComplete = false
 			report := reportForKey(reports, "unreachable:"+pathKey(path))
@@ -146,7 +159,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			continue
 		}
 		addClaim(claims, target, path)
-		snapshot, err := i.InspectRepository(path)
+		snapshot, err := i.InspectRepositoryContext(ctx, path)
 		if err != nil || snapshot.CommonDir == "" {
 			inventoryComplete = false
 			report := reportForKey(reports, "unreachable:"+pathKey(path))
@@ -173,11 +186,16 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			})
 			continue
 		}
+		recordUnreadable(snapshot)
 		mergeSnapshot(reports, snapshot)
 		mergeLiveRepositoryIdentities(liveRepositoryIdentities, snapshot)
 	}
 	for _, entry := range i.RegistryEntries {
 		if entry == nil {
+			continue
+		}
+		if _, unreadable := knownUnreadable[pathKey(entry.Path)]; unreadable {
+			inventoryComplete = false
 			continue
 		}
 		active, activeErr := i.registryCreationActive(entry)
@@ -197,7 +215,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		if !exists {
 			continue
 		}
-		snapshot, err := i.InspectRepository(entry.Path)
+		snapshot, err := i.InspectRepositoryContext(ctx, entry.Path)
 		if err != nil || snapshot.CommonDir == "" {
 			inventoryComplete = false
 			report := reportForKey(reports, "registry-path:"+pathKey(entry.Path))
@@ -217,6 +235,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			inventoryComplete = false
 			continue
 		}
+		recordUnreadable(snapshot)
 		mergeSnapshot(reports, snapshot)
 		mergeLiveRepositoryIdentities(liveRepositoryIdentities, snapshot)
 	}
@@ -814,6 +833,10 @@ func (i *Inspector) classifyRegistry(
 		registryIdentity, registryIdentityOK :=
 			repositoryurl.CanonicalRepositoryIdentity(entry.Repository)
 		report := reportForRegistryEntry(entry)
+		inspection, matchedInspection := inspectionByPath[key]
+		if matchedInspection && inspection.Unreadable {
+			continue
+		}
 		exists, err := i.PathExists(entry.Path)
 		if err != nil {
 			addFinding(report, Finding{
@@ -832,7 +855,6 @@ func (i *Inspector) classifyRegistry(
 				Evidence:    map[string]string{"generation": entry.Generation},
 			})
 		}
-		inspection, matchedInspection := inspectionByPath[pathKey(entry.Path)]
 		if exists && !matchedInspection {
 			addFinding(report, Finding{
 				Code: UnverifiedRegistryEntry, Severity: SeverityError, Path: entry.Path,
@@ -983,14 +1005,8 @@ func (i *Inspector) setDefaults() {
 			}
 		}
 	}
-	if i.InspectRepository == nil {
-		i.InspectRepository = i.inspectRepository
-	}
 	if i.FindGlobalPaths == nil {
 		i.FindGlobalPaths = discovery.FindGlobalWorktreePathsStrict
-	}
-	if i.ReadDotGitTarget == nil {
-		i.ReadDotGitTarget = readDotGitTarget
 	}
 	if i.PathExists == nil {
 		i.PathExists = pathExists
@@ -998,6 +1014,22 @@ func (i *Inspector) setDefaults() {
 	if i.CreationActive == nil {
 		i.CreationActive = func(string) (bool, error) { return true, nil }
 	}
+}
+
+// InspectRepositoryContext inspects a repository using the caller's context,
+// honoring any custom InspectRepository hook set for tests.
+func (i *Inspector) InspectRepositoryContext(ctx context.Context, path string) (RepositorySnapshot, error) {
+	if i.InspectRepository != nil {
+		return i.InspectRepository(path)
+	}
+	return i.inspectRepositoryContext(ctx, path)
+}
+
+func (i *Inspector) readDotGitTargetContext(ctx context.Context, path string) (string, error) {
+	if i.ReadDotGitTarget != nil {
+		return i.ReadDotGitTarget(path)
+	}
+	return readDotGitTargetContext(ctx, path)
 }
 
 func (i *Inspector) registryCreationActive(entry *registry.WorktreeEntry) (bool, error) {
@@ -1008,7 +1040,14 @@ func (i *Inspector) registryCreationActive(entry *registry.WorktreeEntry) (bool,
 }
 
 func (i *Inspector) inspectRepository(path string) (RepositorySnapshot, error) {
-	g := gitadapter.New(path)
+	return i.inspectRepositoryContext(context.Background(), path)
+}
+
+func (i *Inspector) inspectRepositoryContext(ctx context.Context, path string) (RepositorySnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return RepositorySnapshot{}, err
+	}
+	g := gitadapter.NewWithContext(ctx, path)
 	root, err := g.GetMainRepositoryPath()
 	if err != nil {
 		return RepositorySnapshot{}, err
@@ -1021,12 +1060,12 @@ func (i *Inspector) inspectRepository(path string) (RepositorySnapshot, error) {
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Join(path, commonDir)
 	}
-	rootGit := gitadapter.New(root)
-	repo, err := rootGit.WorktreeRepository(context.Background(), nil)
+	rootGit := gitadapter.NewWithContext(ctx, root)
+	repo, err := rootGit.WorktreeRepository(ctx, nil)
 	if err != nil {
 		return RepositorySnapshot{}, err
 	}
-	inventory, err := repo.Inspect(context.Background())
+	inventory, err := repo.Inspect(ctx)
 	worktrees := inventory.Entries
 	if err != nil {
 		return RepositorySnapshot{}, err
@@ -1052,7 +1091,13 @@ func (i *Inspector) inspectRepository(path string) (RepositorySnapshot, error) {
 	}
 	liveIdentities := make(map[string]string)
 	for _, inspection := range worktrees {
-		remote, remoteErr := gitadapter.New(inspection.Path).GetRepositoryURL()
+		if err := ctx.Err(); err != nil {
+			return RepositorySnapshot{}, err
+		}
+		if inspection.Unreadable || !inspection.Exists {
+			continue
+		}
+		remote, remoteErr := gitadapter.NewWithContext(ctx, inspection.Path).GetRepositoryURL()
 		if remoteErr != nil {
 			continue
 		}
@@ -1172,28 +1217,15 @@ func claimantPaths(
 	return result
 }
 
-func readDotGitTarget(path string) (string, error) {
-	dotGit := filepath.Join(path, ".git")
-	info, err := os.Stat(dotGit)
+func readDotGitTargetContext(ctx context.Context, path string) (string, error) {
+	target, err := shared.ReadWorktreeBacklink(ctx, path)
 	if err != nil {
 		return "", err
 	}
-	if info.IsDir() {
-		return filepath.Clean(dotGit), nil
-	}
-	data, err := os.ReadFile(dotGit)
-	if err != nil {
-		return "", err
-	}
-	target := strings.TrimSpace(string(data))
-	if !strings.HasPrefix(target, "gitdir: ") {
+	if target == "" {
 		return "", fmt.Errorf("invalid .git file")
 	}
-	target = strings.TrimSpace(strings.TrimPrefix(target, "gitdir: "))
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(path, target)
-	}
-	return filepath.Clean(target), nil
+	return target, nil
 }
 
 func pathExists(path string) (bool, error) {

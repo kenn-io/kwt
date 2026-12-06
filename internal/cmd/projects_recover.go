@@ -108,7 +108,7 @@ func recoverProject(
 	inspector := maintenance.NewInspector(snapshot.Config, nil, snapshot.Projects)
 	var finding maintenance.Finding
 	if destination != "" {
-		target, inspectErr := inspector.InspectRepository(destination)
+		target, inspectErr := inspector.InspectRepositoryContext(ctx, destination)
 		if inspectErr != nil || !lifecycle.EqualProjectIdentity(target.RepositoryIdentity, project.Repository) ||
 			utils.PathKey(target.Root) != utils.PathKey(destination) {
 			return result, service.NewError(service.InvalidRequest,

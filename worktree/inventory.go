@@ -145,7 +145,9 @@ func (r *Repository) List(ctx context.Context, identity IdentityPolicy) ([]Entry
 		return inventory.Entries, nil
 	}
 	if err := r.WithLock(ctx, func(s *Scope) error {
-		return s.initializeInventoryIdentities(ctx, inventory.Entries, needsInit, identity)
+		var initErr error
+		inventory.Entries, initErr = s.initializeInventoryIdentities(ctx, inventory.Entries, needsInit, identity)
+		return initErr
 	}); err != nil {
 		return nil, err
 	}
@@ -170,10 +172,11 @@ func (s *Scope) List(ctx context.Context, identity IdentityPolicy) ([]Entry, err
 	if len(needsInit) == 0 {
 		return inventory.Entries, nil
 	}
-	if err := s.initializeInventoryIdentities(ctx, inventory.Entries, needsInit, identity); err != nil {
+	entries, err := s.initializeInventoryIdentities(ctx, inventory.Entries, needsInit, identity)
+	if err != nil {
 		return nil, err
 	}
-	return inventory.Entries, nil
+	return entries, nil
 }
 
 func entriesNeedingIdentity(entries []Entry, identity IdentityPolicy) ([]int, error) {
@@ -206,23 +209,29 @@ func (s *Scope) initializeInventoryIdentities(
 	entries []Entry,
 	indices []int,
 	identity IdentityPolicy,
-) error {
+) ([]Entry, error) {
 	excluded, err := s.activeCreation()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	excludedKey := ""
 	if excluded != "" {
 		excludedKey = comparableWorktreePath(excluded)
 	}
+	stale := make(map[int]bool)
 	for _, i := range indices {
 		e := &entries[i]
 		if excludedKey != "" && e.pathComparableKey() == excludedKey {
+			stale[i] = true
+			continue
+		}
+		if !s.verifyEntryAdminOwnership(*e) {
+			stale[i] = true
 			continue
 		}
 		value, err := s.ensureIdentityInDir(ctx, e.Path, e.GitDir, identity)
 		if err != nil {
-			return &IncompleteInventoryError{
+			return nil, &IncompleteInventoryError{
 				Path: e.Path,
 				Err:  fmt.Errorf("initialize worktree identity: %w", err),
 			}
@@ -232,7 +241,32 @@ func (s *Scope) initializeInventoryIdentities(
 			e.GenerationStatus = GenerationValid
 		}
 	}
-	return nil
+	if len(stale) == 0 {
+		return entries, nil
+	}
+	filtered := make([]Entry, 0, len(entries)-len(stale))
+	for i, e := range entries {
+		if stale[i] {
+			continue
+		}
+		filtered = append(filtered, e)
+	}
+	return filtered, nil
+}
+
+func (s *Scope) verifyEntryAdminOwnership(e Entry) bool {
+	if e.GitDir == "" {
+		return false
+	}
+	if pathKey(e.GitDir) == pathKey(s.repo.commonDir) {
+		return e.IsMain
+	}
+	registeredPath, ok, err := readWorktreeAdminBacklink(e.GitDir)
+	if err != nil || !ok {
+		return false
+	}
+	return lexicalPathKey(registeredPath) == lexicalPathKey(e.Path) ||
+		comparableWorktreePath(registeredPath) == e.pathComparableKey()
 }
 
 func (s *Scope) inspect(ctx context.Context, expire bool) (Inventory, error) {
@@ -245,6 +279,78 @@ func (s *Scope) inspect(ctx context.Context, expire bool) (Inventory, error) {
 		return Inventory{}, err
 	}
 	return s.repo.buildInventory(snap, probes), nil
+}
+
+// inspectForPath probes only the checkout(s) matching targetPath so operations
+// that hold the repository lock (such as worktree removal) never block on
+// unrelated stalled worktrees.
+func (s *Scope) inspectForPath(ctx context.Context, expire bool, targetPath string) (Inventory, error) {
+	snap, err := s.snapshotInventory(ctx, expire)
+	if err != nil {
+		return Inventory{}, err
+	}
+	targetLex := lexicalPathKey(targetPath)
+	targetKey := comparableWorktreePath(targetPath)
+	targetBase := filepath.Base(targetPath)
+
+	matchesExact := func(p string) bool {
+		lex := lexicalPathKey(p)
+		return lex == targetLex || lex == targetKey
+	}
+
+	filteredRaw := make([]gitworktree.PorcelainEntry, 0, 1)
+	for _, entry := range snap.raw {
+		if entry.Bare {
+			continue
+		}
+		if matchesExact(entry.Path) {
+			filteredRaw = append(filteredRaw, entry)
+		}
+	}
+	if len(filteredRaw) == 0 {
+		for _, entry := range snap.raw {
+			if entry.Bare {
+				continue
+			}
+			if filepath.Base(entry.Path) == targetBase {
+				filteredRaw = append(filteredRaw, entry)
+			}
+		}
+	}
+
+	filteredAdmin := snap.admin
+	filteredAdmin.entries = make([]adminRegistration, 0, len(filteredRaw))
+	for _, reg := range snap.admin.entries {
+		if matchesExact(reg.registeredWorktreePath) ||
+			(len(filteredRaw) > 0 && filepath.Base(reg.registeredWorktreePath) == targetBase) {
+			filteredAdmin.entries = append(filteredAdmin.entries, reg)
+		}
+	}
+
+	targetSnap := repoInventorySnapshot{
+		raw:      filteredRaw,
+		excluded: snap.excluded,
+		main:     snap.main,
+		admin:    filteredAdmin,
+	}
+	paths := make([]string, 0, len(filteredRaw)+len(filteredAdmin.entries)+2)
+	for _, entry := range filteredRaw {
+		paths = append(paths, entry.Path)
+	}
+	for _, reg := range filteredAdmin.entries {
+		paths = append(paths, reg.registeredWorktreePath)
+	}
+	if snap.excluded != "" && (matchesExact(snap.excluded) || filepath.Base(snap.excluded) == targetBase) {
+		paths = append(paths, snap.excluded)
+	}
+	if snap.main != "" && (matchesExact(snap.main) || filepath.Base(snap.main) == targetBase) {
+		paths = append(paths, snap.main)
+	}
+	probes, err := s.repo.probeCheckouts(ctx, paths)
+	if err != nil {
+		return Inventory{}, err
+	}
+	return s.repo.buildInventory(targetSnap, probes), nil
 }
 
 func (s *Scope) snapshotInventory(ctx context.Context, expire bool) (repoInventorySnapshot, error) {
@@ -371,14 +477,22 @@ func (r *Repository) buildInventory(
 		if err != nil {
 			if e.Unreadable && e.IsMain && errors.Is(err, ErrWorktreeNotFound) {
 				e.GitDir = r.commonDir
-				e.Generation, e.GenerationStatus = inspectGeneration(r.commonDir)
+				if gen, ok := snap.admin.generations[r.commonDir]; ok {
+					e.Generation, e.GenerationStatus = gen.value, gen.status
+				} else {
+					e.Generation, e.GenerationStatus = inspectGeneration(r.commonDir)
+				}
 			} else {
 				e.GitDirError = err.Error()
 				e.registrationError = err
 			}
 		} else {
 			e.GitDir = dir
-			e.Generation, e.GenerationStatus = inspectGeneration(dir)
+			if gen, ok := snap.admin.generations[dir]; ok {
+				e.Generation, e.GenerationStatus = gen.value, gen.status
+			} else {
+				e.Generation, e.GenerationStatus = inspectGeneration(dir)
+			}
 		}
 		inventory.Entries = append(inventory.Entries, e)
 	}

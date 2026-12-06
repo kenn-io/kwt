@@ -17,11 +17,37 @@ import (
 const (
 	defaultCheckoutProbeTimeout = 5 * time.Second
 	maxCheckoutProbeWorkers     = 8
+	maxInFlightProbes           = 32
 )
+
+type inFlightProbe struct {
+	done   chan struct{}
+	result checkoutProbe
+}
+
+type probeFlightTracker struct {
+	mu       sync.Mutex
+	inFlight map[string]*inFlightProbe
+	slots    chan struct{}
+}
+
+func newProbeFlightTracker(limit int) *probeFlightTracker {
+	return &probeFlightTracker{
+		inFlight: make(map[string]*inFlightProbe),
+		slots:    make(chan struct{}, limit),
+	}
+}
+
+var defaultProbeTracker = newProbeFlightTracker(maxInFlightProbes)
 
 type adminRegistration struct {
 	adminDir               string
 	registeredWorktreePath string
+}
+
+type generationSnapshot struct {
+	value  string
+	status GenerationStatus
 }
 
 type adminSnapshot struct {
@@ -29,6 +55,7 @@ type adminSnapshot struct {
 	commonDirKey    string
 	worktreesDirKey string
 	adminDirs       map[string]struct{}
+	generations     map[string]generationSnapshot
 	entries         []adminRegistration
 	err             error
 }
@@ -43,6 +70,7 @@ type checkoutProbe struct {
 	dotGitTargetKey   string
 	unreadable        bool
 	reason            string
+	err               error
 }
 
 type registrationIndex struct {
@@ -70,11 +98,15 @@ func (r *Repository) backlinkReader() func(string) (string, bool, error) {
 
 func (r *Repository) snapshotAdminRegistrations() adminSnapshot {
 	worktreesDir := filepath.Join(r.commonDir, "worktrees")
+	commonGen, commonGenStatus := inspectGeneration(r.commonDir)
 	snap := adminSnapshot{
 		commonDir:       r.commonDir,
 		commonDirKey:    pathKey(r.commonDir),
 		worktreesDirKey: pathKey(worktreesDir),
 		adminDirs:       make(map[string]struct{}),
+		generations: map[string]generationSnapshot{
+			r.commonDir: {value: commonGen, status: commonGenStatus},
+		},
 	}
 	entries, readDirErr := os.ReadDir(worktreesDir)
 	if readDirErr != nil {
@@ -98,6 +130,8 @@ func (r *Repository) snapshotAdminRegistrations() adminSnapshot {
 			return snap
 		}
 		snap.adminDirs[pathKey(adminDir)] = struct{}{}
+		gen, genStatus := inspectGeneration(adminDir)
+		snap.generations[adminDir] = generationSnapshot{value: gen, status: genStatus}
 		if !ok {
 			continue
 		}
@@ -109,28 +143,84 @@ func (r *Repository) snapshotAdminRegistrations() adminSnapshot {
 	return snap
 }
 
+func (r *Repository) checkoutProbeTracker() *probeFlightTracker {
+	if r != nil && r.probeTracker != nil {
+		return r.probeTracker
+	}
+	return defaultProbeTracker
+}
+
 func (r *Repository) probeCheckout(ctx context.Context, path string) (checkoutProbe, error) {
+	return r.checkoutProbeTracker().probe(ctx, path, r.checkoutProbeTimeout(), r.backlinkReader())
+}
+
+func (t *probeFlightTracker) probe(
+	ctx context.Context,
+	path string,
+	timeout time.Duration,
+	reader func(string) (string, bool, error),
+) (checkoutProbe, error) {
 	if err := ctx.Err(); err != nil {
 		return checkoutProbe{}, err
 	}
-	timeout := r.checkoutProbeTimeout()
-	reader := r.backlinkReader()
-	done := make(chan checkoutProbe, 1)
-	go func() {
-		done <- probeCheckoutDirect(path, reader)
-	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+
+	key := lexicalPathKey(path)
+	t.mu.Lock()
+	flight := t.inFlight[key]
+	t.mu.Unlock()
+
+	if flight == nil {
+		// Acquire a global concurrency slot before spawning a blocking syscall
+		// goroutine so persistent stalls cannot accumulate unbounded threads.
+		select {
+		case t.slots <- struct{}{}:
+			t.mu.Lock()
+			if existing := t.inFlight[key]; existing != nil {
+				flight = existing
+				t.mu.Unlock()
+				<-t.slots
+			} else {
+				flight = &inFlightProbe{done: make(chan struct{})}
+				t.inFlight[key] = flight
+				t.mu.Unlock()
+				go func() {
+					defer func() {
+						t.mu.Lock()
+						delete(t.inFlight, key)
+						t.mu.Unlock()
+						<-t.slots
+						close(flight.done)
+					}()
+					flight.result = probeCheckoutDirect(path, reader)
+				}()
+			}
+		case <-ctx.Done():
+			return checkoutProbe{}, ctx.Err()
+		case <-timer.C:
+			timeoutErr := fmt.Errorf("inspect worktree backlink: timed out after %s", timeout)
+			return checkoutProbe{
+				comparableKey: key,
+				unreadable:    true,
+				reason:        timeoutErr.Error(),
+				err:           timeoutErr,
+			}, nil
+		}
+	}
+
 	select {
-	case result := <-done:
-		return result, nil
+	case <-flight.done:
+		return flight.result, nil
 	case <-ctx.Done():
 		return checkoutProbe{}, ctx.Err()
 	case <-timer.C:
+		timeoutErr := fmt.Errorf("inspect worktree backlink: timed out after %s", timeout)
 		return checkoutProbe{
-			comparableKey: lexicalPathKey(path),
+			comparableKey: key,
 			unreadable:    true,
-			reason:        fmt.Sprintf("inspect worktree backlink: timed out after %s", timeout),
+			reason:        timeoutErr.Error(),
+			err:           timeoutErr,
 		}, nil
 	}
 }
@@ -148,6 +238,7 @@ func probeCheckoutDirect(path string, reader func(string) (string, bool, error))
 			comparableKey: lexicalPathKey(path),
 			unreadable:    true,
 			reason:        statErr.Error(),
+			err:           statErr,
 		}
 	}
 	probe := checkoutProbe{
@@ -160,6 +251,7 @@ func probeCheckoutDirect(path string, reader func(string) (string, bool, error))
 		probe.exists = false
 		probe.unreadable = true
 		probe.reason = fmt.Sprintf("inspect worktree backlink: %v", backlinkErr)
+		probe.err = backlinkErr
 		return probe
 	}
 	probe.dotGitTarget = target
@@ -508,32 +600,21 @@ func comparableWorktreePath(path string) string {
 	return pathKey(filepath.Join(pathKey(filepath.Dir(path)), filepath.Base(path)))
 }
 
-type backlinkReadResult struct {
-	target string
-	err    error
-}
-
 // ReadWorktreeBacklink reads the direct .git claim without consulting Git.
-// The filesystem read is bounded so a stalled path cannot block indefinitely.
+// The filesystem read is deduplicated and bounded so a stalled path cannot
+// block indefinitely or accumulate goroutines across repeated callers.
 func ReadWorktreeBacklink(ctx context.Context, path string) (string, error) {
-	if err := ctx.Err(); err != nil {
+	probe, err := defaultProbeTracker.probe(ctx, path, defaultCheckoutProbeTimeout, readWorktreeBacklinkDirect)
+	if err != nil {
 		return "", err
 	}
-	done := make(chan backlinkReadResult, 1)
-	go func() {
-		target, _, err := readWorktreeBacklinkDirect(path)
-		done <- backlinkReadResult{target: target, err: err}
-	}()
-	timer := time.NewTimer(defaultCheckoutProbeTimeout)
-	defer timer.Stop()
-	select {
-	case result := <-done:
-		return result.target, result.err
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case <-timer.C:
-		return "", fmt.Errorf("read worktree backlink %s: timed out after %s", path, defaultCheckoutProbeTimeout)
+	if probe.unreadable {
+		if probe.err != nil {
+			return "", probe.err
+		}
+		return "", errors.New(probe.reason)
 	}
+	return probe.dotGitTarget, nil
 }
 
 func readWorktreeBacklinkDirect(path string) (string, bool, error) {
