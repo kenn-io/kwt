@@ -7,14 +7,14 @@ can use them directly.
 
 ## Choose an integration boundary
 
-| Boundary                 | Use it when                                                                                                     |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| CLI and JSON             | An agent, script, or remote shell can invoke `kwt` for each action.                                             |
-| Go services              | Your Go app wants inventory, removal, change inspection, or SSH services in process (`go.kenn.io/kwt`).         |
-| Go worktree package      | Your Go app wants locked Git worktree creation, recovery, warm spares, and cleanup (`go.kenn.io/kwt/worktree`). |
-| Go Rex client            | Your Go app wants to create, reattach to, rename, close, or kill Rex shells and sessions (`go.kenn.io/kwt/rex`).|
-| Local daemon             | A separate same-machine process needs shared live inventory, one lifecycle owner, or streamed operation events. |
-| Workspace and Rex bridges| Your terminal client owns rendering and needs kwt to prepare tmux or Core workspaces or bridge Rex sessions.    |
+| Boundary                  | Use it when                                                                                                      |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| CLI and JSON              | An agent, script, or remote shell can invoke `kwt` for each action.                                              |
+| Go services               | Your Go app wants inventory, removal, change inspection, or SSH services in process (`go.kenn.io/kwt`).          |
+| Go worktree package       | Your Go app wants locked Git worktree creation, recovery, warm spares, and cleanup (`go.kenn.io/kwt/worktree`).  |
+| Go Rex client             | Your Go app wants to create, reattach to, rename, close, or kill Rex shells and sessions (`go.kenn.io/kwt/rex`). |
+| Local daemon              | A separate same-machine process needs shared live inventory, one lifecycle owner, or streamed operation events.  |
+| Workspace and Rex bridges | Your terminal client owns rendering and needs kwt to prepare tmux or Core workspaces or bridge Rex sessions.     |
 
 Start with the CLI unless process startup overhead or in-process composition
 forces a tighter boundary. The CLI keeps kwt's command behavior, JSON schemas,

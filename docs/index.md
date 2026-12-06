@@ -49,13 +49,13 @@ See [Install](get-started/install.md) for all install options and
 
 ## Reference and project docs
 
-| Topic                                                                   | Page                                        |
-| ----------------------------------------------------------------------- | ------------------------------------------- |
-| Commands, JSON fields, `kwt rex`, `kwt herdr`, `kwt session`, SSH       | [CLI reference](reference/cli.md)           |
-| `config.toml`, `.kwt.toml` trust, backends, layouts, agents, PR setup   | [Configuration](reference/configuration.md) |
-| Trusted local state and untrusted branch boundaries         | [Threat model](development/threat-model.md) |
-| Architecture behind each boundary                           | [Design notes](design/index.md)             |
-| Release history and contributor acknowledgments             | [Changelog](changelog.md)                   |
+| Topic                                                                 | Page                                        |
+| --------------------------------------------------------------------- | ------------------------------------------- |
+| Commands, JSON fields, `kwt rex`, `kwt herdr`, `kwt session`, SSH     | [CLI reference](reference/cli.md)           |
+| `config.toml`, `.kwt.toml` trust, backends, layouts, agents, PR setup | [Configuration](reference/configuration.md) |
+| Trusted local state and untrusted branch boundaries                   | [Threat model](development/threat-model.md) |
+| Architecture behind each boundary                                     | [Design notes](design/index.md)             |
+| Release history and contributor acknowledgments                       | [Changelog](changelog.md)                   |
 
 ## State and configuration
 
