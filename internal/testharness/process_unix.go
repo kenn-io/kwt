@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -16,12 +17,16 @@ import (
 func startProcessGroup(command *exec.Cmd) {
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error {
-		err := syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
+		return cancelProcessGroup(command.Process.Pid, runtime.GOOS, syscall.Kill)
 	}
+}
+
+func cancelProcessGroup(pid int, goos string, kill func(int, syscall.Signal) error) error {
+	err := kill(-pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) || (goos == "darwin" && errors.Is(err, syscall.EPERM)) {
+		return os.ErrProcessDone
+	}
+	return err
 }
 
 // endProcessGroup kills whatever remains of the command's process group and
@@ -31,10 +36,22 @@ func endProcessGroup(command *exec.Cmd) {
 	if command.Process == nil {
 		return
 	}
-	group := -command.Process.Pid
-	_ = syscall.Kill(group, syscall.SIGKILL)
+	endProcessGroupWith(command.Process.Pid, runtime.GOOS, syscall.Kill)
+}
+
+func endProcessGroupWith(pid int, goos string, kill func(int, syscall.Signal) error) {
+	group := -pid
 	deadline := time.Now().Add(10 * time.Second)
-	for syscall.Kill(group, 0) == nil && time.Now().Before(deadline) {
+	for processGroupRemaining(goos, kill(group, syscall.SIGKILL)) && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+func processGroupRemaining(goos string, err error) bool {
+	if err == nil {
+		return true
+	}
+	// On macOS, XNU's killpg1 skips exiting and zombie members and returns
+	// EPERM until the last member is reaped and leaves the process group.
+	return goos == "darwin" && errors.Is(err, syscall.EPERM)
 }
