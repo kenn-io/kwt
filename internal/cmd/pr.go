@@ -1096,9 +1096,11 @@ func verifiedPRWorkspace(
 	recorded pullrequest.Provenance,
 ) (pullrequest.Workspace, bool) {
 	for _, candidate := range live {
+		branchMatches := recorded.Workspace.Generation != "" ||
+			candidate.Branch == recorded.Workspace.Branch
 		if utils.CanonicalPath(candidate.Path) ==
 			utils.CanonicalPath(recorded.Workspace.Path) &&
-			candidate.Branch == recorded.Workspace.Branch &&
+			branchMatches &&
 			provenanceGenerationMatches(
 				recorded.Workspace.Generation,
 				candidate.Generation,
@@ -1118,7 +1120,9 @@ func prWorkspaceIdentityMatches(
 		live.Repository,
 		recorded.Workspace.Repository,
 	)
-	if sameRepository && live.SessionName == recorded.Workspace.SessionName {
+	if sameRepository &&
+		live.Branch == recorded.Workspace.Branch &&
+		live.SessionName == recorded.Workspace.SessionName {
 		return true
 	}
 	if !sameRepository && (!pullrequest.ProvenanceHasRepositoryIdentity(recorded, live.Repository) ||

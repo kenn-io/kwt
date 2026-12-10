@@ -215,7 +215,20 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 				record.SourceRepo = NormalizeRepositoryIdentity(pr.Source.Repository.Identity)
 				record.SourceBranch = pr.Source.Name
 				record.Project.Identity = project.Identity
-				record.Workspace = workspace
+				persistedWorkspace := workspace
+				if record.Workspace.Branch != "" && workspace.Branch != record.Workspace.Branch {
+					persistedWorkspace.Branch = record.Workspace.Branch
+					if record.Workspace.ID != "" &&
+						EqualRepositoryIdentity(record.Workspace.Repository, project.Identity) {
+						persistedWorkspace.ID = record.Workspace.ID
+					} else {
+						persistedWorkspace.ID = project.Identity + ":" + record.Workspace.Branch + ":" + template.ShortHash(persistedWorkspace.Path)
+					}
+				}
+				if persistedWorkspace.TmuxSocketName == "" && record.Workspace.SessionName != "" {
+					persistedWorkspace.SessionName = record.Workspace.SessionName
+				}
+				record.Workspace = persistedWorkspace
 				records[pr.ID] = record
 				result = ImportResult{Status: ImportExisting, PullRequest: pr, Project: project, Workspace: workspace}
 				result.PullRequest.Imported = true
@@ -341,8 +354,8 @@ func (s *Service) importBranchFromState(
 	if !ok || !s.sameProjectClone(record, project) {
 		return importBranchName(pr)
 	}
-	if workspace, live := matchingProvenanceWorkspace(byPath, record); live {
-		return workspace.Branch
+	if _, live := matchingProvenanceWorkspace(byPath, record); live {
+		return record.Workspace.Branch
 	}
 	return reassociationBranchName(pr, record.Workspace)
 }
@@ -393,11 +406,16 @@ func (s *Service) sameProjectClone(record Provenance, current Project) bool {
 	) && s.recordAliasesConnected(record)
 }
 
+func provenanceWorkspaceMatchesLive(recorded, live Workspace) bool {
+	if recorded.Generation != "" {
+		return live.Generation == recorded.Generation
+	}
+	return live.Branch == recorded.Branch
+}
+
 func matchingProvenanceWorkspace(byPath map[string]Workspace, record Provenance) (Workspace, bool) {
 	workspace, ok := byPath[utils.CanonicalPath(record.Workspace.Path)]
-	if !ok || workspace.Branch != record.Workspace.Branch ||
-		(record.Workspace.Generation != "" &&
-			workspace.Generation != record.Workspace.Generation) {
+	if !ok || !provenanceWorkspaceMatchesLive(record.Workspace, workspace) {
 		return Workspace{}, false
 	}
 	identities := ProvenanceRepositoryIdentities(record)
@@ -405,7 +423,11 @@ func matchingProvenanceWorkspace(byPath map[string]Workspace, record Provenance)
 	candidate := workspace
 	candidate.Path = record.Workspace.Path
 	candidate.SessionName = record.Workspace.SessionName
-	candidate = protectedWorkspaceEndpoint(candidate, identities)
+	candidate = protectedWorkspaceEndpointForBranch(
+		candidate,
+		record.Workspace.Branch,
+		identities,
+	)
 	if candidate.TmuxSocketName != "" {
 		return candidate, true
 	}
@@ -416,6 +438,18 @@ func protectedWorkspaceEndpoint(
 	workspace Workspace,
 	repositoryIdentities []string,
 ) Workspace {
+	return protectedWorkspaceEndpointForBranch(
+		workspace,
+		workspace.Branch,
+		repositoryIdentities,
+	)
+}
+
+func protectedWorkspaceEndpointForBranch(
+	workspace Workspace,
+	sessionBranch string,
+	repositoryIdentities []string,
+) Workspace {
 	workspace.TmuxSocketName = ""
 	workspace.TmuxAttachMode = models.TmuxAttachProtected
 	for _, identity := range repositoryIdentities {
@@ -423,7 +457,7 @@ func protectedWorkspaceEndpoint(
 		if !valid || !tmux.MatchesWorkspaceSessionName(
 			workspace.SessionName,
 			info,
-			workspace.Branch,
+			sessionBranch,
 			workspace.Path,
 		) {
 			continue

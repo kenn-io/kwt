@@ -141,6 +141,7 @@ type fakeWorkspaceBackend struct {
 type guardedWorkspaceBackend struct {
 	*fakeWorkspaceBackend
 	guardCalls         int
+	guardBranch        string
 	guardActive        bool
 	rollbackUnderGuard bool
 }
@@ -155,9 +156,10 @@ func (b *guardedWorkspaceBackend) Rollback(
 
 func (b *guardedWorkspaceBackend) AcquireWorkspaceCreation(
 	_ context.Context,
-	_ string,
+	branch string,
 ) (func() error, error) {
 	b.guardCalls++
+	b.guardBranch = branch
 	b.guardActive = true
 	return func() error {
 		b.guardActive = false
@@ -795,6 +797,125 @@ func TestImportDoesNotReturnExistingWorkspaceWhenBranchDiffers(t *testing.T) {
 
 	result, err := service.Import(t.Context(), testProject(), "44")
 
+	require.NoError(t, err)
+	assert.Equal(t, ImportCreated, result.Status)
+	assert.Equal(t, 1, backend.createCalls)
+}
+
+func TestListAndImportMatchGenerationProvenanceAfterBranchSwitch(t *testing.T) {
+	info, ok := urlutil.CanonicalRepositoryInfo(testProject().Identity)
+	require.True(t, ok)
+	for _, tc := range []struct {
+		name       string
+		liveBranch string
+	}{
+		{name: "switched to source branch", liveBranch: "feature/widgets"},
+		{name: "detached HEAD during rebase", liveBranch: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := testPR(44, false)
+			recordedBranch := "pr-44-feature-widgets"
+			workspacePath := "/worktrees/widget/pr-44-feature-widgets"
+			generation := "0123456789abcdef0123456789abcdef"
+			recordedSession := tmux.WorkspaceSessionName(info, recordedBranch, workspacePath)
+			expectedSocket := tmux.ProtectedWorkspaceSocketName(recordedSession, workspacePath)
+
+			baseBackend := newFakeBackend()
+			live := Workspace{
+				ID:          testProject().Identity + ":" + tc.liveBranch + ":" + template.ShortHash(workspacePath),
+				Repository:  testProject().Identity,
+				Branch:      tc.liveBranch,
+				Path:        workspacePath,
+				Generation:  generation,
+				State:       "ready",
+				SessionName: tmux.WorkspaceSessionName(info, tc.liveBranch, workspacePath),
+			}
+			baseBackend.workspaces = []Workspace{live}
+			backend := &guardedWorkspaceBackend{fakeWorkspaceBackend: baseBackend}
+
+			recorded := Workspace{
+				ID:             testProject().Identity + ":" + recordedBranch + ":" + template.ShortHash(workspacePath),
+				Repository:     testProject().Identity,
+				Branch:         recordedBranch,
+				Path:           workspacePath,
+				Generation:     generation,
+				State:          "ready",
+				SessionName:    recordedSession,
+				TmuxSocketName: expectedSocket,
+				TmuxAttachMode: models.TmuxAttachProtected,
+			}
+			store := newMemoryStore()
+			store.records[pr.ID] = Provenance{
+				PullRequestID: pr.ID,
+				Provider:      pr.Provider,
+				Repository:    pr.Repository.Identity,
+				Number:        pr.Number,
+				URL:           pr.URL,
+				HeadSHA:       pr.HeadSHA,
+				SourceRepo:    pr.Source.Repository.Identity,
+				SourceBranch:  pr.Source.Name,
+				Project:       testProject(),
+				Workspace:     recorded,
+			}
+			service := newTestService(&fakeProvider{prs: []PullRequest{pr}}, backend, store)
+
+			listed, err := service.List(t.Context(), testProject(), "open")
+			require.NoError(t, err)
+			require.Len(t, listed, 1)
+			require.True(t, listed[0].Imported)
+			require.NotNil(t, listed[0].Workspace)
+			assert.Equal(t, tc.liveBranch, listed[0].Workspace.Branch)
+			assert.Equal(t, recordedSession, listed[0].Workspace.SessionName)
+			assert.Equal(t, expectedSocket, listed[0].Workspace.TmuxSocketName)
+			assert.Equal(t, models.TmuxAttachProtected, listed[0].Workspace.TmuxAttachMode)
+
+			result, err := service.Import(t.Context(), testProject(), "44")
+			require.NoError(t, err)
+			assert.Equal(t, ImportExisting, result.Status)
+			assert.Zero(t, baseBackend.createCalls)
+			assert.Equal(t, recordedBranch, backend.guardBranch)
+			assert.Equal(t, tc.liveBranch, result.Workspace.Branch)
+			assert.Equal(t, recordedSession, result.Workspace.SessionName)
+			assert.Equal(t, expectedSocket, result.Workspace.TmuxSocketName)
+			assert.Equal(t, models.TmuxAttachProtected, result.Workspace.TmuxAttachMode)
+
+			persisted := store.records[pr.ID].Workspace
+			assert.Equal(t, recordedBranch, persisted.Branch)
+			assert.Equal(t, recorded.ID, persisted.ID)
+			assert.Equal(t, recordedSession, persisted.SessionName)
+			assert.Equal(t, expectedSocket, persisted.TmuxSocketName)
+			assert.Equal(t, models.TmuxAttachProtected, persisted.TmuxAttachMode)
+		})
+	}
+}
+
+func TestImportDoesNotMatchWhenGenerationDiffersAfterBranchSwitch(t *testing.T) {
+	pr := testPR(44, false)
+	backend := newFakeBackend()
+	live := Workspace{
+		ID: "ws-other", Repository: testProject().Identity,
+		Branch: "feature/widgets", Path: "/worktrees/44", State: "ready",
+		Generation: "fedcba9876543210fedcba9876543210",
+	}
+	backend.workspaces = []Workspace{live}
+	store := newMemoryStore()
+	recorded := live
+	recorded.Branch = "pr-44-feature-widgets"
+	recorded.Generation = "0123456789abcdef0123456789abcdef"
+	store.records[pr.ID] = Provenance{
+		PullRequestID: pr.ID, Provider: pr.Provider, Repository: pr.Repository.Identity,
+		Number: pr.Number, HeadSHA: pr.HeadSHA,
+		SourceRepo: pr.Source.Repository.Identity, SourceBranch: pr.Source.Name,
+		Project: testProject(), Workspace: recorded,
+	}
+	service := newTestService(&fakeProvider{prs: []PullRequest{pr}}, backend, store)
+
+	listed, err := service.List(t.Context(), testProject(), "open")
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.False(t, listed[0].Imported)
+
+	result, err := service.Import(t.Context(), testProject(), "44")
 	require.NoError(t, err)
 	assert.Equal(t, ImportCreated, result.Status)
 	assert.Equal(t, 1, backend.createCalls)

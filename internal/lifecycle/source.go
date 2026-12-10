@@ -710,7 +710,7 @@ func annotateProtectedEntries(
 				repository = record.Project.Identity
 			}
 			if utils.PathKey(workspace.Path) != utils.PathKey(entries[index].Path) ||
-				workspace.Branch != entries[index].Branch ||
+				(workspace.Generation == "" && workspace.Branch != entries[index].Branch) ||
 				(!pullrequest.EqualRepositoryIdentity(repository, entries[index].Repository.FullPath) &&
 					(!pullrequest.ProvenanceHasRepositoryIdentity(record, repository) ||
 						!pullrequest.ProvenanceHasRepositoryIdentity(

@@ -14,6 +14,7 @@ import (
 
 type removalProtectedSessionTarget struct {
 	branch     string
+	generation string
 	session    string
 	socketName string
 }
@@ -45,6 +46,7 @@ func observeRemovalProtectedSessionTarget(
 				}
 				candidate := &removalProtectedSessionTarget{
 					branch:     workspace.Branch,
+					generation: workspace.Generation,
 					session:    workspace.SessionName,
 					socketName: tmux.ProtectedWorkspaceSocketName(workspace.SessionName, workspace.Path),
 				}
@@ -115,7 +117,7 @@ func validateCurrentRemovalSessionTarget(
 		}
 		return nil
 	}
-	if protected.branch != branch {
+	if protected.generation == "" && protected.branch != branch {
 		return changedRemovalSessionTarget()
 	}
 	if condition.SessionName != protected.session ||
