@@ -92,14 +92,14 @@ jobs:
               --format pkgname-and-test-fails --format-icons text \
               --jsonfile "$results/$TEST_SUITE-bootstrap.json" \
               --packages ./... \
-              -- -count=1 -shuffle=on
+              -- -count=1 -shuffle=${{ github.run_id }}
           )
           "${clean_env[@]}" "KWT_HOME=$kwt_test_home" \
             go -C tools/testbootstrap run . -- gotestsum \
               --format pkgname-and-test-fails --format-icons text \
               --jsonfile "$results/$TEST_SUITE.json" \
               --packages "$TEST_PACKAGES" \
-              -- -count=1 -shuffle=on
+              -- -count=1 -shuffle=${{ github.run_id }}
 
       - name: Upload test results
         if: failure() || github.run_attempt > 1
@@ -239,7 +239,7 @@ jobs:
               --format pkgname-and-test-fails --format-icons text `
               --jsonfile (Join-Path $results "$suite-bootstrap.json") `
               --packages ./... `
-              -- -count=1 -shuffle=on
+              -- -count=1 -shuffle=${{ github.run_id }}
             $bootstrapExit = $LASTEXITCODE
             Pop-Location
             if ($bootstrapExit -ne 0) { exit $bootstrapExit }
@@ -249,7 +249,7 @@ jobs:
             --format pkgname-and-test-fails --format-icons text `
             --jsonfile (Join-Path $results "$suite.json") `
             --packages $testPackages `
-            -- -count=1 -shuffle=on
+            -- -count=1 -shuffle=${{ github.run_id }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload test results
