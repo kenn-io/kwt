@@ -80,9 +80,6 @@ jobs:
             GIT_CONFIG_NOSYSTEM=1
             GIT_TERMINAL_PROMPT=0
           )
-          # Tests run in random order; -shuffle with this seed replays it.
-          seed="$(date +%s)"
-          echo "Test shuffle seed: $seed"
           # The bootstrap module stays dependency-free, so its tests run the
           # root module's gotestsum build from inside the bootstrap module.
           # Pass -count=1 so go test skips test-result caching (and its
@@ -95,14 +92,14 @@ jobs:
               --format pkgname-and-test-fails --format-icons text \
               --jsonfile "$results/$TEST_SUITE-bootstrap.json" \
               --packages ./... \
-              -- -count=1 "-shuffle=$seed"
+              -- -count=1 -shuffle=on
           )
           "${clean_env[@]}" "KWT_HOME=$kwt_test_home" \
             go -C tools/testbootstrap run . -- gotestsum \
               --format pkgname-and-test-fails --format-icons text \
               --jsonfile "$results/$TEST_SUITE.json" \
               --packages "$TEST_PACKAGES" \
-              -- -count=1 "-shuffle=$seed"
+              -- -count=1 -shuffle=on
 
       - name: Upload test results
         if: failure() || github.run_attempt > 1
@@ -229,10 +226,6 @@ jobs:
           $env:GIT_CONFIG_NOSYSTEM = '1'
           $env:GIT_TERMINAL_PROMPT = '0'
 
-          # Tests run in random order; -shuffle with this seed replays it.
-          $seed = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-          Write-Host "Test shuffle seed: $seed"
-
           # Pass -count=1 so go test skips test-result caching: packages that
           # spawn git thousands of times write huge testlog.txt files whose
           # computeTestInputsID EvalSymlinks loop otherwise costs >10m on Windows.
@@ -246,7 +239,7 @@ jobs:
               --format pkgname-and-test-fails --format-icons text `
               --jsonfile (Join-Path $results "$suite-bootstrap.json") `
               --packages ./... `
-              -- -count=1 "-shuffle=$seed"
+              -- -count=1 -shuffle=on
             $bootstrapExit = $LASTEXITCODE
             Pop-Location
             if ($bootstrapExit -ne 0) { exit $bootstrapExit }
@@ -256,7 +249,7 @@ jobs:
             --format pkgname-and-test-fails --format-icons text `
             --jsonfile (Join-Path $results "$suite.json") `
             --packages $testPackages `
-            -- -count=1 "-shuffle=$seed"
+            -- -count=1 -shuffle=on
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload test results
