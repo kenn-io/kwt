@@ -10,6 +10,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'astral-sh/setup-uv@v10.3.3'
         - 'kenn-io/actions@main'
+        - 'kenn-io/kit@v0.66.0'
         - 'step-security/golangci-lint-action@v9.3.0'
     '.github/workflows/sibling-pins.yml':
         - 'kenn-io/actions@main'
@@ -66,6 +67,11 @@ dependencies:
             - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
             - 'actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e'
             - 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1'
+    'kenn-io/kit@v0.66.0':
+        ref: 'v0.66.0'
+        commit: 'sha1-571221e461b57ab81dd34591201e818379418600'
+        owner_id: 259885253
+        repo_id: 1238000987
     'step-security/golangci-lint-action@v9.3.0':
         ref: 'v9.3.0'
         commit: 'sha1-2697867e9c204558ca23d0decdd0039dc21f2b93'
