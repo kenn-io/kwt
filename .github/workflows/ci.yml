@@ -41,6 +41,12 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
+
+      - name: Download test runner
+        shell: bash
+        run: kit-retry 3 5 go tool -n gotestsum
+
       - name: Test
         shell: bash
         env:
@@ -164,6 +170,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
+
+      - name: Download test runner
+        shell: bash
+        run: kit-retry 3 5 go tool -n gotestsum
 
       - name: Exclude test paths from Windows Defender
         shell: pwsh
