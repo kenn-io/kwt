@@ -80,6 +80,9 @@ jobs:
             GIT_CONFIG_NOSYSTEM=1
             GIT_TERMINAL_PROMPT=0
           )
+          # Tests run in random order; -shuffle with this seed replays it.
+          seed="$(date +%s)"
+          echo "Test shuffle seed: $seed"
           # The bootstrap module stays dependency-free, so its tests run the
           # root module's gotestsum build from inside the bootstrap module.
           # Pass -count=1 so go test skips test-result caching (and its
@@ -94,7 +97,7 @@ jobs:
               --rerun-fails=2 \
               --rerun-fails-report "$results/$TEST_SUITE-bootstrap-reruns.txt" \
               --packages ./... \
-              -- -count=1
+              -- -count=1 "-shuffle=$seed"
           )
           "${clean_env[@]}" "KWT_HOME=$kwt_test_home" \
             go -C tools/testbootstrap run . -- gotestsum \
@@ -103,7 +106,7 @@ jobs:
               --rerun-fails=2 \
               --rerun-fails-report "$results/$TEST_SUITE-reruns.txt" \
               --packages "$TEST_PACKAGES" \
-              -- -count=1
+              -- -count=1 "-shuffle=$seed"
 
       - name: Upload test results
         if: failure() || github.run_attempt > 1 || hashFiles('gotestsum/*-reruns.txt') != ''
@@ -230,6 +233,10 @@ jobs:
           $env:GIT_CONFIG_NOSYSTEM = '1'
           $env:GIT_TERMINAL_PROMPT = '0'
 
+          # Tests run in random order; -shuffle with this seed replays it.
+          $seed = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          Write-Host "Test shuffle seed: $seed"
+
           # Pass -count=1 so go test skips test-result caching: packages that
           # spawn git thousands of times write huge testlog.txt files whose
           # computeTestInputsID EvalSymlinks loop otherwise costs >10m on Windows.
@@ -245,7 +252,7 @@ jobs:
               --rerun-fails=2 `
               --rerun-fails-report (Join-Path $results "$suite-bootstrap-reruns.txt") `
               --packages ./... `
-              -- -count=1
+              -- -count=1 "-shuffle=$seed"
             $bootstrapExit = $LASTEXITCODE
             Pop-Location
             if ($bootstrapExit -ne 0) { exit $bootstrapExit }
@@ -257,7 +264,7 @@ jobs:
             --rerun-fails=2 `
             --rerun-fails-report (Join-Path $results "$suite-reruns.txt") `
             --packages $testPackages `
-            -- -count=1
+            -- -count=1 "-shuffle=$seed"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload test results
