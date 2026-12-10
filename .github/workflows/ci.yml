@@ -91,22 +91,18 @@ jobs:
             "${clean_env[@]}" "$gotestsum" \
               --format pkgname-and-test-fails --format-icons text \
               --jsonfile "$results/$TEST_SUITE-bootstrap.json" \
-              --rerun-fails=2 \
-              --rerun-fails-report "$results/$TEST_SUITE-bootstrap-reruns.txt" \
               --packages ./... \
-              -- -count=1
+              -- -count=1 -shuffle=${{ github.run_id }}
           )
           "${clean_env[@]}" "KWT_HOME=$kwt_test_home" \
             go -C tools/testbootstrap run . -- gotestsum \
               --format pkgname-and-test-fails --format-icons text \
               --jsonfile "$results/$TEST_SUITE.json" \
-              --rerun-fails=2 \
-              --rerun-fails-report "$results/$TEST_SUITE-reruns.txt" \
               --packages "$TEST_PACKAGES" \
-              -- -count=1
+              -- -count=1 -shuffle=${{ github.run_id }}
 
       - name: Upload test results
-        if: failure() || github.run_attempt > 1 || hashFiles('gotestsum/*-reruns.txt') != ''
+        if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-${{ matrix.os }}-attempt-${{ github.run_attempt }}
@@ -242,10 +238,8 @@ jobs:
             & $gotestsum `
               --format pkgname-and-test-fails --format-icons text `
               --jsonfile (Join-Path $results "$suite-bootstrap.json") `
-              --rerun-fails=2 `
-              --rerun-fails-report (Join-Path $results "$suite-bootstrap-reruns.txt") `
               --packages ./... `
-              -- -count=1
+              -- -count=1 -shuffle=${{ github.run_id }}
             $bootstrapExit = $LASTEXITCODE
             Pop-Location
             if ($bootstrapExit -ne 0) { exit $bootstrapExit }
@@ -254,14 +248,12 @@ jobs:
           & go -C tools/testbootstrap run . -- gotestsum `
             --format pkgname-and-test-fails --format-icons text `
             --jsonfile (Join-Path $results "$suite.json") `
-            --rerun-fails=2 `
-            --rerun-fails-report (Join-Path $results "$suite-reruns.txt") `
             --packages $testPackages `
-            -- -count=1
+            -- -count=1 -shuffle=${{ github.run_id }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload test results
-        if: failure() || github.run_attempt > 1 || hashFiles('gotestsum/*-reruns.txt') != ''
+        if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-windows-latest-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
