@@ -495,7 +495,7 @@ func TestAnnotateProtectedSocketsPreservesProtectionAfterBranchSwitch(t *testing
 			name:               "detached head with matching generation",
 			recordedGeneration: generation,
 			liveGeneration:     generation,
-			liveBranch:         "",
+			liveBranch:         "HEAD",
 			wantProtected:      true,
 		},
 		{

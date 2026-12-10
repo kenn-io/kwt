@@ -810,7 +810,7 @@ func TestListAndImportMatchGenerationProvenanceAfterBranchSwitch(t *testing.T) {
 		liveBranch string
 	}{
 		{name: "switched to source branch", liveBranch: "feature/widgets"},
-		{name: "detached HEAD during rebase", liveBranch: ""},
+		{name: "detached HEAD during rebase", liveBranch: "HEAD"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pr := testPR(44, false)
