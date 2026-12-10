@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/tmux"
+	repositoryurl "go.kenn.io/kwt/internal/url"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
@@ -463,6 +464,101 @@ func TestAnnotateProtectedSocketsPreservesVerifiedPersistedEndpoint(t *testing.T
 			assert.Equal(t, models.TmuxAttachProtected, entries[0].TmuxAttachMode)
 			assert.False(t, entries[0].SessionLive,
 				"shared-server liveness must not be retained for a protected endpoint")
+		})
+	}
+}
+
+func TestAnnotateProtectedSocketsPreservesProtectionAfterBranchSwitch(t *testing.T) {
+	path := "/worktrees/widget/pr-17-feature-stack"
+	recordedBranch := "pr-17-feature-stack"
+	generation := "0123456789abcdef0123456789abcdef"
+	info, ok := repositoryurl.CanonicalRepositoryInfo("github.com/acme/widget")
+	require.True(t, ok)
+	recordedSession := tmux.WorkspaceSessionName(info, recordedBranch, path)
+	expectedSocket := tmux.ProtectedWorkspaceSocketName(recordedSession, path)
+
+	for _, tc := range []struct {
+		name               string
+		recordedGeneration string
+		liveGeneration     string
+		liveBranch         string
+		wantProtected      bool
+	}{
+		{
+			name:               "switched branch with matching generation",
+			recordedGeneration: generation,
+			liveGeneration:     generation,
+			liveBranch:         "feature/stack",
+			wantProtected:      true,
+		},
+		{
+			name:               "detached head with matching generation",
+			recordedGeneration: generation,
+			liveGeneration:     generation,
+			liveBranch:         "HEAD",
+			wantProtected:      true,
+		},
+		{
+			name:               "switched branch with mismatched generation",
+			recordedGeneration: generation,
+			liveGeneration:     "fedcba9876543210fedcba9876543210",
+			liveBranch:         "feature/stack",
+			wantProtected:      false,
+		},
+		{
+			name:               "legacy record without generation requires matching branch",
+			recordedGeneration: "",
+			liveGeneration:     generation,
+			liveBranch:         "feature/stack",
+			wantProtected:      false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			record := pullrequest.Provenance{
+				Repository: "github.com/acme/widget",
+				Project:    pullrequest.Project{Identity: "github.com/acme/widget"},
+				Workspace: pullrequest.Workspace{
+					Repository:  "github.com/acme/widget",
+					Path:        path,
+					Branch:      recordedBranch,
+					Generation:  tc.recordedGeneration,
+					SessionName: recordedSession,
+				},
+			}
+			require.NoError(t, pullrequest.NewFileStore(
+				filepath.Join(home, "pull-requests.json"),
+			).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
+				records["github:github.com/acme/widget#17"] = record
+				return nil
+			}))
+			derived := tmux.WorkspaceSessionName(info, tc.liveBranch, path)
+			entries := []Entry{{
+				Path:           path,
+				Branch:         tc.liveBranch,
+				Generation:     tc.liveGeneration,
+				Repository:     Repository{FullPath: "github.com/acme/widget"},
+				SessionName:    derived,
+				TmuxSocketName: tmux.KWTServerSocketName,
+				TmuxAttachMode: models.TmuxAttachDirect,
+				SessionLive:    true,
+			}}
+
+			err := (&currentSource{home: home}).annotateProtectedSockets(
+				t.Context(), true, entries,
+			)
+
+			require.NoError(t, err)
+			if tc.wantProtected {
+				assert.Equal(t, models.TmuxAttachProtected, entries[0].TmuxAttachMode)
+				assert.Equal(t, recordedSession, entries[0].SessionName)
+				assert.Equal(t, expectedSocket, entries[0].TmuxSocketName)
+				assert.False(t, entries[0].SessionLive)
+				return
+			}
+			assert.Equal(t, models.TmuxAttachDirect, entries[0].TmuxAttachMode)
+			assert.Equal(t, derived, entries[0].SessionName)
+			assert.Equal(t, tmux.KWTServerSocketName, entries[0].TmuxSocketName)
 		})
 	}
 }

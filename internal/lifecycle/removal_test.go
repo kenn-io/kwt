@@ -692,6 +692,131 @@ func TestRemovalServiceAcceptsCurrentProtectedSessionEndpoint(t *testing.T) {
 	assert.True(t, result.WorktreeRemoved)
 }
 
+func TestRemovalServiceAcceptsProtectedSessionAfterBranchSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		detach bool
+	}{
+		{name: "switched branch", detach: false},
+		{name: "detached HEAD", detach: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repositoryPath, worktreePath := removalRepository(t, "pr-17-feature-stack")
+			runRemovalGit(t, repositoryPath, "remote", "add", "origin", "https://github.com/acme/widget.git")
+			generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(
+				t.Context(),
+				worktreePath,
+				shared.IdentityPolicy{FileName: "kwt-generation", Generate: true},
+			)
+			require.NoError(t, err)
+			home := t.TempDir()
+			registerRemovalRepository(t, home, repositoryPath)
+			sessionName := removalSessionName(t, worktreePath, "pr-17-feature-stack")
+			socketName := tmux.ProtectedWorkspaceSocketName(sessionName, worktreePath)
+			record := pullrequest.Provenance{
+				Repository: "github.com/acme/widget",
+				Project: pullrequest.Project{
+					Identity: "github.com/acme/widget", Path: repositoryPath,
+				},
+				Workspace: pullrequest.Workspace{
+					Repository:  "github.com/acme/widget",
+					Branch:      "pr-17-feature-stack",
+					Path:        worktreePath,
+					Generation:  generation,
+					SessionName: sessionName,
+				},
+			}
+			require.NoError(t, pullrequest.NewFileStore(
+				filepath.Join(home, "pull-requests.json"),
+			).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
+				records["github:github.com/acme/widget#17"] = record
+				return nil
+			}))
+			if tc.detach {
+				runRemovalGit(t, worktreePath, "switch", "--detach", "HEAD")
+			} else {
+				runRemovalGit(t, worktreePath, "switch", "-c", "feature/stack")
+			}
+			guard := &recordingRemovalSessionGuard{}
+
+			result, err := newFixtureRemovalService(RemovalServiceOptions{
+				Home: home, SessionGuard: guard,
+			}).Remove(t.Context(), RemovalRequest{
+				RepositoryPath:     repositoryPath,
+				Path:               worktreePath,
+				ExpectedGeneration: generation,
+				Expansion:          testExpansion(t),
+				Session: &RemovalSessionCondition{
+					SessionName: sessionName,
+					SocketName:  socketName,
+					Absent:      true,
+				},
+			})
+
+			require.NoError(t, err)
+			assert.True(t, guard.quiesced)
+			assert.Equal(t, socketName, guard.condition.SocketName)
+			assert.True(t, guard.condition.ProtectedSocketTopology)
+			assert.True(t, result.WorktreeRemoved)
+		})
+	}
+}
+
+func TestRemovalServiceRejectsLegacyProtectedSessionAfterBranchSwitch(t *testing.T) {
+	repositoryPath, worktreePath := removalRepository(t, "pr-17-legacy")
+	runRemovalGit(t, repositoryPath, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(
+		t.Context(),
+		worktreePath,
+		shared.IdentityPolicy{FileName: "kwt-generation", Generate: true},
+	)
+	require.NoError(t, err)
+	home := t.TempDir()
+	registerRemovalRepository(t, home, repositoryPath)
+	sessionName := removalSessionName(t, worktreePath, "pr-17-legacy")
+	socketName := tmux.ProtectedWorkspaceSocketName(sessionName, worktreePath)
+	record := pullrequest.Provenance{
+		Repository: "github.com/acme/widget",
+		Project: pullrequest.Project{
+			Identity: "github.com/acme/widget", Path: repositoryPath,
+		},
+		Workspace: pullrequest.Workspace{
+			Repository:  "github.com/acme/widget",
+			Branch:      "pr-17-legacy",
+			Path:        worktreePath,
+			SessionName: sessionName,
+		},
+	}
+	require.NoError(t, pullrequest.NewFileStore(
+		filepath.Join(home, "pull-requests.json"),
+	).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
+		records["github:github.com/acme/widget#17"] = record
+		return nil
+	}))
+	runRemovalGit(t, worktreePath, "switch", "-c", "feature/stack")
+	guard := &recordingRemovalSessionGuard{}
+
+	result, err := newFixtureRemovalService(RemovalServiceOptions{
+		Home: home, SessionGuard: guard,
+	}).Remove(t.Context(), RemovalRequest{
+		RepositoryPath:     repositoryPath,
+		Path:               worktreePath,
+		ExpectedGeneration: generation,
+		Expansion:          testExpansion(t),
+		Session: &RemovalSessionCondition{
+			SessionName: sessionName,
+			SocketName:  socketName,
+			Absent:      true,
+		},
+	})
+
+	require.Error(t, err)
+	assert.True(t, service.IsCode(err, service.Conflict))
+	assert.False(t, guard.quiesced)
+	assert.False(t, result.WorktreeRemoved)
+	assert.DirExists(t, worktreePath)
+}
+
 func TestRemovalServiceFindsProtectedProvenanceAfterWorktreeMove(t *testing.T) {
 	repositoryPath, originalPath := removalRepository(t, "moved-protected")
 	runRemovalGit(t, repositoryPath, "remote", "add", "origin", "https://github.com/acme/widget.git")

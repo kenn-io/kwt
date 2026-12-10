@@ -41,38 +41,43 @@ session, or with `workspace.backend = "herdr-core"` a Core terminal.
 
 ## Working with `gh stack`
 
-Use a PR import to review a pull request or make isolated changes to it. Run
-`gh stack rebase`, `gh stack sync`, and other commands that rewrite a stack's
-branches in a separate tracking worktree.
-
-An import checks out a generated local branch, such as
+An import initially checks out a generated local branch, such as
 `pr-1819-feature-model-overrides` for a PR from `feature/model-overrides`. The
 import result's `workspace.branch` gives the exact name. Plain `git push` from
-the import updates the PR's source branch, but `gh stack` does not treat the
-generated branch as that source branch.
+the import updates the PR's source branch, but `gh stack` identifies stack
+branches by their original branch names and switches to them during `gh stack
+rebase` or `gh stack sync`.
 
-To run stack commands, create a tracking worktree from the remote that holds
-the source branch (for a fork, that may not be `origin`):
+Because kwt tracks imported worktrees by their durable `kwt-generation`
+identity, switching branches or entering a detached `HEAD` (for example during
+`gh stack` or `git rebase`) inside an imported worktree preserves its protected
+PR identity:
+
+- `kwt list --json` continues to report `tmux_attach_mode: "protected"` with
+  the recorded protected `session_name` and `tmux_socket_name` (or Herdr Core
+  terminal).
+- `kwt pr attach <workspace-path>` (both interactive and guarded) continues to
+  attach to that protected session, while `kwt open` still refuses it.
+- `kwt pr list`, `kwt pr import`, and `kwt remove` continue to recognize the
+  imported workspace.
+
+`kwt prune --merged` conservatively requires the worktree to be back on its
+recorded import branch before auto-pruning, so switching to another stack branch
+does not cause premature cleanup. Legacy provenance records created without a
+worktree generation still require the recorded branch to match; switch back to
+the recorded branch if `kwt pr attach` reports `workspace no longer matches its
+pull-request provenance` on an older import.
+
+If you prefer the ordinary workspace policy (layouts, `copy_files`, and direct
+`kwt open`) for stack work, create a separate tracking worktree from the remote
+that holds the source branch (for a fork, that may not be `origin`):
 
 ```sh
 kwt add --from origin/feature/model-overrides feature/model-overrides
 ```
 
 If the local branch already exists, run `kwt add feature/model-overrides`, or
-use its existing worktree. A tracking worktree opens with the ordinary
-workspace policy, not the protected PR attachment boundary.
-
-Do not switch an imported worktree to the source branch. kwt records the
-generated branch as part of the import's identity, so after a switch
-`kwt pr attach` fails with `workspace no longer matches its pull-request
-provenance`, and `kwt open` still refuses the workspace. To recover, preserve
-any local work, then switch back to the recorded branch without forcing it:
-
-```sh
-git -C <workspace-path> status
-git -C <workspace-path> switch pr-1819-feature-model-overrides
-kwt pr attach <workspace-path>
-```
+use its existing worktree.
 
 ## Automation contract
 
@@ -202,9 +207,9 @@ sessions that disappeared after import. A parent tmux client identity is
 removed before attachment, so the command also works when invoked from a pane
 connected to another tmux server. This nests the protected client; detaching
 returns to the outer server, and the shared prefix may need to be sent twice to
-reach the inner client. A
-deleted project, reused path, or branch, repository, or session-name mismatch
-fails closed. Prunable entries and paths without a live Git worktree are not
+reach the inner client. A deleted project, reused path (mismatched worktree generation, or branch
+mismatch on a legacy generation-less record), repository mismatch, or
+session-name mismatch fails closed. Prunable entries and paths without a live Git worktree are not
 accepted. The registered project's canonical identity remains authoritative
 when its checkout's origin points to a fork, matching kwt's other inventory
 surfaces. An import created from an unregistered repository remains attachable
@@ -564,9 +569,9 @@ Repeating the same import returns the same shape and workspace with
 updated under a cross-process file lock. The lock covers checking, fetching,
 creating, configuring, and recording, so concurrent imports converge on one
 workspace. A stale provenance record is not reported as imported when its Git
-worktree no longer exists. Existing imports require complete source provenance
-and matching project-clone, live worktree path, and branch identities before
-`already_imported` is returned. Importing the same PR from another clone
+worktree no longer exists. Existing imports require complete source provenance and matching project-clone,
+live worktree path, and worktree generation identities (or matching branch for
+legacy records without a generation) before `already_imported` is returned. Importing the same PR from another clone
 returns a conflict rather than replacing the original clone's provenance. KWT
 does not push during this check or rewrite Git remotes and routing that the
 local user changed after import.

@@ -2509,6 +2509,198 @@ func TestRunPRAttachRejectsStaleProvenanceAgainstLiveInventory(t *testing.T) {
 	assert.False(t, attached)
 }
 
+func TestRunPRAttachSucceedsAfterBranchSwitchWithMatchingGeneration(t *testing.T) {
+	info, ok := urlutil.CanonicalRepositoryInfo("github.com/acme/widget")
+	require.True(t, ok)
+	for _, tc := range []struct {
+		name    string
+		guarded bool
+		detach  bool
+	}{
+		{name: "unguarded branch switch", guarded: false, detach: false},
+		{name: "guarded branch switch", guarded: true, detach: false},
+		{name: "guarded detached HEAD", guarded: true, detach: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("KWT_HOME", home)
+			repo := newPRInspectionRepo(t)
+			runPRInspectionGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widget.git")
+			recordedBranch := "pr-32-feature-stack"
+			workspacePath := filepath.Join(t.TempDir(), recordedBranch)
+			runPRInspectionGit(t, repo, "branch", recordedBranch)
+			runPRInspectionGit(t, repo, "worktree", "add", workspacePath, recordedBranch)
+			workspacePath, err := filepath.EvalSymlinks(workspacePath)
+			require.NoError(t, err)
+			generation, err := openSharedWorktrees(t, gitadapter.New(repo)).EnsureIdentity(
+				t.Context(),
+				workspacePath,
+				shared.IdentityPolicy{FileName: "kwt-generation", Generate: true},
+			)
+			require.NoError(t, err)
+
+			if tc.detach {
+				runPRInspectionGit(t, workspacePath, "switch", "--detach", "HEAD")
+			} else {
+				runPRInspectionGit(t, workspacePath, "switch", "-c", "feature/stack")
+			}
+
+			recordedSession := tmux.WorkspaceSessionName(info, recordedBranch, workspacePath)
+			expectedSocket := tmux.ProtectedWorkspaceSocketName(recordedSession, workspacePath)
+			project := pullrequest.Project{
+				Identity: "github.com/acme/widget",
+				Name:     "widget",
+				Path:     repo,
+			}
+			recorded := pullrequest.Workspace{
+				Path:           workspacePath,
+				Branch:         recordedBranch,
+				Repository:     project.Identity,
+				Generation:     generation,
+				SessionName:    recordedSession,
+				TmuxSocketName: expectedSocket,
+				TmuxAttachMode: models.TmuxAttachProtected,
+			}
+			require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+				t.Context(),
+				func(records map[string]pullrequest.Provenance) error {
+					records["github:github.com/acme/widget#32"] = pullrequest.Provenance{
+						PullRequestID: "github:github.com/acme/widget#32",
+						Provider:      "github",
+						Repository:    project.Identity,
+						Number:        32,
+						Project:       project,
+						Workspace:     recorded,
+					}
+					return nil
+				},
+			))
+			cfg := &models.Config{Projects: []models.Project{{
+				Repository: project.Identity,
+				Name:       project.Name,
+				Path:       project.Path,
+			}}}
+			withPRCommandDeps(t, cfg, &fakePRService{})
+			readPRWorkspaceGeneration = func(projectPath, path string) (string, error) {
+				r, openErr := gitadapter.New(projectPath).WorktreeRepository(t.Context(), nil)
+				if openErr != nil {
+					return "", openErr
+				}
+				return r.ReadIdentity(t.Context(), path, "kwt-generation")
+			}
+			inspectPRProjectClone = defaultInspectPRProjectClone
+			withPRWorkspaceGeneration = defaultWithPRWorkspaceGeneration
+			validatePRProjectRoot = defaultValidatePRProjectRoot
+
+			cmd, _, _ := prTestCommand()
+			if tc.guarded {
+				snapshot, snapErr := config.LoadGlobalSnapshotAt(home)
+				require.NoError(t, snapErr)
+				require.Len(t, snapshot.Projects, 1)
+				fingerprint, fpErr := snapshot.Projects[0].Fingerprint()
+				require.NoError(t, fpErr)
+				prAttachExpectedRepository = project.Identity
+				prAttachExpectedRegistration = fingerprint
+				prAttachExpectedGeneration = generation
+				prAttachExpectedSession = recordedSession
+				prAttachExpectedSocket = expectedSocket
+				markCommandFlagsChanged(
+					t, cmd,
+					"expected-repository",
+					"expected-registration",
+					"expected-generation",
+					"expected-session",
+					"expected-socket",
+				)
+			}
+
+			var ensuredWorkspace pullrequest.Workspace
+			ensurePRWorkspaceSession = func(
+				_ context.Context,
+				got pullrequest.Workspace,
+				_ *models.Config,
+			) (string, error) {
+				ensuredWorkspace = got
+				return expectedSocket, nil
+			}
+			attached := false
+			var attachedSocket string
+			attachExistingPRWorkspaceSession = func(
+				_ context.Context,
+				got pullrequest.Workspace,
+				_ *models.Config,
+				socketName string,
+			) error {
+				attached = true
+				attachedSocket = socketName
+				assert.Equal(t, recordedSession, got.SessionName)
+				return nil
+			}
+
+			err = runPRAttach(cmd, []string{workspacePath})
+
+			require.NoError(t, err)
+			assert.True(t, attached)
+			assert.Equal(t, recordedSession, ensuredWorkspace.SessionName)
+			assert.Equal(t, expectedSocket, attachedSocket)
+		})
+	}
+}
+
+func TestRunPRAttachRejectsBranchSwitchWhenRecordedSessionIsUnrecognized(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	generation := "0123456789abcdef0123456789abcdef"
+	recorded := pullrequest.Workspace{
+		Path:        "/worktrees/pr-32",
+		Branch:      "pr-32",
+		Repository:  "github.com/acme/widget",
+		Generation:  generation,
+		SessionName: "arbitrary-tampered-session",
+	}
+	project := pullrequest.Project{
+		Identity: "github.com/acme/widget",
+		Path:     "/repos/widget",
+	}
+	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+		t.Context(),
+		func(records map[string]pullrequest.Provenance) error {
+			records["pr-32"] = pullrequest.Provenance{
+				Repository: project.Identity,
+				Project:    project,
+				Workspace:  recorded,
+			}
+			return nil
+		},
+	))
+	withPRCommandDeps(t, testPRConfig(), &fakePRService{})
+	stubPRWorkspaceGeneration(t, recorded.Path, generation)
+	inspectPRProjectClone = func(
+		context.Context,
+		pullrequest.Provenance,
+	) (pullrequest.Project, []pullrequest.Workspace, error) {
+		live := recorded
+		live.Branch = "feature/stack"
+		live.SessionName = "kwt-wt-widget-feature-stack-deadbeef"
+		return project, []pullrequest.Workspace{live}, nil
+	}
+	attached := false
+	attachExistingPRWorkspaceSession = func(
+		context.Context,
+		pullrequest.Workspace,
+		*models.Config,
+		string,
+	) error {
+		attached = true
+		return nil
+	}
+	cmd, _, _ := prTestCommand()
+
+	err := runPRAttach(cmd, []string{recorded.Path})
+
+	assertPRCode(t, err, pullrequest.CodeWorkspaceCreation)
+	assert.False(t, attached)
+}
+
 func TestRunPRAttachIgnoresStaleGenerationBeforeCounting(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
 	live := pullrequest.Workspace{
