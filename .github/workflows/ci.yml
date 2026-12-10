@@ -43,9 +43,9 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
 
-      - name: Download Go modules
+      - name: Download test runner
         shell: bash
-        run: kit-retry 3 5 go mod download
+        run: kit-retry 3 5 go tool -n gotestsum
 
       - name: Test
         shell: bash
@@ -177,9 +177,9 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
 
-      - name: Download Go modules
+      - name: Download test runner
         shell: bash
-        run: kit-retry 3 5 go mod download
+        run: kit-retry 3 5 go tool -n gotestsum
 
       - name: Exclude test paths from Windows Defender
         shell: pwsh
