@@ -18,7 +18,7 @@ Choose Homebrew, a Go install, a prebuilt release archive, or a source build.
   `kwt session` conversation saving.
 - tmux 3.2 or newer for `KWT_TMUX_CLIENT_FEATURES` (3.4 or newer for hyperlink
   forwarding).
-- Go 1.27.4 or newer for `go install` and source builds.
+- Go 1.27.5 or newer for `go install` and source builds.
 
 Worktree commands (`add --no-launch`, `list`, `status`, `changes`, `exec`,
 `remove`, `doctor`, `prune`) and Herdr Core workspaces work without tmux.

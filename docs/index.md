@@ -30,7 +30,7 @@ configuration, and design notes. For shorter introductions, start with the
   `kwt session` conversation saving. tmux 3.2 or newer is required for
   `KWT_TMUX_CLIENT_FEATURES` (3.4 or newer for hyperlink forwarding). Worktree
   commands and Herdr Core workspaces work without tmux.
-- Go 1.27.4 or newer for `go install` and source builds.
+- Go 1.27.5 or newer for `go install` and source builds.
 
 See [Install](get-started/install.md) for all install options and
 [Releases](releases.md) for versioning.
