@@ -133,7 +133,7 @@ Requirements:
   `kwt open --pane`, `destroy-unattached` handling, and `kwt session`
   conversation saving; tmux 3.2 or newer for `KWT_TMUX_CLIENT_FEATURES` (3.4 or
   newer for hyperlinks). Worktree commands work without tmux.
-- Go 1.27.4 or newer when installing or building from source.
+- Go 1.27.5 or newer when installing or building from source.
 
 ## Safety boundaries
 
