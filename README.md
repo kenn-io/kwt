@@ -110,6 +110,13 @@ On macOS and Linux, install with Homebrew:
 brew install kenn-io/tap/kwt
 ```
 
+On macOS, Linux, or Windows, install from
+[PyPI](https://pypi.org/project/kwt/):
+
+```sh
+uv tool install kwt   # or: pip install kwt
+```
+
 Or install v0.11.0 with Go:
 
 ```sh

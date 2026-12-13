@@ -1,6 +1,7 @@
 # Install kwt
 
-Choose Homebrew, a Go install, a prebuilt release archive, or a source build.
+Choose Homebrew, PyPI, a Go install, a prebuilt release archive, or a source
+build.
 
 ## Requirements
 
@@ -36,6 +37,28 @@ kwt release, so `brew upgrade kwt` keeps it current. Check the install:
 
 ```sh
 kwt version
+```
+
+## Install from PyPI
+
+Install the release binary from [PyPI](https://pypi.org/project/kwt/) with `uv`
+or `pip`:
+
+```sh
+uv tool install kwt   # or: pip install kwt
+```
+
+To run a command once without installing, use `uvx kwt version`. This install
+does not include tmux, so install it separately if you want the default
+workspace backend.
+
+PyPI has wheels for macOS 14 or newer, glibc-based Linux, and Windows, each
+on x86-64 and ARM64. They need Python 3.9 or newer.
+
+Upgrade with the same tool:
+
+```sh
+uv tool upgrade kwt   # or: pip install --upgrade kwt
 ```
 
 ## Install with Go
