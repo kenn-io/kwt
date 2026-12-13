@@ -116,6 +116,12 @@ Or install v0.11.0 with Go:
 go install go.kenn.io/kwt/cmd/kwt@v0.11.0
 ```
 
+Or install from [PyPI](https://pypi.org/project/kwt/):
+
+```sh
+uv tool install kwt   # or: pip install kwt
+```
+
 Prebuilt macOS, Linux, and Windows archives with checksums are on
 [GitHub Releases](https://github.com/kenn-io/kwt/releases). See the
 [installation guide](docs/get-started/install.md) for archive, source-build,

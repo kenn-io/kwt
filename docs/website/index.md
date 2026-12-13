@@ -13,6 +13,7 @@ Rex lifecycle and Go client, config trust, unreadable-worktree isolation).
 ```sh
 brew install kenn-io/tap/kwt               # macOS and Linux
 go install go.kenn.io/kwt/cmd/kwt@latest   # or with Go
+uv tool install kwt                        # or from PyPI
 cd your-repo
 kwt          # registers the project and opens the dashboard
 ```
