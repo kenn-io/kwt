@@ -110,17 +110,16 @@ On macOS and Linux, install with Homebrew:
 brew install kenn-io/tap/kwt
 ```
 
-On macOS, Linux, or Windows, install from
-[PyPI](https://pypi.org/project/kwt/):
-
-```sh
-uv tool install kwt   # or: pip install kwt
-```
-
 Or install v0.11.0 with Go:
 
 ```sh
 go install go.kenn.io/kwt/cmd/kwt@v0.11.0
+```
+
+Or install from [PyPI](https://pypi.org/project/kwt/):
+
+```sh
+uv tool install kwt   # or: pip install kwt
 ```
 
 Prebuilt macOS, Linux, and Windows archives with checksums are on

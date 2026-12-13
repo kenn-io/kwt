@@ -1,6 +1,6 @@
 # Install kwt
 
-Choose Homebrew, PyPI, a Go install, a prebuilt release archive, or a source
+Choose Homebrew, a Go install, PyPI, a prebuilt release archive, or a source
 build.
 
 ## Requirements
@@ -39,6 +39,27 @@ kwt release, so `brew upgrade kwt` keeps it current. Check the install:
 kwt version
 ```
 
+## Install with Go
+
+Install v0.11.0:
+
+```sh
+go install go.kenn.io/kwt/cmd/kwt@v0.11.0
+```
+
+Go places the binary in `$(go env GOPATH)/bin` by default. Make sure that
+directory is on your `PATH`, then verify:
+
+```sh
+kwt version
+```
+
+Use `@latest` to pick up the newest tagged release:
+
+```sh
+go install go.kenn.io/kwt/cmd/kwt@latest
+```
+
 ## Install from PyPI
 
 Install the release binary from [PyPI](https://pypi.org/project/kwt/) with `uv`
@@ -59,27 +80,6 @@ Upgrade with the same tool:
 
 ```sh
 uv tool upgrade kwt   # or: pip install --upgrade kwt
-```
-
-## Install with Go
-
-Install v0.11.0:
-
-```sh
-go install go.kenn.io/kwt/cmd/kwt@v0.11.0
-```
-
-Go places the binary in `$(go env GOPATH)/bin` by default. Make sure that
-directory is on your `PATH`, then verify:
-
-```sh
-kwt version
-```
-
-Use `@latest` to pick up the newest tagged release:
-
-```sh
-go install go.kenn.io/kwt/cmd/kwt@latest
 ```
 
 ## Download a release archive

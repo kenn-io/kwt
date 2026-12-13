@@ -25,16 +25,16 @@ upgrade with:
 brew upgrade kwt
 ```
 
-[PyPI](https://pypi.org/project/kwt/) also carries each release:
-
-```sh
-uv tool upgrade kwt   # or: pip install --upgrade kwt
-```
-
 To install the newest tagged release through the Go module proxy:
 
 ```sh
 go install go.kenn.io/kwt/cmd/kwt@latest
+```
+
+[PyPI](https://pypi.org/project/kwt/) also carries each release:
+
+```sh
+uv tool upgrade kwt   # or: pip install --upgrade kwt
 ```
 
 See the [changelog](changelog.md) for the curated release history and
