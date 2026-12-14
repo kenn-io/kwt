@@ -41,7 +41,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.67.0
 
       - name: Download test runner
         shell: bash
@@ -171,7 +171,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.67.0
 
       - name: Download test runner
         shell: bash
