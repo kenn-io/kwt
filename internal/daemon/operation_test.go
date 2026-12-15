@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.kenn.io/kwt/service"
@@ -488,60 +489,46 @@ func TestOperationHubCancelsAfterFinalSubscriberGrace(t *testing.T) {
 }
 
 func TestOperationHubIgnoresStaleSubscriberLossTimerAfterReconnect(t *testing.T) {
-	started := make(chan struct{})
-	canceled := make(chan struct{})
-	hub := NewOperationHub(t.Context(), OperationHubOptions{
-		SubscriberGrace: time.Millisecond,
+	synctest.Test(t, func(t *testing.T) {
+		hub := NewOperationHub(t.Context(), OperationHubOptions{SubscriberGrace: time.Second})
+		op, _, err := hub.Start(OperationStart{
+			RequestDigest: "request-1",
+			Run: func(ctx context.Context, _ *Operation) (json.RawMessage, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer op.entry.cancel()
+
+		staleTimer := op.entry.lossTimer
+		if staleTimer == nil {
+			t.Fatal("initial subscriber-loss timer is missing")
+		}
+		subscription, err := hub.Subscribe(op.ID(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		subscription.Close()
+		currentTimer := op.entry.lossTimer
+		if currentTimer == nil || currentTimer == staleTimer {
+			t.Fatal("disconnect did not schedule a new subscriber-loss timer")
+		}
+
+		// Replay the stopped callback as if it had already fired before the
+		// reconnect. Advance fake time past it but within the new grace period.
+		staleTimer.Reset(0)
+		time.Sleep(hub.options.SubscriberGrace / 2)
+		synctest.Wait()
+		if op.entry.context.Err() != nil {
+			t.Fatal("stale subscriber-loss timer canceled the reconnected operation")
+		}
+		if op.entry.lossTimer != currentTimer {
+			t.Fatal("stale subscriber-loss timer replaced the current timer")
+		}
 	})
-	op, _, err := hub.Start(OperationStart{
-		RequestDigest: "request-1",
-		Run: func(ctx context.Context, _ *Operation) (json.RawMessage, error) {
-			close(started)
-			<-ctx.Done()
-			close(canceled)
-			return nil, ctx.Err()
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	<-started
-
-	// Hold the hub lock until the initial loss timer has fired and its callback
-	// is waiting. Replacing that timer models a subscriber reconnecting and
-	// immediately disconnecting before the stale callback acquires the lock.
-	hub.mu.Lock()
-	time.Sleep(20 * time.Millisecond)
-	staleTimer := op.entry.lossTimer
-	if staleTimer == nil {
-		hub.mu.Unlock()
-		t.Fatal("initial subscriber-loss timer is missing")
-	}
-	staleTimer.Stop()
-	op.entry.lossTimer = nil
-	hub.options.SubscriberGrace = time.Hour
-	hub.scheduleSubscriberLossLocked(op.entry)
-	currentTimer := op.entry.lossTimer
-	hub.mu.Unlock()
-
-	select {
-	case <-canceled:
-		t.Fatal("stale subscriber-loss timer canceled the reconnected operation")
-	case <-time.After(50 * time.Millisecond):
-	}
-	hub.mu.Lock()
-	if op.entry.lossTimer != currentTimer {
-		hub.mu.Unlock()
-		t.Fatal("stale subscriber-loss timer replaced the current timer")
-	}
-	hub.mu.Unlock()
-
-	op.entry.cancel()
-	select {
-	case <-canceled:
-	case <-time.After(time.Second):
-		t.Fatal("worker did not stop during test cleanup")
-	}
 }
 
 func TestOperationHubExpiresCompletedRetention(t *testing.T) {
