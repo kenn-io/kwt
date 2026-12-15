@@ -28,17 +28,18 @@
   {% if page.canonical_url %}
     <meta property="og:url" content="{{ page.canonical_url }}">
   {% endif %}
+  {% set social_image_alt = "kwt. Switch Git worktrees. Keep your terminals and agents running. Codex is working, Claude Code needs input, and a shell is ready." %}
   <meta property="og:image" content="{{ config.site_url }}assets/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="The kwt terminal dashboard">
+  <meta property="og:image:alt" content="{{ social_image_alt }}">
   <meta property="og:image" content="{{ config.site_url }}assets/og-square.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="1200">
-  <meta property="og:image:alt" content="The kwt terminal dashboard">
+  <meta property="og:image:alt" content="{{ social_image_alt }}">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="{{ social_title }}">
   <meta name="twitter:description" content="{{ social_description }}">
   <meta name="twitter:image" content="{{ config.site_url }}assets/og.png">
-  <meta name="twitter:image:alt" content="The kwt terminal dashboard">
+  <meta name="twitter:image:alt" content="{{ social_image_alt }}">
 {% endblock %}
