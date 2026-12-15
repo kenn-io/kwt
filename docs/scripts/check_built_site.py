@@ -38,6 +38,7 @@ REQUIRED_ROOT_ENTRIES = [
     "docs/index.html",
     "docs/index.md",
     "docs/assets/og.png",
+    "docs/assets/og-square.png",
     "docs/sitemap.xml",
 ]
 

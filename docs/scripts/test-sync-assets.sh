@@ -41,11 +41,13 @@ assert_caller_metadata_unchanged() {
   fi
 }
 
+export KWT_WEBSITE_ASSETS_BRANCH=website-assets
 git init -q -b website-assets "$asset_repo"
 git -C "$asset_repo" config user.name "kwt docs test"
 git -C "$asset_repo" config user.email "docs-test@kwt.sh"
 printf '\211PNG\r\n\032\nfixture' > "$asset_repo/og.png"
-git -C "$asset_repo" add og.png
+printf '\211PNG\r\n\032\nsquare' > "$asset_repo/og-square.png"
+git -C "$asset_repo" add og.png og-square.png
 git -C "$asset_repo" commit -q -m "Add fixture asset"
 
 KWT_WEBSITE_ASSETS_REMOTE="$asset_repo" \
@@ -53,11 +55,12 @@ KWT_DOCS_ASSET_DIR="$destination" \
   "$sync_script"
 
 cmp "$asset_repo/og.png" "$destination/og.png"
-test -f "$destination/.website-assets.synced"
+cmp "$asset_repo/og-square.png" "$destination/og-square.png"
+(cd "$destination" && shasum -a 256 -c .website-assets.synced)
 assert_caller_metadata_unchanged
 
 printf 'preserve-me' > "$destination/og.png"
-git -C "$asset_repo" rm -q og.png
+git -C "$asset_repo" rm -q og-square.png
 git -C "$asset_repo" commit -q -m "Remove fixture asset"
 
 if KWT_WEBSITE_ASSETS_REMOTE="$asset_repo" \
