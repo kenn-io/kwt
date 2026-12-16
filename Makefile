@@ -34,8 +34,6 @@ GOLANGCI_LINT_VERSION := $(shell sed -n 's/^version: //p' .custom-gcl.yml)
 CUSTOM_GCL := ./custom-gcl
 # Keep the renderer pin explicit so the sibling-pins check can validate it.
 KENNLINT := go run go.kenn.io/kit/cmd/kennlint@v0.63.1-0.20261204120028-b78c0022f2f4
-VERCEL_SCOPE ?= kenn-software
-VERCEL_PROJECT ?= kwt-docs
 TEST_PACKAGES ?= ./...
 TEST_CLEAN_ENV := env -i \
 	APPDATA="$(APPDATA)" \
@@ -84,7 +82,7 @@ TEST_CLEAN_ENV := env -i \
 GO_TEST_BOOTSTRAP := $(TEST_CLEAN_ENV) go -C tools/testbootstrap test ./...
 GO_TEST_RUNNER := $(TEST_CLEAN_ENV) KWT_HOME="$(KWT_HOME)" go -C tools/testbootstrap run . --
 
-.PHONY: all build clean test test-verbose test-coverage test-rex-live lint lint-config lint-config-check custom-gcl fmt vet install help docs-install docs-assets docs-assets-test docs-build docs-serve docs-preview docs-screenshot docs-check docs-deploy
+.PHONY: all build clean test test-verbose test-coverage test-rex-live lint lint-config lint-config-check custom-gcl fmt vet install help docs-install docs-assets docs-assets-test docs-build docs-serve docs-preview docs-screenshot docs-check
 
 # Default target
 all: clean build
@@ -185,10 +183,6 @@ docs-check: docs-assets-test docs-build
 	@cd docs && uv run --frozen python scripts/check_vercel_redirects.py
 	@cd docs && uv run --frozen python scripts/check_public_markdown_sources.py
 	@cd docs && uv run --frozen python scripts/check_built_site.py
-
-## docs-deploy: Verify the assembled site, then deploy it to Vercel
-docs-deploy: docs-check
-	@vercel deploy --prod --yes --cwd docs/site --scope "$(VERCEL_SCOPE)" --project "$(VERCEL_PROJECT)"
 
 ## lint: Run golangci-lint with kit's shared policy
 lint: lint-config-check custom-gcl
