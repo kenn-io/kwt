@@ -1831,14 +1831,15 @@ search those fields even when an address `t7` exists. A pattern must match
 exactly one terminal.
 
 If Core reports a pending launch, `attach` and `kill` leave the terminal alone.
-The process can still start. Check the address again with `hc get t7`, replacing
-`t7` with the address in the error. An exact address works for this check even
-when the terminal is absent from the live list.
+The process can still start. `kwt herdr attach t7` checks `t7` directly even
+when it is absent from the live list. Check the address again with `hc get t7`,
+replacing `t7` with the address in the error.
 
 `kill` confirms unless `--force` is supplied. `--all` covers kwt-managed local
 terminals, including finished records. Live terminals are killed before their
 records are removed; finished records are removed directly. Errors stop that
-operation and never trigger automatic retries.
+operation and never trigger automatic retries. `kill --all` stops at the first
+pending launch and preserves its record.
 
 `rename` sets the `kwt.identifier` label through Core's `terminal.label` call.
 The Core address and name do not change. Patterns resolve like `attach` and
