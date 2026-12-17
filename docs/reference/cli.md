@@ -37,6 +37,7 @@ underlying tmux error.
 | `kwt list`       | List worktrees.                                                                  |
 | `kwt status`     | Show Git status, sync state, and activity.                                       |
 | `kwt changes`    | Inspect changed files in one exact worktree.                                     |
+| `kwt diff`       | Compare a worktree or selected paths with a local commit.                        |
 | `kwt projects`   | List, add, recover, or remove registered project repos.                          |
 | `kwt pr`         | Discover, import, and attach to GitHub pull requests.                            |
 | `kwt get`        | Print a matching worktree path.                                                  |
@@ -115,7 +116,7 @@ request starts fresh instead of waiting for a daemon restart. When a worktree
 command or daemon inventory refresh times out or is canceled while waiting for
 `kwt-worktree.lock`, the error names the holding process's PID and command.
 
-`kwt projects`, `kwt list`, `kwt changes`, `kwt remove`, and TUI
+`kwt projects`, `kwt list`, `kwt changes`, `kwt diff`, `kwt remove`, and TUI
 inventory/removal auto-start or reuse a compatible local daemon. CLI inventory
 requires a current refresh and fails if one cannot complete; it never prints
 cached data. When available, the TUI paints the daemon's last-known-good cache;
@@ -724,6 +725,36 @@ daemon restart. The command does not fetch, calculate activity or
 ahead/behind state, run diff or numstat, generate patches, discover siblings,
 watch, or require tmux. The same command and JSON contract are available on
 macOS, Linux, and Windows.
+
+## `kwt diff`
+
+```sh
+kwt diff /path/to/worktree --from HEAD~2 --path internal/api --stat
+kwt diff /path/to/worktree --from main --path internal/api --path docs --patch > changes.patch
+```
+
+`diff` resolves `--from` to a local commit without fetching. It compares that
+commit with the current files, including committed, staged and unstaged changes.
+A committed edit undone on disk disappears from the comparison. Use `kwt changes`
+for the separate index and working-tree states.
+
+Repeat `--path` for literal repository-relative files or directories, using
+forward slashes. Omit it to include everything. A selection of `internal/api`
+includes its descendants and excludes `internal/api2`. Moves count as a deletion
+and an addition, so a move across the boundary leaves one path outside it.
+
+The default `--stat` shows the resolved commit, the number of distinct changed
+paths outside the selection, quoted tracked and untracked names, and Git's
+tracked diffstat. A staged deletion with an untracked replacement appears in
+both lists but counts once when omitted. Ignored untracked files are excluded.
+With `--patch`, stdout contains only Git's tracked patch, including binary
+changes. The summary goes to stderr. Neither mode includes untracked contents.
+
+The command uses the same exact registered root and generation checks as
+`kwt changes`. The Git reads share a five-second budget, with a 1 MiB limit
+per command output stream. A changed generation, timeout or overflow fails
+without emitting a partial patch. Concurrent edits can still change files
+between the name and content reads.
 
 ## `kwt tmux`
 

@@ -339,7 +339,7 @@ func TestInspectionServiceProductionInventoryCarriesConfiguredProtectedNames(t *
 	var observed [][]string
 	inspector := NewInspectionService(InspectionServiceOptions{
 		Inventory: inventory,
-	}).(*inspectionService)
+	})
 	inspector.readGeneration = func(
 		_ context.Context,
 		_ string,
@@ -970,7 +970,7 @@ func TestInspectionServiceRejectsRealGenerationReplacementOrRemoval(t *testing.T
 			}}
 			serviceImpl := NewInspectionService(InspectionServiceOptions{
 				Inventory: inventory,
-			}).(*inspectionService)
+			})
 			serviceImpl.collectChanges = func(
 				context.Context,
 				string,
@@ -1024,7 +1024,7 @@ func TestInspectionServiceClassifiesRemovedWorktreeAroundGenerationFence(
 			}}
 			serviceImpl := NewInspectionService(InspectionServiceOptions{
 				Inventory: inventory,
-			}).(*inspectionService)
+			})
 			serviceImpl.collectChanges = func(
 				context.Context,
 				string,
