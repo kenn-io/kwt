@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"unicode"
 
@@ -53,21 +52,7 @@ func (m *Manager) runPostWorktreeSetupWithExecutorAndCopies(ctx context.Context,
 	if copies == nil {
 		copyErrors = CopyFilesWithGlob(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, repoSetting.CopyFiles)
 	} else {
-		fs := filesystem.NewStandardFileSystem()
-		for _, file := range *copies {
-			src := filepath.Join(repoRoot, file)
-			info, err := fs.Stat(src)
-			if err != nil {
-				copyErrors = append(copyErrors, err)
-				continue
-			}
-			if info.IsDir() {
-				continue
-			}
-			if err := copySingleFile(fs, repoRoot, worktreePath, src); err != nil {
-				copyErrors = append(copyErrors, err)
-			}
-		}
+		copyErrors = copyFileMatchesTo(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, *copies)
 	}
 	for _, err := range copyErrors {
 		fmt.Fprintf(os.Stderr, "[kwt] file copy error: %v\n", err)

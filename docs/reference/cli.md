@@ -424,7 +424,8 @@ kwt add -b spike --take :pkg --take .:README.md
 This takes the staged version of everything under `pkg` and the version of
 `README.md` on disk. Both arrive unstaged before setup or workspace launch.
 The source index and working files stay as they were. Disk selections include
-untracked files unless Git ignores them.
+untracked files unless Git ignores them. Git clean and checkout filters and line-ending
+conversion apply; lossy filters can make the result differ from the source bytes.
 
 Use literal paths from the repository root with forward slashes. Omit the
 path (`:` or `.:`) to select the whole checkout. Paths cannot overlap or

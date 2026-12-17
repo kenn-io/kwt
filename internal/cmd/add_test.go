@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -846,4 +847,28 @@ func TestAddTake(t *testing.T) {
 	after, err := os.ReadFile(".git/index")
 	require.NoError(t, err)
 	assert.Equal(t, index, after)
+}
+
+func TestAddTakeFlagRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"add", "topic", "--take", ":README.md"}, "--take requires -b"},
+		{[]string{"add", "topic", "--take", ":README.md", "--from", "origin/topic"}, "none of the others"},
+		{[]string{"add", "--take", ":README.md", "-i"}, "none of the others"},
+	} {
+		t.Run(strings.Join(tc.args, "_"), func(t *testing.T) {
+			resetFleetCommandDeps(t)
+			resetAddCommandFlags(t)
+			repo := newTUITestRepo(t)
+			initCommandTestConfig(t, t.TempDir())
+			t.Chdir(repo)
+			addCmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
+			t.Cleanup(func() { addCmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false }); rootCmd.SetArgs(nil) })
+			rootCmd.SetArgs(tc.args)
+			_, err := rootCmd.ExecuteC()
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
 }

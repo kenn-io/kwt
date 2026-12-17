@@ -27,14 +27,17 @@ func copyFileMatches(srcRoot, pattern string) ([]string, error) {
 
 // copyFilesForPattern processes a single glob pattern and copies matching files.
 func copyFilesForPattern(fs filesystem.FileSystemInterface, srcRoot, dstRoot, pattern string) []error {
-	var errs []error
-
 	// matches are relative paths from srcRoot
 	matches, err := copyFileMatches(srcRoot, pattern)
 	if err != nil {
 		return []error{fmt.Errorf("invalid glob pattern %q: %w", pattern, err)}
 	}
 
+	return copyFileMatchesTo(fs, srcRoot, dstRoot, matches)
+}
+
+func copyFileMatchesTo(fs filesystem.FileSystemInterface, srcRoot, dstRoot string, matches []string) []error {
+	var errs []error
 	for _, relPath := range matches {
 		srcPath := filepath.Join(srcRoot, relPath)
 		info, err := fs.Stat(srcPath)

@@ -22,7 +22,6 @@ type CreateOptions struct {
 	Branch, Path, Source                    string
 	Takes                                   []string
 	baseRef                                 string
-	takeCopies                              *[]string
 	NewBranch, RequireGeneration, SkipSetup bool
 }
 
@@ -44,19 +43,19 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 		}
 		return result, err
 	}
-	create := m.createGit
+	var result shared.CreateResult
+	var copies []string
 	if len(opts.Takes) > 0 {
-		copies := []string{}
-		opts.takeCopies = &copies
-		create = m.createWithTakes
+		result, copies, err = m.createWithTakes(ctx, opts)
+	} else {
+		result, err = m.createGit(ctx, opts)
 	}
-	result, err := create(ctx, opts)
 	if err != nil {
 		return result, err
 	}
 	if !opts.SkipSetup {
-		if opts.takeCopies != nil {
-			m.runPostWorktreeSetupWithCopies(ctx, opts.Branch, path, *opts.takeCopies)
+		if len(opts.Takes) > 0 {
+			m.runPostWorktreeSetupWithCopies(ctx, opts.Branch, path, copies)
 		} else {
 			m.runPostWorktreeSetup(opts.Branch, path)
 		}
