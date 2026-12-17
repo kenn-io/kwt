@@ -298,8 +298,9 @@ func TestTerminalUnmarshalsCoreListPayload(t *testing.T) {
 		"rows": 24,
 		"title": "Claude Code",
 		"turn": 3,
-		"status": {"state": "blocked", "kind": "permission", "msg": "Allow access?", "title": "Permission required"},
-		"records": {"kwt": {"state": "working", "app": "claude", "kind": null}}
+		"status_ms": 123, "reported": true,
+		"status": {"state": "blocked", "kind": "permission", "msg": "Allow access?", "title": "Permission required", "progress": 75},
+		"records": {"kwt": {"state": "working", "app": "claude", "kind": null, "progress": 0, "msg": "a\tb\n\u001b[31m"}}
 	}`
 
 	var terminal Terminal
@@ -321,6 +322,15 @@ func TestTerminalUnmarshalsCoreListPayload(t *testing.T) {
 	}
 	if record.State != "working" || record.App != "claude" || record.Kind != "" {
 		t.Fatalf("kwt record = %+v", record)
+	}
+	encoded, err := json.Marshal(terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"status_ms":123`, `"reported":true`, `"progress":75`, `"progress":0`, `"msg":"a\tb\n\u001b[31m"`} {
+		if !strings.Contains(string(encoded), field) {
+			t.Errorf("missing %s in %s", field, encoded)
+		}
 	}
 }
 

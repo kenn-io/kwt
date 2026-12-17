@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -297,7 +298,7 @@ func TestHerdrListIncludeUnmanagedJSON(t *testing.T) {
 			name:          "json output",
 			args:          []string{"list", "--json"},
 			wantUnmanaged: false,
-			wantJSON: `[{"address":"t3","title":"Claude","turn":3,"labels":{},"cwd":"","state":"live","keep":false,"reason":"","created_ms":0,
+			wantJSON: `[{"address":"t3","title":"Claude","turn":3,"labels":{},"cwd":"","state":"live","keep":false,"reason":"","created_ms":0,"reported":false,
 				"status":{"state":"blocked","kind":"permission","msg":"Approve access","title":"Waiting"},
 				"records":{"kwt":{"app":"claude","state":"working","kind":"task","msg":"Running","title":"Build"}}}]`,
 		},
@@ -423,6 +424,62 @@ func TestHerdrListRejectsConflictingFormats(t *testing.T) {
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetArgs([]string{"list", "--json", "--csv"})
 	require.Error(t, cmd.Execute())
+}
+
+func TestHerdrListWatchAgentStatus(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	const root = `"status":{"state":"blocked","progress":75}`
+	const child = `"records":{"kwt":{"state":"working"}}`
+	changes := []string{
+		`"status_ms":1,` + root + "," + child,
+		`"status_ms":2,` + root + "," + child,
+		`"status_ms":2,` + root + `,"records":{"kwt":{"state":"working","progress":0}}`,
+		`"status_ms":2,` + root + `,"records":{"kwt":{"state":"working","progress":50}}`,
+		`"status_ms":2,` + root + `,"records":{"kwt":{"state":"working","progress":50}}`,
+		`"status_ms":2,` + root + `,"records":{"kwt":{"state":"blocked","kind":"permission","msg":"ok?\t\n\u001b[31m"}}`,
+		`"status_ms":2,` + root,
+		`"status_ms":2`,
+	}
+	f := &fakeHerdrClient{watch: func(_ context.Context, _, _ bool, changed func([]herdrcore.Terminal) error) error {
+		for _, fields := range changes {
+			var terminal herdrcore.Terminal
+			require.NoError(t, json.Unmarshal([]byte(`{"address":"t7","state":"live","labels":{},"reported":true,`+fields+"}"), &terminal))
+			if err := changed([]herdrcore.Terminal{terminal}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+	run := func(flags ...string) string {
+		t.Helper()
+		cmd := newHerdrCommand(f)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetContext(t.Context())
+		cmd.SetArgs(append([]string{"list", "--watch"}, flags...))
+		require.NoError(t, cmd.Execute())
+		return out.String()
+	}
+	assert.Equal(t, "address,identifier,context,state,cwd\nt7,,,live,\n", run("--csv"))
+	assert.Equal(t, "ADDRESS IDENTIFIER CONTEXT STATE DIRECTORY t7 live", strings.Join(strings.Fields(run()), " "))
+	lines := strings.Split(strings.TrimSpace(run("--json")), "\n")
+	assert.Contains(t, lines[0], `"status_ms":1`)
+	assert.Contains(t, lines[1], `"status_ms":2`)
+	assert.Contains(t, lines[2], `"progress":0`)
+	assert.Contains(t, lines[3], `"progress":50`)
+	assert.Contains(t, lines[4], `"msg":"ok?\t\n\u001b[31m"`)
+	assert.Contains(t, lines[6], `"reported":true`)
+
+	const header = "address,identifier,context,state,cwd,source,agent_state,kind,progress,message\n"
+	var csv, table strings.Builder
+	for _, row := range []string{"kwt,working,,,", "kwt,working,,0,", "kwt,working,,50,", `kwt,blocked,permission,,ok?\t\n\x1b[31m`, "root,blocked,,75,", ",,,,"} {
+		csv.WriteString(header + "t7,,,live,," + row + "\n")
+		table.WriteString("ADDRESS IDENTIFIER CONTEXT STATE DIRECTORY SOURCE AGENT_STATE KIND PROGRESS MESSAGE t7 live " + strings.ReplaceAll(row, ",", " ") + " ")
+	}
+	assert.Equal(t, csv.String(), run("--csv", "--agent-status"))
+	got := run("--agent-status")
+	assert.Equal(t, strings.Fields(table.String()), strings.Fields(got))
+	assert.Equal(t, 12, strings.Count(got, "\n"))
 }
 
 func TestHerdrListWatchPrintsOnlyChanges(t *testing.T) {

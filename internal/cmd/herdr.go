@@ -12,9 +12,11 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
@@ -148,7 +150,7 @@ func writeHerdrResult(cmd *cobra.Command, result any, mutationErr error) error {
 }
 
 func newHerdrListCommand(client herdrClient) *cobra.Command {
-	var all, unmanaged, asJSON, asCSV, watch bool
+	var all, unmanaged, asJSON, asCSV, watch, agentStatus bool
 	command := &cobra.Command{
 		Use: "list", Short: "List local Core terminals", Args: cobra.NoArgs,
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
@@ -160,33 +162,37 @@ func newHerdrListCommand(client herdrClient) *cobra.Command {
 				if terminals == nil {
 					terminals = []herdrcore.Terminal{}
 				}
-				switch {
-				case asJSON:
+				if asJSON {
 					return json.NewEncoder(out).Encode(terminals)
-				case asCSV:
+				}
+				header := []string{"address", "identifier", "context", "state", "cwd"}
+				if agentStatus {
+					header = append(header, "source", "agent_state", "kind", "progress", "message")
+				}
+				if asCSV {
 					writer := csv.NewWriter(out)
-					if err := writer.Write([]string{"address", "identifier", "context", "state", "cwd"}); err != nil {
+					if err := writer.Write(header); err != nil {
 						return err
 					}
 					for _, terminal := range terminals {
-						if err := writer.Write(herdrTerminalColumns(terminal)); err != nil {
+						if err := writer.Write(herdrTerminalColumns(terminal, agentStatus)); err != nil {
 							return err
 						}
 					}
 					writer.Flush()
 					return writer.Error()
-				default:
-					writer := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-					if _, err := fmt.Fprintln(writer, "ADDRESS\tIDENTIFIER\tCONTEXT\tSTATE\tDIRECTORY"); err != nil {
+				}
+				header[4] = "directory"
+				writer := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+				if _, err := fmt.Fprintln(writer, strings.ToUpper(strings.Join(header, "\t"))); err != nil {
+					return err
+				}
+				for _, terminal := range terminals {
+					if _, err := fmt.Fprintln(writer, strings.Join(herdrTerminalColumns(terminal, agentStatus), "\t")); err != nil {
 						return err
 					}
-					for _, terminal := range terminals {
-						if _, err := fmt.Fprintln(writer, strings.Join(herdrTerminalColumns(terminal), "\t")); err != nil {
-							return err
-						}
-					}
-					return writer.Flush()
 				}
+				return writer.Flush()
 			}
 			// A listing identical to the last one printed is skipped.
 			var previous []byte
@@ -213,13 +219,34 @@ func newHerdrListCommand(client herdrClient) *cobra.Command {
 	command.Flags().BoolVar(&unmanaged, "include-unmanaged", false, "Also list local terminals kwt did not start")
 	command.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	command.Flags().BoolVar(&asCSV, "csv", false, "Output CSV")
+	command.Flags().BoolVar(&agentStatus, "agent-status", false, "Show agent state and progress in table and CSV output")
 	command.Flags().BoolVarP(&watch, "watch", "w", false, "Print again after each change Core reports, until canceled")
 	command.MarkFlagsMutuallyExclusive("json", "csv")
 	return command
 }
 
-func herdrTerminalColumns(terminal herdrcore.Terminal) []string {
-	return []string{terminal.Address, terminal.Identifier(), terminal.Context(), terminal.State, terminal.Directory}
+func herdrTerminalColumns(terminal herdrcore.Terminal, agentStatus bool) []string {
+	fields := []string{terminal.Address, terminal.Identifier(), terminal.Context(), terminal.State, terminal.Directory}
+	if agentStatus {
+		source, status := "", herdrcore.Status{}
+		if child, ok := terminal.Records["kwt"]; ok {
+			source, status = "kwt", child
+		} else if terminal.Status != nil {
+			source, status = "root", *terminal.Status
+		}
+		progress := ""
+		if status.Progress != nil {
+			progress = strconv.Itoa(int(*status.Progress))
+		}
+		fields = append(fields, source, status.State, status.Kind, progress, status.Msg)
+	}
+	for i, field := range fields {
+		if strings.IndexFunc(field, unicode.IsControl) >= 0 {
+			quoted := strconv.Quote(field)
+			fields[i] = quoted[1 : len(quoted)-1]
+		}
+	}
+	return fields
 }
 
 func newHerdrAttachCommand(client herdrClient) *cobra.Command {

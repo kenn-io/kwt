@@ -49,17 +49,20 @@ type Terminal struct {
 	Reason    string            `json:"reason"`
 	CreatedMS int64             `json:"created_ms"`
 	ExitCode  *int              `json:"exit_code,omitempty"`
+	StatusMS  *uint64           `json:"status_ms,omitempty"`
+	Reported  bool              `json:"reported"`
 	Status    *Status           `json:"status,omitempty"`
 	Records   map[string]Status `json:"records,omitempty"`
 }
 
 // Status is the program's own reported state, when Core has one.
 type Status struct {
-	App   string `json:"app,omitempty"`
-	State string `json:"state"`
-	Kind  string `json:"kind,omitempty"`
-	Msg   string `json:"msg,omitempty"`
-	Title string `json:"title,omitempty"`
+	App      string `json:"app,omitempty"`
+	State    string `json:"state"`
+	Kind     string `json:"kind,omitempty"`
+	Msg      string `json:"msg,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Progress *uint8 `json:"progress,omitempty"`
 }
 
 func (t Terminal) Identifier() string { return t.Labels[labelIdentifier] }
