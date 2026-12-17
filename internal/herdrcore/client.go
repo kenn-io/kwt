@@ -295,7 +295,8 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 	})
 }
 
-// Core reserves t followed by a nonzero digit, then digits or consonants except l.
+// An isolated hc 0.1.23 run --name validation showed that Core reserves t
+// followed by a nonzero digit, then digits or consonants except l.
 // ValidAddress only checks whether a value is safe to pass as a local address.
 var coreAddress = regexp.MustCompile(`^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$`)
 
@@ -312,7 +313,7 @@ func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal,
 			}
 		}
 		if coreAddress.MatchString(pattern) {
-			return nil, fmt.Errorf("no Core terminal at %q; use --pattern to search labels and names", pattern)
+			return nil, fmt.Errorf("no matching Core terminal at %q; use --pattern to search labels and names", pattern)
 		}
 	}
 	var matches []*Terminal

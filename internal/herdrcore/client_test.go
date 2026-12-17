@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -344,8 +345,8 @@ func TestListReturnsManagedAndUnmanagedTerminals(t *testing.T) {
 func TestResolveCoreAddresses(t *testing.T) {
 	for _, address := range []string{"t7", "t1b", "t25m1", "t9z"} {
 		terminals := []Terminal{{Address: "t42", Labels: map[string]string{labelIdentifier: "build-" + address + "0"}}}
-		if got, err := Resolve(terminals, address, false); err == nil || got != nil {
-			t.Errorf("stale address %q resolved to %+v", address, got)
+		if got, err := Resolve(terminals, address, false); got != nil || err == nil || err.Error() != fmt.Sprintf("no matching Core terminal at %q; use --pattern to search labels and names", address) {
+			t.Errorf("stale address %q: %+v, %v", address, got, err)
 		}
 		terminals = append(terminals, Terminal{Address: address})
 		if got, err := Resolve(terminals, address, false); err != nil || got.Address != address {
