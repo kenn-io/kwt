@@ -375,8 +375,10 @@ func TestResolveExactAddressWinsAndAmbiguityFails(t *testing.T) {
 	if err != nil || got.Address != "t1" {
 		t.Fatal(got, err)
 	}
-	if _, err := Resolve(terminals, "auth", false); err == nil || !strings.Contains(err.Error(), "multiple") {
-		t.Fatalf("ambiguous pattern: %v", err)
+	for _, patternOnly := range []bool{false, true} {
+		if _, err := Resolve(terminals, "auth", patternOnly); err == nil || err.Error() != "multiple Core terminals match \"auth\"; narrow the pattern or use an exact address from 'kwt herdr list' without --pattern" {
+			t.Errorf("ambiguous pattern (patternOnly=%t): %v", patternOnly, err)
+		}
 	}
 	if got, err := Resolve(terminals, "TESTS", false); err != nil || got.Address != "t2" {
 		t.Fatalf("case-insensitive match: %v %v", got, err)

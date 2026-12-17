@@ -330,7 +330,7 @@ func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal,
 	case 1:
 		return matches[0], nil
 	default:
-		return nil, fmt.Errorf("multiple Core terminals match %q; use an exact address from 'kwt herdr list'", pattern)
+		return nil, fmt.Errorf("multiple Core terminals match %q; narrow the pattern or use an exact address from 'kwt herdr list' without --pattern", pattern)
 	}
 }
 
