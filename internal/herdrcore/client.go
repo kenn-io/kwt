@@ -44,6 +44,14 @@ func (t Terminal) Context() string    { return t.Labels[labelContext] }
 // counts as live.
 func (t Terminal) Finished() bool { return t.State == "finished" && t.Reason != "spawn_pending" }
 
+// checkLaunch keeps actions from treating an uncertain spawn as a final exit.
+func (t Terminal) checkLaunch() error {
+	if t.State == "finished" && !t.Finished() {
+		return fmt.Errorf("Core terminal %s launch pending; check again with 'hc get %s'", t.Address, t.Address)
+	}
+	return nil
+}
+
 func ValidAddress(address string) bool { return hc.ValidAddress(address) }
 
 // RunOptions describes a standalone command. kwt's executable runs it through
@@ -337,6 +345,9 @@ func (c *Client) Attach(ctx context.Context, address string) error {
 		if err != nil {
 			return err
 		}
+		if err := terminal.checkLaunch(); err != nil {
+			return err
+		}
 		if terminal.State != "live" {
 			return fmt.Errorf("terminal is finished; inspect its output with 'hc read %s'", address)
 		}
@@ -376,7 +387,10 @@ func (c *Client) Kill(ctx context.Context, address string) error {
 		if err != nil {
 			return err
 		}
-		if terminal.State != "finished" {
+		if err := terminal.checkLaunch(); err != nil {
+			return err
+		}
+		if !terminal.Finished() {
 			if err := s.Kill(ctx, address); err != nil {
 				return fmt.Errorf("kill Core terminal %s (inspect before retrying): %w", address, err)
 			}
