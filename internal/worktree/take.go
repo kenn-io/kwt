@@ -366,8 +366,15 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 	for _, file := range copies {
 		copyPath := filepath.Join(resolvedRoot, file)
 		resolved, err := resolveCopyPath(copyPath)
-		if err != nil || resolved == copyPath {
-			continue // The shared copy loop reports unrelated failures.
+		if err != nil {
+			return nil, fmt.Errorf("resolve copy_files destination %q: %w", file, err)
+		}
+		rel, err := filepath.Rel(resolvedRoot, resolved)
+		if err != nil || (rel != "." && !filepath.IsLocal(rel)) {
+			return nil, fmt.Errorf("copy_files destination %q escapes worktree", file)
+		}
+		if resolved == copyPath {
+			continue
 		}
 		for _, sel := range takes {
 			selected, err := resolveCopyPath(filepath.Join(dst, filepath.FromSlash(sel.path)))

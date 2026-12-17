@@ -201,6 +201,49 @@ func TestTakeLargeSelection(t *testing.T) {
 }
 
 func TestTakeCopyConflict(t *testing.T) {
+	t.Run("nested symlink escapes worktree", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlinks")
+		}
+		for _, name := range []string{"missing external file", "existing external file", "symlink loop"} {
+			t.Run(name, func(t *testing.T) {
+				r := NewTestRepository(t)
+				require.NoError(t, os.MkdirAll(filepath.Join(r.Path, "config", "nested"), 0755))
+				require.NoError(t, os.WriteFile(filepath.Join(r.Path, ".gitignore"), []byte("config/nested/secret\n"), 0644))
+				require.NoError(t, os.WriteFile(filepath.Join(r.Path, "config", "nested", "tracked"), []byte("base"), 0644))
+				require.NoError(t, r.run("add", "."))
+				require.NoError(t, r.run("commit", "-m", "config"))
+				src := filepath.Join(t.TempDir(), "linked")
+				require.NoError(t, r.run("worktree", "add", "-b", "linked", src))
+				require.NoError(t, os.WriteFile(filepath.Join(r.Path, "config", "nested", "secret"), []byte("dummy secret"), 0644))
+				external := t.TempDir()
+				secret := filepath.Join(external, "secret")
+				if name == "existing external file" {
+					require.NoError(t, os.WriteFile(secret, []byte("original"), 0644))
+				}
+				require.NoError(t, os.RemoveAll(filepath.Join(src, "config", "nested")))
+				target := external
+				if name == "symlink loop" {
+					target = "nested"
+				}
+				require.NoError(t, os.Symlink(target, filepath.Join(src, "config", "nested")))
+				_, err := git.NewWithContext(t.Context(), src).RunWithContext(t.Context(), "add", "-A", "config")
+				require.NoError(t, err)
+				dst := filepath.Join(t.TempDir(), "dst")
+				m := New(git.NewWithContext(t.Context(), src), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"config/nested/secret"}}}})
+				_, err = m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{":config"}})
+				require.ErrorContains(t, err, "copy_files")
+				require.NoDirExists(t, dst)
+				if name == "existing external file" {
+					got, err := os.ReadFile(secret)
+					require.NoError(t, err)
+					require.Equal(t, "original", string(got))
+				} else {
+					require.NoFileExists(t, secret)
+				}
+			})
+		}
+	})
 	t.Run("directory and nonconflicting copy", func(t *testing.T) {
 		r := NewTestRepository(t)
 		src := filepath.Join(t.TempDir(), "linked")
@@ -295,6 +338,24 @@ func TestTakeCopyConflict(t *testing.T) {
 }
 
 func TestTakeNonConflictingCopy(t *testing.T) {
+	t.Run("rooted copy follows only internal symlinks", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlinks")
+		}
+		src, dst, outside := t.TempDir(), t.TempDir(), t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(src, "alias"), 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(src, "alias", "file"), []byte("dummy"), 0644))
+		require.NoError(t, os.Mkdir(filepath.Join(dst, "real"), 0755))
+		require.NoError(t, os.Symlink("real", filepath.Join(dst, "alias")))
+		require.Empty(t, copyFileMatchesInRoot(src, dst, []string{"alias/file"}))
+		got, err := os.ReadFile(filepath.Join(dst, "real", "file"))
+		require.NoError(t, err)
+		require.Equal(t, "dummy", string(got))
+		require.NoError(t, os.Remove(filepath.Join(dst, "alias")))
+		require.NoError(t, os.Symlink(outside, filepath.Join(dst, "alias")))
+		require.NotEmpty(t, copyFileMatchesInRoot(src, dst, []string{"alias/file"}))
+		require.NoFileExists(t, filepath.Join(outside, "file"))
+	})
 	t.Run("ignored file", func(t *testing.T) {
 		r := NewTestRepository(t)
 		require.NoError(t, os.WriteFile(filepath.Join(r.Path, ".gitignore"), []byte(".env\n"), 0644))
