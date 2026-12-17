@@ -128,7 +128,11 @@ func init() {
 }
 
 func changesJSONRequested() bool {
-	if changesJSON {
+	return inspectionJSONRequested(changesJSON)
+}
+
+func inspectionJSONRequested(enabled bool) bool {
+	if enabled {
 		return true
 	}
 	// pflag stops at the first parse error, so a later --json never reaches
@@ -179,6 +183,10 @@ func runChanges(cmd *cobra.Command, args []string) error {
 }
 
 func writeChangesFailure(cmd *cobra.Command, err error) error {
+	return writeInspectionFailure(cmd, err, changesJSON, "changes")
+}
+
+func writeInspectionFailure(cmd *cobra.Command, err error, jsonRequested bool, name string) error {
 	var typed *service.Error
 	if !errors.As(err, &typed) {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -194,8 +202,8 @@ func writeChangesFailure(cmd *cobra.Command, err error) error {
 		cmd,
 		typed.Descriptor,
 		exitCode,
-		changesJSON,
-		"changes",
+		jsonRequested,
+		name,
 	)
 	failure.cause = typed.Err
 	return failure
