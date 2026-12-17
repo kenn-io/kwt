@@ -53,7 +53,6 @@ func CreateTemporary(ctx context.Context, g *git.Git, revision string) (*Tempora
 		Git: managed.CreateWorktreeOptions{
 			Path: filepath.Join(physical, "checkout"), Mode: managed.CheckoutDetached, BaseRef: c.oid,
 		},
-		Identity: shared.IdentityPolicy{FileName: "kwt-generation", Generate: true},
 	})
 	if err != nil {
 		if c.result.Path != "" {

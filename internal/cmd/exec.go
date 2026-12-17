@@ -54,7 +54,9 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
   # Execute in global worktree
   kwt exec -g project:feature -- make build`,
 	Args: cobra.ArbitraryArgs,
-	RunE: runExec,
+	// The run function parses once before deciding whether local config is needed.
+	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+	RunE:              runExec,
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		// Disable file completion after --
 		if slices.Contains(args, "--") {
@@ -178,6 +180,12 @@ func runExec(cmd *cobra.Command, args []string) error {
 
 	if parsedArgs.temp {
 		return runExecTemp(commandContext(cmd), parsedArgs)
+	}
+	if err := requireConfigInitialization(); err != nil {
+		return err
+	}
+	if err := mergeCwdLocal(); err != nil {
+		return err
 	}
 
 	// Set global variables for backward compatibility

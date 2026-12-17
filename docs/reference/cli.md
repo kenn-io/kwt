@@ -105,11 +105,12 @@ kwt serve
 at the root of a private, detached Git worktree. It resolves `REV` once
 (default `HEAD`), so uncommitted changes, untracked and ignored files, and
 uninitialized submodule contents stay out of the run. Each invocation gets
-its own files. There is no session, kwt setup or post-checkout hook. Git filters still apply. Ports, databases, Git refs
-and files outside the checkout remain shared.
+its own files. There is no session, kwt setup or post-checkout hook. Git filters
+still apply. Ports, databases, Git refs and files outside the checkout remain
+shared.
 
-Writes in the checkout are disposable. kwt forwards SIGTERM; terminal SIGINT
-and SIGHUP reach the foreground command directly; SIGINT and SIGHUP sent only
+Writes in the checkout are disposable. kwt forwards SIGTERM. Terminal SIGINT
+and SIGHUP reach the foreground command directly. SIGINT and SIGHUP sent only
 to kwt are not forwarded. kwt waits for the command and removes the checkout
 even if the command fails. Background processes are not stopped. Use `--keep`
 to retain the files. kwt also leaves the checkout alone if it

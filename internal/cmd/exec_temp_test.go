@@ -125,7 +125,7 @@ func TestExecTempKeepRevision(t *testing.T) {
 }
 
 func TestExecTempPreservesChangedCheckout(t *testing.T) {
-	for _, action := range []string{"commit", "attach", "lock", "replace", "generation", "symlink", "parent"} {
+	for _, action := range []string{"commit", "attach", "lock", "replace", "symlink", "parent"} {
 		t.Run(action, func(t *testing.T) {
 			if action == "symlink" && runtime.GOOS == "windows" {
 				t.Skip("creating symlinks can require privileges")
@@ -185,9 +185,6 @@ func TestExecTempChangeHelper(t *testing.T) {
 		}
 		require.NoError(t, os.Mkdir(path, 0700))
 		require.NoError(t, os.Rename(filepath.Join(path+".old", ".git"), filepath.Join(path, ".git")))
-	case "generation":
-		dir := strings.TrimSpace(runTUITestGitOutput(t, path, "rev-parse", "--absolute-git-dir"))
-		require.NoError(t, os.Remove(filepath.Join(dir, "kwt-generation")))
 	}
 	fmt.Print(path)
 	os.Exit(42)
