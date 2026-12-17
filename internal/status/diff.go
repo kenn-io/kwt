@@ -103,7 +103,7 @@ func collectDiff(
 	result.Untracked = filter(untracked)
 	args := append([]string{"--literal-pathspecs"}, diff...)
 	if patch {
-		args = append(args, "--patch", "--binary", "--unified=3")
+		args = append(args, "--patch", "--binary", "--unified=3", "--submodule=short")
 	} else {
 		args = append(args, "--stat=8192,4096", "--stat-graph-width=80")
 	}

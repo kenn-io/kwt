@@ -91,6 +91,47 @@ func TestDiffOutputIgnoresDisplayConfig(t *testing.T) {
 	assert.Contains(t, string(content), "changed")
 }
 
+func TestDiffSubmodulePatchIgnoresConfig(t *testing.T) {
+	for _, format := range []string{"log", "diff"} {
+		t.Run(format, func(t *testing.T) {
+			path, _, _, _ := newInspectionTestWorktrees(t)
+			source := t.TempDir()
+			runStatusTestGit(t, source, "init", "-b", "main")
+			runStatusTestGit(t, source, "config", "user.name", "Test User")
+			runStatusTestGit(t, source, "config", "user.email", "test@example.com")
+			require.NoError(t, os.WriteFile(filepath.Join(source, "file.txt"), []byte("before\n"), 0o644))
+			runStatusTestGit(t, source, "add", "file.txt")
+			runStatusTestGit(t, source, "commit", "-m", "initial")
+			runStatusTestGit(t, path, "-c", "protocol.file.allow=always", "submodule", "add", source, "sub")
+			runStatusTestGit(t, path, "commit", "-m", "add submodule")
+			sub := filepath.Join(path, "sub")
+			runStatusTestGit(t, sub, "config", "user.name", "Test User")
+			runStatusTestGit(t, sub, "config", "user.email", "test@example.com")
+			require.NoError(t, os.WriteFile(filepath.Join(sub, "file.txt"), []byte("after\n"), 0o644))
+			runStatusTestGit(t, sub, "add", "file.txt")
+			runStatusTestGit(t, sub, "commit", "-m", "change submodule")
+			oidCmd := exec.CommandContext(t.Context(), "git", "rev-parse", "HEAD")
+			oidCmd.Dir = sub
+			oid, err := oidCmd.Output()
+			require.NoError(t, err)
+			runStatusTestGit(t, path, "config", "diff.submodule", format)
+			got, err := collectDiff(t.Context(), path, nil, "HEAD", []string{"sub"}, true)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"sub"}, got.Tracked)
+			assert.Contains(t, string(got.Output), "+Subproject commit "+strings.TrimSpace(string(oid)))
+			apply := exec.CommandContext(t.Context(), "git", "apply", "--cached", "-")
+			apply.Dir, apply.Stdin = path, bytes.NewReader(got.Output)
+			out, err := apply.CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			index := exec.CommandContext(t.Context(), "git", "rev-parse", ":sub")
+			index.Dir = path
+			indexed, err := index.Output()
+			require.NoError(t, err)
+			assert.Equal(t, string(oid), string(indexed))
+		})
+	}
+}
+
 func TestDiffRenameAcrossBoundary(t *testing.T) {
 	path, _, _, _ := newInspectionTestWorktrees(t)
 	require.NoError(t, os.Mkdir(filepath.Join(path, "selected"), 0o755))
