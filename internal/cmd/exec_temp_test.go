@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -122,11 +123,18 @@ func TestExecTempKeepRevision(t *testing.T) {
 }
 
 func TestExecTempPreservesChangedCheckout(t *testing.T) {
-	if os.Getenv("KWT_TEST_CHANGE") == "commit" {
+	if os.Getenv("KWT_TEST_CHANGE") != "" {
 		path, err := os.Getwd()
 		require.NoError(t, err)
-		runTUITestGit(t, path, "commit", "--allow-empty", "-m", "keep")
+		if os.Getenv("KWT_TEST_CHANGE") == "branch" {
+			runTUITestGit(t, path, "checkout", "-b", "retained")
+		} else {
+			runTUITestGit(t, path, "commit", "--allow-empty", "-m", "keep")
+		}
 		fmt.Print(path)
+		if os.Getenv("KWT_TEST_CHANGE") == "branch" {
+			os.Exit(0)
+		}
 		os.Exit(42)
 	}
 	repo := newTUITestRepo(t)
@@ -137,6 +145,14 @@ func TestExecTempPreservesChangedCheckout(t *testing.T) {
 	require.ErrorAs(t, err, &exit)
 	require.Equal(t, 42, exit.ExitCode())
 	require.Contains(t, string(exit.Stderr), "left temporary checkout: "+string(out))
+
+	c = tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempPreservesChangedCheckout$")
+	c.Env = append(c.Env, "KWT_TEST_CHANGE=branch")
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
+	out, err = c.Output()
+	require.NoError(t, err, stderr.String())
+	require.Contains(t, stderr.String(), "left temporary checkout: "+string(out))
 }
 
 func TestExecTempGitEnvironment(t *testing.T) {
@@ -149,4 +165,48 @@ func TestExecTempGitEnvironment(t *testing.T) {
 	path := filepath.FromSlash(strings.TrimSpace(string(out)))
 	require.True(t, filepath.IsAbs(path))
 	require.NoDirExists(t, path)
+}
+
+func TestExecTempCredentialIsolation(t *testing.T) {
+	if mode := os.Getenv("KWT_TEST_CREDENTIAL_MODE"); mode != "" {
+		result := fmt.Sprintf("%s|%s|%s|%s", os.Getenv("KWT_GITHUB_TOKEN"), os.Getenv("kwt_fleet_token"), os.Getenv("CuStOm_FlEeT"), os.Getenv("ORDINARY_FIXTURE"))
+		if mode == "filter" {
+			if err := os.WriteFile(os.Getenv("KWT_TEST_FILTER_MARKER"), []byte(result), 0600); err != nil {
+				os.Exit(2)
+			}
+			if _, err := io.Copy(os.Stdout, os.Stdin); err != nil {
+				os.Exit(2)
+			}
+		} else {
+			fmt.Print(result)
+		}
+		os.Exit(0)
+	}
+	repo := newTUITestRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("README.md filter=probe\n"), 0600))
+	runTUITestGit(t, repo, "add", ".gitattributes")
+	runTUITestGit(t, repo, "commit", "-m", "add filter attributes")
+	marker := filepath.Join(t.TempDir(), "filter")
+	runTUITestGit(t, repo, "config", "filter.probe.smudge", fmt.Sprintf("KWT_TEST_CREDENTIAL_MODE=filter %q -test.run=^TestExecTempCredentialIsolation$", os.Args[0]))
+	home := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte("[fleet]\ntoken_env = 'CUSTOM_FLEET'\n"), 0600))
+	c := tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempCredentialIsolation$")
+	c.Env = append(c.Env, "KWT_HOME="+home, "KWT_TEST_CREDENTIAL_MODE=child", "KWT_TEST_FILTER_MARKER="+marker, "KWT_GITHUB_TOKEN=synthetic-github", "kwt_fleet_token=synthetic-fleet", "CuStOm_FlEeT=synthetic-custom", "ORDINARY_FIXTURE=preserved")
+	out, err := c.Output()
+	require.NoError(t, err, "%s", out)
+	require.Equal(t, "|||preserved", string(out))
+	data, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	require.Equal(t, "|||preserved", string(data))
+}
+
+func TestExecTempUnreadableCredentialPolicy(t *testing.T) {
+	repo := newTUITestRepo(t)
+	home := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte("[fleet\n"), 0600))
+	c := tempExecCommand(t, repo, "--", "git", "--version")
+	c.Env = append(c.Env, "KWT_HOME="+home)
+	out, err := c.Output()
+	require.Error(t, err, "%s", out)
+	require.Empty(t, out)
 }

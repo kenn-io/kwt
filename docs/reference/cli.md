@@ -106,8 +106,10 @@ at the root of a private, detached Git worktree. It resolves `REV` once
 (default `HEAD`), so uncommitted changes, untracked and ignored files, and
 uninitialized submodule contents stay out of the run. Each invocation gets
 its own files. There is no session, kwt setup or post-checkout hook. Git filters
-still apply. Ports, databases, Git refs and files outside the checkout remain
-shared.
+still apply. kwt removes its built-in credential variables and the globally
+configured fleet token variable from checkout and command environments. Other
+environment variables, ports, databases, Git refs and files outside the checkout
+remain shared.
 
 Writes in the checkout are disposable. kwt forwards SIGTERM. Terminal SIGINT
 and SIGHUP reach the foreground command directly. SIGINT and SIGHUP sent only
@@ -116,7 +118,8 @@ even if the command fails. Background processes are not stopped. Use `--keep`
 to retain the files. kwt also leaves the checkout alone if it
 cannot verify ownership, the directory changed, the worktree is locked,
 or HEAD moved or attached to a branch. It prints the retained path to
-stderr. Inspect it before removing it with `git worktree remove <path>`.
+stderr without changing the command’s exit status. Inspect it before removing
+it with `git worktree remove <path>`.
 kwt never deletes a branch during this cleanup. A crash or SIGKILL can leave a
 registered checkout; inspect it, then run `git worktree remove --force <path>`
 to remove it. If Git left it locked while initializing, unlock it first with

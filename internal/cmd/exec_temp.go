@@ -10,11 +10,18 @@ import (
 	"syscall"
 	"time"
 
+	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/worktree"
 )
 
-func runExecTemp(ctx context.Context, args *execArgs) (err error) {
+func runExecTemp(ctx context.Context, args *execArgs) error {
+	snapshot, err := config.LoadGlobalSnapshot()
+	if err != nil {
+		return fmt.Errorf("load global credential policy: %w", err)
+	}
+	protected := credentials.ProtectedNames(snapshot.Config)
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
@@ -26,7 +33,7 @@ func runExecTemp(ctx context.Context, args *execArgs) (err error) {
 	}
 	created := make(chan acquisition, 1)
 	go func() {
-		checkout, err := worktree.CreateTemporary(acquire, git.NewForInventory(acquire, "", nil), args.rev)
+		checkout, err := worktree.CreateTemporary(acquire, git.NewForInventory(acquire, "", protected), args.rev)
 		created <- acquisition{checkout, err}
 	}()
 	var result acquisition
@@ -50,7 +57,9 @@ func runExecTemp(ctx context.Context, args *execArgs) (err error) {
 		// Cancellation of the command must not interrupt disposal of its writes.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		err = errors.Join(err, checkout.Discard(cleanup))
+		if err := checkout.Discard(cleanup); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
 	}()
 
 	if interrupted != nil {
@@ -63,7 +72,7 @@ func runExecTemp(ctx context.Context, args *execArgs) (err error) {
 	}
 	child := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 	child.Dir = checkout.Path()
-	child.Env = git.WithoutRepositoryBindings(child.Environ())
+	child.Env = credentials.StripEnvironment(git.WithoutRepositoryBindings(child.Environ()), protected)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := child.Start(); err != nil {
 		return err
