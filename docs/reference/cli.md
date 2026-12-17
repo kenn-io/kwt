@@ -15,9 +15,10 @@ packages, local daemon, tmux or Rex endpoints, and SSH leases should start with
 [Embed and connect kwt](../integrations/embedding.md). Pull-request imports have
 their own [automation contract](pull-requests.md).
 
-kwt requires Git 2.20 or newer. `kwt pr import` requires Git 2.42.0 or newer on
-macOS and Linux, or Git for Windows 2.53.0.windows.3 or newer. `kwt doctor` and
-the `kwt prune --expired` or `--merged` policies require Git 2.31 or newer:
+kwt requires Git 2.20 or newer. `kwt pr import` and `kwt exec --temp` require
+Git 2.42.0 or newer on macOS and Linux, or Git for Windows 2.53.0.windows.3 or
+newer. `kwt doctor` and the `kwt prune --expired` or `--merged` policies require
+Git 2.31 or newer:
 maintenance inventory relies on `git worktree list --expire`, and structural
 repair uses `git worktree repair`.
 Workspace attachment requires tmux 2.1 or newer. `kwt open --pane`,
@@ -108,11 +109,12 @@ uninitialized submodule contents stay out of the run. Each invocation gets
 its own files. There is no session, kwt setup, checkout hook, or tree-selected
 Git filter. Git LFS files therefore remain pointers. This mode requires Git
 2.42.0 or newer (Git for Windows 2.53.0.windows.3 or newer) and rejects
-incompatible worktree configuration. kwt removes its built-in credential
-variables and the globally configured fleet token variable from checkout and
-command environments. Other
-environment variables, ports, databases, Git refs and files outside the checkout
-remain shared.
+incompatible worktree configuration. It enables `extensions.worktreeConfig` in
+the shared Git config, and that setting remains enabled after the temporary
+checkout is removed. kwt removes its built-in credential variables and the
+globally configured fleet token variable from checkout and command environments.
+Other environment variables, ports, databases, Git refs and files outside the
+checkout remain shared.
 
 Writes in the checkout are disposable. kwt forwards SIGTERM. Terminal SIGINT
 and SIGHUP reach the foreground command directly. SIGINT and SIGHUP sent only
