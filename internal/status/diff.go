@@ -59,7 +59,6 @@ func collectDiff(
 			"GIT_ALLOW_PROTOCOL":   "",
 			"GIT_ICASE_PATHSPECS":  "0",
 			"GIT_GLOB_PATHSPECS":   "0",
-			"GIT_NOGLOB_PATHSPECS": "0",
 			"LC_ALL":               "C",
 		}, args...)
 	}
