@@ -338,6 +338,19 @@ func TestTakeCopyConflict(t *testing.T) {
 }
 
 func TestTakeNonConflictingCopy(t *testing.T) {
+	t.Run("deep ordinary path", func(t *testing.T) {
+		r := NewTestRepository(t)
+		rel := filepath.Join(filepath.FromSlash(strings.Repeat("d/", 45)), "copied")
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(r.Path, rel)), 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(r.Path, rel), []byte("copied content"), 0644))
+		m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{filepath.ToSlash(rel)}}}})
+		dst := filepath.Join(t.TempDir(), "dst")
+		_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{":README.md"}})
+		require.NoError(t, err)
+		got, err := os.ReadFile(filepath.Join(dst, rel))
+		require.NoError(t, err)
+		require.Equal(t, "copied content", string(got))
+	})
 	t.Run("rooted copy follows only internal symlinks", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("symlinks")

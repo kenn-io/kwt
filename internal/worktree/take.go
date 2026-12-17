@@ -391,17 +391,17 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 }
 
 // Resolve existing symlinks, including parent directories, even for missing leaves.
-func resolveCopyPath(p string) (string, error) { return resolveCopyPathDepth(p, 0) }
+func resolveCopyPath(p string) (string, error) {
+	links := 0
+	return resolveCopyPathDepth(p, &links)
+}
 
-func resolveCopyPathDepth(p string, depth int) (string, error) {
-	if depth > 40 {
-		return "", fmt.Errorf("too many symlinks in %q", p)
-	}
+func resolveCopyPathDepth(p string, links *int) (string, error) {
 	parent := filepath.Dir(p)
 	if parent == p {
 		return p, nil
 	}
-	resolved, err := resolveCopyPathDepth(parent, depth+1)
+	resolved, err := resolveCopyPathDepth(parent, links)
 	if err != nil {
 		return "", err
 	}
@@ -416,6 +416,10 @@ func resolveCopyPathDepth(p string, depth int) (string, error) {
 	if info.Mode()&os.ModeSymlink == 0 {
 		return p, nil
 	}
+	*links++
+	if *links > 40 {
+		return "", fmt.Errorf("too many symlinks in %q", p)
+	}
 	target, err := os.Readlink(p)
 	if err != nil {
 		return "", err
@@ -423,5 +427,5 @@ func resolveCopyPathDepth(p string, depth int) (string, error) {
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(resolved, target)
 	}
-	return resolveCopyPathDepth(filepath.Clean(target), depth+1)
+	return resolveCopyPathDepth(filepath.Clean(target), links)
 }

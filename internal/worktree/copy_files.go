@@ -82,36 +82,19 @@ func copyFileMatchesInRoot(srcRoot, dstRoot string, matches []string) []error {
 	return errs
 }
 
-func copyFileInRoot(root *os.Root, srcPath, relPath string) (retErr error) {
+func copyFileInRoot(root *os.Root, srcPath, relPath string) error {
 	if err := root.MkdirAll(filepath.Dir(relPath), 0755); err != nil {
 		return fmt.Errorf("create directory for %q: %w", relPath, err)
 	}
-	src, err := os.Open(srcPath)
-	if err != nil {
-		return fmt.Errorf("open source file %q: %w", srcPath, err)
-	}
-	defer func() {
-		if err := src.Close(); err != nil && retErr == nil {
-			retErr = err
-		}
-	}()
-	dst, err := root.OpenFile(relPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0666)
-	if err != nil {
-		return fmt.Errorf("create destination file %q: %w", relPath, err)
-	}
-	defer func() {
-		if err := dst.Close(); err != nil && retErr == nil {
-			retErr = err
-		}
-	}()
-	if _, err := io.Copy(dst, src); err != nil {
-		return fmt.Errorf("copy %q to %q: %w", srcPath, relPath, err)
-	}
-	return nil
+	return copyFileStream(srcPath, relPath,
+		func() (io.ReadCloser, error) { return os.Open(srcPath) },
+		func() (io.WriteCloser, error) {
+			return root.OpenFile(relPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0666)
+		})
 }
 
 // copySingleFile copies a single file from srcPath to the corresponding path under dstRoot.
-func copySingleFile(fs filesystem.FileSystemInterface, srcRoot, dstRoot, srcPath string) (retErr error) {
+func copySingleFile(fs filesystem.FileSystemInterface, srcRoot, dstRoot, srcPath string) error {
 	relPath, err := filepath.Rel(srcRoot, srcPath)
 	if err != nil {
 		return fmt.Errorf("compute relative path for %q: %w", srcPath, err)
@@ -121,30 +104,32 @@ func copySingleFile(fs filesystem.FileSystemInterface, srcRoot, dstRoot, srcPath
 	if err := fs.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
 		return fmt.Errorf("create directory for %q: %w", dstPath, err)
 	}
+	return copyFileStream(srcPath, dstPath,
+		func() (io.ReadCloser, error) { return fs.Open(srcPath) },
+		func() (io.WriteCloser, error) { return fs.Create(dstPath) })
+}
 
-	srcFile, err := fs.Open(srcPath)
+func copyFileStream(srcPath, dstPath string, openSrc func() (io.ReadCloser, error), openDst func() (io.WriteCloser, error)) (retErr error) {
+	src, err := openSrc()
 	if err != nil {
 		return fmt.Errorf("open source file %q: %w", srcPath, err)
 	}
 	defer func() {
-		if closeErr := srcFile.Close(); closeErr != nil && retErr == nil {
-			retErr = fmt.Errorf("close source file %q: %w", srcPath, closeErr)
+		if err := src.Close(); err != nil && retErr == nil {
+			retErr = fmt.Errorf("close source file %q: %w", srcPath, err)
 		}
 	}()
-
-	dstFile, err := fs.Create(dstPath)
+	dst, err := openDst()
 	if err != nil {
 		return fmt.Errorf("create destination file %q: %w", dstPath, err)
 	}
 	defer func() {
-		if closeErr := dstFile.Close(); closeErr != nil && retErr == nil {
-			retErr = fmt.Errorf("close destination file %q: %w", dstPath, closeErr)
+		if err := dst.Close(); err != nil && retErr == nil {
+			retErr = fmt.Errorf("close destination file %q: %w", dstPath, err)
 		}
 	}()
-
-	if _, err := io.Copy(dstFile, srcFile); err != nil {
+	if _, err := io.Copy(dst, src); err != nil {
 		return fmt.Errorf("copy %q to %q: %w", srcPath, dstPath, err)
 	}
-
 	return nil
 }
