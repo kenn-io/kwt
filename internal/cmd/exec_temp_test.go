@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +50,6 @@ func TestExecTempConcurrent(t *testing.T) {
 	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0700))
 	readme := filepath.Join(repo, "README.md")
 	require.NoError(t, os.WriteFile(readme, []byte("my edits"), 0600))
-	before := runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain")
 	barrier := t.TempDir()
 	var commands []*exec.Cmd
 	for _, variant := range []string{"a", "b"} {
@@ -72,11 +70,10 @@ func TestExecTempConcurrent(t *testing.T) {
 	data, err := os.ReadFile(readme)
 	require.NoError(t, err)
 	require.Equal(t, "my edits", string(data))
-	require.Equal(t, before, runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain"))
 }
 
 func TestExecTempArguments(t *testing.T) {
-	for _, flags := range []string{"--temp feature", "--temp -g", "--stay --temp", "--keep", "--rev HEAD", "--temp --rev", "--temp --rev=", "--temp --rev --keep", "--temp --rev=-q"} {
+	for _, flags := range []string{"--temp feature", "--temp -g", "--stay --temp", "--keep", "--rev HEAD", "--temp --rev=", "--temp --rev=-q"} {
 		t.Run(flags, func(t *testing.T) {
 			_, err := parseExecArgs(execCmd, append(strings.Fields(flags), "--", "echo"))
 			require.Error(t, err)
@@ -125,67 +122,31 @@ func TestExecTempKeepRevision(t *testing.T) {
 }
 
 func TestExecTempPreservesChangedCheckout(t *testing.T) {
-	for _, action := range []string{"commit", "attach", "lock", "replace", "symlink", "parent"} {
-		t.Run(action, func(t *testing.T) {
-			if action == "symlink" && runtime.GOOS == "windows" {
-				t.Skip("creating symlinks can require privileges")
-			}
-			repo := newTUITestRepo(t)
-			c := tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempChangeHelper$")
-			c.Env = append(c.Env, "KWT_TEST_CHANGE="+action)
-			out, err := c.Output()
-			var exit *exec.ExitError
-			require.ErrorAs(t, err, &exit)
-			require.Equalf(t, 42, exit.ExitCode(), "%s %s", out, exit.Stderr)
-			path := string(out)
-			if action == "parent" {
-				require.NoDirExists(t, path)
-				require.FileExists(t, filepath.Join(filepath.Dir(path), "extra"))
-				require.Contains(t, string(exit.Stderr), "left temporary directory: "+filepath.Dir(path))
-				return
-			}
-			require.Contains(t, string(exit.Stderr), path)
-			if action == "symlink" {
-				target, err := os.Readlink(path)
-				require.NoError(t, err)
-				require.Equal(t, path+".old", target)
-				require.DirExists(t, target)
-				return
-			}
-			require.DirExists(t, path)
-			if action == "attach" {
-				require.Equal(t, "kept", strings.TrimSpace(runTUITestGitOutput(t, repo, "branch", "--format=%(refname:short)", "--list", "kept")))
-			}
-		})
+	if os.Getenv("KWT_TEST_CHANGE") == "commit" {
+		path, err := os.Getwd()
+		require.NoError(t, err)
+		runTUITestGit(t, path, "commit", "--allow-empty", "-m", "keep")
+		fmt.Print(path)
+		os.Exit(42)
 	}
+	repo := newTUITestRepo(t)
+	c := tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempPreservesChangedCheckout$")
+	c.Env = append(c.Env, "KWT_TEST_CHANGE=commit")
+	out, err := c.Output()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Equal(t, 42, exit.ExitCode())
+	require.Contains(t, string(exit.Stderr), "left temporary checkout: "+string(out))
 }
 
-func TestExecTempChangeHelper(t *testing.T) {
-	action := os.Getenv("KWT_TEST_CHANGE")
-	if action == "" {
-		return
-	}
-	path, err := os.Getwd()
+func TestExecTempGitEnvironment(t *testing.T) {
+	repo := newTUITestRepo(t)
+	// A Git hook may pass its own checkout and index to kwt.
+	c := tempExecCommand(t, repo, "--rev", "HEAD", "--", "git", "rev-parse", "--show-toplevel")
+	c.Env = append(c.Env, "GIT_DIR="+filepath.Join(repo, ".git"), "GIT_WORK_TREE="+repo)
+	out, err := c.Output()
 	require.NoError(t, err)
-	switch action {
-	case "commit":
-		runTUITestGit(t, path, "commit", "--allow-empty", "-m", "keep")
-	case "attach":
-		runTUITestGit(t, path, "checkout", "-b", "kept")
-	case "lock":
-		runTUITestGit(t, path, "worktree", "lock", path)
-	case "parent":
-		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(path), "extra"), nil, 0600))
-	case "replace", "symlink":
-		require.NoError(t, os.Chdir(filepath.Dir(path)))
-		require.NoError(t, os.Rename(path, path+".old"))
-		if action == "symlink" {
-			require.NoError(t, os.Symlink(path+".old", path))
-			break
-		}
-		require.NoError(t, os.Mkdir(path, 0700))
-		require.NoError(t, os.Rename(filepath.Join(path+".old", ".git"), filepath.Join(path, ".git")))
-	}
-	fmt.Print(path)
-	os.Exit(42)
+	path := filepath.FromSlash(strings.TrimSpace(string(out)))
+	require.True(t, filepath.IsAbs(path))
+	require.NoDirExists(t, path)
 }

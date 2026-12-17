@@ -14,10 +14,10 @@ func TestExecTempSkipsLocalConfig(t *testing.T) {
 	mergeErr := errors.New("local config was read")
 	mergeCwdLocal = func() error { return mergeErr }
 
-	require.NotNil(t, execCmd.PersistentPreRunE)
-	require.NoError(t, execCmd.PersistentPreRunE(execCmd, []string{"--temp", "--", "true"}))
 	t.Chdir(newTUITestRepo(t))
-	require.NoError(t, runExec(execCmd, []string{"--temp", "--", "git", "--version"}))
+	err := runExec(execCmd, []string{"--temp", "--rev=missing-ref", "--", "true"})
+	require.Error(t, err)
+	require.NotErrorIs(t, err, mergeErr)
 	require.ErrorIs(t, runExec(execCmd, []string{"feature", "--", "true"}), mergeErr)
 }
 

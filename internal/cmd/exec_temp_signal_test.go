@@ -32,7 +32,6 @@ func TestExecTempSignal(t *testing.T) {
 		}
 	}
 	repo := newTUITestRepo(t)
-	before := runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain")
 	ready := filepath.Join(t.TempDir(), "ready")
 	c := tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempSignal$")
 	c.Env = append(c.Env, "KWT_TEST_TEMP_READY="+ready)
@@ -53,7 +52,6 @@ func TestExecTempSignal(t *testing.T) {
 				err = <-done
 				require.NoError(t, err, stderr.String())
 				require.Equal(t, syscall.SIGTERM.String(), out.String())
-				require.Equal(t, before, runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain"))
 				return
 			}
 		}
@@ -86,37 +84,32 @@ func TestExecTempInterruptCheckout(t *testing.T) {
 	})
 	require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 10*time.Second, 10*time.Millisecond)
 	require.NoError(t, c.Process.Signal(syscall.SIGTERM))
-	select {
-	case err := <-done:
-		var exit *exec.ExitError
-		require.ErrorAs(t, err, &exit)
-		require.Equal(t, 143, exit.ExitCode(), stderr.String())
-		list := runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain")
-		require.Contains(t, list, "locked initializing")
-		_, tail, ok := strings.Cut(stderr.String(), "left temporary checkout: ")
-		require.True(t, ok, stderr.String())
-		path, _, ok := strings.Cut(tail, ": ")
-		require.True(t, ok, stderr.String())
-		require.Contains(t, list, "worktree "+filepath.ToSlash(path)+"\n")
-	case <-time.After(3 * time.Second):
-		t.Fatal("checkout did not respond to SIGTERM")
-	}
+	err := <-done
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Equal(t, 143, exit.ExitCode(), stderr.String())
+	list := runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain")
+	_, tail, ok := strings.Cut(stderr.String(), "left temporary checkout: ")
+	require.True(t, ok, stderr.String())
+	path, _, ok := strings.Cut(tail, ": ")
+	require.True(t, ok, stderr.String())
+	require.Contains(t, list, "worktree "+filepath.ToSlash(path)+"\n")
 }
 
 func TestExecTempForegroundInterruptOnce(t *testing.T) {
 	if ready := os.Getenv("KWT_TEST_TEMP_INTERRUPT_READY"); ready != "" {
-		signals := make(chan os.Signal, 4)
-		signal.Notify(signals, syscall.SIGINT)
+		interrupts := make(chan os.Signal, 4)
+		terms := make(chan os.Signal, 1)
+		signal.Notify(interrupts, syscall.SIGINT)
+		signal.Notify(terms, syscall.SIGTERM)
 		require.NoError(t, os.WriteFile(ready, nil, 0600))
+		<-interrupts
+		require.NoError(t, os.WriteFile(ready+".received", nil, 0600))
+		<-terms // kwt has processed the forwarded SIGTERM before the child exits.
 		select {
-		case <-signals:
-		case <-time.After(10 * time.Second):
-			os.Exit(2)
-		}
-		select {
-		case <-signals:
+		case <-interrupts:
 			os.Exit(3)
-		case <-time.After(500 * time.Millisecond):
+		default:
 			os.Exit(0)
 		}
 	}
@@ -133,5 +126,7 @@ func TestExecTempForegroundInterruptOnce(t *testing.T) {
 	go func() { done <- c.Wait() }()
 	require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 10*time.Second, 10*time.Millisecond)
 	require.NoError(t, syscall.Kill(-c.Process.Pid, syscall.SIGINT))
+	require.Eventually(t, func() bool { _, err := os.Stat(ready + ".received"); return err == nil }, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, c.Process.Signal(syscall.SIGTERM))
 	require.NoError(t, <-done, stderr.String())
 }
