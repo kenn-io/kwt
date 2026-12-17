@@ -38,8 +38,7 @@ type FakeCore struct {
 	dropReply         string
 	sent              []string
 	subs              map[net.Conn]struct{}
-	beforeList        func(call int)
-	beforeMachineList func(call int)
+	hooks             map[string]func(call int)
 	wg                sync.WaitGroup
 }
 
@@ -54,7 +53,7 @@ func StartFakeCore(t TestingT) *FakeCore {
 	if err != nil {
 		t.Fatalf("fake Core directory: %v", err)
 	}
-	f := &FakeCore{socket: filepath.Join(dir, "core.sock"), calls: map[string]int{}, failures: map[string]*RPCError{}, subs: map[net.Conn]struct{}{}}
+	f := &FakeCore{socket: filepath.Join(dir, "core.sock"), calls: map[string]int{}, failures: map[string]*RPCError{}, subs: map[net.Conn]struct{}{}, hooks: map[string]func(int){}}
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", f.socket)
 	if err != nil {
 		_ = os.RemoveAll(dir)
@@ -93,18 +92,11 @@ func (f *FakeCore) CloseSubscribers() {
 	f.mu.Unlock()
 }
 
-// BeforeList installs a hook called outside FakeCore's lock before each
-// terminal.list reply. Pass nil to clear it.
-func (f *FakeCore) BeforeList(hook func(call int)) {
+// BeforeCall installs a hook called outside FakeCore's lock before a reply.
+// Pass nil to clear it.
+func (f *FakeCore) BeforeCall(method string, hook func(call int)) {
 	f.mu.Lock()
-	f.beforeList = hook
-	f.mu.Unlock()
-}
-
-// BeforeMachineList installs a hook before each machine.list reply.
-func (f *FakeCore) BeforeMachineList(hook func(call int)) {
-	f.mu.Lock()
-	f.beforeMachineList = hook
+	f.hooks[method] = hook
 	f.mu.Unlock()
 }
 
@@ -298,6 +290,12 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 		return nil, &RPCError{Message: "invalid params", Kind: "invalid_params"}
 	}
 	notFound := &RPCError{Message: fmt.Sprintf("no terminal %q", params.Terminal), Kind: "not_found"}
+	if hook := f.hooks[method]; hook != nil {
+		call := f.calls[method]
+		f.mu.Unlock()
+		hook(call)
+		f.mu.Lock()
+	}
 	switch method {
 	case "hello":
 		return map[string]any{"generation": protocolGeneration, "framed": false, "core": map[string]string{"id": "fake"}}, nil
@@ -307,21 +305,8 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 		}
 		return map[string]any{"seq": 0, "terminals": []Terminal{}}, nil
 	case "machine.list":
-		if hook := f.beforeMachineList; hook != nil {
-			call := f.calls[method]
-			f.mu.Unlock()
-			hook(call)
-			f.mu.Lock()
-		}
 		return map[string]any{"machines": f.machines}, nil
 	case "terminal.list":
-		call := f.calls[method]
-		hook := f.beforeList
-		if hook != nil {
-			f.mu.Unlock()
-			hook(call)
-			f.mu.Lock()
-		}
 		f.listAllArgs = append(f.listAllArgs, params.All)
 		terminals := []Terminal{}
 		for _, t := range f.terminals {

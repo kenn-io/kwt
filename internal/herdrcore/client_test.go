@@ -167,7 +167,7 @@ func TestWatchUnblocksBlockedRelistWhenEventsDisconnect(t *testing.T) {
 	secondListStarted := make(chan struct{})
 	unblockList := make(chan struct{})
 	defer close(unblockList)
-	fake.BeforeList(func(call int) {
+	fake.BeforeCall("terminal.list", func(call int) {
 		if call == 2 {
 			close(secondListStarted)
 			<-unblockList
@@ -696,7 +696,7 @@ func TestWatchMachineHeartbeatEventsDisconnect(t *testing.T) {
 	client, _ := standaloneClient(t, fake)
 	started, release := make(chan struct{}), make(chan struct{})
 	defer close(release)
-	fake.BeforeMachineList(func(call int) {
+	fake.BeforeCall("machine.list", func(call int) {
 		if call == 2 {
 			close(started)
 			<-release
