@@ -26,7 +26,7 @@ type herdrClient interface {
 	Watch(context.Context, bool, bool, func([]herdrcore.Terminal) error) error
 	Attach(context.Context, string) error
 	Kill(context.Context, string) error
-	Rename(context.Context, string, string) error
+	Rename(context.Context, string, string) (*herdrcore.Terminal, error)
 }
 
 func init() { rootCmd.AddCommand(newHerdrCommand(herdrcore.NewClient())) }
@@ -118,7 +118,10 @@ replacement shell. On a launch error, inspect list --all before retrying.`,
 // An unconfirmed mutation needs inspection before a caller tries again.
 func herdrMutationError(err error, asJSON bool) error {
 	if asJSON && errors.Is(err, herdrcore.ErrOutcomeUncertain) {
-		return &rexExitError{code: rexUncertainExitCode, cause: fmt.Errorf("inspect 'kwt herdr list --all' before retrying: %w", err)}
+		if !strings.Contains(err.Error(), "inspect 'kwt herdr list --all' before retrying") {
+			err = fmt.Errorf("inspect 'kwt herdr list --all' before retrying: %w", err)
+		}
+		return &rexExitError{code: rexUncertainExitCode, cause: err}
 	}
 	return err
 }
@@ -229,6 +232,7 @@ type herdrKillResult struct {
 	Address    string `json:"address"`
 	Identifier string `json:"identifier"`
 	Outcome    string `json:"outcome"`
+	Stopped    bool   `json:"stopped,omitempty"`
 	Error      string `json:"error,omitempty"`
 }
 
@@ -315,6 +319,7 @@ func killHerdrJSON(cmd *cobra.Command, client herdrClient, terminals []herdrcore
 			continue
 		}
 		result.Error = err.Error()
+		result.Stopped = errors.Is(err, herdrcore.ErrTerminalStopped)
 		result.Outcome = "failed"
 		if errors.Is(err, herdrcore.ErrOutcomeUncertain) {
 			result.Outcome = "uncertain"
@@ -337,11 +342,12 @@ func newHerdrRenameCommand(client herdrClient) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := client.Rename(commandContext(cmd), terminal.Address, args[1]); err != nil {
+			renamed, err := client.Rename(commandContext(cmd), terminal.Address, args[1])
+			if err != nil {
 				return herdrMutationError(err, asJSON)
 			}
 			if asJSON {
-				return writeHerdrResult(cmd, map[string]string{"address": terminal.Address, "identifier": args[1]}, nil)
+				return writeHerdrResult(cmd, map[string]string{"address": terminal.Address, "identifier": renamed.Identifier()}, nil)
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Renamed Core terminal %s to %s\n", terminal.Address, args[1])
 			return nil

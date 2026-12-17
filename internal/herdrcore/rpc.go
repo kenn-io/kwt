@@ -131,7 +131,11 @@ func (s *session) call(ctx context.Context, method string, params, result any) e
 		return &RPCError{Method: method, Code: reply.Error.Code, Message: reply.Error.Message, Kind: reply.Error.Data.Kind, Hint: reply.Error.Data.Hint}
 	}
 	if len(reply.Result) == 0 {
-		return noReply(method, fmt.Errorf("herdr Core %s: missing result", method))
+		switch method {
+		case "terminal.run", "terminal.label", "terminal.kill", "terminal.rm":
+			return noReply(method, fmt.Errorf("herdr Core %s: missing result", method))
+		}
+		return nil
 	}
 	if result == nil {
 		return nil

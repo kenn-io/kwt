@@ -166,7 +166,7 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 	if len(sessions) != 1 || sessions[0].Address != terminal.Address || sessions[0].Directory != fixture || sessions[0].Identifier() != "lifecycle" {
 		t.Fatalf("unexpected terminals: %+v", sessions)
 	}
-	if err := c.Rename(t.Context(), terminal.Address, "renamed-lifecycle"); err != nil {
+	if _, err := c.Rename(t.Context(), terminal.Address, "renamed-lifecycle"); err != nil {
 		t.Fatal(err)
 	}
 	sessions, err = c.List(t.Context(), false, false)

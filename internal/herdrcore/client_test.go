@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"slices"
 	"strings"
@@ -391,7 +392,7 @@ func TestRenameSetsIdentifierLabel(t *testing.T) {
 	fake := StartFakeCore(t)
 	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true", labelIdentifier: "build"}})
 	client, _ := standaloneClient(t, fake)
-	if err := client.Rename(t.Context(), managed.Address, "api"); err != nil {
+	if renamed, err := client.Rename(t.Context(), managed.Address, "api"); err != nil || renamed.Identifier() != "api" {
 		t.Fatal(err)
 	}
 	stored := fake.Terminals()[0]
@@ -419,7 +420,7 @@ func TestRenameRefusals(t *testing.T) {
 			fake := StartFakeCore(t)
 			terminal := fake.Add(Terminal{Labels: tc.labels})
 			client, _ := standaloneClient(t, fake)
-			err := client.Rename(t.Context(), terminal.Address, tc.value)
+			_, err := client.Rename(t.Context(), terminal.Address, tc.value)
 			if err == nil {
 				t.Fatal("Rename succeeded")
 			}
@@ -467,7 +468,8 @@ func TestMutationOutcome(t *testing.T) {
 					_, err := client.Run(ctx, RunOptions{Executable: "kwt", Directory: "/repo", Command: "true"})
 					return err
 				case "terminal.label":
-					return client.Rename(ctx, "t1", "changed")
+					_, err := client.Rename(ctx, "t1", "changed")
+					return err
 				default:
 					return client.Kill(ctx, "t1")
 				}
@@ -508,6 +510,13 @@ func TestMutationOutcome(t *testing.T) {
 	}
 }
 
+func TestMutationReadMissingResult(t *testing.T) {
+	s := &session{scanner: bufio.NewScanner(strings.NewReader(`{"id":1}`)), writer: io.Discard}
+	if err := s.call(t.Context(), "events.subscribe", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMutationReplyBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name, method, reply string
@@ -535,5 +544,68 @@ func TestMutationReplyBoundary(t *testing.T) {
 				t.Fatalf("canceled call: %q, %v", sent.String(), err)
 			}
 		})
+	}
+}
+
+func TestMutationStopped(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, method      string
+		drop, stopped, uncertain bool
+	}{
+		{"remove refused", "live", "terminal.rm", false, true, false},
+		{"remove reply lost", "live", "terminal.rm", true, true, true},
+		{"kill refused", "live", "terminal.kill", false, false, false},
+		{"finished remove refused", "finished", "terminal.rm", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			fake.Add(Terminal{Address: "t1", State: tc.state, Labels: map[string]string{labelManaged: "true"}})
+			client, _ := standaloneClient(t, fake)
+			if tc.drop {
+				fake.DropReply(tc.method)
+			} else {
+				fake.Fail(tc.method, &RPCError{Kind: "refused", Message: "refused"})
+			}
+			err := client.Kill(t.Context(), "t1")
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if tc.name == "remove refused" && err.Error() != "remove Core terminal t1 (inspect before retrying): herdr Core terminal.rm: refused (refused)" {
+				t.Fatalf("changed diagnostic: %v", err)
+			}
+			got := errors.Is(err, ErrTerminalStopped)
+			if got != tc.stopped || errors.Is(err, ErrOutcomeUncertain) != tc.uncertain {
+				t.Fatalf("error %v: stopped=%v, uncertain=%v", err, got, errors.Is(err, ErrOutcomeUncertain))
+			}
+		})
+	}
+}
+
+type cancelBeforeRemove struct {
+	context.Context
+	checks int
+}
+
+func (c *cancelBeforeRemove) Err() error {
+	c.checks++
+	if c.checks >= 3 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestMutationCancelBeforeRemove(t *testing.T) {
+	ctx := &cancelBeforeRemove{Context: t.Context()}
+	replies := `{"id":1,"result":{"address":"t1","state":"live","labels":{"kwt.managed":"true"}}}` + "\n" + `{"id":2,"result":{}}` + "\n"
+	var sent strings.Builder
+	client := &Client{connect: func(context.Context, []string) (*session, error) {
+		return &session{scanner: bufio.NewScanner(strings.NewReader(replies)), writer: &sent, closer: func() error { return nil }}, nil
+	}}
+	err := client.Kill(ctx, "t1")
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrTerminalStopped) || errors.Is(err, ErrOutcomeUncertain) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(sent.String(), "terminal.rm") {
+		t.Fatalf("remove dispatched: %s", sent.String())
 	}
 }
