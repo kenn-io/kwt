@@ -68,3 +68,36 @@ func TestHandoffRejectsConflictAndSubmodule(t *testing.T) {
 	require.Error(t, err)
 	require.NoFileExists(t, path)
 }
+
+func TestHandoffHiddenIndex(t *testing.T) {
+	for _, flag := range []string{"--assume-unchanged", "--skip-worktree"} {
+		t.Run(flag, func(t *testing.T) {
+			repo := NewTestRepository(t)
+			require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/handoff.git"))
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "other"), []byte("base\n"), 0600))
+			require.NoError(t, repo.run("add", "other"))
+			require.NoError(t, repo.run("commit", "-m", "fixture"))
+			require.NoError(t, repo.run("update-index", flag, "README.md"))
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "README.md"), []byte("hidden\n"), 0600))
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "other"), []byte("ordinary\n"), 0600))
+			file := filepath.Join(t.TempDir(), "bundle")
+			_, _, err := ExportHandoff(t.Context(), repo.Path, file)
+			require.ErrorContains(t, err, "README.md")
+			require.NoFileExists(t, file)
+		})
+	}
+}
+
+func TestHandoffRejectsUnparsedPatch(t *testing.T) {
+	repo := NewTestRepository(t)
+	require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/handoff.git"))
+	require.NoError(t, repo.run("rm", "README.md"))
+	file := filepath.Join(t.TempDir(), "bundle")
+	b, _, err := ExportHandoff(t.Context(), repo.Path, file)
+	require.NoError(t, err)
+	b.patch = append(b.patch, []byte("unparsed trailing content\n")...)
+	bad := filepath.Join(t.TempDir(), "bad")
+	require.NoError(t, b.write(bad))
+	_, err = ReadHandoff(t.Context(), repo.Path, bad)
+	require.Error(t, err)
+}

@@ -670,7 +670,8 @@ before starting a session. Existing checkouts keep their edits.
 Export saves the net change from HEAD for tracked regular files, including
 binary edits, executable bits and deletions. It lists omitted non-ignored
 untracked files. It cannot preserve staging boundaries or carry conflicts,
-symlink changes or submodule changes. The patch limit is 64 MiB.
+symlink changes or submodule changes. Export also refuses index entries marked
+assume-unchanged or skip-worktree, which can hide edits. The patch limit is 64 MiB.
 Export refuses to overwrite a file.
 
 The bundle contains sensitive patch data. The SHA-256 checksum detects

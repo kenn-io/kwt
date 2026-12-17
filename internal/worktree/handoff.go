@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -136,6 +137,19 @@ func ExportHandoff(ctx context.Context, root, name string) (*Handoff, []string, 
 	unmerged, err := g.RunBytesWithEnvironment(nil, "ls-files", "-u", "-z")
 	if err != nil || len(unmerged) > 0 {
 		return nil, nil, errors.New("cannot export an unreadable or unmerged index")
+	}
+	// Git diff may silently omit disk changes for entries with these flags.
+	var flags patchBuffer
+	if err := g.RunToWriterWithEnvironment(&flags, nil, "ls-files", "-v", "-z"); err != nil {
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		return nil, nil, errors.New("cannot inspect index flags")
+	}
+	for _, entry := range bytes.Split(flags.buf.Bytes(), []byte{0}) {
+		if len(entry) >= 3 && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
+			return nil, nil, fmt.Errorf("handoff cannot export an assume-unchanged or skip-worktree entry: %q", entry[2:])
+		}
 	}
 	omitted, err := g.RunBytesWithEnvironment(nil, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
