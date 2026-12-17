@@ -312,9 +312,11 @@ func startExecInDirectory(ctx context.Context, target *models.Worktree, relative
 		return nil, err
 	}
 	var dir string
+	identityValidated := false
 	// Hold the repository lock through Start, but not Wait: the child may use kwt.
 	identity := shared.IdentityPolicy{FileName: "kwt-generation", Value: target.Generation}
 	err = repo.WithIdentity(ctx, target.Path, identity, func(scope *shared.Scope) error {
+		identityValidated = true
 		if _, err := scope.ReadIdentity(ctx, source, identity.FileName); err != nil && !errors.Is(err, shared.ErrWorktreeGenerationNotFound) {
 			return err
 		}
@@ -340,6 +342,10 @@ func startExecInDirectory(ctx context.Context, target *models.Worktree, relative
 		return start(dir)
 	})
 	if err != nil {
+		var condition *shared.ConditionError
+		if !identityValidated && errors.As(err, &condition) && condition.Reason == shared.ReasonGenerationChanged {
+			return cmd, fmt.Errorf("--relative requires the selected worktree to be unchanged and registered in the same repository: %w", err)
+		}
 		return cmd, fmt.Errorf("validate or start --relative command: %w", err)
 	}
 	return cmd, nil

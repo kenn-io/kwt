@@ -200,6 +200,7 @@ func TestExecRelativeChecksRegistration(t *testing.T) {
 	target := selectMain(source)
 	args := &execArgs{relative: true, commandArgs: []string{"git", "--version"}}
 	err := executeInWorktree(t.Context(), foreign, args)
+	require.ErrorContains(t, err, "same repository")
 	var condition *shared.ConditionError
 	require.ErrorAs(t, err, &condition)
 	require.Equal(t, shared.ReasonGenerationChanged, condition.Reason)
