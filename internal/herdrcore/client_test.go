@@ -511,6 +511,15 @@ func TestMutationOutcome(t *testing.T) {
 }
 
 func TestMutationReadMissingResult(t *testing.T) {
+	for _, method := range []string{"terminal.list", "terminal.get"} {
+		t.Run(method, func(t *testing.T) {
+			s := &session{scanner: bufio.NewScanner(strings.NewReader(`{"id":1}`)), writer: io.Discard}
+			var result any
+			if err := s.call(t.Context(), method, nil, &result); err == nil || errors.Is(err, ErrOutcomeUncertain) {
+				t.Fatalf("missing result: %v", err)
+			}
+		})
+	}
 	s := &session{scanner: bufio.NewScanner(strings.NewReader(`{"id":1}`)), writer: io.Discard}
 	if err := s.call(t.Context(), "events.subscribe", nil, nil); err != nil {
 		t.Fatal(err)
@@ -526,6 +535,7 @@ func TestMutationReplyBoundary(t *testing.T) {
 		{"read failure", "terminal.get", "", false, false},
 		{"mismatched refusal", "terminal.label", `{"id":2,"error":{"message":"no"}}`, false, true},
 		{"missing result", "terminal.kill", `{"id":1}`, false, true},
+		{"remove missing result", "terminal.rm", `{"id":1}`, false, true},
 		{"malformed reply", "terminal.rm", `{`, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

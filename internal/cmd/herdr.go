@@ -92,6 +92,9 @@ replacement shell. On a launch error, inspect list --all before retrying.`,
 				return herdrMutationError(err, asJSON)
 			}
 			if asJSON {
+				if terminal == nil || !herdrcore.ValidAddress(terminal.Address) || strings.TrimSpace(terminal.Identifier()) == "" || strings.TrimSpace(terminal.Directory) == "" {
+					return herdrMutationError(fmt.Errorf("%w: invalid launch reply; inspect 'kwt herdr list --all' before retrying", herdrcore.ErrOutcomeUncertain), true)
+				}
 				return writeHerdrResult(cmd, map[string]string{
 					"address": terminal.Address, "identifier": terminal.Identifier(), "cwd": terminal.Directory,
 				}, nil)
@@ -118,9 +121,6 @@ replacement shell. On a launch error, inspect list --all before retrying.`,
 // An unconfirmed mutation needs inspection before a caller tries again.
 func herdrMutationError(err error, asJSON bool) error {
 	if asJSON && errors.Is(err, herdrcore.ErrOutcomeUncertain) {
-		if !strings.Contains(err.Error(), "inspect 'kwt herdr list --all' before retrying") {
-			err = fmt.Errorf("inspect 'kwt herdr list --all' before retrying: %w", err)
-		}
 		return &rexExitError{code: rexUncertainExitCode, cause: err}
 	}
 	return err
@@ -347,6 +347,9 @@ func newHerdrRenameCommand(client herdrClient) *cobra.Command {
 				return herdrMutationError(err, asJSON)
 			}
 			if asJSON {
+				if renamed == nil || renamed.Address != terminal.Address || strings.TrimSpace(renamed.Identifier()) == "" {
+					return herdrMutationError(fmt.Errorf("%w: invalid rename reply; inspect 'kwt herdr list --all' before retrying", herdrcore.ErrOutcomeUncertain), true)
+				}
 				return writeHerdrResult(cmd, map[string]string{"address": terminal.Address, "identifier": renamed.Identifier()}, nil)
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Renamed Core terminal %s to %s\n", terminal.Address, args[1])

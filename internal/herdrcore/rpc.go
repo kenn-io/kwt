@@ -10,7 +10,7 @@ import (
 )
 
 // ErrOutcomeUncertain means Core may have applied a mutation. Inspect before retrying.
-var ErrOutcomeUncertain = errors.New("Herdr Core mutation outcome is uncertain")
+var ErrOutcomeUncertain = errors.New("herdr Core mutation outcome is uncertain")
 
 // Keep the original diagnostic and cause for non-JSON callers.
 type uncertainError struct{ error }
@@ -18,9 +18,17 @@ type uncertainError struct{ error }
 func (e uncertainError) Unwrap() error        { return e.error }
 func (e uncertainError) Is(target error) bool { return target == ErrOutcomeUncertain }
 
-func noReply(method string, err error) error {
+// mutatesCore reports whether a lost reply can hide an applied mutation.
+func mutatesCore(method string) bool {
 	switch method {
 	case "terminal.run", "terminal.label", "terminal.kill", "terminal.rm":
+		return true
+	}
+	return false
+}
+
+func noReply(method string, err error) error {
+	if mutatesCore(method) {
 		return uncertainError{err}
 	}
 	return err
@@ -130,12 +138,8 @@ func (s *session) call(ctx context.Context, method string, params, result any) e
 	if reply.Error != nil {
 		return &RPCError{Method: method, Code: reply.Error.Code, Message: reply.Error.Message, Kind: reply.Error.Data.Kind, Hint: reply.Error.Data.Hint}
 	}
-	if len(reply.Result) == 0 {
-		switch method {
-		case "terminal.run", "terminal.label", "terminal.kill", "terminal.rm":
-			return noReply(method, fmt.Errorf("herdr Core %s: missing result", method))
-		}
-		return nil
+	if len(reply.Result) == 0 && mutatesCore(method) {
+		return noReply(method, fmt.Errorf("herdr Core %s: missing result", method))
 	}
 	if result == nil {
 		return nil

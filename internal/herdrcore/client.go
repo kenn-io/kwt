@@ -342,7 +342,7 @@ func (c *Client) Attach(ctx context.Context, address string) error {
 }
 
 // ErrTerminalStopped indicates this call stopped a terminal before removal failed.
-var ErrTerminalStopped = errors.New("Herdr Core terminal was stopped")
+var ErrTerminalStopped = errors.New("herdr Core terminal was stopped")
 
 type stoppedError struct{ error }
 
