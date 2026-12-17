@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // TestingT is the part of testing.TB FakeCore needs.
@@ -26,6 +27,7 @@ type TestingT interface {
 // FakeCore is an in-memory Herdr Core for kwt's tests. It serves the RPC
 // methods kwt uses on a Unix socket, with Core's naming and removal rules.
 type FakeCore struct {
+	dropKill    atomic.Bool
 	mu          sync.Mutex
 	socket      string
 	listener    net.Listener
@@ -230,6 +232,9 @@ func (f *FakeCore) serve(connection net.Conn) {
 			return
 		}
 		result, failure := f.handle(request.Method, request.Params)
+		if request.Method == "terminal.kill" && f.dropKill.Load() {
+			return
+		}
 		reply := map[string]any{"jsonrpc": "2.0", "id": request.ID}
 		if failure != nil {
 			reply["error"] = map[string]any{"code": -32000, "message": failure.Message, "data": map[string]string{"kind": failure.Kind, "hint": failure.Hint}}

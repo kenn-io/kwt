@@ -190,6 +190,11 @@ func newHerdrAttachCommand(client herdrClient) *cobra.Command {
 	command := &cobra.Command{
 		Use: "attach <address-or-pattern>", Short: "Attach to one kwt-managed Core terminal (Ctrl+\\ detaches)", Args: cobra.ExactArgs(1),
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+			// A pending launch may be absent from the live list. Attach
+			// checks ownership and protection on the current record.
+			if !patternOnly && herdrcore.IsAddress(args[0]) {
+				return client.Attach(commandContext(cmd), args[0])
+			}
 			terminals, err := client.List(commandContext(cmd), false, false)
 			if err != nil {
 				return err

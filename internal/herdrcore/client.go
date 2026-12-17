@@ -69,6 +69,14 @@ func (t Terminal) Context() string    { return t.Labels[labelContext] }
 // counts as live.
 func (t Terminal) Finished() bool { return t.State == "finished" && t.Reason != "spawn_pending" }
 
+// checkLaunch keeps actions from treating an uncertain spawn as a final exit.
+func (t Terminal) checkLaunch() error {
+	if t.State == "finished" && !t.Finished() {
+		return fmt.Errorf("Core terminal %s launch pending; check again with 'hc get %s'", t.Address, t.Address)
+	}
+	return nil
+}
+
 // ValidAddress reports whether address is a local Core terminal address such
 // as t7. Connected machines' terminals (machine/t7) are not kwt's.
 func ValidAddress(address string) bool {
@@ -300,6 +308,9 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 // ValidAddress only checks whether a value is safe to pass as a local address.
 var coreAddress = regexp.MustCompile(`^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$`)
 
+// IsAddress reports whether a selector is a canonical local Core address.
+func IsAddress(selector string) bool { return coreAddress.MatchString(selector) }
+
 // Resolve never falls back from a stale Core address to a label match.
 // With patternOnly, even an address searches just identifiers, contexts and names.
 func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal, error) {
@@ -312,7 +323,7 @@ func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal,
 				return &terminals[i], nil
 			}
 		}
-		if coreAddress.MatchString(pattern) {
+		if IsAddress(pattern) {
 			return nil, fmt.Errorf("no matching Core terminal at %q; use --pattern to search labels and names", pattern)
 		}
 	}
@@ -346,6 +357,9 @@ func (c *Client) Attach(ctx context.Context, address string) error {
 	err := c.do(ctx, nil, func(s *session) error {
 		terminal, err := getManaged(ctx, s, address)
 		if err != nil {
+			return err
+		}
+		if err := terminal.checkLaunch(); err != nil {
 			return err
 		}
 		if terminal.State != "live" {
@@ -390,7 +404,10 @@ func (c *Client) Kill(ctx context.Context, address string) error {
 		if err != nil {
 			return err
 		}
-		if terminal.State != "finished" {
+		if err := terminal.checkLaunch(); err != nil {
+			return err
+		}
+		if !terminal.Finished() {
 			if err := s.kill(ctx, address); err != nil {
 				return fmt.Errorf("kill Core terminal %s (inspect before retrying): %w", address, err)
 			}
