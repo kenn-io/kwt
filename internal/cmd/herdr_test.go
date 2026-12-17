@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -424,6 +425,33 @@ func TestHerdrListRejectsConflictingFormats(t *testing.T) {
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetArgs([]string{"list", "--json", "--csv"})
 	require.Error(t, cmd.Execute())
+}
+
+func TestHerdrListEscapesAgentFields(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	message := "quote\"\nline \\n end"
+	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{
+		Address: "t1", State: "live", Directory: `C:\work\new`,
+		Status: &herdrcore.Status{State: `work\ing`, Kind: "ask\t\"", Msg: message},
+	}}}
+	for _, flags := range [][]string{{"--agent-status"}, {"--csv", "--agent-status"}} {
+		out, _, err := executeHerdr(t, t.Context(), f, "", append([]string{"list"}, flags...)...)
+		require.NoError(t, err)
+		if len(flags) == 2 {
+			rows, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+			require.NoError(t, err)
+			out = strings.Join(rows[1], " ")
+		}
+		assert.Contains(t, out, `C:\work\new`)
+		assert.Contains(t, out, `work\\ing`)
+		assert.Contains(t, out, `ask\t"`)
+		assert.Contains(t, out, `quote"\nline \\n end`)
+	}
+	out, _, err := executeHerdr(t, t.Context(), f, "", "list", "--json")
+	require.NoError(t, err)
+	var terminals []herdrcore.Terminal
+	require.NoError(t, json.Unmarshal([]byte(out), &terminals))
+	require.Equal(t, message, terminals[0].Status.Msg)
 }
 
 func TestHerdrListWatchAgentStatus(t *testing.T) {

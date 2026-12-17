@@ -69,6 +69,17 @@ func TestWatchListsAgainOnChange(t *testing.T) {
 	if got := await(t, listings); got[0].Status == nil || got[0].Status.State != "blocked" {
 		t.Fatalf("changed listing: %+v", got)
 	}
+	progress := uint8(50)
+	fake.Update(managed.Address, func(terminal *Terminal) { terminal.Status.Progress = &progress })
+	fake.Emit("event", map[string]any{"type": "status", "terminal": managed.Address})
+	if got := await(t, listings); got[0].Status == nil || got[0].Status.Progress == nil || *got[0].Status.Progress != 50 || got[0].StatusMS != nil {
+		t.Fatalf("progress listing: %+v", got)
+	}
+	fake.Update(managed.Address, func(terminal *Terminal) { terminal.Status = nil })
+	fake.Emit("event", map[string]any{"type": "status", "terminal": managed.Address})
+	if got := await(t, listings); got[0].Status != nil {
+		t.Fatalf("cleared listing: %+v", got)
+	}
 	fake.Emit("event", map[string]any{"type": "status", "terminal": "work/t7"})
 	fake.Emit("event", map[string]any{"type": "size", "terminal": managed.Address})
 	fake.Emit("event", map[string]any{"type": "foreground", "terminal": managed.Address})

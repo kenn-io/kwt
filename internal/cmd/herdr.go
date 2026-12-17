@@ -238,9 +238,23 @@ func herdrTerminalColumns(terminal herdrcore.Terminal, agentStatus bool) []strin
 		if status.Progress != nil {
 			progress = strconv.Itoa(int(*status.Progress))
 		}
-		fields = append(fields, source, status.State, status.Kind, progress, status.Msg)
+		for _, field := range []string{source, status.State, status.Kind, progress, status.Msg} {
+			var escaped strings.Builder
+			for _, r := range field {
+				switch {
+				case r == '\\':
+					escaped.WriteString(`\\`)
+				case unicode.IsControl(r):
+					quoted := strconv.QuoteRune(r)
+					escaped.WriteString(quoted[1 : len(quoted)-1])
+				default:
+					escaped.WriteRune(r)
+				}
+			}
+			fields = append(fields, escaped.String())
+		}
 	}
-	for i, field := range fields {
+	for i, field := range fields[:5] {
 		if strings.IndexFunc(field, unicode.IsControl) >= 0 {
 			quoted := strconv.Quote(field)
 			fields[i] = quoted[1 : len(quoted)-1]
