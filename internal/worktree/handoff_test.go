@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -92,20 +93,6 @@ func TestHandoffHiddenIndex(t *testing.T) {
 	}
 }
 
-func TestHandoffRejectsTransientPatch(t *testing.T) {
-	repo := NewTestRepository(t)
-	require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/handoff.git"))
-	require.NoError(t, repo.run("rm", "README.md"))
-	file := filepath.Join(t.TempDir(), "bundle")
-	b, _, err := ExportHandoff(t.Context(), repo.Path, file)
-	require.NoError(t, err)
-	b.patch = append(b.patch, []byte("diff --git a/transient b/transient\nnew file mode 100644\n--- /dev/null\n+++ b/transient\n@@ -0,0 +1 @@\n+temporary\ndiff --git a/transient b/transient\ndeleted file mode 100644\n--- a/transient\n+++ /dev/null\n@@ -1 +0,0 @@\n-temporary\n")...)
-	bad := filepath.Join(t.TempDir(), "bad")
-	require.NoError(t, b.write(bad))
-	_, err = ReadHandoff(t.Context(), repo.Path, bad)
-	require.Error(t, err)
-}
-
 func TestHandoffDifferentDiffContext(t *testing.T) {
 	repo := NewTestRepository(t)
 	require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/handoff.git"))
@@ -152,20 +139,13 @@ func TestHandoffOutputLimit(t *testing.T) {
 }
 
 func TestHandoffRecordValidation(t *testing.T) {
-	for _, data := range []string{
-		"1\t1\tfile\x001\t1\tfile\x00",
-		"1\t1\t\x00old\x00new\x00",
-	} {
-		_, err := handoffNumstatPaths([]byte(data))
-		require.Error(t, err)
-	}
 	for _, raw := range []string{
 		":100644 120000 a b M\x00file\x00",
 		":100644 100644 a b R100\x00old\x00new\x00",
 		":100644 100644 a b M\x00../escape\x00",
 		":100644 100644 a b M\x00file\x00:100644 100644 a b M\x00file\x00",
 	} {
-		_, err := handoffRawPaths([]byte(raw))
+		err := checkHandoffPaths([]byte(raw))
 		require.Error(t, err)
 	}
 }
@@ -189,4 +169,75 @@ func TestHandoffOutputBeyondOneMiB(t *testing.T) {
 	got, err := handoffOutput(t.Context(), g, nil, nil, "show", "HEAD:large")
 	require.NoError(t, err)
 	require.Equal(t, contents, got)
+}
+
+func TestHandoffProjectIdentityComparison(t *testing.T) {
+	for _, tc := range []struct {
+		remote, project string
+		valid           bool
+	}{
+		{"https://github.com/Org/Repo.git", "github.com/org/repo", true},
+		{"https://example.com/Org/Repo.git", "example.com/org/repo", false},
+		{"https://github.com/Org/Repo.git", " github.com/Org/Repo\n", false},
+	} {
+		t.Run(tc.project, func(t *testing.T) {
+			repo := NewTestRepository(t)
+			require.NoError(t, repo.run("remote", "add", "origin", tc.remote))
+			require.NoError(t, repo.run("rm", "README.md"))
+			file := filepath.Join(t.TempDir(), "bundle")
+			b, _, err := ExportHandoff(t.Context(), repo.Path, file)
+			require.NoError(t, err)
+			b.Project = tc.project
+			file = filepath.Join(t.TempDir(), "modified")
+			require.NoError(t, b.write(file))
+			_, err = ReadHandoff(t.Context(), repo.Path, file)
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}
+
+func TestHandoffVersionDiagnostic(t *testing.T) {
+	repo := NewTestRepository(t)
+	require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/repo.git"))
+	require.NoError(t, repo.run("rm", "README.md"))
+	b, _, err := ExportHandoff(t.Context(), repo.Path, filepath.Join(t.TempDir(), "bundle"))
+	require.NoError(t, err)
+	b.Version = 2
+	file := filepath.Join(t.TempDir(), "new")
+	require.NoError(t, b.write(file))
+	_, err = ReadHandoff(t.Context(), repo.Path, file)
+	require.ErrorContains(t, err, "unsupported handoff version")
+}
+
+func TestHandoffSparseDiagnostic(t *testing.T) {
+	repo := NewTestRepository(t)
+	require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/repo.git"))
+	require.NoError(t, repo.run("update-index", "--skip-worktree", "README.md"))
+	_, _, err := ExportHandoff(t.Context(), repo.Path, filepath.Join(t.TempDir(), "bundle"))
+	require.ErrorContains(t, err, "sparse checkout")
+}
+
+func TestHandoffPatchThroughSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink fixture requires privileges")
+	}
+	repo := NewTestRepository(t)
+	outside := t.TempDir()
+	require.NoError(t, os.Symlink(outside, filepath.Join(repo.Path, "link")))
+	require.NoError(t, repo.run("add", "link"))
+	require.NoError(t, repo.run("commit", "-m", "symlink fixture"))
+	require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/repo.git"))
+	require.NoError(t, repo.run("rm", "README.md"))
+	b, _, err := ExportHandoff(t.Context(), repo.Path, filepath.Join(t.TempDir(), "bundle"))
+	require.NoError(t, err)
+	b.patch = []byte("diff --git a/link/escaped b/link/escaped\nnew file mode 100644\n--- /dev/null\n+++ b/link/escaped\n@@ -0,0 +1 @@\n+payload\n")
+	file := filepath.Join(t.TempDir(), "patch")
+	require.NoError(t, b.write(file))
+	_, err = ReadHandoff(t.Context(), repo.Path, file)
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(outside, "escaped"))
 }

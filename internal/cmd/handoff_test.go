@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -12,9 +14,11 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
+	dashboard "go.kenn.io/kwt/internal/tui"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 )
@@ -231,4 +235,64 @@ func TestHandoffDryRunSkipsIndexHooks(t *testing.T) {
 	_, err = handoffCLI(t, "import", "--dry-run", file)
 	require.NoError(t, err)
 	require.NoFileExists(t, filepath.Join(source, "hook-ran"))
+}
+
+func TestHandoffFleetHeadUsesGitRouting(t *testing.T) {
+	root := newShortTUITestRoot(t)
+	first := newTUITestRepoAt(t, filepath.Join(root, "first"))
+	second := newTUITestRepoAt(t, filepath.Join(root, "second"))
+	require.NoError(t, os.WriteFile(filepath.Join(second, "different"), []byte("different"), 0600))
+	runTUITestGit(t, second, "add", "different")
+	runTUITestGit(t, second, "commit", "-m", "different")
+	head := strings.TrimSpace(runTUITestGitOutput(t, second, "rev-parse", "HEAD"))
+	t.Setenv("GIT_DIR", filepath.Join(second, ".git"))
+	require.NoError(t, verifyMaterializedHead(t.Context(), first, &dashboard.FleetInfo{Branch: "test", RemoteHead: head}))
+}
+
+func TestHandoffCreationFinalizationFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX git wrapper")
+	}
+	source, file := handoffFixture(t)
+	runTUITestGit(t, source, "rm", "README.md")
+	_, err := handoffCLI(t, "export", file)
+	require.NoError(t, err)
+	bundle, err := worktree.ReadHandoff(t.Context(), source, file)
+	require.NoError(t, err)
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	gitPath, err := exec.LookPath("git")
+	require.NoError(t, err)
+	wrapper := t.TempDir()
+	script := fmt.Sprintf(`#!/bin/sh
+%s "$@"
+status=$?
+case " $* " in
+  *" worktree add "*) if [ "$status" -eq 0 ]; then mv "$KWT_HOME/registry.json" "$KWT_HOME/registry.saved" && mkdir "$KWT_HOME/registry.json"; fi ;;
+esac
+exit "$status"
+`, gitPath)
+	require.NoError(t, os.WriteFile(filepath.Join(wrapper, "git"), []byte(script), 0700))
+	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_, err = materializeHandoff(t.Context(), source, "finalization-fails", bundle, cfg)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "kwt remove")
+	require.NoError(t, os.Remove(filepath.Join(os.Getenv("KWT_HOME"), "registry.json")))
+	require.NoError(t, os.Rename(filepath.Join(os.Getenv("KWT_HOME"), "registry.saved"), filepath.Join(os.Getenv("KWT_HOME"), "registry.json")))
+	listing := runTUITestGitOutput(t, source, "worktree", "list", "--porcelain")
+	var checkout string
+	for _, record := range strings.Split(listing, "\n\n") {
+		if strings.Contains(record, "branch refs/heads/finalization-fails") {
+			checkout = strings.TrimPrefix(strings.Split(record, "\n")[0], "worktree ")
+		}
+	}
+	require.NotEmpty(t, checkout)
+	require.DirExists(t, checkout)
+	reported, _, ok := strings.Cut(strings.TrimPrefix(err.Error(), "handoff checkout preserved at "), ";")
+	require.True(t, ok)
+	reported, resolveErr := filepath.EvalSymlinks(reported)
+	require.NoError(t, resolveErr)
+	checkout, resolveErr = filepath.EvalSymlinks(checkout)
+	require.NoError(t, resolveErr)
+	require.Equal(t, checkout, reported)
 }

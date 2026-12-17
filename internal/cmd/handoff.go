@@ -107,7 +107,7 @@ func materializeHandoff(ctx context.Context, root, branch string, b *worktree.Ha
 		manager := worktree.New(git.NewOffline(ctx, mainPath, credentials.ProtectedNames(cfg)), cfg)
 		created, err := manager.Create(ctx, worktree.CreateOptions{Branch: branch, HandoffBase: b.Base})
 		if err != nil {
-			return err
+			return handoffCreateError(created, err)
 		}
 		if err := installHandoff(ctx, mainPath, created, b); err != nil {
 			return err
@@ -120,7 +120,7 @@ func materializeHandoff(ctx context.Context, root, branch string, b *worktree.Ha
 
 func installHandoff(ctx context.Context, root string, created shared.CreateResult, b *worktree.Handoff) error {
 	err := withCurrentWorktreeIdentity(ctx, root, created.Path, created.IdentityValue, func() error {
-		got, match, err := materializedHead(ctx, created.Path, b.Base)
+		got, match, err := materializedHead(git.NewOffline(ctx, created.Path, nil), b.Base)
 		if err != nil {
 			return err
 		}
@@ -133,4 +133,11 @@ func installHandoff(ctx context.Context, root string, created shared.CreateResul
 		return rollbackMaterialization(ctx, created, fmt.Errorf("handoff import at %s failed: %w", created.Path, err))
 	}
 	return nil
+}
+
+func handoffCreateError(created shared.CreateResult, err error) error {
+	if created.Path == "" {
+		return err
+	}
+	return fmt.Errorf("handoff checkout preserved at %s; inspect registry ownership, then use kwt remove before retrying: %w", created.Path, err)
 }

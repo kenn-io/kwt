@@ -665,10 +665,11 @@ base commit must already exist locally. The dry run checks the patch against
 that commit in a private Git index. The second command creates a new branch
 named `carry` at that base in a fresh, unreviewed worktree. It skips setup and
 leaves the edits unstaged. New files appear as untracked. Review the checkout
-before starting a session. Existing checkouts keep their edits.
+before starting a session. Existing checkouts keep their edits. If the import is
+killed, remove the new worktree with `kwt remove` and import again.
 
 Export saves the net change from HEAD for tracked regular files, including
-binary edits, executable bits and deletions. It lists omitted non-ignored
+binary edits, executable bits (subject to Git’s `core.fileMode` setting) and deletions. It lists omitted non-ignored
 untracked files. It cannot preserve staging boundaries or carry conflicts,
 symlink changes or submodule changes. Export also refuses index entries marked
 assume-unchanged or skip-worktree, which can hide edits. The patch limit is 64 MiB.
