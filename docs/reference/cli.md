@@ -41,7 +41,7 @@ underlying tmux error.
 | `kwt pr`         | Discover, import, and attach to GitHub pull requests.                            |
 | `kwt get`        | Print a matching worktree path.                                                  |
 | `kwt cd`         | Open a shell in a matching worktree.                                             |
-| `kwt exec`       | Run a command in a matching worktree.                                            |
+| `kwt exec`       | Run a command in an existing or temporary worktree.                              |
 | `kwt remove`     | Delete a worktree, optionally its branch.                                        |
 | `kwt doctor`     | Inspect or repair structural worktree consistency.                               |
 | `kwt prune`      | Remove live worktrees by an explicit policy.                                     |
@@ -83,6 +83,7 @@ kwt pr import 17 --project github.com/acme/widget \
   --start-session --json
 kwt sync status
 kwt exec fix/parser-race -- go test ./internal/parser
+kwt exec --temp --rev HEAD -- go test ./internal/parser
 kwt doctor
 kwt prune --merged --dry-run
 kwt workspace add ~/notes
@@ -99,6 +100,21 @@ kwt daemon restart
 kwt daemon stop
 kwt serve
 ```
+
+`kwt exec --temp [--rev REV] [--keep] -- command [args...]` runs the command
+at the root of a private, detached Git worktree. It resolves `REV` once
+(default `HEAD`), so uncommitted changes in your working tree stay out of
+the run. Each invocation gets its own files. There is no session, kwt setup
+or post-checkout hook. Git filters still apply. Ports, databases, Git refs
+and files outside the checkout remain shared.
+
+Writes in the checkout are disposable. kwt forwards interrupts, waits for
+the command and removes the checkout even if the command fails. Use
+`--keep` to retain the files. kwt also leaves the checkout alone if it
+cannot verify ownership, the directory changed, the worktree is locked,
+or HEAD moved or attached to a branch. It prints the retained path to
+stderr. Inspect it before removing it with `git worktree remove <path>`.
+kwt never deletes a branch during this cleanup.
 
 `kwt daemon start` replaces a compatible running daemon only when the invoking
 build is provably newer and `daemon.auto_restart` is `"newer"`. `kwt daemon
