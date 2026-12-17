@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/internal/git"
 	shared "go.kenn.io/kwt/worktree"
@@ -31,8 +30,8 @@ func CreateTemporary(ctx context.Context, g *git.Git, revision string) (*Tempora
 	if err != nil {
 		return nil, err
 	}
-	// Serialize only acquisition. Native hooks must not re-enter the held lock.
-	opts, err := g.WorktreeExecution(nil, []gitcmd.Config{{Key: "core.hooksPath", Value: os.DevNull}})
+	// Serialize acquisition; isolated checkout suppresses tree-selected programs.
+	opts, err := g.WorktreeExecution(nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +50,7 @@ func CreateTemporary(ctx context.Context, g *git.Git, revision string) (*Tempora
 	c := &TemporaryCheckout{repo: repo, oid: strings.TrimSpace(oid), parent: physical}
 	c.result, err = repo.Create(ctx, shared.CreateRequest{
 		Git: managed.CreateWorktreeOptions{
-			Path: filepath.Join(physical, "checkout"), Mode: managed.CheckoutDetached, BaseRef: c.oid,
+			Path: filepath.Join(physical, "checkout"), Mode: managed.CheckoutDetached, BaseRef: c.oid, Checkout: managed.CheckoutIsolated,
 		},
 	})
 	if err != nil {

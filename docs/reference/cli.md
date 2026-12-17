@@ -105,9 +105,12 @@ kwt serve
 at the root of a private, detached Git worktree. It resolves `REV` once
 (default `HEAD`), so uncommitted changes, untracked and ignored files, and
 uninitialized submodule contents stay out of the run. Each invocation gets
-its own files. There is no session, kwt setup or post-checkout hook. Git filters
-still apply. kwt removes its built-in credential variables and the globally
-configured fleet token variable from checkout and command environments. Other
+its own files. There is no session, kwt setup, checkout hook, or tree-selected
+Git filter. Git LFS files therefore remain pointers. This mode requires Git
+2.42.0 or newer (Git for Windows 2.53.0.windows.3 or newer) and rejects
+incompatible worktree configuration. kwt removes its built-in credential
+variables and the globally configured fleet token variable from checkout and
+command environments. Other
 environment variables, ports, databases, Git refs and files outside the checkout
 remain shared.
 

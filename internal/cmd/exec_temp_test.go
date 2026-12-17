@@ -195,9 +195,7 @@ func TestExecTempCredentialIsolation(t *testing.T) {
 	out, err := c.Output()
 	require.NoError(t, err, "%s", out)
 	require.Equal(t, "|||preserved", string(out))
-	data, err := os.ReadFile(marker)
-	require.NoError(t, err)
-	require.Equal(t, "|||preserved", string(data))
+	require.NoFileExists(t, marker)
 }
 
 func TestExecTempUnreadableCredentialPolicy(t *testing.T) {

@@ -60,14 +60,14 @@ func TestExecTempSignal(t *testing.T) {
 
 func TestExecTempInterruptCheckout(t *testing.T) {
 	repo := newTUITestRepo(t)
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("README.md filter=blocking\n"), 0600))
-	runTUITestGit(t, repo, "add", ".gitattributes")
-	runTUITestGit(t, repo, "commit", "-m", "add filter attribute")
+	before := runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain")
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
 	dir := t.TempDir()
 	ready := filepath.Join(dir, "ready")
-	script := filepath.Join(dir, "filter")
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\necho $$ > '"+ready+"'\nexec sleep 30\n"), 0700))
-	runTUITestGit(t, repo, "config", "filter.blocking.smudge", script)
+	script := "#!/bin/sh\ncase \" $* \" in *\" reset --hard HEAD \"*) echo $$ > '" + ready + "'; exec sleep 30;; esac\nexec '" + realGit + "' \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	c := tempExecCommand(t, repo, "--", "true")
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
@@ -84,16 +84,12 @@ func TestExecTempInterruptCheckout(t *testing.T) {
 	})
 	require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 10*time.Second, 10*time.Millisecond)
 	require.NoError(t, c.Process.Signal(syscall.SIGTERM))
-	err := <-done
+	err = <-done
 	var exit *exec.ExitError
 	require.ErrorAs(t, err, &exit)
 	require.Equal(t, 143, exit.ExitCode(), stderr.String())
-	list := runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain")
-	_, tail, ok := strings.Cut(stderr.String(), "left temporary checkout: ")
-	require.True(t, ok, stderr.String())
-	path, _, ok := strings.Cut(tail, ": ")
-	require.True(t, ok, stderr.String())
-	require.Contains(t, list, "worktree "+filepath.ToSlash(path)+"\n")
+	require.NotContains(t, stderr.String(), "left temporary checkout: ")
+	require.Equal(t, before, runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain"))
 }
 
 func TestExecTempForegroundInterruptOnce(t *testing.T) {
@@ -129,4 +125,24 @@ func TestExecTempForegroundInterruptOnce(t *testing.T) {
 	require.Eventually(t, func() bool { _, err := os.Stat(ready + ".received"); return err == nil }, 10*time.Second, 10*time.Millisecond)
 	require.NoError(t, c.Process.Signal(syscall.SIGTERM))
 	require.NoError(t, <-done, stderr.String())
+}
+
+func TestExecTempCheckoutCredentialIsolation(t *testing.T) {
+	repo := newTUITestRepo(t)
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "env")
+	script := "#!/bin/sh\ncase \" $* \" in *\" reset --hard HEAD \"*) printf '%s|%s|%s|%s' \"$KWT_GITHUB_TOKEN\" \"$kwt_fleet_token\" \"$CuStOm_FlEeT\" \"$ORDINARY_FIXTURE\" > '" + marker + "';; esac\nexec '" + realGit + "' \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	home := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte("[fleet]\ntoken_env = 'CUSTOM_FLEET'\n"), 0600))
+	c := tempExecCommand(t, repo, "--", "true")
+	c.Env = append(c.Env, "KWT_HOME="+home, "KWT_GITHUB_TOKEN=synthetic-github", "kwt_fleet_token=synthetic-fleet", "CuStOm_FlEeT=synthetic-custom", "ORDINARY_FIXTURE=preserved")
+	out, err := c.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	data, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	require.Equal(t, "|||preserved", string(data))
 }
