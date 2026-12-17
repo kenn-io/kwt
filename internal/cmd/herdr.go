@@ -10,8 +10,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -127,8 +129,20 @@ func herdrMutationError(err error, asJSON bool) error {
 }
 
 func writeHerdrResult(cmd *cobra.Command, result any, mutationErr error) error {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGPIPE)
+	defer signal.Stop(signals)
+
 	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
-		return herdrMutationError(fmt.Errorf("%w: write result: %w", herdrcore.ErrOutcomeUncertain, err), true)
+		resultErr := herdrMutationError(fmt.Errorf("%w: write result: %w", herdrcore.ErrOutcomeUncertain, err), true)
+		if errors.Is(err, syscall.EPIPE) {
+			// Stderr may share the closed pipe, so print before restoring SIGPIPE.
+			if !cmd.SilenceErrors && !cmd.Root().SilenceErrors {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Error:", resultErr)
+			}
+			cmd.Root().SilenceErrors = true
+		}
+		return resultErr
 	}
 	return herdrMutationError(mutationErr, true)
 }

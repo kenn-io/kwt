@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -529,4 +530,72 @@ func TestHerdrJSONOutputFailure(t *testing.T) {
 	err := cmd.Execute()
 	require.ErrorIs(t, err, io.ErrClosedPipe)
 	assertExitCode(t, err, 4)
+}
+
+type pipeTestHerdrClient struct {
+	fakeHerdrClient
+	marker string
+}
+
+func (f *pipeTestHerdrClient) Run(ctx context.Context, opts herdrcore.RunOptions) (*herdrcore.Terminal, error) {
+	file, err := os.OpenFile(f.marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := file.WriteString("launched"); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	return f.fakeHerdrClient.Run(ctx, opts)
+}
+
+func TestHerdrJSONOutputFailureClosedPipe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SIGPIPE is a Unix signal")
+	}
+	if marker := os.Getenv("KWT_PIPE_TEST_MARKER"); marker != "" {
+		initCommandTestConfig(t, os.Getenv("KWT_HOME"))
+		cmd := newHerdrCommand(&pipeTestHerdrClient{marker: marker})
+		cmd.SetContext(t.Context())
+		cmd.SetArgs([]string{"run", "--json", "true"})
+		cmd.SilenceUsage = true
+		err := cmd.Execute()
+		var coded interface{ ExitCode() int }
+		if errors.As(err, &coded) {
+			os.Exit(coded.ExitCode())
+		}
+		os.Exit(1)
+	}
+	for _, merged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("merged-stderr-%t", merged), func(t *testing.T) {
+			dir := t.TempDir()
+			marker := filepath.Join(dir, "launched")
+			reader, writer, err := os.Pipe()
+			require.NoError(t, err)
+			require.NoError(t, reader.Close())
+			defer writer.Close()
+			child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHerdrJSONOutputFailureClosedPipe$")
+			child.Env = append(os.Environ(), "KWT_PIPE_TEST_MARKER="+marker, "KWT_HOME="+dir)
+			child.Stdout = writer
+			var stderr bytes.Buffer
+			if merged {
+				child.Stderr = writer
+			} else {
+				child.Stderr = &stderr
+			}
+			err = child.Run()
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr, "%s", stderr.String())
+			assert.Equal(t, 4, exitErr.ExitCode(), "%s", stderr.String())
+			if !merged {
+				assert.Contains(t, stderr.String(), "write result")
+			}
+			data, err := os.ReadFile(marker)
+			require.NoError(t, err)
+			assert.Equal(t, "launched", string(data))
+		})
+	}
 }
