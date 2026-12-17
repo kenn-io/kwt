@@ -259,6 +259,9 @@ func changesPath(args []string) (string, error) {
 			return "", err
 		}
 	} else {
+		if args[0] == "" {
+			return "", fmt.Errorf("worktree path must not be empty")
+		}
 		path = args[0]
 	}
 	return filepath.Abs(path)

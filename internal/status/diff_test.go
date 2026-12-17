@@ -1,35 +1,105 @@
 package status
 
 import (
+	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gitpkg "go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/lifecycle"
+	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 func TestDiffDiscardsPatchOnGenerationChange(t *testing.T) {
-	path, _, _, _ := newInspectionTestWorktrees(t)
+	primary, path, _, generation := newInspectionTestWorktrees(t)
 	require.NoError(t, os.WriteFile(filepath.Join(path, "tracked.txt"), []byte("changed"), 0o644))
+	inventory := &inspectionTestInventory{query: func(context.Context, lifecycle.Request) (lifecycle.Result, error) {
+		return lifecycle.Result{Snapshot: lifecycle.Snapshot{Config: &models.Config{}, Entries: []lifecycle.Entry{{
+			Path: path, Generation: generation, Repository: lifecycle.Repository{FullPath: "local/test-repository"},
+		}}}}, nil
+	}}
+	s := NewInspectionService(InspectionServiceOptions{Inventory: inventory})
+	read := s.readGeneration
 	reads := 0
-	s := inspectionServiceForTest(inspectionInventoryWithConfig(path, ""), func(context.Context, string, []string) (string, error) {
+	s.readGeneration = func(ctx context.Context, root string, protected []string) (string, error) {
 		reads++
-		if reads == 1 {
-			return inspectionTestGeneration, nil
+		if reads == 2 {
+			runStatusTestGit(t, primary, "worktree", "remove", "--force", path)
+			runStatusTestGit(t, primary, "worktree", "add", path, "feature")
+			_, err := openSharedWorktrees(t, gitpkg.New(primary)).EnsureIdentity(ctx, path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
 		}
-		return "ffffffffffffffffffffffffffffffff", nil
-	}, nil, time.Now)
+		return read(ctx, root, protected)
+	}
 	got, err := s.Diff(t.Context(), path, "HEAD", nil, true)
 	var typed *service.Error
 	require.ErrorAs(t, err, &typed)
 	assert.Equal(t, service.RegistrationChanged, typed.Code)
 	assert.Equal(t, 2, reads)
 	assert.Empty(t, got)
+}
+
+func TestDiffOutputIgnoresDisplayConfig(t *testing.T) {
+	path, _, _, _ := newInspectionTestWorktrees(t)
+	name := strings.Repeat("long-name-", 10) + "file.txt"
+	original := "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
+	require.NoError(t, os.WriteFile(filepath.Join(path, name), []byte(original), 0o644))
+	runStatusTestGit(t, path, "add", name)
+	runStatusTestGit(t, path, "commit", "-m", "add file")
+	baseCmd := exec.CommandContext(t.Context(), "git", "rev-parse", "HEAD^")
+	baseCmd.Dir = path
+	base, err := baseCmd.Output()
+	require.NoError(t, err)
+	runStatusTestGit(t, path, "update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(string(base))+",outside-submodule")
+	runStatusTestGit(t, path, "commit", "-m", "add gitlink")
+	headCmd := exec.CommandContext(t.Context(), "git", "rev-parse", "HEAD")
+	headCmd.Dir = path
+	head, err := headCmd.Output()
+	require.NoError(t, err)
+	runStatusTestGit(t, path, "update-index", "--cacheinfo", "160000,"+strings.TrimSpace(string(head))+",outside-submodule")
+	runStatusTestGit(t, path, "config", "diff.noprefix", "true")
+	runStatusTestGit(t, path, "config", "diff.context", "0")
+	runStatusTestGit(t, path, "config", "diff.ignoreSubmodules", "all")
+	require.NoError(t, os.WriteFile(filepath.Join(path, name), []byte(strings.Replace(original, "four", "changed", 1)), 0o644))
+	stat, err := collectDiff(t.Context(), path, nil, "HEAD", []string{name}, false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{name}, stat.Tracked)
+	assert.Equal(t, 1, stat.Omitted)
+	assert.Contains(t, string(stat.Output), name)
+	assert.NotContains(t, string(stat.Output), "diff --git")
+	patch, err := collectDiff(t.Context(), path, nil, "HEAD", []string{name}, true)
+	require.NoError(t, err)
+	assert.Contains(t, string(patch.Output), "--- a/"+name)
+	assert.Contains(t, string(patch.Output), "+++ b/"+name)
+	assert.Contains(t, string(patch.Output), " one\n two\n three\n-four\n+changed\n five\n six\n seven\n")
+	runStatusTestGit(t, path, "checkout", "HEAD", "--", name)
+	apply := exec.CommandContext(t.Context(), "git", "apply", "-")
+	apply.Dir, apply.Stdin = path, bytes.NewReader(patch.Output)
+	out, err := apply.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	content, err := os.ReadFile(filepath.Join(path, name))
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "changed")
+}
+
+func TestDiffRenameAcrossBoundary(t *testing.T) {
+	path, _, _, _ := newInspectionTestWorktrees(t)
+	require.NoError(t, os.Mkdir(filepath.Join(path, "selected"), 0o755))
+	require.NoError(t, os.Rename(filepath.Join(path, "tracked.txt"), filepath.Join(path, "selected", "moved.txt")))
+	runStatusTestGit(t, path, "add", "-A")
+	got, err := collectDiff(t.Context(), path, nil, "HEAD", []string{"selected"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"selected/moved.txt"}, got.Tracked)
+	assert.Equal(t, 1, got.Omitted)
 }
 
 func TestDiffLiteralPathsAndOmissions(t *testing.T) {

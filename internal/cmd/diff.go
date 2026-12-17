@@ -38,6 +38,11 @@ func init() {
 			if err := writeDiffSummary(metadata, result); err != nil {
 				return err
 			}
+			if !patch && len(result.Output) > 0 {
+				if _, err := io.WriteString(metadata, "\n"); err != nil {
+					return err
+				}
+			}
 			_, err = cmd.OutOrStdout().Write(result.Output)
 			return err
 		}),

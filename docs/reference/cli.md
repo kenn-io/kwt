@@ -755,6 +755,7 @@ The command uses the same exact registered root and generation checks as
 per command output stream. A changed generation, timeout or overflow fails
 without emitting a partial patch. Concurrent edits can still change files
 between the name and content reads.
+The unfiltered name lists also share the 1 MiB limit; `--path` cannot shrink them.
 
 ## `kwt tmux`
 

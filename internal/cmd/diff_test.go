@@ -15,6 +15,9 @@ func TestDiffSubprocess(t *testing.T) {
 	primary, linked := newChangesSubprocessWorktrees(t)
 	home := newChangesSubprocessHome(t, primary)
 	registerDaemonCleanup(t, cleanup, home)
+	out, meta, err := runInventoryCommand(t, binary, home, linked, "diff", "", "--from", "HEAD")
+	require.Error(t, err, "stdout=%s stderr=%s", out, meta)
+	assert.Contains(t, string(meta), "worktree path must not be empty")
 	base := strings.TrimSpace(runTUITestGitOutput(t, linked, "rev-parse", "HEAD"))
 	write := func(name, data string) {
 		t.Helper()
@@ -38,12 +41,14 @@ func TestDiffSubprocess(t *testing.T) {
 	diff := func(mode string) ([]byte, []byte, error) {
 		return runInventoryCommand(t, binary, home, linked, "diff", linked, "--from", "HEAD~1", "--path", "internal/api", mode)
 	}
-	out, meta, err := diff("--stat")
+	out, meta, err = diff("--stat")
 	require.NoError(t, err, "stdout=%s stderr=%s", out, meta)
 	assert.Contains(t, string(out), "Base: "+base)
 	assert.Contains(t, string(out), "Omitted paths: 1")
 	assert.Contains(t, string(out), `Untracked: "internal/api/my notes"`)
 	assert.Contains(t, string(out), "3 files changed")
+	assert.Contains(t, string(out), "\n\n internal/api/")
+	assert.NotContains(t, string(out), "diff --git")
 	out, meta, err = diff("--patch")
 	require.NoError(t, err, "stderr=%s", meta)
 	assert.True(t, strings.HasPrefix(string(out), "diff --git "))

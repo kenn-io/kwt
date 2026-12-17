@@ -51,6 +51,8 @@ func collectDiff(
 ) (DiffResult, error) {
 	repo := git.NewForInventory(ctx, root, protected)
 	run := func(args ...string) ([]byte, error) {
+		// Avoid index refreshes and lazy fetches; neutralize ambient pathspec
+		// modes so --literal-pathspecs works, and keep output locale stable.
 		return repo.RunBytesWithEnvironment(map[string]string{
 			"GIT_OPTIONAL_LOCKS":   "0",
 			"GIT_NO_LAZY_FETCH":    "1",
@@ -66,7 +68,7 @@ func collectDiff(
 		return DiffResult{}, errors.Join(errDiffBase, err)
 	}
 	result := DiffResult{Base: strings.TrimSpace(string(oid))}
-	diff := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"}
+	diff := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--ignore-submodules=none", "--src-prefix=a/", "--dst-prefix=b/"}
 	tracked, err := run(append(diff, "--name-only", "-z", result.Base, "--")...)
 	if err != nil {
 		return DiffResult{}, err
@@ -102,9 +104,9 @@ func collectDiff(
 	result.Untracked = filter(untracked)
 	args := append([]string{"--literal-pathspecs"}, diff...)
 	if patch {
-		args = append(args, "--patch", "--binary")
+		args = append(args, "--patch", "--binary", "--unified=3")
 	} else {
-		args = append(args, "--stat")
+		args = append(args, "--stat=8192,4096", "--stat-graph-width=80")
 	}
 	args = append(args, result.Base, "--")
 	result.Output, err = run(append(args, paths...)...)
