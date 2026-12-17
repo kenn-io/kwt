@@ -6,6 +6,7 @@ package herdrcore
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -340,12 +341,21 @@ func (c *Client) Attach(ctx context.Context, address string) error {
 	return c.attach(ctx, strippedEnvironment(nil), address)
 }
 
+// ErrTerminalStopped indicates this call stopped a terminal before removal failed.
+var ErrTerminalStopped = errors.New("herdr Core terminal was stopped")
+
+type stoppedError struct{ error }
+
+func (e stoppedError) Unwrap() error        { return e.error }
+func (e stoppedError) Is(target error) bool { return target == ErrTerminalStopped }
+
 // Rename changes only a kwt-managed terminal's identifier label. Core's
 // address, name, and running program remain unchanged.
-func (c *Client) Rename(ctx context.Context, address, identifier string) error {
+func (c *Client) Rename(ctx context.Context, address, identifier string) (*Terminal, error) {
 	if strings.TrimSpace(identifier) == "" {
-		return fmt.Errorf("a non-empty identifier is required")
+		return nil, fmt.Errorf("a non-empty identifier is required")
 	}
+	var renamed Terminal
 	err := c.do(ctx, nil, func(s *session) error {
 		terminal, err := getManaged(ctx, s, address)
 		if err != nil {
@@ -357,12 +367,12 @@ func (c *Client) Rename(ctx context.Context, address, identifier string) error {
 		return s.call(ctx, "terminal.label", map[string]any{
 			"terminal": address,
 			"labels":   map[string]string{labelIdentifier: identifier},
-		}, nil)
+		}, &renamed)
 	})
 	if err != nil {
-		return fmt.Errorf("rename Core terminal %s: %w", address, err)
+		return nil, fmt.Errorf("rename Core terminal %s: %w", address, err)
 	}
-	return nil
+	return &renamed, nil
 }
 
 func (c *Client) Kill(ctx context.Context, address string) error {
@@ -378,7 +388,11 @@ func (c *Client) Kill(ctx context.Context, address string) error {
 		}
 		// Core's --rm may already have removed the record.
 		if err := s.remove(ctx, address); err != nil {
-			return fmt.Errorf("remove Core terminal %s (inspect before retrying): %w", address, err)
+			err = fmt.Errorf("remove Core terminal %s (inspect before retrying): %w", address, err)
+			if terminal.State != "finished" {
+				return stoppedError{err}
+			}
+			return err
 		}
 		return nil
 	})
