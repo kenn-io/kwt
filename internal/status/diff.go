@@ -54,12 +54,12 @@ func collectDiff(
 		// Avoid index refreshes and lazy fetches; neutralize ambient pathspec
 		// modes so --literal-pathspecs works, and keep output locale stable.
 		return repo.RunBytesWithEnvironment(map[string]string{
-			"GIT_OPTIONAL_LOCKS":   "0",
-			"GIT_NO_LAZY_FETCH":    "1",
-			"GIT_ALLOW_PROTOCOL":   "",
-			"GIT_ICASE_PATHSPECS":  "0",
-			"GIT_GLOB_PATHSPECS":   "0",
-			"LC_ALL":               "C",
+			"GIT_OPTIONAL_LOCKS":  "0",
+			"GIT_NO_LAZY_FETCH":   "1",
+			"GIT_ALLOW_PROTOCOL":  "",
+			"GIT_ICASE_PATHSPECS": "0",
+			"GIT_GLOB_PATHSPECS":  "0",
+			"LC_ALL":              "C",
 		}, args...)
 	}
 	oid, err := run("rev-parse", "--verify", "-q", from+"^{commit}")
