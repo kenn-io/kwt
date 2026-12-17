@@ -1837,7 +1837,8 @@ A signal can also interrupt a change (exit 130 or 143). Inspect
 Use `kwt herdr list --machine devbox --watch --json` to follow terminals on
 a machine already connected to Core. Only addresses on that machine appear,
 including the prefix, for example `devbox/t7`. The same `--all` and
-`--include-unmanaged` filters apply. Omit `--watch` for one snapshot.
+`--include-unmanaged` filters apply: a terminal launched outside kwt on
+devbox needs `--include-unmanaged`. Omit `--watch` for one snapshot.
 
 A connected machine with no matching terminals returns `[]` in JSON.
 If the machine is missing or disconnected, kwt names it on stderr and exits

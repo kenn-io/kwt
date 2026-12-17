@@ -26,20 +26,21 @@ type TestingT interface {
 // FakeCore is an in-memory Herdr Core for kwt's tests. It serves the RPC
 // methods kwt uses on a Unix socket, with Core's naming and removal rules.
 type FakeCore struct {
-	mu          sync.Mutex
-	socket      string
-	listener    net.Listener
-	terminals   []Terminal
-	machines    []map[string]string
-	next        int
-	calls       map[string]int
-	listAllArgs []bool
-	failures    map[string]*RPCError
-	dropReply   string
-	sent        []string
-	subs        map[net.Conn]struct{}
-	beforeList  func(call int)
-	wg          sync.WaitGroup
+	mu                sync.Mutex
+	socket            string
+	listener          net.Listener
+	terminals         []Terminal
+	machines          []map[string]string
+	next              int
+	calls             map[string]int
+	listAllArgs       []bool
+	failures          map[string]*RPCError
+	dropReply         string
+	sent              []string
+	subs              map[net.Conn]struct{}
+	beforeList        func(call int)
+	beforeMachineList func(call int)
+	wg                sync.WaitGroup
 }
 
 // StartFakeCore serves a fake Core until the test ends. The socket lives in a
@@ -97,6 +98,13 @@ func (f *FakeCore) CloseSubscribers() {
 func (f *FakeCore) BeforeList(hook func(call int)) {
 	f.mu.Lock()
 	f.beforeList = hook
+	f.mu.Unlock()
+}
+
+// BeforeMachineList installs a hook before each machine.list reply.
+func (f *FakeCore) BeforeMachineList(hook func(call int)) {
+	f.mu.Lock()
+	f.beforeMachineList = hook
 	f.mu.Unlock()
 }
 
@@ -299,6 +307,12 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 		}
 		return map[string]any{"seq": 0, "terminals": []Terminal{}}, nil
 	case "machine.list":
+		if hook := f.beforeMachineList; hook != nil {
+			call := f.calls[method]
+			f.mu.Unlock()
+			hook(call)
+			f.mu.Lock()
+		}
 		return map[string]any{"machines": f.machines}, nil
 	case "terminal.list":
 		call := f.calls[method]

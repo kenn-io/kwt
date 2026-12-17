@@ -532,6 +532,21 @@ func TestHerdrListWatchAgentStatus(t *testing.T) {
 	assert.Equal(t, 12, strings.Count(got, "\n"))
 }
 
+func TestHerdrListWatchMachineDisconnect(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	disconnect := errors.New("machine devbox is unreachable")
+	f := &fakeHerdrClient{watch: func(_ context.Context, _, _ bool, changed func([]herdrcore.Terminal) error) error {
+		if err := changed([]herdrcore.Terminal{}); err != nil {
+			return err
+		}
+		return disconnect
+	}}
+	out, _, err := executeHerdr(t, t.Context(), f, "", "list", "--machine", "devbox", "--watch", "--json")
+	assert.Equal(t, "[]\n", out)
+	assert.ErrorIs(t, err, disconnect)
+	assert.Contains(t, err.Error(), "devbox")
+}
+
 func TestHerdrListWatchPrintsOnlyChanges(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
 	ctx, cancel := context.WithCancel(t.Context())

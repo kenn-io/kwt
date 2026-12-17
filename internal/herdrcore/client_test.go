@@ -690,6 +690,64 @@ func TestWatchMachine(t *testing.T) {
 	}
 }
 
+func TestWatchMachineHeartbeatEventsDisconnect(t *testing.T) {
+	fake := StartFakeCore(t)
+	fake.setMachine("devbox", "connected")
+	client, _ := standaloneClient(t, fake)
+	started, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	fake.BeforeMachineList(func(call int) {
+		if call == 2 {
+			close(started)
+			<-release
+		}
+	})
+	listed, done := make(chan struct{}, 1), make(chan error, 1)
+	go func() {
+		done <- client.Watch(t.Context(), ListOptions{Machine: "devbox"}, func([]Terminal) error {
+			listed <- struct{}{}
+			return nil
+		})
+	}()
+	await(t, listed)
+	fake.Emit("heartbeat", map[string]any{"seq": 1})
+	await(t, started)
+	fake.CloseSubscribers()
+	if err := await(t, done); err == nil || !strings.Contains(err.Error(), "herdr Core events: connection closed") || errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch error = %v, want event-stream disconnect", err)
+	}
+}
+
+func TestWatchMachineIgnoresOtherMachines(t *testing.T) {
+	fake := StartFakeCore(t)
+	client, _ := standaloneClient(t, fake)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, err := client.connect(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.closer()
+	if err := s.subscribe(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dirty, notifications, done := make(chan struct{}, 1), make(chan struct{}, 1), make(chan error, 1)
+	go func() {
+		done <- s.changes(ctx, ListOptions{Machine: "devbox"}, dirty, nil, func() { notifications <- struct{}{} })
+	}()
+	for _, address := range []string{"t7", "devbox2/t7", "devbox/t7/t8"} {
+		fake.Emit("event", map[string]any{"terminal": address, "type": "status"})
+		await(t, notifications)
+		select {
+		case <-dirty:
+			t.Fatalf("unrelated address %q triggered relist", address)
+		default:
+		}
+	}
+	cancel()
+	await(t, done)
+}
+
 func TestWatchMachineProgressAndResync(t *testing.T) {
 	fake := StartFakeCore(t)
 	fake.setMachine("devbox", "connected")

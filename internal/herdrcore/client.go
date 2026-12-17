@@ -258,6 +258,17 @@ func (c *Client) Watch(ctx context.Context, opts ListOptions, changed func([]Ter
 			// Cancel watchCtx before inner c.do closes s and waits for hc connect,
 			// so an oversized terminal.list reply cannot block Wait.
 			defer cancel()
+			listingError := func(err error) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				select {
+				case <-read:
+					return readErr
+				default:
+					return err
+				}
+			}
 			for {
 				select {
 				case <-read:
@@ -273,20 +284,12 @@ func (c *Client) Watch(ctx context.Context, opts ListOptions, changed func([]Ter
 					return readErr
 				case <-heartbeat:
 					if err := s.checkMachine(watchCtx, opts.Machine); err != nil {
-						return err
+						return listingError(err)
 					}
 				case <-dirty:
 					terminals, err := s.list(watchCtx, opts)
 					if err != nil {
-						if ctx.Err() != nil {
-							return ctx.Err()
-						}
-						select {
-						case <-read:
-							return readErr
-						default:
-							return err
-						}
+						return listingError(err)
 					}
 					if err := changed(terminals); err != nil {
 						return err
