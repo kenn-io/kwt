@@ -1826,8 +1826,7 @@ An empty selection with `--all` prints `[]`. Declining leaves every address
 `not_attempted`. The failing entry includes an `error` and an outcome of
 `failed` for a known failure or `uncertain` if Core may have applied the
 request. If this call stopped the terminal but record removal failed, the entry also
-contains `"stopped":true`; the record may remain. The outcome distinguishes
-a known removal failure from an unconfirmed removal.
+contains `"stopped":true`; the record may remain.
 
 In JSON mode, failed launches and renames print no result. Exit status 4
 means kwt lost confirmation of a change or could not write the result.

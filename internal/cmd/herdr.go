@@ -92,7 +92,7 @@ replacement shell. On a launch error, inspect list --all before retrying.`,
 				return herdrMutationError(err, asJSON)
 			}
 			if asJSON {
-				if terminal == nil || terminal.Identifier() == "" || terminal.Directory == "" {
+				if terminal.Identifier() == "" || terminal.Directory == "" {
 					return herdrMutationError(fmt.Errorf("%w: invalid launch reply; inspect 'kwt herdr list --all' before retrying", herdrcore.ErrOutcomeUncertain), true)
 				}
 				return writeHerdrResult(cmd, map[string]string{
@@ -347,7 +347,7 @@ func newHerdrRenameCommand(client herdrClient) *cobra.Command {
 				return herdrMutationError(err, asJSON)
 			}
 			if asJSON {
-				if renamed == nil || renamed.Address != terminal.Address || strings.TrimSpace(renamed.Identifier()) == "" {
+				if renamed.Address != terminal.Address || strings.TrimSpace(renamed.Identifier()) == "" {
 					return herdrMutationError(fmt.Errorf("%w: invalid rename reply; inspect 'kwt herdr list --all' before retrying", herdrcore.ErrOutcomeUncertain), true)
 				}
 				return writeHerdrResult(cmd, map[string]string{"address": terminal.Address, "identifier": renamed.Identifier()}, nil)
