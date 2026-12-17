@@ -302,11 +302,7 @@ func ReadHandoff(ctx context.Context, root, name string) (*Handoff, error) {
 }
 
 func (b *Handoff) apply(g *git.Git, env map[string]string, extra ...string) error {
-	args := append([]string{"apply", "--whitespace=nowarn"}, extra...)
-	if env != nil {
-		// Git still invokes post-index-change for writes to a private index.
-		args = append([]string{"-c", "core.hooksPath=" + filepath.Join(filepath.Dir(env["GIT_INDEX_FILE"]), "no-hooks")}, args...)
-	}
+	args := append([]string{"-c", "core.hooksPath=/dev/null", "apply", "--whitespace=nowarn"}, extra...)
 	if err := g.RunWithStreams(bytes.NewReader(b.patch), io.Discard, env, args...); err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return errContext(err)
@@ -325,5 +321,5 @@ func errContext(err error) error {
 
 // Apply writes unstaged changes only after the caller verifies the checkout.
 func (b *Handoff) Apply(ctx context.Context, dir string) error {
-	return b.apply(git.NewOffline(ctx, dir, nil), nil)
+	return b.apply(git.NewOffline(ctx, dir, nil), nil, "--intent-to-add")
 }

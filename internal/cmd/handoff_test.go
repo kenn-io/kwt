@@ -237,6 +237,58 @@ func TestHandoffDryRunSkipsIndexHooks(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(source, "hook-ran"))
 }
 
+func TestHandoffIgnoredAdditionSurvivesReexport(t *testing.T) {
+	source, file := handoffFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(source, ".gitignore"), []byte("ignored\n"), 0600))
+	runTUITestGit(t, source, "add", ".gitignore")
+	runTUITestGit(t, source, "commit", "-m", "ignore fixture")
+	require.NoError(t, os.WriteFile(filepath.Join(source, "ignored"), []byte("carried"), 0600))
+	runTUITestGit(t, source, "add", "-f", "ignored")
+	_, err := handoffCLI(t, "export", file)
+	require.NoError(t, err)
+	bundle, err := worktree.ReadHandoff(t.Context(), source, file)
+	require.NoError(t, err)
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	created, err := worktree.New(git.NewWithContext(t.Context(), source), cfg).Create(t.Context(), worktree.CreateOptions{Branch: "carry-ignored", HandoffBase: bundle.Base})
+	require.NoError(t, err)
+	marker := filepath.Join(filepath.Dir(source), "hook-ran")
+	if runtime.GOOS != "windows" {
+		hooks := t.TempDir()
+		runTUITestGit(t, source, "config", "core.hooksPath", hooks)
+		require.NoError(t, os.WriteFile(filepath.Join(hooks, "post-index-change"), []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0700))
+	}
+	require.NoError(t, installHandoff(t.Context(), source, created, bundle))
+	require.NoFileExists(t, marker)
+	require.Equal(t, "ignored", strings.TrimSpace(runTUITestGitOutput(t, created.Path, "ls-files", "ignored")))
+	require.Empty(t, runTUITestGitOutput(t, created.Path, "diff", "--cached", "--name-only"))
+	require.Equal(t, "ignored", strings.TrimSpace(runTUITestGitOutput(t, created.Path, "diff", "--name-only")))
+	reexport := filepath.Join(filepath.Dir(source), "again.kwt")
+	_, omitted, err := worktree.ExportHandoff(t.Context(), created.Path, reexport)
+	require.NoError(t, err)
+	require.Empty(t, omitted)
+	_, err = worktree.ReadHandoff(t.Context(), source, reexport)
+	require.NoError(t, err)
+}
+
+func TestHandoffImportIgnoresGitDir(t *testing.T) {
+	source, file := handoffFixture(t)
+	other := newTUITestRepoAt(t, filepath.Join(filepath.Dir(source), "other"))
+	runTUITestGit(t, other, "remote", "add", "origin", "https://github.com/example/other.git")
+	require.Equal(t, runTUITestGitOutput(t, source, "rev-parse", "HEAD"), runTUITestGitOutput(t, other, "rev-parse", "HEAD"))
+	runTUITestGit(t, source, "rm", "README.md")
+	_, err := handoffCLI(t, "export", file)
+	require.NoError(t, err)
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	out, err := handoffCLI(t, "import", file, "carry-routed")
+	require.NoError(t, err, out)
+	require.NoError(t, os.Unsetenv("GIT_DIR"))
+	require.True(t, tuiTestBranchExists(t, source, "carry-routed"))
+	require.False(t, tuiTestBranchExists(t, other, "carry-routed"))
+	listing := runTUITestGitOutput(t, source, "worktree", "list", "--porcelain")
+	require.Contains(t, listing, "branch refs/heads/carry-routed")
+}
+
 func TestHandoffFleetHeadUsesGitRouting(t *testing.T) {
 	root := newShortTUITestRoot(t)
 	first := newTUITestRepoAt(t, filepath.Join(root, "first"))

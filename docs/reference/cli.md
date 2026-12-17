@@ -664,7 +664,8 @@ Both checkouts need an `origin` identifying the same repository and the exact
 base commit must already exist locally. The dry run checks the patch against
 that commit in a private Git index. The second command creates a new branch
 named `carry` at that base in a fresh, unreviewed worktree. It skips setup and
-leaves the edits unstaged. New files appear as untracked. Review the checkout
+leaves the edits unstaged. New files have intent-to-add index entries so they
+remain visible to later exports. Review the checkout
 before starting a session. Existing checkouts keep their edits. If the import is
 killed, remove the new worktree with `kwt remove` and import again.
 

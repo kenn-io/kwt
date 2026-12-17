@@ -174,7 +174,7 @@ func runWorktreeSessionEstablishment(
 }
 
 func runGuardedWorktreeOperation(ctx context.Context, worktreePath string, operation func(string, []models.Project) error) error {
-	mainPath, err := git.NewWithContext(ctx, worktreePath).GetMainRepositoryPath()
+	mainPath, err := git.NewForInventory(ctx, worktreePath, nil).GetMainRepositoryPath()
 	if err != nil {
 		return fmt.Errorf("resolve selected repository root: %w", err)
 	}
@@ -226,7 +226,7 @@ func withCurrentWorktreeSession(
 }
 
 func withCurrentWorktreeIdentity(ctx context.Context, mainPath, worktreePath, expectedGeneration string, operation func() error) error {
-	repo, err := git.NewWithContext(ctx, mainPath).WorktreeRepository(ctx, nil)
+	repo, err := git.NewForInventory(ctx, mainPath, nil).WorktreeRepository(ctx, nil)
 	if err != nil {
 		return err
 	}
