@@ -861,9 +861,12 @@ func TestAddTakeFlagRefusals(t *testing.T) {
 		t.Run(strings.Join(tc.args, "_"), func(t *testing.T) {
 			resetFleetCommandDeps(t)
 			resetAddCommandFlags(t)
-			repo := newTUITestRepo(t)
-			initCommandTestConfig(t, t.TempDir())
-			t.Chdir(repo)
+			t.Setenv("KWT_HOME", t.TempDir())
+			if tc.want == "--take requires -b" {
+				repo := newTUITestRepo(t)
+				initCommandTestConfig(t, t.TempDir())
+				t.Chdir(repo)
+			}
 			addCmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
 			t.Cleanup(func() { addCmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false }); rootCmd.SetArgs(nil) })
 			rootCmd.SetArgs(tc.args)

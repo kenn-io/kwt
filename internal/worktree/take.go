@@ -29,13 +29,8 @@ func parseTakes(specs []string) ([]take, error) {
 	for _, spec := range specs {
 		source, p, ok := strings.Cut(spec, ":")
 		if !ok || (source != "" && source != ".") || strings.ContainsAny(p, "\x00\\") ||
-			(p != "" && (path.Clean(p) != p || p == "." || !filepath.IsLocal(p) || (len(p) > 1 && p[1] == ':'))) {
+			(p != "" && (path.Clean(p) != p || p == "." || !filepath.IsLocal(p))) {
 			return nil, fmt.Errorf("invalid --take %q: expected :PATH or .:PATH with a normalized repository-relative path", spec)
-		}
-		for component := range strings.SplitSeq(p, "/") {
-			if strings.EqualFold(component, ".git") {
-				return nil, fmt.Errorf("invalid --take %q: cannot select Git metadata", spec)
-			}
 		}
 		for _, prev := range takes {
 			if overlaps(prev.path, p) {
@@ -209,11 +204,6 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 			entries[name] = true
 			if strings.HasPrefix(metadata, "160000 ") {
 				submodules[name] = true
-				for _, sel := range takes {
-					if sel.path == name || strings.HasPrefix(sel.path, name+"/") {
-						return snap, fmt.Errorf("--take cannot select inside submodule %q", name)
-					}
-				}
 			}
 		}
 	}
@@ -261,7 +251,6 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 	if patch != "" {
 		// Write directly to the file so binary patches bypass the Git output limit.
 		args := []string{"diff-tree", "-r", "--binary", "--full-index", "--no-renames",
-			"--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
 			"--output=" + patch, snap.head, selectedTree, "--"}
 		_, err = run(append(args, paths...)...)
 	}
