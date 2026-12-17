@@ -19,7 +19,8 @@ kwt requires Git 2.20 or newer. `kwt pr import` requires Git 2.42.0 or newer on
 macOS and Linux, or Git for Windows 2.53.0.windows.3 or newer. `kwt doctor` and
 the `kwt prune --expired` or `--merged` policies require Git 2.31 or newer:
 maintenance inventory relies on `git worktree list --expire`, and structural
-repair uses `git worktree repair`.
+repair uses `git worktree repair`. `kwt land` also requires Git 2.31 or newer
+for registration verification.
 Workspace attachment requires tmux 2.1 or newer. `kwt open --pane`,
 `destroy-unattached` handling, and `kwt session` conversation saving require
 tmux 3.0 or newer. `KWT_TMUX_CLIENT_FEATURES` requires tmux 3.2 or newer (3.4
@@ -680,9 +681,10 @@ untracked file `docs` occupies a path that needs to become a directory.
   from the merge base to the source, or between the target and source trees
   when their histories are unrelated. Matching follows `core.ignorecase` and
   includes both sides of a rename and file/directory overlaps. Git may accept an
-  overlap if the index already matches the incoming content.
-- `target_unrelated` means no path overlap. Check for `conflicted` entries
-  here too, since an unmerged index can still prevent a merge.
+  overlap if the index already matches the incoming content. Unmerged index
+  entries are listed here even with empty `incoming_paths`, because Git refuses
+  to merge with an unmerged index.
+- `target_unrelated` means no path overlap and no unmerged index entry.
 
 The command reads Git directly without starting the daemon or creating a
 generation marker. An empty `generation` means no marker exists. It rechecks

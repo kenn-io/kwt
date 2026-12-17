@@ -16,7 +16,8 @@ var landCmd = &cobra.Command{
 	Short: "Check a local fast-forward without merging",
 	Long: `Compare two exact worktree paths in one repository. Report the commits,
 uncommitted source files, and target changes that overlap the incoming paths.
-The result is a snapshot. Run Git separately to perform the merge.`,
+The result is a snapshot. Run Git separately to perform the merge.
+Requires Git 2.31 or newer.`,
 	Example:           "  kwt land --check ../feature --into . --json",
 	PersistentPreRunE: globalOnlyPreRun,
 	RunE:              withGracefulSignals(runLand),

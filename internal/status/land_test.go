@@ -2,7 +2,9 @@ package status
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -10,6 +12,40 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/service"
 )
+
+func TestLandCheckUnmergedIndex(t *testing.T) {
+	target, source, _, _ := newInspectionTestWorktrees(t)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "incoming"), []byte("incoming"), 0o644))
+	runStatusTestGit(t, source, "add", "incoming")
+	runStatusTestGit(t, source, "commit", "-m", "incoming")
+	runStatusTestGit(t, target, "checkout", "-b", "other")
+	require.NoError(t, os.WriteFile(filepath.Join(target, "tracked.txt"), []byte("other"), 0o644))
+	runStatusTestGit(t, target, "commit", "-am", "other")
+	runStatusTestGit(t, target, "checkout", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(target, "tracked.txt"), []byte("main"), 0o644))
+	runStatusTestGit(t, target, "commit", "-am", "main")
+	cmd := exec.CommandContext(t.Context(), "git", "merge", "other")
+	cmd.Dir = target
+	require.Error(t, cmd.Run())
+	require.NoError(t, os.WriteFile(filepath.Join(target, "scratch"), []byte("local"), 0o644))
+	result, err := CheckLand(t.Context(), source, target, nil)
+	require.NoError(t, err)
+	require.Len(t, result.TargetCollisions, 1)
+	assert.Equal(t, "tracked.txt", result.TargetCollisions[0].Path)
+	assert.Equal(t, []string{}, result.TargetCollisions[0].IncomingPaths)
+	assert.Equal(t, []string{"scratch"}, changePaths(result.TargetUnrelated))
+	data, err := json.Marshal(result.TargetCollisions)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"incoming_paths":[]`)
+}
+
+func TestLandCheckClassificationCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var result LandCheck
+	err := result.classify(ctx, []FileChange{{Path: "local"}}, []string{"incoming"}, false)
+	assert.ErrorIs(t, err, context.Canceled)
+}
 
 func TestLandCheckHistory(t *testing.T) {
 	target, source, _, _ := newInspectionTestWorktrees(t)

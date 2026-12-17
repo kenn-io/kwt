@@ -48,9 +48,7 @@ func CheckLand(ctx context.Context, source, target string, names []string) (Land
 
 func collectLandChanges(ctx context.Context, path string, names []string) (ChangeSet, error) {
 	return collectChanges(ctx, path, names, func(ctx context.Context, path string, names []string) ([]byte, error) {
-		return git.NewForInventory(ctx, path, names).RunBytesWithEnvironment(
-			map[string]string{"GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"},
-			"status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none")
+		return runCollectChangesGit(ctx, path, names, "--ignore-submodules=none")
 	})
 }
 
@@ -159,26 +157,37 @@ func pathsCollide(a, b string) bool {
 	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
-func (result *LandCheck) classify(files []FileChange, incoming []string, ignoreCase bool) {
+func (result *LandCheck) classify(ctx context.Context, files []FileChange, incoming []string, ignoreCase bool) error {
 	result.TargetCollisions = []LandCollision{}
 	result.TargetUnrelated = []FileChange{}
+	compared := incoming
+	if ignoreCase {
+		compared = make([]string, len(incoming))
+		for i, path := range incoming {
+			compared[i] = strings.ToLower(path)
+		}
+	}
 	for _, file := range files {
-		var matches []string
-		for _, path := range incoming {
-			localPath, originalPath, incomingPath := file.Path, file.OriginalPath, path
-			if ignoreCase {
-				localPath, originalPath, incomingPath = strings.ToLower(localPath), strings.ToLower(originalPath), strings.ToLower(incomingPath)
-			}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		matches := []string{}
+		localPath, originalPath := file.Path, file.OriginalPath
+		if ignoreCase {
+			localPath, originalPath = strings.ToLower(localPath), strings.ToLower(originalPath)
+		}
+		for i, incomingPath := range compared {
 			if pathsCollide(localPath, incomingPath) || (originalPath != "" && pathsCollide(originalPath, incomingPath)) {
-				matches = append(matches, path)
+				matches = append(matches, incoming[i])
 			}
 		}
-		if len(matches) == 0 {
+		if len(matches) == 0 && file.Index != FileStateConflicted && file.Worktree != FileStateConflicted {
 			result.TargetUnrelated = append(result.TargetUnrelated, file)
 		} else {
 			result.TargetCollisions = append(result.TargetCollisions, LandCollision{file, matches})
 		}
 	}
+	return nil
 }
 
 func inspectLand(ctx context.Context, source, target string, names []string,
@@ -237,7 +246,9 @@ func inspectLand(ctx context.Context, source, target string, names []string,
 		Source: src.LandWorktree, Target: dst.LandWorktree,
 		SourceChanges: pending.Files, Ancestry: ancestry,
 	}
-	result.classify(local.Files, incoming, ignoreCase)
+	if err := result.classify(ctx, local.Files, incoming, ignoreCase); err != nil {
+		return LandCheck{}, err
+	}
 	for _, before := range []landObservation{src, dst} {
 		after, err := observeLand(ctx, repo, before.Path, before.role, names)
 		if err != nil && !service.IsCode(err, service.InvalidRequest) && !service.IsCode(err, service.NotFound) && !inspectionRegistrationDidChange(err) {
