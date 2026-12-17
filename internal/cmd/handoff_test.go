@@ -10,11 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/worktree"
+	"go.kenn.io/kwt/pkg/models"
 )
 
 func handoffFixture(t *testing.T) (string, string) {
@@ -25,6 +27,71 @@ func handoffFixture(t *testing.T) (string, string) {
 	runTUITestGit(t, source, "remote", "add", "origin", "https://github.com/example/handoff.git")
 	t.Chdir(source)
 	return source, filepath.Join(root, "transfer.kwt")
+}
+
+func TestHandoffExportIgnoresInvalidConfig(t *testing.T) {
+	source, file := handoffFixture(t)
+	runTUITestGit(t, source, "rm", "README.md")
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("KWT_HOME"), "config.toml"), []byte("invalid = ["), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(source, ".kwt.toml"), []byte("invalid = ["), 0600))
+	out, err := handoffCLI(t, "export", file)
+	require.NoError(t, err, out)
+}
+
+func TestHandoffLinkedSourcePublishesOnlyAfterImport(t *testing.T) {
+	resetFleetCommandDeps(t)
+	source, file := handoffFixture(t)
+	linked := filepath.Join(filepath.Dir(source), "linked")
+	runTUITestGit(t, source, "worktree", "add", "-b", "linked", linked)
+	t.Chdir(linked)
+	runTUITestGit(t, linked, "rm", "README.md")
+	require.NoError(t, os.WriteFile(filepath.Join(linked, "private-name"), []byte("secret"), 0600))
+	var calls int
+	publishFleetBestEffortForCommand = func(cmd *cobra.Command, cfg *models.Config) {
+		calls++
+		require.True(t, cfg.Fleet.Enabled)
+		require.True(t, tuiTestBranchExists(t, source, "carry-linked"))
+		_, _ = cmd.ErrOrStderr().Write([]byte("warning: simulated publish failure\n"))
+	}
+	out, err := handoffCLI(t, "export", file)
+	require.NoError(t, err, out)
+	require.Zero(t, calls)
+	out, err = handoffCLI(t, "import", "--dry-run", file)
+	require.NoError(t, err, out)
+	require.Zero(t, calls)
+	_, err = handoffCLI(t, "import", file, "bad branch")
+	require.Error(t, err)
+	require.Zero(t, calls)
+	out, err = handoffCLI(t, "import", file, "carry-linked")
+	require.NoError(t, err, out)
+	require.Equal(t, 1, calls)
+	require.Contains(t, out, "warning: simulated publish failure")
+}
+
+func TestHandoffApplyFailureRollsBack(t *testing.T) {
+	resetFleetCommandDeps(t)
+	var calls int
+	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { calls++ }
+	source, file := handoffFixture(t)
+	runTUITestGit(t, source, "rm", "README.md")
+	_, err := handoffCLI(t, "export", file)
+	require.NoError(t, err)
+	bundle, err := worktree.ReadHandoff(t.Context(), source, file)
+	require.NoError(t, err)
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	created, err := worktree.New(git.NewWithContext(t.Context(), source), cfg).Create(t.Context(), worktree.CreateOptions{Branch: "apply-fails", HandoffBase: bundle.Base})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(created.Path, "README.md"), []byte("conflicting content"), 0600))
+	err = installHandoff(t.Context(), source, created, bundle)
+	require.ErrorContains(t, err, "handoff import")
+	require.NoDirExists(t, created.Path)
+	require.False(t, tuiTestBranchExists(t, source, "apply-fails"))
+	reg, err := registry.New()
+	require.NoError(t, err)
+	_, ok := reg.Get(created.Path)
+	require.False(t, ok)
+	require.Zero(t, calls)
 }
 
 func handoffCLI(t *testing.T, args ...string) (string, error) {
@@ -84,7 +151,9 @@ func TestHandoffTransfer(t *testing.T) {
 	checked, err := worktree.ReadHandoff(t.Context(), source, file)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(file, []byte("replacement"), 0600))
-	path, err := materializeHandoff(t.Context(), source, "carry", checked)
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	path, err := materializeHandoff(t.Context(), source, "carry", checked, cfg)
 	require.NoError(t, err)
 	require.Equal(t, base, strings.TrimSpace(runTUITestGitOutput(t, path, "rev-parse", "HEAD")))
 	require.Empty(t, runTUITestGitOutput(t, path, "diff", "--cached", "--name-only"))

@@ -672,11 +672,13 @@ binary edits, executable bits and deletions. It lists omitted non-ignored
 untracked files. It cannot preserve staging boundaries or carry conflicts,
 symlink changes or submodule changes. Export also refuses index entries marked
 assume-unchanged or skip-worktree, which can hide edits. The patch limit is 64 MiB.
-Export refuses to overwrite a file.
+Portable paths cannot contain colons or backslashes. Export refuses to overwrite a file.
 
 The bundle contains sensitive patch data. The SHA-256 checksum detects
 corruption. It cannot authenticate a sender. Only import bundles you trust.
-kwt never sends the bundle to the sync hub.
+kwt never sends the bundle to the sync hub. After a successful import, if fleet
+sync is enabled, kwt publishes the usual worktree metadata only; it does not
+publish the bundle path, patch content, or omitted untracked file names.
 
 ## `kwt changes`
 

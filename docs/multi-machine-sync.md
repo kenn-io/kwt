@@ -38,7 +38,9 @@ If the source machine has unpushed commits, push or fetch them first. When the
 hub supplied a head commit, kwt verifies that the new worktree matches it and
 removes the checkout if it does not. Dirty files are never copied.
 To move tracked edits separately, use [`kwt handoff`](reference/cli.md#kwt-handoff)
-and transfer the bundle privately.
+and transfer the bundle privately. After a successful handoff import, fleet sync
+publishes the usual worktree metadata only, without the bundle path, patch
+content, or omitted untracked file names.
 
 Remote-only sync skips repository setup, including `copy_files` and
 `setup_commands`. Review the checkout before pressing `enter` to start its

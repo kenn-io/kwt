@@ -27,7 +27,7 @@ func newHandoffCommand() *cobra.Command {
 	var dryRun bool
 	export := &cobra.Command{
 		Use: "export FILE", Short: "Save tracked changes against HEAD to a new private file",
-		Args: cobra.ExactArgs(1),
+		Args: cobra.ExactArgs(1), PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)
 			root, err := handoffRoot(ctx)
@@ -70,10 +70,15 @@ func newHandoffCommand() *cobra.Command {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Verified %s at %s. Import will restore unstaged edits in a new worktree. The checksum does not authenticate the sender.\n", bundle.Project, bundle.Base)
 				return nil
 			}
-			path, err := materializeHandoff(ctx, root, args[1], bundle)
+			cfg, err := config.Load()
 			if err != nil {
 				return err
 			}
+			path, err := materializeHandoff(ctx, root, args[1], bundle, cfg)
+			if err != nil {
+				return err
+			}
+			publishFleetBestEffortForCommand(cmd, cfg)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Restored unstaged edits in %s. Review this worktree before running setup.\n", path)
 			return nil
 		}),
@@ -91,24 +96,20 @@ func handoffRoot(ctx context.Context) (string, error) {
 	return git.NewOffline(ctx, cwd, nil).GetRepositoryPath()
 }
 
-func materializeHandoff(ctx context.Context, root, branch string, b *worktree.Handoff) (string, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return "", err
-	}
+func materializeHandoff(ctx context.Context, root, branch string, b *worktree.Handoff, cfg *models.Config) (string, error) {
 	g := git.NewOffline(ctx, root, credentials.ProtectedNames(cfg))
 	checked, err := g.RunCommand("check-ref-format", "--branch", branch)
 	if err != nil || strings.TrimSuffix(checked, "\n") != branch {
 		return "", errors.New("invalid handoff branch name")
 	}
 	var path string
-	err = runGuardedWorktreeOperation(ctx, root, func(_ string, _ []models.Project) error {
-		manager := worktree.New(g, cfg)
+	err = runGuardedWorktreeOperation(ctx, root, func(mainPath string, _ []models.Project) error {
+		manager := worktree.New(git.NewOffline(ctx, mainPath, credentials.ProtectedNames(cfg)), cfg)
 		created, err := manager.Create(ctx, worktree.CreateOptions{Branch: branch, HandoffBase: b.Base})
 		if err != nil {
 			return err
 		}
-		if err := installHandoff(ctx, root, created, b); err != nil {
+		if err := installHandoff(ctx, mainPath, created, b); err != nil {
 			return err
 		}
 		path = created.Path
