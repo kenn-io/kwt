@@ -55,6 +55,56 @@ func (f *fakeHerdrClient) Rename(ctx context.Context, address, identifier string
 	return f.err
 }
 
+func TestHerdrTerminalSelectors(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	for _, action := range []string{"attach", "rename", "kill"} {
+		for _, tc := range []struct {
+			name  string
+			exact bool
+			args  []string
+			want  string
+		}{
+			{"stale", false, []string{"t7"}, ""},
+			{"exact", true, []string{"t7"}, "t7"},
+			{"pattern", true, []string{"--pattern", "t7"}, "t42"},
+		} {
+			t.Run(action+"/"+tc.name, func(t *testing.T) {
+				f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t42", Labels: map[string]string{"kwt.identifier": "build-t70"}}}}
+				if tc.exact {
+					f.sessions = append(f.sessions, herdrcore.Terminal{Address: "t7"})
+				}
+				args := append([]string{action}, tc.args...)
+				switch action {
+				case "rename":
+					args = append(args, "--", "new")
+				case "kill":
+					args = append(args, "--force")
+				}
+				cmd := newHerdrCommand(f)
+				cmd.SetContext(t.Context())
+				cmd.SetArgs(args)
+				err := cmd.Execute()
+				if tc.want == "" {
+					assert.Error(t, err)
+					assert.Empty(t, f.attached)
+					assert.Empty(t, f.renameAddress)
+					assert.Empty(t, f.killed)
+					return
+				}
+				require.NoError(t, err)
+				switch action {
+				case "attach":
+					assert.Equal(t, tc.want, f.attached)
+				case "rename":
+					assert.Equal(t, tc.want, f.renameAddress)
+				case "kill":
+					assert.Equal(t, []string{tc.want}, f.killed)
+				}
+			})
+		}
+	}
+}
+
 func TestHerdrRename(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
 	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t1", Labels: map[string]string{"kwt.identifier": "auth"}}, {Address: "t2", Labels: map[string]string{"kwt.identifier": "auth-test"}}}}
@@ -176,6 +226,7 @@ func TestHerdrKillConfirmationAndAmbiguity(t *testing.T) {
 		{"confirm", []string{"kill", "t1"}, "yes\n", false, 1},
 		{"ambiguous", []string{"kill", "auth", "--force"}, "", true, 0},
 		{"all", []string{"kill", "--all", "--force"}, "", false, 2},
+		{"all with pattern", []string{"kill", "--all", "--pattern", "--force"}, "", true, 0},
 		{"missing", []string{"kill", "--force"}, "", true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

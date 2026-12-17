@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -294,15 +295,24 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 	})
 }
 
-// Resolve deliberately refuses ambiguous patterns. Exact immutable addresses
-// win; a label or name must identify exactly one terminal before any mutation.
-func Resolve(terminals []Terminal, pattern string) (*Terminal, error) {
+// Core reserves t followed by a nonzero digit, then digits or consonants except l.
+// ValidAddress only checks whether a value is safe to pass as a local address.
+var coreAddress = regexp.MustCompile(`^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$`)
+
+// Resolve never falls back from a stale Core address to a label match.
+// With patternOnly, even an address searches just identifiers, contexts and names.
+func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal, error) {
 	if pattern == "" {
 		return nil, fmt.Errorf("a terminal address or pattern is required")
 	}
-	for i := range terminals {
-		if terminals[i].Address == pattern {
-			return &terminals[i], nil
+	if !patternOnly {
+		for i := range terminals {
+			if terminals[i].Address == pattern {
+				return &terminals[i], nil
+			}
+		}
+		if coreAddress.MatchString(pattern) {
+			return nil, fmt.Errorf("no Core terminal at %q; use --pattern to search labels and names", pattern)
 		}
 	}
 	var matches []*Terminal
@@ -323,6 +333,14 @@ func Resolve(terminals []Terminal, pattern string) (*Terminal, error) {
 	}
 }
 
+// CheckAttach rejects direct attachment to a protected workspace.
+func (t Terminal) CheckAttach() error {
+	if t.Context() == ContextProtectedWorkspace {
+		return fmt.Errorf("protected workspaces require kwt pr attach so current provenance and credentials are checked")
+	}
+	return nil
+}
+
 func (c *Client) Attach(ctx context.Context, address string) error {
 	err := c.do(ctx, nil, func(s *session) error {
 		terminal, err := getManaged(ctx, s, address)
@@ -332,7 +350,7 @@ func (c *Client) Attach(ctx context.Context, address string) error {
 		if terminal.State != "live" {
 			return fmt.Errorf("terminal is finished; inspect its output with 'hc read %s'", address)
 		}
-		return nil
+		return terminal.CheckAttach()
 	})
 	if err != nil {
 		return err

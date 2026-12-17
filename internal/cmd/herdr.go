@@ -182,32 +182,37 @@ func herdrTerminalColumns(terminal herdrcore.Terminal) []string {
 	return []string{terminal.Address, terminal.Identifier(), terminal.Context(), terminal.State, terminal.Directory}
 }
 
+const herdrPatternHelp = "Search identifiers, contexts and names even if the pattern looks like a Core address"
+
 func newHerdrAttachCommand(client herdrClient) *cobra.Command {
-	return &cobra.Command{
+	var patternOnly bool
+	command := &cobra.Command{
 		Use: "attach <address-or-pattern>", Short: "Attach to one kwt-managed Core terminal (Ctrl+\\ detaches)", Args: cobra.ExactArgs(1),
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
 			terminals, err := client.List(commandContext(cmd), false, false)
 			if err != nil {
 				return err
 			}
-			terminal, err := herdrcore.Resolve(terminals, args[0])
+			terminal, err := herdrcore.Resolve(terminals, args[0], patternOnly)
 			if err != nil {
 				return err
 			}
-			if terminal.Context() == herdrcore.ContextProtectedWorkspace {
-				return fmt.Errorf("protected workspaces require kwt pr attach so current provenance and credentials are checked")
+			if err := terminal.CheckAttach(); err != nil {
+				return err
 			}
 			return client.Attach(commandContext(cmd), terminal.Address)
 		}),
 	}
+	command.Flags().BoolVar(&patternOnly, "pattern", false, herdrPatternHelp)
+	return command
 }
 
 func newHerdrKillCommand(client herdrClient) *cobra.Command {
-	var all, force bool
+	var all, force, patternOnly bool
 	command := &cobra.Command{
 		Use: "kill [address-or-pattern]", Short: "Stop kwt-managed Core terminals and remove their records", Args: cobra.MaximumNArgs(1),
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
-			if all && len(args) > 0 {
+			if all && (len(args) > 0 || patternOnly) {
 				return fmt.Errorf("choose a pattern or --all")
 			}
 			if !all && len(args) == 0 {
@@ -218,7 +223,7 @@ func newHerdrKillCommand(client herdrClient) *cobra.Command {
 				return err
 			}
 			if !all {
-				terminal, err := herdrcore.Resolve(terminals, args[0])
+				terminal, err := herdrcore.Resolve(terminals, args[0], patternOnly)
 				if err != nil {
 					return err
 				}
@@ -251,12 +256,14 @@ func newHerdrKillCommand(client herdrClient) *cobra.Command {
 		}),
 	}
 	command.Flags().BoolVar(&all, "all", false, "Select all kwt-managed local terminals, including finished records")
+	command.Flags().BoolVar(&patternOnly, "pattern", false, herdrPatternHelp)
 	command.Flags().BoolVar(&force, "force", false, "Skip confirmation")
 	return command
 }
 
 func newHerdrRenameCommand(client herdrClient) *cobra.Command {
-	return &cobra.Command{
+	var patternOnly bool
+	command := &cobra.Command{
 		Use: "rename <address-or-pattern> -- <identifier>", Short: "Rename a kwt-managed Core terminal",
 		Args: cobra.ExactArgs(2),
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
@@ -264,7 +271,7 @@ func newHerdrRenameCommand(client herdrClient) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			terminal, err := herdrcore.Resolve(terminals, args[0])
+			terminal, err := herdrcore.Resolve(terminals, args[0], patternOnly)
 			if err != nil {
 				return err
 			}
@@ -275,6 +282,8 @@ func newHerdrRenameCommand(client herdrClient) *cobra.Command {
 			return nil
 		}),
 	}
+	command.Flags().BoolVar(&patternOnly, "pattern", false, herdrPatternHelp)
+	return command
 }
 
 // This helper is launched directly by Core, before any shell or repository
