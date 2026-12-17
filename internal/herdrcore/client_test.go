@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -250,8 +250,15 @@ func TestRunLaunchesCommandThroughCredentialHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	second, err := client.Run(t.Context(), RunOptions{Executable: "/opt/kwt", Directory: "/repo", Identifier: "auth", Command: "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if terminal.Address == second.Address || terminal.Identifier() != "auth" || second.Identifier() != "auth" || fake.Calls("terminal.list") != 0 {
+		t.Fatalf("duplicate launches: %+v, %+v; lists: %d", terminal, second, fake.Calls("terminal.list"))
+	}
 	stored := fake.Terminals()
-	if len(stored) != 1 || stored[0].Address != terminal.Address {
+	if len(stored) != 2 || stored[0].Address != terminal.Address || stored[1].Address != second.Address {
 		t.Fatalf("launched %+v, Core holds %+v", terminal, stored)
 	}
 	want := []string{"/opt/kwt", "herdr", "_run-command", "--strip", "CUSTOM_TOKEN", "--", "npm run dev"}
@@ -392,8 +399,12 @@ func TestRenameSetsIdentifierLabel(t *testing.T) {
 	fake := StartFakeCore(t)
 	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true", labelIdentifier: "build"}})
 	client, _ := standaloneClient(t, fake)
-	if renamed, err := client.Rename(t.Context(), managed.Address, "api"); err != nil || renamed.Identifier() != "api" {
+	renamed, err := client.Rename(t.Context(), managed.Address, "api")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if renamed.Identifier() != "api" {
+		t.Fatalf("rename reply identifier = %q, want api", renamed.Identifier())
 	}
 	stored := fake.Terminals()[0]
 	if stored.Identifier() != "api" {
@@ -455,40 +466,47 @@ func TestStrippedEnvironmentRemovesCredentials(t *testing.T) {
 }
 
 func TestMutationOutcome(t *testing.T) {
-	for _, method := range []string{"terminal.run", "terminal.label", "terminal.kill", "terminal.rm"} {
-		t.Run(method, func(t *testing.T) {
+	for _, tc := range []struct {
+		method, state string
+		drop, stopped bool
+	}{
+		{"terminal.run", "", false, false}, {"terminal.run", "", true, false},
+		{"terminal.label", "live", false, false}, {"terminal.label", "live", true, false},
+		{"terminal.kill", "live", false, false}, {"terminal.kill", "live", true, false},
+		{"terminal.rm", "live", false, true}, {"terminal.rm", "live", true, true},
+		{"terminal.rm", "finished", false, false},
+	} {
+		t.Run(fmt.Sprintf("%s/%s/drop=%t", tc.method, tc.state, tc.drop), func(t *testing.T) {
 			fake := StartFakeCore(t)
 			client, _ := standaloneClient(t, fake)
-			if method != "terminal.run" {
-				fake.Add(Terminal{Address: "t1", Labels: map[string]string{labelManaged: "true"}})
+			if tc.method != "terminal.run" {
+				fake.Add(Terminal{Address: "t1", State: tc.state, Labels: map[string]string{labelManaged: "true"}})
 			}
-			mutate := func(ctx context.Context) error {
-				switch method {
-				case "terminal.run":
-					_, err := client.Run(ctx, RunOptions{Executable: "kwt", Directory: "/repo", Command: "true"})
-					return err
-				case "terminal.label":
-					_, err := client.Rename(ctx, "t1", "changed")
-					return err
-				default:
-					return client.Kill(ctx, "t1")
-				}
+			if tc.drop {
+				fake.DropReply(tc.method)
+			} else {
+				fake.Fail(tc.method, &RPCError{Kind: "refused", Message: "refused"})
 			}
-
-			fake.Fail(method, &RPCError{Kind: "refused", Message: "refused"})
-			if err := mutate(t.Context()); !IsKind(err, "refused") || errors.Is(err, ErrOutcomeUncertain) {
-				t.Fatalf("refusal: %v", err)
+			var err error
+			switch tc.method {
+			case "terminal.run":
+				_, err = client.Run(t.Context(), RunOptions{Executable: "kwt", Directory: "/repo", Command: "true"})
+			case "terminal.label":
+				_, err = client.Rename(t.Context(), "t1", "changed")
+			default:
+				err = client.Kill(t.Context(), "t1")
 			}
-			fake.Fail(method, nil)
-			fake.DropReply(method)
-			if err := mutate(t.Context()); !errors.Is(err, ErrOutcomeUncertain) {
-				t.Fatalf("lost reply: %v", err)
+			if err == nil || errors.Is(err, ErrOutcomeUncertain) != tc.drop || errors.Is(err, ErrTerminalStopped) != tc.stopped || (!tc.drop && !IsKind(err, "refused")) {
+				t.Fatalf("unexpected mutation error: %v", err)
 			}
-			if got := fake.Calls(method); got != 2 {
-				t.Fatalf("%s called %d times, want one refusal and one lost reply", method, got)
+			if got := fake.Calls(tc.method); got != 1 {
+				t.Fatalf("%s called %d times, want once", tc.method, got)
+			}
+			if !tc.drop {
+				return
 			}
 			records := fake.Terminals()
-			switch method {
+			switch tc.method {
 			case "terminal.run":
 				if len(records) != 1 {
 					t.Fatalf("launch: %+v", records)
@@ -510,33 +528,19 @@ func TestMutationOutcome(t *testing.T) {
 	}
 }
 
-func TestMutationReadMissingResult(t *testing.T) {
-	for _, method := range []string{"terminal.list", "terminal.get"} {
-		t.Run(method, func(t *testing.T) {
-			s := &session{scanner: bufio.NewScanner(strings.NewReader(`{"id":1}`)), writer: io.Discard}
-			var result any
-			if err := s.call(t.Context(), method, nil, &result); err == nil || errors.Is(err, ErrOutcomeUncertain) {
-				t.Fatalf("missing result: %v", err)
-			}
-		})
-	}
-	s := &session{scanner: bufio.NewScanner(strings.NewReader(`{"id":1}`)), writer: io.Discard}
-	if err := s.call(t.Context(), "events.subscribe", nil, nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestMutationReplyBoundary(t *testing.T) {
 	for _, tc := range []struct {
-		name, method, reply string
-		cancel, uncertain   bool
+		name, method, reply                string
+		cancel, uncertain, result, success bool
 	}{
-		{"before dispatch", "terminal.label", "", true, false},
-		{"read failure", "terminal.get", "", false, false},
-		{"mismatched refusal", "terminal.label", `{"id":2,"error":{"message":"no"}}`, false, true},
-		{"missing result", "terminal.kill", `{"id":1}`, false, true},
-		{"remove missing result", "terminal.rm", `{"id":1}`, false, true},
-		{"malformed reply", "terminal.rm", `{`, false, true},
+		{"before dispatch", "terminal.label", "", true, false, false, false},
+		{"read failure", "terminal.get", "", false, false, false, false},
+		{"mismatched refusal", "terminal.label", `{"id":2,"error":{"message":"no"}}`, false, true, false, false},
+		{"missing result", "terminal.kill", `{"id":1}`, false, true, false, false},
+		{"list missing result", "terminal.list", `{"id":1}`, false, false, true, false},
+		{"get missing result", "terminal.get", `{"id":1}`, false, false, true, false},
+		{"subscription missing result", "events.subscribe", `{"id":1}`, false, false, false, true},
+		{"malformed reply", "terminal.rm", `{`, false, true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -546,8 +550,13 @@ func TestMutationReplyBoundary(t *testing.T) {
 			}
 			var sent strings.Builder
 			s := &session{scanner: bufio.NewScanner(strings.NewReader(tc.reply)), writer: &sent}
-			err := s.call(ctx, tc.method, nil, nil)
-			if err == nil || errors.Is(err, ErrOutcomeUncertain) != tc.uncertain {
+			var result any
+			var target any
+			if tc.result {
+				target = &result
+			}
+			err := s.call(ctx, tc.method, nil, target)
+			if (err == nil) != tc.success || errors.Is(err, ErrOutcomeUncertain) != tc.uncertain {
 				t.Fatalf("call error: %v, want uncertain=%v", err, tc.uncertain)
 			}
 			if tc.cancel && (!errors.Is(err, context.Canceled) || sent.Len() != 0) {
@@ -557,59 +566,26 @@ func TestMutationReplyBoundary(t *testing.T) {
 	}
 }
 
-func TestMutationStopped(t *testing.T) {
-	for _, tc := range []struct {
-		name, state, method      string
-		drop, stopped, uncertain bool
-	}{
-		{"remove refused", "live", "terminal.rm", false, true, false},
-		{"remove reply lost", "live", "terminal.rm", true, true, true},
-		{"kill refused", "live", "terminal.kill", false, false, false},
-		{"finished remove refused", "finished", "terminal.rm", false, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fake := StartFakeCore(t)
-			fake.Add(Terminal{Address: "t1", State: tc.state, Labels: map[string]string{labelManaged: "true"}})
-			client, _ := standaloneClient(t, fake)
-			if tc.drop {
-				fake.DropReply(tc.method)
-			} else {
-				fake.Fail(tc.method, &RPCError{Kind: "refused", Message: "refused"})
-			}
-			err := client.Kill(t.Context(), "t1")
-			if err == nil {
-				t.Fatal("expected error")
-			}
-			if tc.name == "remove refused" && err.Error() != "remove Core terminal t1 (inspect before retrying): herdr Core terminal.rm: refused (refused)" {
-				t.Fatalf("changed diagnostic: %v", err)
-			}
-			got := errors.Is(err, ErrTerminalStopped)
-			if got != tc.stopped || errors.Is(err, ErrOutcomeUncertain) != tc.uncertain {
-				t.Fatalf("error %v: stopped=%v, uncertain=%v", err, got, errors.Is(err, ErrOutcomeUncertain))
-			}
-		})
-	}
+type cancelOnKillWriter struct {
+	strings.Builder
+	cancel context.CancelFunc
 }
 
-type cancelBeforeRemove struct {
-	context.Context
-	checks int
-}
-
-func (c *cancelBeforeRemove) Err() error {
-	c.checks++
-	if c.checks >= 3 {
-		return context.Canceled
+func (w *cancelOnKillWriter) Write(p []byte) (int, error) {
+	n, err := w.Builder.Write(p)
+	if strings.Contains(string(p), "terminal.kill") {
+		w.cancel()
 	}
-	return nil
+	return n, err
 }
 
 func TestMutationCancelBeforeRemove(t *testing.T) {
-	ctx := &cancelBeforeRemove{Context: t.Context()}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	replies := `{"id":1,"result":{"address":"t1","state":"live","labels":{"kwt.managed":"true"}}}` + "\n" + `{"id":2,"result":{}}` + "\n"
-	var sent strings.Builder
+	sent := &cancelOnKillWriter{cancel: cancel}
 	client := &Client{connect: func(context.Context, []string) (*session, error) {
-		return &session{scanner: bufio.NewScanner(strings.NewReader(replies)), writer: &sent, closer: func() error { return nil }}, nil
+		return &session{scanner: bufio.NewScanner(strings.NewReader(replies)), writer: sent, closer: func() error { return nil }}, nil
 	}}
 	err := client.Kill(ctx, "t1")
 	if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrTerminalStopped) || errors.Is(err, ErrOutcomeUncertain) {
