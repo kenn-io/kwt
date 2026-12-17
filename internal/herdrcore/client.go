@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -197,33 +196,36 @@ func getManaged(ctx context.Context, s *session, address string) (*Terminal, err
 	return terminal, nil
 }
 
-// List returns local terminals, filtering to kwt-managed ones unless unmanaged
-// is true. Workspace terminals appear too when the ambient route reaches the
-// workspace Core.
-func (c *Client) List(ctx context.Context, all, unmanaged bool) ([]Terminal, error) {
+// ListOptions selects live managed terminals on the local Core by default.
+// Machine only selects a read-only view, never a route for mutations.
+type ListOptions struct {
+	Machine          string
+	All              bool
+	IncludeUnmanaged bool
+}
+
+func (o ListOptions) matches(address string) bool {
+	if o.Machine == "" {
+		return ValidAddress(address)
+	}
+	machine, local, ok := strings.Cut(address, "/")
+	return ok && machine == o.Machine && ValidAddress(local)
+}
+
+// List returns a snapshot of the selected terminals.
+func (c *Client) List(ctx context.Context, opts ListOptions) ([]Terminal, error) {
 	var terminals []Terminal
 	err := c.do(ctx, nil, func(s *session) error {
 		var err error
-		terminals, err = listOn(ctx, s, all, unmanaged)
+		terminals, err = s.list(ctx, opts)
 		return err
 	})
 	return terminals, err
 }
 
-func listOn(ctx context.Context, s *session, all, unmanaged bool) ([]Terminal, error) {
-	terminals, err := s.list(ctx, all, !unmanaged)
-	if err != nil {
-		return nil, err
-	}
-	if !all {
-		terminals = slices.DeleteFunc(terminals, func(t Terminal) bool { return t.State == "finished" })
-	}
-	return terminals, nil
-}
-
 // Watch follows Core's event stream and invokes changed for the initial list
 // and each batch of notifications that may alter the requested listing.
-func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]Terminal) error) error {
+func (c *Client) Watch(ctx context.Context, opts ListOptions, changed func([]Terminal) error) error {
 	watchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	return c.do(watchCtx, nil, func(events *session) error {
@@ -235,10 +237,14 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 		}
 		dirty := make(chan struct{}, 1)
 		dirty <- struct{}{}
+		var heartbeat chan struct{}
+		if opts.Machine != "" {
+			heartbeat = make(chan struct{}, 1)
+		}
 		var readErr error
 		read := make(chan struct{})
 		go func() {
-			readErr = events.changes(watchCtx, dirty, c.onNotification)
+			readErr = events.changes(watchCtx, opts, dirty, heartbeat, c.onNotification)
 			close(read)
 			// Cancel watchCtx after closing read so a blocked handshake or
 			// relist unblocks immediately and always observes readErr.
@@ -265,8 +271,12 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 					}
 					<-read
 					return readErr
+				case <-heartbeat:
+					if err := s.checkMachine(watchCtx, opts.Machine); err != nil {
+						return err
+					}
 				case <-dirty:
-					terminals, err := listOn(watchCtx, s, all, unmanaged)
+					terminals, err := s.list(watchCtx, opts)
 					if err != nil {
 						if ctx.Err() != nil {
 							return ctx.Err()

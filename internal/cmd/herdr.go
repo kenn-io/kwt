@@ -26,8 +26,8 @@ import (
 
 type herdrClient interface {
 	Run(context.Context, herdrcore.RunOptions) (*herdrcore.Terminal, error)
-	List(context.Context, bool, bool) ([]herdrcore.Terminal, error)
-	Watch(context.Context, bool, bool, func([]herdrcore.Terminal) error) error
+	List(context.Context, herdrcore.ListOptions) ([]herdrcore.Terminal, error)
+	Watch(context.Context, herdrcore.ListOptions, func([]herdrcore.Terminal) error) error
 	Attach(context.Context, string) error
 	Kill(context.Context, string) error
 	Rename(context.Context, string, string) (*herdrcore.Terminal, error)
@@ -39,7 +39,8 @@ func newHerdrCommand(client herdrClient) *cobra.Command {
 	parent := &cobra.Command{
 		Use: "herdr", Short: "Manage Herdr Core terminals for long-running commands",
 		Long: `Run, list, attach to, stop, and rename local Herdr Core terminals.
-Listing can include terminals kwt did not start; attach, kill, and rename act only on kwt-managed terminals.
+List can also show terminals on a connected machine or terminals kwt did not start.
+Attach, kill, and rename act only on local kwt-managed terminals.
 Requires hc (Herdr Core), separate from the older herdr multiplexer.
 Terminals outlive kwt. Finished commands retain Core's history by default.
 Workspace commands use workspace.backend; tmux remains the default.`,
@@ -150,10 +151,14 @@ func writeHerdrResult(cmd *cobra.Command, result any, mutationErr error) error {
 }
 
 func newHerdrListCommand(client herdrClient) *cobra.Command {
-	var all, unmanaged, asJSON, asCSV, watch, agentStatus bool
+	var opts herdrcore.ListOptions
+	var asJSON, asCSV, watch, agentStatus bool
 	command := &cobra.Command{
-		Use: "list", Short: "List local Core terminals", Args: cobra.NoArgs,
+		Use: "list", Short: "List local Core terminals or those on a connected machine", Args: cobra.NoArgs,
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("machine") && !herdrcore.ValidAddress(opts.Machine) {
+				return fmt.Errorf("expected a Core machine name, got %q", opts.Machine)
+			}
 			ctx := commandContext(cmd)
 			render := func(out io.Writer, terminals []herdrcore.Terminal) error {
 				if err := ctx.Err(); err != nil {
@@ -206,17 +211,18 @@ func newHerdrListCommand(client herdrClient) *cobra.Command {
 				return err
 			}
 			if watch {
-				return client.Watch(ctx, all, unmanaged, print)
+				return client.Watch(ctx, opts, print)
 			}
-			terminals, err := client.List(ctx, all, unmanaged)
+			terminals, err := client.List(ctx, opts)
 			if err != nil {
 				return err
 			}
 			return print(terminals)
 		}),
 	}
-	command.Flags().BoolVar(&all, "all", false, "Include finished terminal records")
-	command.Flags().BoolVar(&unmanaged, "include-unmanaged", false, "Also list local terminals kwt did not start")
+	command.Flags().StringVar(&opts.Machine, "machine", "", "List only this already connected Core machine")
+	command.Flags().BoolVar(&opts.All, "all", false, "Include finished terminal records")
+	command.Flags().BoolVar(&opts.IncludeUnmanaged, "include-unmanaged", false, "Also list terminals kwt did not start")
 	command.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	command.Flags().BoolVar(&asCSV, "csv", false, "Output CSV")
 	command.Flags().BoolVar(&agentStatus, "agent-status", false, "Show agent state and progress in table and CSV output")
@@ -261,7 +267,7 @@ func newHerdrAttachCommand(client herdrClient) *cobra.Command {
 	return &cobra.Command{
 		Use: "attach <address-or-pattern>", Short: "Attach to one kwt-managed Core terminal (Ctrl+\\ detaches)", Args: cobra.ExactArgs(1),
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
-			terminals, err := client.List(commandContext(cmd), false, false)
+			terminals, err := client.List(commandContext(cmd), herdrcore.ListOptions{})
 			if err != nil {
 				return err
 			}
@@ -296,7 +302,7 @@ func newHerdrKillCommand(client herdrClient) *cobra.Command {
 			if !all && len(args) == 0 {
 				return fmt.Errorf("a terminal address or pattern, or --all, is required")
 			}
-			terminals, err := client.List(commandContext(cmd), true, false)
+			terminals, err := client.List(commandContext(cmd), herdrcore.ListOptions{All: true})
 			if err != nil {
 				return err
 			}
@@ -383,7 +389,7 @@ func newHerdrRenameCommand(client herdrClient) *cobra.Command {
 		Use: "rename <address-or-pattern> -- <identifier>", Short: "Rename a kwt-managed Core terminal",
 		Args: cobra.ExactArgs(2),
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
-			terminals, err := client.List(commandContext(cmd), true, false)
+			terminals, err := client.List(commandContext(cmd), herdrcore.ListOptions{All: true})
 			if err != nil {
 				return err
 			}

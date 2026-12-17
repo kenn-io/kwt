@@ -162,21 +162,47 @@ type terminalList struct {
 	Terminals []Terminal `json:"terminals"`
 }
 
-// list lists terminals on this machine, optionally restricted to live or
-// kwt-managed ones. Core also lists connected machines' terminals as machine/tN;
-// kwt owns none.
-func (s *session) list(ctx context.Context, all, managedOnly bool) ([]Terminal, error) {
+// A connected machine can have no terminals, even when it disconnects
+// without a terminal event. Check its state on the listing connection.
+func (s *session) checkMachine(ctx context.Context, name string) error {
+	var reply struct {
+		Machines []struct {
+			Name  string `json:"name"`
+			State string `json:"state"`
+		} `json:"machines"`
+	}
+	if err := s.call(ctx, "machine.list", map[string]any{}, &reply); err != nil {
+		return fmt.Errorf("check Core machine %q: %w", name, err)
+	}
+	for _, m := range reply.Machines {
+		if m.Name == name {
+			if m.State == "connected" {
+				return nil
+			}
+			return fmt.Errorf("Core machine %q is %s", name, m.State)
+		}
+	}
+	return fmt.Errorf("Core machine %q is missing", name)
+}
+
+func (s *session) list(ctx context.Context, opts ListOptions) ([]Terminal, error) {
 	var list terminalList
-	params := map[string]any{"all": all}
-	if managedOnly {
+	params := map[string]any{"all": opts.All}
+	if !opts.IncludeUnmanaged {
 		params["labels"] = map[string]string{labelManaged: "true"}
 	}
 	if err := s.call(ctx, "terminal.list", params, &list); err != nil {
 		return nil, err
 	}
+	if opts.Machine != "" {
+		if err := s.checkMachine(ctx, opts.Machine); err != nil {
+			return nil, err
+		}
+	}
 	result := make([]Terminal, 0, len(list.Terminals))
 	for _, terminal := range list.Terminals {
-		if (managedOnly && terminal.Labels[labelManaged] != "true") || !ValidAddress(terminal.Address) {
+		if !opts.matches(terminal.Address) || (!opts.All && terminal.State == "finished") ||
+			(!opts.IncludeUnmanaged && terminal.Labels[labelManaged] != "true") {
 			continue
 		}
 		result = append(result, terminal)
@@ -185,7 +211,9 @@ func (s *session) list(ctx context.Context, all, managedOnly bool) ([]Terminal, 
 }
 
 // managed lists kwt-managed terminals on this machine, finished ones included.
-func (s *session) managed(ctx context.Context) ([]Terminal, error) { return s.list(ctx, true, true) }
+func (s *session) managed(ctx context.Context) ([]Terminal, error) {
+	return s.list(ctx, ListOptions{All: true})
+}
 
 func (s *session) get(ctx context.Context, address string) (*Terminal, error) {
 	if !ValidAddress(address) {
@@ -220,7 +248,7 @@ func (s *session) subscribe(ctx context.Context) error {
 	return s.call(ctx, "events.subscribe", map[string]any{}, nil)
 }
 
-func (s *session) changes(ctx context.Context, dirty chan<- struct{}, onNotification func()) error {
+func (s *session) changes(ctx context.Context, opts ListOptions, dirty, heartbeat chan<- struct{}, onNotification func()) error {
 	for {
 		if !s.scanner.Scan() {
 			err := s.scanner.Err()
@@ -239,13 +267,18 @@ func (s *session) changes(ctx context.Context, dirty chan<- struct{}, onNotifica
 		if err := json.Unmarshal(s.scanner.Bytes(), &message); err != nil {
 			return fmt.Errorf("herdr Core events: decode notification: %w", err)
 		}
-		if message.Method == "missed" ||
-			(message.Method == "event" && ValidAddress(message.Params.Terminal) &&
-				message.Params.Type != "size" && message.Params.Type != "foreground") {
-			select {
-			case dirty <- struct{}{}:
-			default:
-			}
+		var notify chan<- struct{}
+		switch {
+		case message.Method == "heartbeat":
+			notify = heartbeat
+		case message.Method == "missed" ||
+			(message.Method == "event" && opts.matches(message.Params.Terminal) &&
+				message.Params.Type != "size" && message.Params.Type != "foreground"):
+			notify = dirty
+		}
+		select {
+		case notify <- struct{}{}:
+		default:
 		}
 		if onNotification != nil {
 			onNotification()

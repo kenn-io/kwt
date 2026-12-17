@@ -1777,15 +1777,15 @@ such as `list`, `status`, `get`, and `exec`.
 ## `kwt herdr`
 
 Requires the Herdr Core CLI, `hc`, on `PATH`; this is separate from the older
-`herdr` multiplexer. Commands operate on the current local Core session. By
-default, `list` shows only terminals carrying `kwt.managed=true`; pass
-`--include-unmanaged` to include personal local terminals started outside kwt.
-Remote terminals are always excluded. `attach` and `kill` never act on
-unmanaged terminals. kwt does not install Core or change its settings.
+`herdr` multiplexer. By default, `list` shows local terminals carrying
+`kwt.managed=true`. Pass `--include-unmanaged` to include terminals started
+outside kwt. Only `list` can select another machine. `attach`, `rename` and
+`kill` act only on local managed terminals. kwt does not install Core or
+change its settings.
 
 ```sh
 kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach | --json] [--auto-cleanup] "command"
-kwt herdr list [--all] [--include-unmanaged] [--json | --csv] [--agent-status] [--watch]
+kwt herdr list [--machine name] [--all] [--include-unmanaged] [--json | --csv] [--agent-status] [--watch]
 kwt herdr attach <address-or-pattern>
 kwt herdr kill [<address-or-pattern> | --all] [--force] [--json]
 kwt herdr rename [--json] <address-or-pattern> -- <identifier>
@@ -1834,6 +1834,16 @@ A signal can also interrupt a change (exit 130 or 143). Inspect
 `kwt herdr list --all` before trying again. kwt never retries the change.
 
 `list` shows address, identifier, context, process state, and launch directory.
+Use `kwt herdr list --machine devbox --watch --json` to follow terminals on
+a machine already connected to Core. Only addresses on that machine appear,
+including the prefix, for example `devbox/t7`. The same `--all` and
+`--include-unmanaged` filters apply. Omit `--watch` for one snapshot.
+
+A connected machine with no matching terminals returns `[]` in JSON.
+If the machine is missing or disconnected, kwt names it on stderr and exits
+with an error. A watch checks the connection even on quiet heartbeats and
+refreshes the listing after missed events. kwt never connects the machine.
+
 Use `kwt herdr list --watch --agent-status` to follow an agent while its process
 stays live. The table and CSV append `source`, `agent_state`, `kind`, `progress`,
 and `message`. A `kwt` child record supplies all five columns when present.

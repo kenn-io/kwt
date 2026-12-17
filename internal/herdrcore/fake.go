@@ -30,6 +30,7 @@ type FakeCore struct {
 	socket      string
 	listener    net.Listener
 	terminals   []Terminal
+	machines    []map[string]string
 	next        int
 	calls       map[string]int
 	listAllArgs []bool
@@ -297,6 +298,8 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 			return nil, &RPCError{Message: "events.subscribe does not accept labels", Kind: "invalid_params"}
 		}
 		return map[string]any{"seq": 0, "terminals": []Terminal{}}, nil
+	case "machine.list":
+		return map[string]any{"machines": f.machines}, nil
 	case "terminal.list":
 		call := f.calls[method]
 		hook := f.beforeList
