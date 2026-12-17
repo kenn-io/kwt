@@ -355,6 +355,23 @@ func TestAttachRefusesProtectedWorkspace(t *testing.T) {
 	}
 }
 
+func TestAttachRefusesMissingAddress(t *testing.T) {
+	fake := StartFakeCore(t)
+	client, attached := standaloneClient(t, fake)
+	err := client.Attach(t.Context(), "t7")
+	if err == nil || !strings.Contains(err.Error(), `no matching Core terminal at "t7"; use --pattern to search labels and names`) || !hc.IsKind(err, "not_found") {
+		t.Fatalf("missing address error = %v", err)
+	}
+	if len(*attached) != 0 || fake.Calls("terminal.get") != 1 {
+		t.Fatalf("missing address attached = %v; terminal.get calls = %d", *attached, fake.Calls("terminal.get"))
+	}
+	fake.Fail("terminal.get", &RPCError{Kind: "unavailable", Message: "unavailable"})
+	err = client.Attach(t.Context(), "t7")
+	if !hc.IsKind(err, "unavailable") || strings.Contains(err.Error(), "--pattern") || len(*attached) != 0 {
+		t.Errorf("attach while Core is unavailable = %v, attached %v", err, *attached)
+	}
+}
+
 func TestResolveExactAddressWinsAndAmbiguityFails(t *testing.T) {
 	terminals := []Terminal{{Address: "t1", Labels: map[string]string{labelIdentifier: "auth"}}, {Address: "t2", Labels: map[string]string{labelIdentifier: "auth-tests"}}}
 	got, err := Resolve(terminals, "t1", false)
