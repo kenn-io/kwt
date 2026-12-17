@@ -1633,17 +1633,22 @@ func resolveFetchedRemoteSource(repo *git.Git, branch string) (string, error) {
 	return source, nil
 }
 
+func materializedHead(ctx context.Context, path, want string) (string, bool, error) {
+	got, err := git.NewOffline(ctx, path, nil).RunCommand("rev-parse", "HEAD")
+	got = strings.TrimSpace(got)
+	return got, strings.EqualFold(got, want), err
+}
+
 func verifyMaterializedHead(ctx context.Context, path string, info *dashboard.FleetInfo) error {
 	if info == nil || strings.TrimSpace(info.RemoteHead) == "" {
 		return nil
 	}
 	want := strings.TrimSpace(info.RemoteHead)
-	got, err := git.New(path).RunWithContext(ctx, "rev-parse", "HEAD")
+	got, match, err := materializedHead(ctx, path, want)
 	if err != nil {
 		return fmt.Errorf("could not verify synced head for %s; push or fetch it first: %w", info.Branch, err)
 	}
-	got = strings.TrimSpace(got)
-	if strings.EqualFold(got, want) {
+	if match {
 		return nil
 	}
 	return fmt.Errorf("synced %s at %s, but hub reported head %s; push or fetch the reported commit first", info.Branch, shortCommit(got), shortCommit(want))

@@ -91,6 +91,17 @@ func NewForInventory(
 	}
 }
 
+// NewOffline isolates repository routing and prevents lazy fetches, including
+// during checkout. Object IDs must name the original objects, not replacements.
+func NewOffline(ctx context.Context, dir string, protectedNames []string) *Git {
+	g := NewForInventory(ctx, dir, protectedNames)
+	g.environment = environmentWithOverrides(g.environment, map[string]string{
+		"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_NO_REPLACE_OBJECTS": "1",
+		"GIT_OPTIONAL_LOCKS": "0",
+	})
+	return g
+}
+
 func inventoryEnvironment(env, protectedNames []string) []string {
 	names := append(credentials.ProtectedNames(nil), protectedNames...)
 	filtered := credentials.StripEnvironment(env, names)
@@ -146,7 +157,13 @@ func (g *Git) RunWithContext(ctx context.Context, args ...string) (string, error
 
 // RunToWriterWithEnvironment streams Git stdout while keeping stderr bounded.
 func (g *Git) RunToWriterWithEnvironment(dst io.Writer, overrides map[string]string, args ...string) error {
+	return g.RunWithStreams(nil, dst, overrides, args...)
+}
+
+// RunWithStreams keeps binary stdin and stdout out of the command arguments.
+func (g *Git) RunWithStreams(src io.Reader, dst io.Writer, overrides map[string]string, args ...string) error {
 	cmd := g.command(args...)
+	cmd.Stdin = src
 	cmd.Dir = g.workDir
 	environment := os.Environ()
 	if g.environment != nil {
