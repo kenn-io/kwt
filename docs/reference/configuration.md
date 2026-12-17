@@ -242,12 +242,6 @@ cache and keep a separate `node_modules` in each worktree. If you symlink
 the whole directory, an install or deletion in one worktree can change what
 another worktree runs.
 
-In [an APFS trial](https://github.com/kenn-io/kwt/issues/325) with 32 local
-packages, cloning and checking a private copy took 466 ms before setup even
-started. A warm `npm install` on its own took 312 ms. Both are medians of
-eight runs on an M2 Pro. If you try a similar shortcut, time the full
-`kwt add -b` and the first test run on your project.
-
 ### Setup for existing branches and PR imports
 
 Set `setup_unreviewed_checkouts = true` on a repository setting to also run its
