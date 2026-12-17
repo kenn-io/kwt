@@ -47,46 +47,42 @@ func parseTakes(specs []string) ([]take, error) {
 	return takes, nil
 }
 
-func (m *Manager) checkTakeCopies(takes []take) error {
+func (m *Manager) takeCopyMatches() ([]string, error) {
 	if len(m.config.RepositorySettings) == 0 {
-		return nil
+		return nil, nil
 	}
 	root, err := m.git.GetMainRepositoryPath()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	setting := findRepoSetting(m.config.RepositorySettings, root)
 	if setting == nil {
-		return nil
+		return nil, nil
 	}
+	var files []string
 	for _, pattern := range setting.CopyFiles {
 		matches, err := copyFileMatches(root, pattern)
 		if err != nil {
-			return fmt.Errorf("copy_files: %w", err)
+			return nil, fmt.Errorf("copy_files: %w", err)
 		}
 		for _, file := range matches {
 			info, err := os.Stat(filepath.Join(root, file))
 			if err != nil {
-				return err
+				return nil, err
 			}
-			if info.IsDir() {
-				continue
-			}
-			for _, sel := range takes {
-				if overlaps(file, sel.path) {
-					return fmt.Errorf("copy_files match %q conflicts with --take %q", file, sel.path)
-				}
+			if !info.IsDir() {
+				files = append(files, file)
 			}
 		}
 	}
-	return nil
+	return files, nil
 }
 
-type takeSnapshot struct{ head, index, tree string }
+type takeSnapshot struct{ head, selected string }
 
 // Capture through a private index. Updating only the disk selections there
 // lets one Git patch carry both sources, including binary and mode changes.
-func captureTakes(ctx context.Context, root, dir string, takes []take, patch string) (takeSnapshot, error) {
+func captureTakes(ctx context.Context, root, dir string, takes []take, copies []string, patch string) (takeSnapshot, error) {
 	var snap takeSnapshot
 	g := git.NewWithContext(ctx, root)
 	head, err := g.RunWithContext(ctx, "rev-parse", "--verify", "HEAD^{commit}")
@@ -110,8 +106,20 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, patch str
 	if err := os.WriteFile(tmp, data, 0600); err != nil {
 		return snap, err
 	}
+	objects, err := g.RunWithContext(ctx, "rev-parse", "--git-path", "objects")
+	if err != nil {
+		return snap, err
+	}
+	objects = strings.TrimSpace(objects)
+	if !filepath.IsAbs(objects) {
+		objects = filepath.Join(root, objects)
+	}
+	privateObjects := filepath.Join(dir, "objects")
+	if err := os.MkdirAll(privateObjects, 0700); err != nil {
+		return snap, err
+	}
 	run := func(args ...string) ([]byte, error) {
-		return g.RunBytesWithEnvironment(map[string]string{"GIT_INDEX_FILE": tmp, "GIT_LITERAL_PATHSPECS": "1"}, args...)
+		return g.RunBytesWithEnvironment(map[string]string{"GIT_INDEX_FILE": tmp, "GIT_LITERAL_PATHSPECS": "1", "GIT_OBJECT_DIRECTORY": privateObjects, "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}, args...)
 	}
 	unmerged, err := run("ls-files", "-u", "-z")
 	if err != nil {
@@ -124,7 +132,7 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, patch str
 	if err != nil {
 		return snap, err
 	}
-	snap.index = strings.TrimSpace(string(tree))
+	indexTree := strings.TrimSpace(string(tree))
 	var paths, disk []string
 	for _, sel := range takes {
 		p := sel.path
@@ -138,14 +146,23 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, patch str
 		// A staged deletion may be absent from both the index and disk.
 		// Git add would reject its pathspec even though HEAD contains it.
 		if _, err := os.Lstat(filepath.Join(root, p)); os.IsNotExist(err) {
-			if _, err := run("rev-parse", "--verify", snap.index+":"+p); err != nil {
+			if _, err := run("rev-parse", "--verify", indexTree+":"+p); err != nil {
 				continue
 			}
 		}
 		disk = append(disk, p)
 	}
-	snap.tree = snap.index
+	selectedTree := indexTree
 	if len(disk) > 0 {
+		flags, err := run(append([]string{"ls-files", "-v", "-z", "--"}, disk...)...)
+		if err != nil {
+			return snap, err
+		}
+		for _, entry := range strings.Split(string(flags), "\x00") {
+			if len(entry) > 0 && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
+				return snap, fmt.Errorf("--take disk selection has an assume-unchanged or skip-worktree entry: %s", entry[2:])
+			}
+		}
 		if _, err := run(append([]string{"add", "-A", "--"}, disk...)...); err != nil {
 			return snap, err
 		}
@@ -153,23 +170,56 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, patch str
 		if err != nil {
 			return snap, err
 		}
-		snap.tree = strings.TrimSpace(string(tree))
+		selectedTree = strings.TrimSpace(string(tree))
 	}
 	for _, p := range paths {
 		if p == "." {
 			continue
 		}
-		if _, err := run("rev-parse", "--verify", snap.tree+":"+p); err != nil {
+		if _, err := run("rev-parse", "--verify", selectedTree+":"+p); err != nil {
 			if _, err := run("rev-parse", "--verify", snap.head+":"+p); err != nil {
 				return snap, fmt.Errorf("--take path %q absent from source and HEAD", p)
 			}
+		}
+	}
+	// Compare selected entries including their modes, while allowing unrelated index changes.
+	for _, p := range paths {
+		if p == "." {
+			snap.selected += selectedTree + "\x00"
+			continue
+		}
+		entry, err := run("ls-tree", "-z", selectedTree, "--", p)
+		if err != nil {
+			return snap, err
+		}
+		snap.selected += string(entry) + "\x00"
+	}
+	for _, file := range copies {
+		for _, sel := range takes {
+			if overlaps(file, sel.path) {
+				if _, err := run("cat-file", "-e", selectedTree+":"+file); err == nil {
+					return snap, fmt.Errorf("copy_files match %q conflicts with --take %q", file, sel.path)
+				}
+				if _, err := run("cat-file", "-e", snap.head+":"+file); err == nil {
+					return snap, fmt.Errorf("copy_files match %q conflicts with --take %q", file, sel.path)
+				}
+			}
+		}
+	}
+	raw, err := run(append([]string{"diff-tree", "-r", "--raw", "-z", "--no-renames", snap.head, selectedTree, "--"}, paths...)...)
+	if err != nil {
+		return snap, err
+	}
+	for _, entry := range strings.Split(string(raw), "\x00") {
+		if strings.HasPrefix(entry, ":160000 ") || strings.Contains(entry, " 160000 ") {
+			return snap, errors.New("--take cannot carry submodule commit changes")
 		}
 	}
 	if patch != "" {
 		// Write directly to the file so binary patches bypass the Git output limit.
 		args := []string{"diff-tree", "-r", "--binary", "--full-index", "--no-renames",
 			"--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
-			"--output=" + patch, snap.head, snap.tree, "--"}
+			"--output=" + patch, snap.head, selectedTree, "--"}
 		_, err = run(append(args, paths...)...)
 	}
 	return snap, err
@@ -181,7 +231,8 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	if err != nil {
 		return result, err
 	}
-	if err = m.checkTakeCopies(takes); err != nil {
+	copies, err := m.takeCopyMatches()
+	if err != nil {
 		return result, err
 	}
 	root, err := m.git.GetRepositoryPath()
@@ -194,7 +245,7 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	}
 	defer os.RemoveAll(dir)
 	patch := filepath.Join(dir, "changes.patch")
-	before, err := captureTakes(ctx, root, dir, takes, patch)
+	before, err := captureTakes(ctx, root, dir, takes, copies, patch)
 	if err != nil {
 		return result, fmt.Errorf("capture --take: %w", err)
 	}
@@ -203,7 +254,7 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	if err != nil {
 		return result, err
 	}
-	if err = m.applyTakes(ctx, root, result.Path, patch, takes, before); err == nil {
+	if err = m.applyTakes(ctx, root, result.Path, patch, takes, before, opts.takeCopies); err == nil {
 		return result, nil
 	}
 	// A canceled transfer must still clean up the acquired checkout.
@@ -216,23 +267,65 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	return shared.CreateResult{}, fmt.Errorf("apply --take: %w", err)
 }
 
-func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes []take, before takeSnapshot) error {
-	after, err := captureTakes(ctx, root, filepath.Dir(patch), takes, "")
+func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes []take, before takeSnapshot, finalCopies *[]string) error {
+	copies, err := m.takeCopyMatches()
+	if err != nil {
+		return err
+	}
+	after, err := captureTakes(ctx, root, filepath.Dir(patch), takes, copies, "")
 	if err != nil {
 		return err
 	}
 	if before != after {
 		return errors.New("--take input changed during creation")
 	}
-	if err := m.checkTakeCopies(takes); err != nil {
-		return err
+	if finalCopies != nil {
+		*finalCopies = copies
 	}
 	info, err := os.Stat(patch)
 	if err != nil {
 		return err
 	}
 	if info.Size() > 0 {
-		if _, err := git.NewWithContext(ctx, dst).RunWithContext(ctx, "apply", "--binary", "--whitespace=nowarn", patch); err != nil {
+		g := git.NewWithContext(ctx, dst)
+		indexPath, err := g.RunWithContext(ctx, "rev-parse", "--git-path", "index")
+		if err != nil {
+			return err
+		}
+		indexPath = strings.TrimSpace(indexPath)
+		if !filepath.IsAbs(indexPath) {
+			indexPath = filepath.Join(dst, indexPath)
+		}
+		data, err := os.ReadFile(indexPath)
+		if err != nil {
+			return err
+		}
+		privateIndex := filepath.Join(filepath.Dir(patch), "destination-index")
+		if err := os.WriteFile(privateIndex, data, 0600); err != nil {
+			return err
+		}
+		objects, err := g.RunWithContext(ctx, "rev-parse", "--git-path", "objects")
+		if err != nil {
+			return err
+		}
+		objects = strings.TrimSpace(objects)
+		if !filepath.IsAbs(objects) {
+			objects = filepath.Join(dst, objects)
+		}
+		env := map[string]string{"GIT_INDEX_FILE": privateIndex, "GIT_OBJECT_DIRECTORY": filepath.Join(filepath.Dir(patch), "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
+		run := func(args ...string) ([]byte, error) { return g.RunBytesWithEnvironment(env, args...) }
+		if _, err := run("apply", "--cached", "--binary", "--whitespace=nowarn", patch); err != nil {
+			return err
+		}
+		tree, err := run("write-tree")
+		if err != nil {
+			return err
+		}
+		// Start from the real checkout index so read-tree refuses to overwrite dirty files.
+		if err := os.WriteFile(privateIndex, data, 0600); err != nil {
+			return err
+		}
+		if _, err := run("read-tree", "-m", "-u", before.head, strings.TrimSpace(string(tree))); err != nil {
 			return err
 		}
 	}
