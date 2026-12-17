@@ -427,6 +427,24 @@ func TestHerdrListRejectsConflictingFormats(t *testing.T) {
 	require.Error(t, cmd.Execute())
 }
 
+func TestHerdrListCSVPreservesDefaultFields(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	fields := []string{"address\t1", "id\t1", "context\t1", "live\tstate", "C:\\work\\new\tproject"}
+	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{
+		Address: fields[0], Labels: map[string]string{"kwt.identifier": fields[1], "kwt.context": fields[2]},
+		State: fields[3], Directory: fields[4],
+	}}}
+	for _, flags := range [][]string{{"--csv"}, {"--csv", "--agent-status"}} {
+		out, _, err := executeHerdr(t, t.Context(), f, "", append([]string{"list"}, flags...)...)
+		require.NoError(t, err)
+		rows, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+		require.NoError(t, err)
+		require.Len(t, rows, 2)
+		require.GreaterOrEqual(t, len(rows[1]), len(fields))
+		assert.Equal(t, fields, rows[1][:len(fields)])
+	}
+}
+
 func TestHerdrListEscapesAgentFields(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
 	message := "quote\"\nline \\n end"

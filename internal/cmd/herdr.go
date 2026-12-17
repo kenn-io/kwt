@@ -254,12 +254,6 @@ func herdrTerminalColumns(terminal herdrcore.Terminal, agentStatus bool) []strin
 			fields = append(fields, escaped.String())
 		}
 	}
-	for i, field := range fields[:5] {
-		if strings.IndexFunc(field, unicode.IsControl) >= 0 {
-			quoted := strconv.Quote(field)
-			fields[i] = quoted[1 : len(quoted)-1]
-		}
-	}
 	return fields
 }
 
