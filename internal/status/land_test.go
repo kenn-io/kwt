@@ -86,6 +86,8 @@ func TestLandCheckPathCollisions(t *testing.T) {
 		{"a/b", "a", true},
 		{"ab", "a/b", false},
 		{"a/b", "a/c", false},
+		{"nested/", "nested", true},
+		{"nested/", "nested/file", true},
 	} {
 		assert.Equal(t, tc.want, pathsCollide(tc.local, tc.incoming), "%q and %q", tc.local, tc.incoming)
 	}
@@ -117,4 +119,101 @@ func TestLandCheckBothRenamePaths(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.TargetCollisions, 1)
 	assert.Equal(t, []string{"new.txt", "tracked.txt"}, result.TargetCollisions[0].IncomingPaths)
+}
+
+func TestLandCheckReviewRegressions(t *testing.T) {
+	t.Run("directory and case collisions", func(t *testing.T) {
+		target, source, _, _ := newInspectionTestWorktrees(t)
+		runStatusTestGit(t, target, "config", "core.ignorecase", "true")
+		require.NoError(t, os.Mkdir(filepath.Join(source, "nested"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(source, "nested", "file"), []byte("x"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(source, "readme"), []byte("x"), 0o644))
+		runStatusTestGit(t, source, "add", "nested", "readme")
+		runStatusTestGit(t, source, "commit", "-m", "incoming")
+		require.NoError(t, os.Mkdir(filepath.Join(target, "nested"), 0o755))
+		runStatusTestGit(t, filepath.Join(target, "nested"), "init")
+		require.NoError(t, os.WriteFile(filepath.Join(target, "README"), []byte("x"), 0o644))
+		result, err := CheckLand(t.Context(), source, target, nil)
+		require.NoError(t, err)
+		require.Len(t, result.TargetCollisions, 2)
+		assert.Empty(t, result.TargetUnrelated)
+		runStatusTestGit(t, target, "config", "core.ignorecase", "false")
+		result, err = CheckLand(t.Context(), source, target, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"README"}, changePaths(result.TargetUnrelated))
+	})
+	t.Run("invalid target", func(t *testing.T) {
+		target, source, _, _ := newInspectionTestWorktrees(t)
+		for _, path := range []string{filepath.Join(target, "missing"), t.TempDir()} {
+			_, err := CheckLand(t.Context(), source, path, nil)
+			require.True(t, service.IsCode(err, service.NotFound), "%s: %v", path, err)
+		}
+	})
+	t.Run("unrelated histories", func(t *testing.T) {
+		target, source, _, _ := newInspectionTestWorktrees(t)
+		runStatusTestGit(t, source, "checkout", "--orphan", "orphan")
+		require.NoError(t, os.WriteFile(filepath.Join(source, "incoming"), []byte("source"), 0o644))
+		runStatusTestGit(t, source, "add", "incoming")
+		runStatusTestGit(t, source, "commit", "-m", "orphan")
+		require.NoError(t, os.WriteFile(filepath.Join(target, "incoming"), []byte("local"), 0o644))
+		result, err := CheckLand(t.Context(), source, target, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "diverged", result.Ancestry)
+		require.Len(t, result.TargetCollisions, 1)
+		assert.Equal(t, []string{"incoming"}, result.TargetCollisions[0].IncomingPaths)
+	})
+	t.Run("root alias and retarget", func(t *testing.T) {
+		target, source, _, _ := newInspectionTestWorktrees(t)
+		alias := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(source, alias); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		_, err := CheckLand(t.Context(), alias, target, nil)
+		require.NoError(t, err)
+		collect := func(ctx context.Context, path string, names []string) (ChangeSet, error) {
+			result, err := CollectChanges(ctx, path, names)
+			if path == alias {
+				require.NoError(t, os.Remove(alias))
+				require.NoError(t, os.Symlink(target, alias))
+			}
+			return result, err
+		}
+		_, err = checkLand(t.Context(), alias, target, nil, collect)
+		require.True(t, service.IsCode(err, service.RegistrationChanged), "%v", err)
+	})
+	t.Run("invalid local path encoding", func(t *testing.T) {
+		target, source, _, _ := newInspectionTestWorktrees(t)
+		collect := func(context.Context, string, []string) (ChangeSet, error) {
+			return ChangeSet{Files: []FileChange{{Path: string([]byte{0xff})}}}, nil
+		}
+		_, err := checkLand(t.Context(), source, target, nil, collect)
+		require.True(t, service.IsCode(err, service.InspectionFailed), "%v", err)
+	})
+}
+
+func TestLandCheckSubmoduleIgnore(t *testing.T) {
+	target, source, _, _ := newInspectionTestWorktrees(t)
+	sub := newChangesTestRepository(t)
+	runStatusTestGit(t, target, "-c", "protocol.file.allow=always", "submodule", "add", sub, "sub")
+	runStatusTestGit(t, target, "commit", "-am", "add submodule")
+	runStatusTestGit(t, source, "reset", "--hard", "main")
+	runStatusTestGit(t, source, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+	require.NoError(t, os.WriteFile(filepath.Join(sub, "another"), []byte("new"), 0o644))
+	runStatusTestGit(t, sub, "add", "another")
+	runStatusTestGit(t, sub, "commit", "-m", "advance")
+	runStatusTestGit(t, filepath.Join(source, "sub"), "-c", "protocol.file.allow=always", "fetch", "origin")
+	runStatusTestGit(t, filepath.Join(source, "sub"), "checkout", "FETCH_HEAD")
+	runStatusTestGit(t, source, "add", "sub")
+	runStatusTestGit(t, source, "commit", "-m", "advance submodule")
+	require.NoError(t, os.WriteFile(filepath.Join(target, "sub", "local"), []byte("dirty"), 0o644))
+	runStatusTestGit(t, target, "config", "diff.ignoreSubmodules", "all")
+	runStatusTestGit(t, target, "config", "submodule.sub.ignore", "all")
+	result, err := CheckLand(t.Context(), source, target, nil)
+	require.NoError(t, err)
+	require.Len(t, result.TargetCollisions, 1)
+	assert.Equal(t, "sub", result.TargetCollisions[0].Path)
+	assert.Equal(t, []string{"sub"}, result.TargetCollisions[0].IncomingPaths)
+	changes, err := CollectChanges(t.Context(), target, nil)
+	require.NoError(t, err)
+	assert.Empty(t, changes.Files)
 }

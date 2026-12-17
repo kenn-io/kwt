@@ -36,7 +36,7 @@ underlying tmux error.
 | `kwt open`       | Open a workspace session or split a tmux pane into it.                           |
 | `kwt list`       | List worktrees.                                                                  |
 | `kwt status`     | Show Git status, sync state, and activity.                                       |
-| `kwt land`       | Check a fast-forward between two local worktrees.                                 |
+| `kwt land`       | Check a fast-forward between two local worktrees.                                |
 | `kwt changes`    | Inspect changed files in one exact worktree.                                     |
 | `kwt projects`   | List, add, recover, or remove registered project repos.                          |
 | `kwt pr`         | Discover, import, and attach to GitHub pull requests.                            |
@@ -637,7 +637,8 @@ kwt land --check ../feature --into . --json
 Before bringing an agent's commits into your branch, check what would
 come across and which local files overlap. Use two distinct worktree roots
 registered with the same Git repository. Both need a commit and the target
-must have a branch checked out. All three flags are required.
+must have a branch checked out. Root symlink aliases are accepted. All three
+flags are required. Registration verification requires Git 2.31 or newer.
 
 For example, the agent may still have an uncommitted note while your
 untracked file `docs` occupies a path that needs to become a directory.
@@ -676,8 +677,9 @@ untracked file `docs` occupies a path that needs to become a directory.
   use the same staged, working tree and untracked states as `kwt changes`.
   Ignored files are excluded.
 - `target_collisions` lists possible blockers. Incoming paths are changes
-  from the merge base to the source. Matching is case-sensitive and includes
-  both sides of a rename and file/directory overlaps. Git may accept an
+  from the merge base to the source, or between the target and source trees
+  when their histories are unrelated. Matching follows `core.ignorecase` and
+  includes both sides of a rename and file/directory overlaps. Git may accept an
   overlap if the index already matches the incoming content.
 - `target_unrelated` means no path overlap. Check for `conflicted` entries
   here too, since an unmerged index can still prevent a merge.
@@ -692,7 +694,8 @@ Git separately to merge.
 Exit 0 means inspection completed, including when it found blockers.
 Invalid inputs and missing registrations return `invalid_request` or
 `not_found` (exit 2). A detected change returns retryable
-`registration_changed`. An incomplete check returns `inspection_failed`.
+`registration_changed`. An incomplete check, including one containing
+non-UTF-8 file paths, returns `inspection_failed`.
 Both exit 1 and discard the snapshot.
 
 ## `kwt changes`

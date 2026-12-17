@@ -3,6 +3,7 @@ package status
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -42,7 +43,15 @@ type LandCollision struct {
 }
 
 func CheckLand(ctx context.Context, source, target string, names []string) (LandCheck, error) {
-	return checkLand(ctx, source, target, names, CollectChanges)
+	return checkLand(ctx, source, target, names, collectLandChanges)
+}
+
+func collectLandChanges(ctx context.Context, path string, names []string) (ChangeSet, error) {
+	return collectChanges(ctx, path, names, func(ctx context.Context, path string, names []string) ([]byte, error) {
+		return git.NewForInventory(ctx, path, names).RunBytesWithEnvironment(
+			map[string]string{"GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"},
+			"status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none")
+	})
 }
 
 func checkLand(ctx context.Context, source, target string, names []string,
@@ -119,7 +128,20 @@ func landHistory(g *git.Git, target, source string) (string, []string, error) {
 	if ahead != 0 {
 		ancestry = "diverged"
 	}
-	diff, err := landGit(g, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", revisions, "--")
+	diffRevisions := []string{revisions}
+	if ancestry == "diverged" {
+		_, baseErr := landGit(g, "merge-base", target, source)
+		if baseErr != nil {
+			if exit, ok := errors.AsType[*exec.ExitError](baseErr); !ok || exit.ExitCode() != 1 {
+				return "", nil, baseErr
+			}
+			diffRevisions = []string{target, source}
+		}
+	}
+	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "--name-only", "-z"}
+	args = append(args, diffRevisions...)
+	args = append(args, "--")
+	diff, err := landGit(g, args...)
 	if err != nil || diff == "" {
 		return ancestry, nil, err
 	}
@@ -133,16 +155,21 @@ func landHistory(g *git.Git, target, source string) (string, []string, error) {
 }
 
 func pathsCollide(a, b string) bool {
+	a, b = strings.TrimSuffix(a, "/"), strings.TrimSuffix(b, "/")
 	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
-func (result *LandCheck) classify(files []FileChange, incoming []string) {
+func (result *LandCheck) classify(files []FileChange, incoming []string, ignoreCase bool) {
 	result.TargetCollisions = []LandCollision{}
 	result.TargetUnrelated = []FileChange{}
 	for _, file := range files {
 		var matches []string
 		for _, path := range incoming {
-			if pathsCollide(file.Path, path) || (file.OriginalPath != "" && pathsCollide(file.OriginalPath, path)) {
+			localPath, originalPath, incomingPath := file.Path, file.OriginalPath, path
+			if ignoreCase {
+				localPath, originalPath, incomingPath = strings.ToLower(localPath), strings.ToLower(originalPath), strings.ToLower(incomingPath)
+			}
+			if pathsCollide(localPath, incomingPath) || (originalPath != "" && pathsCollide(originalPath, incomingPath)) {
 				matches = append(matches, path)
 			}
 		}
@@ -157,8 +184,16 @@ func (result *LandCheck) classify(files []FileChange, incoming []string) {
 func inspectLand(ctx context.Context, source, target string, names []string,
 	collect func(context.Context, string, []string) (ChangeSet, error),
 ) (LandCheck, error) {
+	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
+		return LandCheck{}, service.NewError(service.NotFound, "target is not a worktree", false, nil, err)
+	} else if err != nil {
+		return LandCheck{}, err
+	}
 	repo, err := git.NewForInventory(ctx, target, names).WorktreeRepository(ctx, nil)
 	if err != nil {
+		if _, ok := errors.AsType[*exec.ExitError](err); ok && worktree.IsCheckoutAbsent(err) {
+			return LandCheck{}, service.NewError(service.NotFound, "target is not a worktree", false, nil, err)
+		}
 		return LandCheck{}, err
 	}
 	src, err := observeLand(ctx, repo, source, "source", names)
@@ -180,6 +215,20 @@ func inspectLand(ctx context.Context, source, target string, names []string,
 	if err != nil {
 		return LandCheck{}, err
 	}
+	for _, files := range [][]FileChange{pending.Files, local.Files} {
+		for _, file := range files {
+			if !utf8.ValidString(file.Path) || !utf8.ValidString(file.OriginalPath) {
+				return LandCheck{}, inspectionFailure(nil)
+			}
+		}
+	}
+	caseConfig, err := landGit(git.NewForInventory(ctx, target, names), "config", "--bool", "--get", "core.ignorecase")
+	if err != nil {
+		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
+			return LandCheck{}, err
+		}
+	}
+	ignoreCase := strings.TrimSpace(caseConfig) == "true"
 	ancestry, incoming, err := landHistory(git.NewForInventory(ctx, target, names), dst.Head, src.Head)
 	if err != nil {
 		return LandCheck{}, err
@@ -188,7 +237,7 @@ func inspectLand(ctx context.Context, source, target string, names []string,
 		Source: src.LandWorktree, Target: dst.LandWorktree,
 		SourceChanges: pending.Files, Ancestry: ancestry,
 	}
-	result.classify(local.Files, incoming)
+	result.classify(local.Files, incoming, ignoreCase)
 	for _, before := range []landObservation{src, dst} {
 		after, err := observeLand(ctx, repo, before.Path, before.role, names)
 		if err != nil && !service.IsCode(err, service.InvalidRequest) && !service.IsCode(err, service.NotFound) && !inspectionRegistrationDidChange(err) {
@@ -209,7 +258,14 @@ type landObservation struct {
 }
 
 func observeLand(ctx context.Context, repo *worktree.Repository, path, role string, names []string) (landObservation, error) {
-	reg, err := repo.ObserveWorktree(ctx, path)
+	resolved, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return landObservation{}, service.NewError(service.NotFound, role+" is not an exact worktree of the target repository", false, nil, err)
+	}
+	if err != nil {
+		return landObservation{}, err
+	}
+	reg, err := repo.ObserveWorktree(ctx, resolved)
 	if err != nil {
 		return landObservation{}, err
 	}
