@@ -414,6 +414,24 @@ When `kwt add -b` creates a branch, it fetches `origin` and starts from its
 default branch. If that remote base is unavailable, it falls back to local
 `main`, then `master`, then the branch checked out in the primary worktree.
 
+To start at the current checkout's `HEAD` and bring selected changes along,
+repeat `--take` with `-b`:
+
+```sh
+kwt add -b spike --take :pkg --take .:README.md
+```
+
+This takes the staged version of everything under `pkg` and the version of
+`README.md` on disk. Both arrive unstaged before setup or workspace launch.
+The source index and working files stay as they were. Disk selections include
+untracked files unless Git ignores them.
+
+Use literal paths from the repository root with forward slashes. Omit the
+path (`:` or `.:`) to select the whole checkout. Paths cannot overlap or
+contain `.` or `..` components. An unmerged index, a conflicting `copy_files`
+match, or input changes detected during creation stop the operation before
+setup. You cannot combine `--take` with `--from` or `-i`.
+
 `kwt add <branch>` checks out an existing local branch. Use
 `kwt add --from <remote-ref> <branch>` when a remote candidate must become a
 local tracking branch. Shorthand such as `origin/topic` is accepted, but kwt
