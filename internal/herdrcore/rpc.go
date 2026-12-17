@@ -9,6 +9,23 @@ import (
 	"io"
 )
 
+// ErrOutcomeUncertain means Core may have applied a mutation. Inspect before retrying.
+var ErrOutcomeUncertain = errors.New("Herdr Core mutation outcome is uncertain")
+
+// Keep the original diagnostic and cause for non-JSON callers.
+type uncertainError struct{ error }
+
+func (e uncertainError) Unwrap() error        { return e.error }
+func (e uncertainError) Is(target error) bool { return target == ErrOutcomeUncertain }
+
+func noReply(method string, err error) error {
+	switch method {
+	case "terminal.run", "terminal.label", "terminal.kill", "terminal.rm":
+		return uncertainError{err}
+	}
+	return err
+}
+
 // RPCError is an error Core returned for one call. Kind is Core's stable
 // error kind, such as not_found, name_taken or live.
 type RPCError struct {
@@ -78,15 +95,19 @@ func (s *session) call(ctx context.Context, method string, params, result any) e
 	if err != nil {
 		return err
 	}
-	if _, err := s.writer.Write(append(request, '\n')); err != nil {
-		return fmt.Errorf("herdr Core %s: %w", method, contextOr(ctx, err))
+	if n, err := s.writer.Write(append(request, '\n')); err != nil {
+		err = fmt.Errorf("herdr Core %s: %w", method, contextOr(ctx, err))
+		if n == 0 {
+			return err
+		}
+		return noReply(method, err)
 	}
 	if !s.scanner.Scan() {
 		err := s.scanner.Err()
 		if err == nil {
 			err = io.ErrUnexpectedEOF
 		}
-		return fmt.Errorf("herdr Core %s: connection closed: %w", method, contextOr(ctx, err))
+		return noReply(method, fmt.Errorf("herdr Core %s: connection closed: %w", method, contextOr(ctx, err)))
 	}
 	var reply struct {
 		ID     int             `json:"id"`
@@ -101,19 +122,22 @@ func (s *session) call(ctx context.Context, method string, params, result any) e
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(s.scanner.Bytes(), &reply); err != nil {
-		return fmt.Errorf("herdr Core %s: decode reply: %w", method, err)
+		return noReply(method, fmt.Errorf("herdr Core %s: decode reply: %w", method, err))
 	}
 	if reply.ID != s.id {
-		return fmt.Errorf("herdr Core %s: reply id %d does not match request %d", method, reply.ID, s.id)
+		return noReply(method, fmt.Errorf("herdr Core %s: reply id %d does not match request %d", method, reply.ID, s.id))
 	}
 	if reply.Error != nil {
 		return &RPCError{Method: method, Code: reply.Error.Code, Message: reply.Error.Message, Kind: reply.Error.Data.Kind, Hint: reply.Error.Data.Hint}
+	}
+	if len(reply.Result) == 0 {
+		return noReply(method, fmt.Errorf("herdr Core %s: missing result", method))
 	}
 	if result == nil {
 		return nil
 	}
 	if err := json.Unmarshal(reply.Result, result); err != nil {
-		return fmt.Errorf("herdr Core %s: decode result: %w", method, err)
+		return noReply(method, fmt.Errorf("herdr Core %s: decode result: %w", method, err))
 	}
 	return nil
 }
@@ -175,7 +199,7 @@ func (s *session) run(ctx context.Context, params map[string]any) (*Terminal, er
 		return nil, err
 	}
 	if !ValidAddress(terminal.Address) {
-		return nil, fmt.Errorf("herdr Core returned an invalid launch record")
+		return nil, uncertainError{fmt.Errorf("herdr Core returned an invalid launch record")}
 	}
 	return &terminal, nil
 }

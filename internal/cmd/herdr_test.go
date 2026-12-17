@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,10 +20,14 @@ import (
 
 type fakeHerdrClient struct {
 	sessions      []herdrcore.Terminal
+	launch        *herdrcore.Terminal
+	lists         int
 	opts          herdrcore.RunOptions
 	listUnmanaged bool
 	attached      string
 	killed        []string
+	onKill        func(string) error
+	renameErr     error
 	renameAddress string
 	renameID      string
 	err           error
@@ -31,9 +36,13 @@ type fakeHerdrClient struct {
 
 func (f *fakeHerdrClient) Run(ctx context.Context, opts herdrcore.RunOptions) (*herdrcore.Terminal, error) {
 	f.opts = opts
+	if f.launch != nil {
+		return f.launch, f.err
+	}
 	return &herdrcore.Terminal{Address: "t1", State: "live"}, f.err
 }
 func (f *fakeHerdrClient) List(_ context.Context, _, unmanaged bool) ([]herdrcore.Terminal, error) {
+	f.lists++
 	f.listUnmanaged = unmanaged
 	return f.sessions, f.err
 }
@@ -48,11 +57,14 @@ func (f *fakeHerdrClient) Attach(ctx context.Context, address string) error {
 }
 func (f *fakeHerdrClient) Kill(ctx context.Context, address string) error {
 	f.killed = append(f.killed, address)
+	if f.onKill != nil {
+		return f.onKill(address)
+	}
 	return f.err
 }
 func (f *fakeHerdrClient) Rename(ctx context.Context, address, identifier string) error {
 	f.renameAddress, f.renameID = address, identifier
-	return f.err
+	return f.renameErr
 }
 
 func TestHerdrRename(t *testing.T) {
@@ -74,6 +86,112 @@ func TestHerdrRename(t *testing.T) {
 	cmd.SetArgs([]string{"rename", "t1"})
 	assert.Error(t, cmd.Execute())
 	assert.Empty(t, f.renameAddress)
+}
+
+func executeHerdr(t *testing.T, ctx context.Context, client *fakeHerdrClient, input string, args ...string) (string, string, error) {
+	t.Helper()
+	cmd := newHerdrCommand(client)
+	cmd.SilenceUsage = rootCmd.SilenceUsage
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetIn(strings.NewReader(input))
+	cmd.SetContext(ctx)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return stdout.String(), stderr.String(), err
+}
+
+func TestHerdrRunJSON(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	client := &fakeHerdrClient{}
+	for _, address := range []string{"t7", "t9"} {
+		client.launch = &herdrcore.Terminal{
+			Address: address, Directory: "/repo", Labels: map[string]string{"kwt.identifier": "-dev"},
+		}
+		out, _, err := executeHerdr(t, t.Context(), client, "", "run", "--json", "--id=-dev", "true")
+		require.NoError(t, err)
+		assert.Equal(t, "-dev", client.opts.Identifier)
+		assert.JSONEq(t, `{"address":"`+address+`","identifier":"-dev","cwd":"/repo"}`, out)
+	}
+	assert.Zero(t, client.lists)
+
+	client = &fakeHerdrClient{}
+	_, _, err := executeHerdr(t, t.Context(), client, "", "run", "--json", "--no-detach", "true")
+	require.Error(t, err)
+	assert.Empty(t, client.opts.Command)
+}
+
+func TestHerdrRenameJSON(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	client := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t2", Labels: map[string]string{"kwt.identifier": "dev"}}}}
+	out, _, err := executeHerdr(t, t.Context(), client, "", "rename", "--json", "dev", "--", "-api")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"address":"t2","identifier":"-api"}`, out)
+	assert.Equal(t, "t2", client.renameAddress)
+	assert.Equal(t, "-api", client.renameID)
+	assert.Equal(t, 1, client.lists)
+}
+
+func TestHerdrKillJSON(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	client := &fakeHerdrClient{}
+	run := func(input string) (string, string, error) {
+		return executeHerdr(t, t.Context(), client, input, "kill", "--all", "--json")
+	}
+	out, prompt, err := run("")
+	require.NoError(t, err)
+	assert.JSONEq(t, `[]`, out)
+	assert.Empty(t, prompt)
+	client.sessions = []herdrcore.Terminal{{Address: "t1", Labels: map[string]string{"kwt.identifier": "dev"}}}
+	out, prompt, err = run("n\n")
+	require.NoError(t, err)
+	assert.Contains(t, prompt, "t1 dev")
+	assert.Contains(t, prompt, "Continue?")
+	assert.JSONEq(t, `[{"address":"t1","identifier":"dev","outcome":"not_attempted"}]`, out)
+	assert.Empty(t, client.killed)
+	out, _, err = run("yes\n")
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"address":"t1","identifier":"dev","outcome":"removed"}]`, out)
+	assert.Equal(t, []string{"t1"}, client.killed)
+	assert.False(t, client.listUnmanaged)
+}
+
+func TestHerdrKillJSONPartial(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	for _, tc := range []struct {
+		name    string
+		cancel  bool
+		outcome string
+		killed  []string
+	}{
+		{"refusal", false, `"outcome":"failed","error":"refused"`, []string{"t1", "t2"}},
+		{"cancel", true, `"outcome":"not_attempted"`, []string{"t1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			client := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t1"}, {Address: "t2"}, {Address: "t3"}}}
+			client.onKill = func(address string) error {
+				if address == "t2" {
+					return errors.New("refused")
+				}
+				if tc.cancel {
+					cancel()
+				}
+				return nil
+			}
+			out, _, err := executeHerdr(t, ctx, client, "", "kill", "--all", "--force", "--json")
+			require.Error(t, err)
+			if tc.cancel {
+				require.ErrorIs(t, err, context.Canceled)
+			}
+			assert.Equal(t, tc.killed, client.killed)
+			assert.JSONEq(t, `[{"address":"t1","identifier":"","outcome":"removed"},
+				{"address":"t2","identifier":"",`+tc.outcome+`},
+				{"address":"t3","identifier":"","outcome":"not_attempted"}]`, out)
+		})
+	}
 }
 
 func TestHerdrRunWorktreeAndDetach(t *testing.T) {
@@ -330,4 +448,50 @@ func TestHerdrAttachRefusesProtectedWorkspace(t *testing.T) {
 	cmd.SetArgs([]string{"attach", "t91"})
 	require.ErrorContains(t, cmd.Execute(), "pr attach")
 	assert.Empty(t, f.attached)
+}
+
+func TestHerdrJSONLostReply(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	for _, args := range [][]string{{"run", "--json", "true"}, {"rename", "--json", "t1", "--", "dev"}, {"kill", "--json", "--force", "t1"}} {
+		t.Run(args[0], func(t *testing.T) {
+			client := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t1"}}}
+			lost := herdrcore.ErrOutcomeUncertain
+			switch args[0] {
+			case "run":
+				client.err = lost
+			case "rename":
+				client.renameErr = lost
+			case "kill":
+				client.onKill = func(string) error { return lost }
+			}
+			out, _, err := executeHerdr(t, t.Context(), client, "", args...)
+			assertExitCode(t, err, 4)
+			require.ErrorIs(t, err, lost)
+			if args[0] == "kill" {
+				assert.Equal(t, []string{"t1"}, client.killed)
+				assert.JSONEq(t, `[{"address":"t1","identifier":"","outcome":"uncertain","error":"`+lost.Error()+`"}]`, out)
+			} else {
+				assert.Empty(t, out)
+			}
+		})
+	}
+}
+
+func TestHerdrJSONOutputFailure(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	for _, args := range [][]string{{"run", "--json", "true"}, {"rename", "--json", "t1", "--", "dev"}, {"kill", "--json", "--force", "t1"}} {
+		t.Run(args[0], func(t *testing.T) {
+			reader, writer := io.Pipe()
+			require.NoError(t, reader.Close())
+			cmd := newHerdrCommand(&fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t1"}}})
+			cmd.SetContext(t.Context())
+			cmd.SetArgs(args)
+			cmd.SetOut(writer)
+			cmd.SetErr(io.Discard)
+			cmd.SilenceUsage = true
+			err := cmd.Execute()
+			require.ErrorIs(t, err, io.ErrClosedPipe)
+			assertExitCode(t, err, 4)
+		})
+	}
 }

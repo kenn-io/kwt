@@ -1,6 +1,7 @@
 package herdrcore
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -449,5 +450,90 @@ func TestStrippedEnvironmentRemovesCredentials(t *testing.T) {
 		if name == "CUSTOM_TOKEN" || name == "KWT_GITHUB_TOKEN" {
 			t.Fatalf("protected variable inherited: %s", name)
 		}
+	}
+}
+
+func TestMutationOutcome(t *testing.T) {
+	for _, method := range []string{"terminal.run", "terminal.label", "terminal.kill", "terminal.rm"} {
+		t.Run(method, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			client, _ := standaloneClient(t, fake)
+			if method != "terminal.run" {
+				fake.Add(Terminal{Address: "t1", Labels: map[string]string{labelManaged: "true"}})
+			}
+			mutate := func(ctx context.Context) error {
+				switch method {
+				case "terminal.run":
+					_, err := client.Run(ctx, RunOptions{Executable: "kwt", Directory: "/repo", Command: "true"})
+					return err
+				case "terminal.label":
+					return client.Rename(ctx, "t1", "changed")
+				default:
+					return client.Kill(ctx, "t1")
+				}
+			}
+
+			fake.Fail(method, &RPCError{Kind: "refused", Message: "refused"})
+			if err := mutate(t.Context()); !IsKind(err, "refused") || errors.Is(err, ErrOutcomeUncertain) {
+				t.Fatalf("refusal: %v", err)
+			}
+			fake.Fail(method, nil)
+			fake.DropReply(method)
+			if err := mutate(t.Context()); !errors.Is(err, ErrOutcomeUncertain) {
+				t.Fatalf("lost reply: %v", err)
+			}
+			if got := fake.Calls(method); got != 2 {
+				t.Fatalf("%s called %d times, want one refusal and one lost reply", method, got)
+			}
+			records := fake.Terminals()
+			switch method {
+			case "terminal.run":
+				if len(records) != 1 {
+					t.Fatalf("launch: %+v", records)
+				}
+			case "terminal.label":
+				if records[0].Identifier() != "changed" {
+					t.Fatalf("rename: %+v", records)
+				}
+			case "terminal.kill":
+				if !records[0].Finished() {
+					t.Fatalf("kill: %+v", records)
+				}
+			case "terminal.rm":
+				if len(records) != 0 {
+					t.Fatalf("remove: %+v", records)
+				}
+			}
+		})
+	}
+}
+
+func TestMutationReplyBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, reply string
+		cancel, uncertain   bool
+	}{
+		{"before dispatch", "terminal.label", "", true, false},
+		{"read failure", "terminal.get", "", false, false},
+		{"mismatched refusal", "terminal.label", `{"id":2,"error":{"message":"no"}}`, false, true},
+		{"missing result", "terminal.kill", `{"id":1}`, false, true},
+		{"malformed reply", "terminal.rm", `{`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			var sent strings.Builder
+			s := &session{scanner: bufio.NewScanner(strings.NewReader(tc.reply)), writer: &sent}
+			err := s.call(ctx, tc.method, nil, nil)
+			if err == nil || errors.Is(err, ErrOutcomeUncertain) != tc.uncertain {
+				t.Fatalf("call error: %v, want uncertain=%v", err, tc.uncertain)
+			}
+			if tc.cancel && (!errors.Is(err, context.Canceled) || sent.Len() != 0) {
+				t.Fatalf("canceled call: %q, %v", sent.String(), err)
+			}
+		})
 	}
 }

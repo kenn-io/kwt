@@ -40,6 +40,7 @@ Requires hc (Herdr Core), separate from the older herdr multiplexer.
 Terminals outlive kwt. Finished commands retain Core's history by default.
 Workspace commands use workspace.backend; tmux remains the default.`,
 		Example: `  kwt herdr run -w feature/auth --id dev "npm run dev"
+  kwt herdr run --json --id tests "make test"
   kwt herdr list --all --json
   kwt herdr attach dev
   kwt herdr kill dev
@@ -51,7 +52,7 @@ Workspace commands use workspace.backend; tmux remains the default.`,
 
 func newHerdrRunCommand(client herdrClient) *cobra.Command {
 	var worktree, identifier, sessionContext string
-	var attach, cleanup bool
+	var attach, cleanup, asJSON bool
 	command := &cobra.Command{
 		Use: "run [flags] [--] command", Short: "Run a shell command in a persistent Core terminal",
 		Long: `Start a detached Core terminal in the current directory or a selected worktree.
@@ -88,7 +89,12 @@ replacement shell. On a launch error, inspect list --all before retrying.`,
 				ProtectedNames: credentials.ProtectedNames(cfg), AutoCleanup: cleanup,
 			})
 			if err != nil {
-				return err
+				return herdrMutationError(err, asJSON)
+			}
+			if asJSON {
+				return writeHerdrResult(cmd, map[string]string{
+					"address": terminal.Address, "identifier": terminal.Identifier(), "cwd": terminal.Directory,
+				}, nil)
 			}
 			if attach {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created Core terminal: %s (%s)\nWorking directory: %s\n", terminal.Address, id, directory)
@@ -102,9 +108,26 @@ replacement shell. On a launch error, inspect list --all before retrying.`,
 	command.Flags().StringVarP(&worktree, "worktree", "w", "", "Run in a specific worktree")
 	command.Flags().StringVar(&identifier, "id", "", "Custom identifier label")
 	command.Flags().StringVar(&sessionContext, "context", "run", "Session context label (workspace and protected-workspace are reserved)")
+	command.Flags().BoolVar(&asJSON, "json", false, "Print the terminal address, identifier and cwd as JSON")
 	command.Flags().BoolVar(&attach, "no-detach", false, "Attach immediately after creation")
 	command.Flags().BoolVar(&cleanup, "auto-cleanup", false, "Remove the record when Core observes exit")
+	command.MarkFlagsMutuallyExclusive("json", "no-detach")
 	return command
+}
+
+// An unconfirmed mutation needs inspection before a caller tries again.
+func herdrMutationError(err error, asJSON bool) error {
+	if asJSON && errors.Is(err, herdrcore.ErrOutcomeUncertain) {
+		return &rexExitError{code: rexUncertainExitCode, cause: fmt.Errorf("inspect 'kwt herdr list --all' before retrying: %w", err)}
+	}
+	return err
+}
+
+func writeHerdrResult(cmd *cobra.Command, result any, mutationErr error) error {
+	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
+		return herdrMutationError(fmt.Errorf("%w: write result: %w", herdrcore.ErrOutcomeUncertain, err), true)
+	}
+	return herdrMutationError(mutationErr, true)
 }
 
 func newHerdrListCommand(client herdrClient) *cobra.Command {
@@ -202,8 +225,15 @@ func newHerdrAttachCommand(client herdrClient) *cobra.Command {
 	}
 }
 
+type herdrKillResult struct {
+	Address    string `json:"address"`
+	Identifier string `json:"identifier"`
+	Outcome    string `json:"outcome"`
+	Error      string `json:"error,omitempty"`
+}
+
 func newHerdrKillCommand(client herdrClient) *cobra.Command {
-	var all, force bool
+	var all, force, asJSON bool
 	command := &cobra.Command{
 		Use: "kill [address-or-pattern]", Short: "Stop kwt-managed Core terminals and remove their records", Args: cobra.MaximumNArgs(1),
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
@@ -224,39 +254,78 @@ func newHerdrKillCommand(client herdrClient) *cobra.Command {
 				}
 				terminals = []herdrcore.Terminal{*terminal}
 			}
-			if len(terminals) == 0 {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No kwt-managed Core terminals found")
+			out := cmd.OutOrStdout()
+			if asJSON {
+				out = cmd.ErrOrStderr()
+			} else if len(terminals) == 0 {
+				_, _ = fmt.Fprintln(out, "No kwt-managed Core terminals found")
 				return nil
 			}
-			if !force {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Stop and remove these Core terminals?")
+			confirmed := force
+			if !confirmed && len(terminals) > 0 {
+				_, _ = fmt.Fprintln(out, "Stop and remove these Core terminals?")
 				for _, terminal := range terminals {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s %s\n", terminal.Address, terminal.Identifier())
+					_, _ = fmt.Fprintf(out, "  %s %s\n", terminal.Address, terminal.Identifier())
 				}
-				_, _ = fmt.Fprint(cmd.OutOrStdout(), "Continue? (y/N): ")
+				_, _ = fmt.Fprint(out, "Continue? (y/N): ")
 				var response string
 				_, _ = fmt.Fscan(cmd.InOrStdin(), &response)
-				if !strings.EqualFold(response, "y") && !strings.EqualFold(response, "yes") {
-					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Operation cancelled")
-					return nil
+				confirmed = strings.EqualFold(response, "y") || strings.EqualFold(response, "yes")
+				if !confirmed {
+					_, _ = fmt.Fprintln(out, "Operation cancelled")
 				}
+			}
+			if asJSON {
+				return killHerdrJSON(cmd, client, terminals, confirmed)
+			}
+			if !confirmed {
+				return nil
 			}
 			for _, terminal := range terminals {
 				if err := client.Kill(commandContext(cmd), terminal.Address); err != nil {
 					return err
 				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Removed Core terminal: %s\n", terminal.Address)
+				_, _ = fmt.Fprintf(out, "Removed Core terminal: %s\n", terminal.Address)
 			}
 			return nil
 		}),
 	}
 	command.Flags().BoolVar(&all, "all", false, "Select all kwt-managed local terminals, including finished records")
+	command.Flags().BoolVar(&asJSON, "json", false, "Print one removal outcome per address as JSON")
 	command.Flags().BoolVar(&force, "force", false, "Skip confirmation")
 	return command
 }
 
+func killHerdrJSON(cmd *cobra.Command, client herdrClient, terminals []herdrcore.Terminal, confirmed bool) error {
+	ctx := commandContext(cmd)
+	results := make([]herdrKillResult, len(terminals))
+	var err error
+	for i, terminal := range terminals {
+		result := &results[i]
+		*result = herdrKillResult{Address: terminal.Address, Identifier: terminal.Identifier(), Outcome: "not_attempted"}
+		if !confirmed || err != nil {
+			continue
+		}
+		if err = ctx.Err(); err != nil {
+			continue
+		}
+		err = client.Kill(ctx, terminal.Address)
+		if err == nil {
+			result.Outcome = "removed"
+			continue
+		}
+		result.Error = err.Error()
+		result.Outcome = "failed"
+		if errors.Is(err, herdrcore.ErrOutcomeUncertain) {
+			result.Outcome = "uncertain"
+		}
+	}
+	return writeHerdrResult(cmd, results, err)
+}
+
 func newHerdrRenameCommand(client herdrClient) *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	command := &cobra.Command{
 		Use: "rename <address-or-pattern> -- <identifier>", Short: "Rename a kwt-managed Core terminal",
 		Args: cobra.ExactArgs(2),
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
@@ -269,12 +338,17 @@ func newHerdrRenameCommand(client herdrClient) *cobra.Command {
 				return err
 			}
 			if err := client.Rename(commandContext(cmd), terminal.Address, args[1]); err != nil {
-				return err
+				return herdrMutationError(err, asJSON)
+			}
+			if asJSON {
+				return writeHerdrResult(cmd, map[string]string{"address": terminal.Address, "identifier": args[1]}, nil)
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Renamed Core terminal %s to %s\n", terminal.Address, args[1])
 			return nil
 		}),
 	}
+	command.Flags().BoolVar(&asJSON, "json", false, "Print the terminal address and new identifier as JSON")
+	return command
 }
 
 // This helper is launched directly by Core, before any shell or repository
