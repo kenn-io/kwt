@@ -124,9 +124,13 @@ func TestHerdrRunJSON(t *testing.T) {
 		assert.JSONEq(t, `{"address":"`+address+`","identifier":"-dev","cwd":"/repo"}`, out)
 	}
 	assert.Zero(t, client.lists)
+	client.launch = &herdrcore.Terminal{Address: "t10", Directory: " ", Labels: map[string]string{"kwt.identifier": " "}}
+	out, _, err := executeHerdr(t, t.Context(), client, "", "run", "--json", "--id= ", "true")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"address":"t10","identifier":" ","cwd":" "}`, out)
 
 	client = &fakeHerdrClient{}
-	_, _, err := executeHerdr(t, t.Context(), client, "", "run", "--json", "--no-detach", "true")
+	_, _, err = executeHerdr(t, t.Context(), client, "", "run", "--json", "--no-detach", "true")
 	require.Error(t, err)
 	assert.Empty(t, client.opts.Command)
 }
@@ -149,7 +153,6 @@ func TestHerdrJSONInvalidMutationReplies(t *testing.T) {
 		args  []string
 		reply herdrcore.Terminal
 	}{
-		{"run address", []string{"run", "--json", "true"}, herdrcore.Terminal{Directory: "/repo", Labels: map[string]string{"kwt.identifier": "dev"}}},
 		{"run identifier", []string{"run", "--json", "true"}, herdrcore.Terminal{Address: "t1", Directory: "/repo"}},
 		{"run cwd", []string{"run", "--json", "true"}, herdrcore.Terminal{Address: "t1", Labels: map[string]string{"kwt.identifier": "dev"}}},
 		{"rename address", []string{"rename", "--json", "t1", "--", "dev"}, herdrcore.Terminal{Address: "t2", Labels: map[string]string{"kwt.identifier": "dev"}}},

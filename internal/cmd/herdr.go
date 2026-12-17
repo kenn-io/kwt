@@ -92,7 +92,7 @@ replacement shell. On a launch error, inspect list --all before retrying.`,
 				return herdrMutationError(err, asJSON)
 			}
 			if asJSON {
-				if terminal == nil || !herdrcore.ValidAddress(terminal.Address) || strings.TrimSpace(terminal.Identifier()) == "" || strings.TrimSpace(terminal.Directory) == "" {
+				if terminal == nil || terminal.Identifier() == "" || terminal.Directory == "" {
 					return herdrMutationError(fmt.Errorf("%w: invalid launch reply; inspect 'kwt herdr list --all' before retrying", herdrcore.ErrOutcomeUncertain), true)
 				}
 				return writeHerdrResult(cmd, map[string]string{
