@@ -100,6 +100,8 @@ func TestHandoffApplyFailureRollsBack(t *testing.T) {
 
 func handoffCLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	oldInitErr := configInitErr
+	t.Cleanup(func() { configInitErr = oldInitErr })
 	cmd := newHandoffCommand()
 	cmd.SetContext(t.Context())
 	cmd.SetArgs(args)
