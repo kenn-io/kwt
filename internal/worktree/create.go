@@ -20,6 +20,8 @@ import (
 // NewBranch=false attaches an existing local branch.
 type CreateOptions struct {
 	Branch, Path, Source                    string
+	Takes                                   []string
+	baseRef                                 string
 	NewBranch, RequireGeneration, SkipSetup bool
 }
 
@@ -32,13 +34,20 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 	}
 	opts.Path = path
 	if opts.Source != "" || !opts.NewBranch {
+		if len(opts.Takes) > 0 {
+			return shared.CreateResult{}, errors.New("--take requires a new branch without --from")
+		}
 		result, err := m.addUnreviewedSource(ctx, path, opts.Branch, func() (shared.CreateResult, error) { return m.createGit(ctx, opts) })
 		if err == nil && !opts.SkipSetup {
 			m.RunUnreviewedSetup(ctx, opts.Branch, path)
 		}
 		return result, err
 	}
-	result, err := m.createGit(ctx, opts)
+	create := m.createGit
+	if len(opts.Takes) > 0 {
+		create = m.createWithTakes
+	}
+	result, err := create(ctx, opts)
 	if err != nil {
 		return result, err
 	}
@@ -70,9 +79,12 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 	}
 	req := shared.CreateRequest{Git: managed.CreateWorktreeOptions{Path: opts.Path, Branch: opts.Branch, Mode: managed.CheckoutNewBranch}, Identity: shared.IdentityPolicy{FileName: "kwt-generation", Generate: true}}
 	if !isolated {
-		req.Git.BaseRef, err = defaultWorktreeBase(ctx, repo, execution)
-		if err != nil {
-			return result, err
+		req.Git.BaseRef = opts.baseRef
+		if req.Git.BaseRef == "" {
+			req.Git.BaseRef, err = defaultWorktreeBase(ctx, repo, execution)
+			if err != nil {
+				return result, err
+			}
 		}
 		req.Serialization = shared.CreateHookReentrant
 		result, err = repo.Create(ctx, req)

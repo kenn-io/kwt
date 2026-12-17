@@ -216,6 +216,10 @@ func (m *mockGit) GetRepositoryURL() (string, error) {
 	return "https://github.com/test-user/test-repo.git", nil
 }
 
+func (m *mockGit) GetRepositoryPath() (string, error) {
+	return m.GetMainRepositoryPath()
+}
+
 func (m *mockGit) GetMainRepositoryPath() (string, error) {
 	if m.mainRepoPathError != nil {
 		return "", m.mainRepoPathError

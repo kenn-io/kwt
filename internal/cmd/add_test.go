@@ -691,6 +691,7 @@ func resetAddCommandFlags(t *testing.T) {
 	oldAddSelectLayout := addSelectLayout
 	oldAddNoLaunch := addNoLaunch
 	oldAddFrom := addFrom
+	oldTakes := addTakes
 	oldAddExpectedRepository := addExpectedRepository
 	oldAddExpectedRegistration := addExpectedRegistration
 
@@ -703,6 +704,7 @@ func resetAddCommandFlags(t *testing.T) {
 		addSelectLayout = oldAddSelectLayout
 		addNoLaunch = oldAddNoLaunch
 		addFrom = oldAddFrom
+		addTakes = oldTakes
 		addExpectedRepository = oldAddExpectedRepository
 		addExpectedRegistration = oldAddExpectedRegistration
 	})
@@ -715,6 +717,7 @@ func resetAddCommandFlags(t *testing.T) {
 	addSelectLayout = false
 	addNoLaunch = false
 	addFrom = ""
+	addTakes = nil
 	addExpectedRepository = ""
 	addExpectedRegistration = ""
 }
@@ -801,4 +804,46 @@ func TestAddUnreviewedRepositorySetup(t *testing.T) {
 			assert.FileExists(t, filepath.Join(path, "setup-ran"))
 		})
 	}
+}
+
+func TestAddTake(t *testing.T) {
+	resetFleetCommandDeps(t)
+	resetAddCommandFlags(t)
+	repo := newTUITestRepo(t)
+	initCommandTestConfig(t, t.TempDir())
+	t.Chdir(repo)
+	runTUITestGit(t, repo, "checkout", "-b", "current")
+	require.NoError(t, os.Mkdir("pkg", 0755))
+	for _, file := range []string{"pkg/fix", "notes,1"} {
+		require.NoError(t, os.WriteFile(file, []byte("base\n"), 0644))
+	}
+	runTUITestGit(t, repo, "add", "pkg", "notes,1")
+	runTUITestGit(t, repo, "commit", "-m", "current base")
+	for _, file := range []string{"pkg/fix", "notes,1"} {
+		require.NoError(t, os.WriteFile(file, []byte("staged\n"), 0644))
+		runTUITestGit(t, repo, "add", file)
+		require.NoError(t, os.WriteFile(file, []byte("disk\n"), 0644))
+	}
+	index, err := os.ReadFile(".git/index")
+	require.NoError(t, err)
+	addBranch, addNoLaunch = true, true
+	cmd, _, _ := fleetTestCommand()
+	flag := addCmd.Flags().Lookup("take")
+	require.NotNil(t, flag)
+	cmd.Flags().AddFlag(flag)
+	t.Cleanup(func() { flag.Changed = false })
+	require.NoError(t, cmd.ParseFlags([]string{"--take", ":pkg", "--take", ".:notes,1"}))
+	dst := filepath.Join(t.TempDir(), "spike")
+	require.NoError(t, runAdd(cmd, []string{"spike", dst}))
+
+	assert.Equal(t, runTUITestGitOutput(t, repo, "rev-parse", "HEAD"), runTUITestGitOutput(t, dst, "rev-parse", "HEAD"))
+	assert.Empty(t, runTUITestGitOutput(t, dst, "diff", "--cached", "--name-only"))
+	for file, want := range map[string]string{"pkg/fix": "staged\n", "notes,1": "disk\n"} {
+		got, err := os.ReadFile(filepath.Join(dst, file))
+		require.NoError(t, err)
+		assert.Equal(t, want, string(got))
+	}
+	after, err := os.ReadFile(".git/index")
+	require.NoError(t, err)
+	assert.Equal(t, index, after)
 }

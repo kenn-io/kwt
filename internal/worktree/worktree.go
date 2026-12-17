@@ -30,6 +30,7 @@ type GitInterface interface {
 	GetRecentCommits(path string, limit int) ([]models.CommitInfo, error)
 	GetRepositoryURL() (string, error)
 	GetMainRepositoryPath() (string, error)
+	GetRepositoryPath() (string, error)
 }
 
 type bareContainerGit interface {
