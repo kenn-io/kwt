@@ -52,7 +52,7 @@ func (m *Manager) runPostWorktreeSetupWithExecutorAndCopies(ctx context.Context,
 	if copies == nil {
 		copyErrors = CopyFilesWithGlob(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, repoSetting.CopyFiles)
 	} else {
-		copyErrors = copyFileMatchesTo(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, *copies)
+		copyErrors = copyFileMatchesInRoot(repoRoot, worktreePath, *copies)
 	}
 	for _, err := range copyErrors {
 		fmt.Fprintf(os.Stderr, "[kwt] file copy error: %v\n", err)
