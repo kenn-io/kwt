@@ -3,6 +3,7 @@ package status
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,19 +115,44 @@ func TestLandCheckDiscardsStaleInspection(t *testing.T) {
 
 func TestLandCheckPathCollisions(t *testing.T) {
 	for _, tc := range []struct {
-		local, incoming string
-		want            bool
+		name           string
+		file           FileChange
+		incoming, want []string
+		ignoreCase     bool
 	}{
-		{"a", "a", true},
-		{"a", "a/b", true},
-		{"a/b", "a", true},
-		{"ab", "a/b", false},
-		{"a/b", "a/c", false},
-		{"nested/", "nested", true},
-		{"nested/", "nested/file", true},
+		{name: "equal and ancestors", file: FileChange{Path: "a/b/c"}, incoming: []string{"a", "a/b", "a/b/c", "a/b/c/d", "a/bc"}, want: []string{"a", "a/b", "a/b/c", "a/b/c/d"}},
+		{name: "directory", file: FileChange{Path: "nested/"}, incoming: []string{"nested", "nested/file", "nesting/file"}, want: []string{"nested", "nested/file"}},
+		{name: "unrelated", file: FileChange{Path: "ab"}, incoming: []string{"a/b"}, want: []string{}},
+		{name: "rename and deduplicate", file: FileChange{Path: "a/new", OriginalPath: "a/old"}, incoming: []string{"a", "a/new", "a/old"}, want: []string{"a", "a/new", "a/old"}},
+		{name: "folded sort and duplicates", file: FileChange{Path: "A/NEW", OriginalPath: "a/old"}, incoming: []string{"A/OLD", "Z", "a", "a/New", "a/old"}, want: []string{"A/OLD", "a", "a/New", "a/old"}, ignoreCase: true},
 	} {
-		assert.Equal(t, tc.want, pathsCollide(tc.local, tc.incoming), "%q and %q", tc.local, tc.incoming)
+		t.Run(tc.name, func(t *testing.T) {
+			var result LandCheck
+			require.NoError(t, result.classify(t.Context(), []FileChange{tc.file}, tc.incoming, tc.ignoreCase))
+			if len(tc.want) == 0 {
+				assert.Equal(t, []FileChange{tc.file}, result.TargetUnrelated)
+				assert.Empty(t, result.TargetCollisions)
+			} else {
+				require.Len(t, result.TargetCollisions, 1)
+				assert.Equal(t, tc.want, result.TargetCollisions[0].IncomingPaths)
+			}
+		})
 	}
+}
+
+func TestLandCheckClassificationScale(t *testing.T) {
+	files := make([]FileChange, 20000)
+	incoming := make([]string, 50000)
+	for i := range files {
+		files[i].Path = fmt.Sprintf("local/%05d", i)
+	}
+	for i := range incoming {
+		incoming[i] = fmt.Sprintf("incoming/%05d", i)
+	}
+	var result LandCheck
+	require.NoError(t, result.classify(t.Context(), files, incoming, false))
+	assert.Len(t, result.TargetUnrelated, len(files))
+	assert.Empty(t, result.TargetCollisions)
 }
 
 func TestLandCheckIncomplete(t *testing.T) {

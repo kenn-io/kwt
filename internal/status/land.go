@@ -1,12 +1,14 @@
 package status
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -111,19 +113,19 @@ func landHistory(g *git.Git, target, source string) (string, []string, error) {
 		return "", nil, err
 	}
 	left, right, _ := strings.Cut(strings.TrimSpace(out), "\t")
-	ahead, err := strconv.ParseUint(left, 10, 64)
+	targetOnly, err := strconv.ParseUint(left, 10, 64)
 	if err != nil {
 		return "", nil, err
 	}
-	behind, err := strconv.ParseUint(right, 10, 64)
+	sourceOnly, err := strconv.ParseUint(right, 10, 64)
 	if err != nil {
 		return "", nil, err
 	}
-	if behind == 0 {
+	if sourceOnly == 0 {
 		return "source_contained", nil, nil
 	}
 	ancestry := "fast_forward"
-	if ahead != 0 {
+	if targetOnly != 0 {
 		ancestry = "diverged"
 	}
 	diffRevisions := []string{revisions}
@@ -152,35 +154,69 @@ func landHistory(g *git.Git, target, source string) (string, []string, error) {
 	return ancestry, paths, nil
 }
 
-func pathsCollide(a, b string) bool {
-	a, b = strings.TrimSuffix(a, "/"), strings.TrimSuffix(b, "/")
-	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
-}
-
 func (result *LandCheck) classify(ctx context.Context, files []FileChange, incoming []string, ignoreCase bool) error {
 	result.TargetCollisions = []LandCollision{}
 	result.TargetUnrelated = []FileChange{}
-	compared := incoming
-	if ignoreCase {
-		compared = make([]string, len(incoming))
-		for i, path := range incoming {
-			compared[i] = strings.ToLower(path)
+	type pathEntry struct{ key, original string }
+	compared := make([]pathEntry, len(incoming))
+	for i, path := range incoming {
+		key := strings.TrimSuffix(path, "/")
+		if ignoreCase {
+			key = strings.ToLower(key)
 		}
+		compared[i] = pathEntry{key, path}
+	}
+	slices.SortFunc(compared, func(a, b pathEntry) int {
+		if n := cmp.Compare(a.key, b.key); n != 0 {
+			return n
+		}
+		return cmp.Compare(a.original, b.original)
+	})
+	lookup := func(path string, matches []string) ([]string, error) {
+		path = strings.TrimSuffix(path, "/")
+		if ignoreCase {
+			path = strings.ToLower(path)
+		}
+		addExact := func(key string) {
+			i := sort.Search(len(compared), func(i int) bool { return compared[i].key >= key })
+			for i < len(compared) && compared[i].key == key {
+				matches = append(matches, compared[i].original)
+				i++
+			}
+		}
+		addExact(path)
+		for i := 0; i < len(path); i++ {
+			if path[i] == '/' {
+				addExact(path[:i])
+			}
+		}
+		prefix := path + "/"
+		i := sort.Search(len(compared), func(i int) bool { return compared[i].key >= prefix })
+		for i < len(compared) && strings.HasPrefix(compared[i].key, prefix) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			matches = append(matches, compared[i].original)
+			i++
+		}
+		return matches, nil
 	}
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		matches := []string{}
-		localPath, originalPath := file.Path, file.OriginalPath
-		if ignoreCase {
-			localPath, originalPath = strings.ToLower(localPath), strings.ToLower(originalPath)
+		matches, err := lookup(file.Path, []string{})
+		if err != nil {
+			return err
 		}
-		for i, incomingPath := range compared {
-			if pathsCollide(localPath, incomingPath) || (originalPath != "" && pathsCollide(originalPath, incomingPath)) {
-				matches = append(matches, incoming[i])
+		if file.OriginalPath != "" {
+			matches, err = lookup(file.OriginalPath, matches)
+			if err != nil {
+				return err
 			}
 		}
+		slices.Sort(matches)
+		matches = slices.Compact(matches)
 		if len(matches) == 0 && file.Index != FileStateConflicted && file.Worktree != FileStateConflicted {
 			result.TargetUnrelated = append(result.TargetUnrelated, file)
 		} else {
