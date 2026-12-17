@@ -134,7 +134,7 @@ func writeHerdrResult(cmd *cobra.Command, result any, mutationErr error) error {
 	defer signal.Stop(signals)
 
 	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(result); err != nil {
-		resultErr := herdrMutationError(fmt.Errorf("%w: write result: %w", herdrcore.ErrOutcomeUncertain, err), true)
+		resultErr := errors.Join(herdrMutationError(fmt.Errorf("%w: write result: %w", herdrcore.ErrOutcomeUncertain, err), true), mutationErr)
 		if errors.Is(err, syscall.EPIPE) {
 			// Stderr may share the closed pipe, so print before restoring SIGPIPE.
 			if !cmd.SilenceErrors && !cmd.Root().SilenceErrors {

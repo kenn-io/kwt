@@ -521,7 +521,11 @@ func TestHerdrJSONOutputFailure(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
 	reader, writer := io.Pipe()
 	require.NoError(t, reader.Close())
-	cmd := newHerdrCommand(&fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t1"}}})
+	mutationErr := errors.New("remove Core terminal t1: refused after terminal stopped")
+	cmd := newHerdrCommand(&fakeHerdrClient{
+		sessions: []herdrcore.Terminal{{Address: "t1"}},
+		onKill:   func(string) error { return mutationErr },
+	})
 	cmd.SetContext(t.Context())
 	cmd.SetArgs([]string{"kill", "--json", "--force", "t1"})
 	cmd.SetOut(writer)
@@ -529,6 +533,7 @@ func TestHerdrJSONOutputFailure(t *testing.T) {
 	cmd.SilenceUsage = true
 	err := cmd.Execute()
 	require.ErrorIs(t, err, io.ErrClosedPipe)
+	require.ErrorIs(t, err, mutationErr)
 	assertExitCode(t, err, 4)
 }
 
