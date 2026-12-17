@@ -10,7 +10,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'astral-sh/setup-uv@v10.3.3'
         - 'kenn-io/actions@main'
-        - 'kenn-io/kit@v0.69.0'
+        - 'kenn-io/kit@v0.69.1'
         - 'step-security/golangci-lint-action@v9.3.0'
     '.github/workflows/race.yml':
         - 'actions/checkout@v7.0.1'
@@ -70,9 +70,9 @@ dependencies:
             - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
             - 'actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e'
             - 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1'
-    'kenn-io/kit@v0.69.0':
-        ref: 'v0.69.0'
-        commit: 'sha1-a1505060115cb9b761e0cdb14778c04c53b3d7bf'
+    'kenn-io/kit@v0.69.1':
+        ref: 'v0.69.1'
+        commit: 'sha1-b33699142f38e39ff7d7a9bda2d39b82e8889c22'
         owner_id: 259885253
         repo_id: 1238000987
     'step-security/golangci-lint-action@v9.3.0':
