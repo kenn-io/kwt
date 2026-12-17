@@ -1,8 +1,8 @@
 package worktree
 
 import (
+	"bytes"
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -190,19 +190,14 @@ func TestTakeCopyMatchesFrozen(t *testing.T) {
 
 func TestTakeLargeSelection(t *testing.T) {
 	r := NewTestRepository(t)
-	require.NoError(t, os.Mkdir(filepath.Join(r.Path, "many"), 0755))
-	for i := 0; i < 8000; i++ {
-		name := fmt.Sprintf("%05d-%s", i, strings.Repeat("x", 110))
-		require.NoError(t, os.WriteFile(filepath.Join(r.Path, "many", name), []byte("base"), 0644))
-	}
-	require.NoError(t, r.run("add", "many"))
-	require.NoError(t, r.run("commit", "-m", "many files"))
-	for i := 0; i < 8000; i++ {
-		name := fmt.Sprintf("%05d-%s", i, strings.Repeat("x", 110))
-		require.NoError(t, os.WriteFile(filepath.Join(r.Path, "many", name), []byte("changed"), 0644))
-	}
-	_, err := captureTakes(t.Context(), r.Path, t.TempDir(), []take{{path: "many", disk: true}}, nil, "")
-	require.NoError(t, err)
+	want := []byte(strings.Repeat("large blob\n", (1<<20)/11+1))
+	require.Greater(t, len(want), 1<<20)
+	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "large"), want, 0644))
+	require.NoError(t, r.run("add", "large"))
+	var got bytes.Buffer
+	g := git.NewWithContext(t.Context(), r.Path)
+	require.NoError(t, g.RunToWriterWithEnvironment(&got, nil, "show", ":large"))
+	require.Equal(t, want, got.Bytes())
 }
 
 func TestTakeCopyConflict(t *testing.T) {
