@@ -26,20 +26,20 @@ type TestingT interface {
 // FakeCore is an in-memory Herdr Core for kwt's tests. It serves the RPC
 // methods kwt uses on a Unix socket, with Core's naming and removal rules.
 type FakeCore struct {
-	mu                sync.Mutex
-	socket            string
-	listener          net.Listener
-	terminals         []Terminal
-	machines          []map[string]string
-	next              int
-	calls             map[string]int
-	listAllArgs       []bool
-	failures          map[string]*RPCError
-	dropReply         string
-	sent              []string
-	subs              map[net.Conn]struct{}
-	hooks             map[string]func(call int)
-	wg                sync.WaitGroup
+	mu          sync.Mutex
+	socket      string
+	listener    net.Listener
+	terminals   []Terminal
+	machines    []map[string]string
+	next        int
+	calls       map[string]int
+	listAllArgs []bool
+	failures    map[string]*RPCError
+	dropReply   string
+	sent        []string
+	subs        map[net.Conn]struct{}
+	hooks       map[string]func(call int)
+	wg          sync.WaitGroup
 }
 
 // StartFakeCore serves a fake Core until the test ends. The socket lives in a
@@ -314,7 +314,7 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 				terminals = append(terminals, t)
 			}
 		}
-		return map[string]any{"terminals": terminals, "hidden_finished": 0, "machines": []any{}}, nil
+		return map[string]any{"terminals": terminals, "hidden_finished": 0, "machines": f.machines}, nil
 	case "terminal.get":
 		if t := f.find(params.Terminal); t != nil {
 			return *t, nil

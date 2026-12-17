@@ -1872,6 +1872,9 @@ CSV cannot be combined.
 `attach` and `kill` accept an exact immutable address or a case-insensitive
 substring of the identifier, context, or name. Multiple matches require a
 more specific pattern or exact address; no arbitrary terminal is selected.
+A qualified address copied from `--machine` output, such as `devbox/t7`, is
+read-only: `attach`, `rename`, and `kill` refuse it instead of matching a local
+terminal whose label contains it.
 `kill` confirms unless `--force` is supplied. `--all` covers kwt-managed local
 terminals, including finished records. Live terminals are killed before their
 records are removed; finished records are removed directly. Errors stop that

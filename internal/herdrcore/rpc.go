@@ -159,22 +159,18 @@ func contextOr(ctx context.Context, err error) error {
 }
 
 type terminalList struct {
-	Terminals []Terminal `json:"terminals"`
+	Terminals []Terminal    `json:"terminals"`
+	Machines  []machineView `json:"machines"`
 }
 
-// A connected machine can have no terminals, even when it disconnects
-// without a terminal event. Check its state on the listing connection.
-func (s *session) checkMachine(ctx context.Context, name string) error {
-	var reply struct {
-		Machines []struct {
-			Name  string `json:"name"`
-			State string `json:"state"`
-		} `json:"machines"`
-	}
-	if err := s.call(ctx, "machine.list", map[string]any{}, &reply); err != nil {
-		return fmt.Errorf("check Core machine %q: %w", name, err)
-	}
-	for _, m := range reply.Machines {
+type machineView struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+// machineConnected accepts only a connected machine of that name.
+func machineConnected(machines []machineView, name string) error {
+	for _, m := range machines {
 		if m.Name == name {
 			if m.State == "connected" {
 				return nil
@@ -183,6 +179,27 @@ func (s *session) checkMachine(ctx context.Context, name string) error {
 		}
 	}
 	return fmt.Errorf("Core machine %q is missing", name)
+}
+
+// A connected machine can have no terminals, even when it disconnects
+// without a terminal event. Check its state on the listing connection.
+func (s *session) checkMachine(ctx context.Context, name string) error {
+	var reply struct {
+		Machines []machineView `json:"machines"`
+	}
+	if err := s.call(ctx, "machine.list", map[string]any{}, &reply); err != nil {
+		return fmt.Errorf("check Core machine %q: %w", name, err)
+	}
+	return machineConnected(reply.Machines, name)
+}
+
+// checkSnapshot requires the machine to be connected in the terminal.list
+// reply itself, then on machine.list, so the inventory and state are paired.
+func (s *session) checkSnapshot(ctx context.Context, name string, machines []machineView) error {
+	if err := machineConnected(machines, name); err != nil {
+		return err
+	}
+	return s.checkMachine(ctx, name)
 }
 
 func (s *session) list(ctx context.Context, opts ListOptions) ([]Terminal, error) {
@@ -195,7 +212,7 @@ func (s *session) list(ctx context.Context, opts ListOptions) ([]Terminal, error
 		return nil, err
 	}
 	if opts.Machine != "" {
-		if err := s.checkMachine(ctx, opts.Machine); err != nil {
+		if err := s.checkSnapshot(ctx, opts.Machine, list.Machines); err != nil {
 			return nil, err
 		}
 	}

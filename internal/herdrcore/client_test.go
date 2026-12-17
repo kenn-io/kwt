@@ -391,6 +391,22 @@ func TestResolveExactAddressWinsAndAmbiguityFails(t *testing.T) {
 	}
 }
 
+func TestResolveQualifiedAddressDoesNotMatchLocalIdentifier(t *testing.T) {
+	terminals := []Terminal{{Address: "t1", Labels: map[string]string{labelIdentifier: "build devbox/t7"}}}
+	if got, err := Resolve(terminals, "devbox/t7"); err == nil {
+		t.Errorf("qualified address resolved to local terminal: %+v", got)
+	}
+	for _, label := range []string{"feature/test", "feature/team"} {
+		terminals[0].Labels[labelIdentifier] = label
+		if got, err := Resolve(terminals, label); err != nil || got.Address != "t1" {
+			t.Errorf("ordinary label %q: %+v, %v", label, got, err)
+		}
+	}
+	if got, err := Resolve(terminals, "t1"); err != nil || got.Address != "t1" {
+		t.Errorf("local address: %+v, %v", got, err)
+	}
+}
+
 func TestKillStopsAndRemovesRecords(t *testing.T) {
 	fake := StartFakeCore(t)
 	managed := map[string]string{labelManaged: "true"}
@@ -653,6 +669,17 @@ func TestListMachine(t *testing.T) {
 	got, err = client.List(t.Context(), opts)
 	if err != nil || len(got) != 3 || got[1].Address != "devbox/t8" || got[2].Address != "devbox/t9" {
 		t.Fatalf("all: %+v, %v", got, err)
+	}
+}
+
+func TestListMachineRejectsDisconnectedSnapshot(t *testing.T) {
+	fake := StartFakeCore(t)
+	fake.setMachine("devbox", "connecting")
+	fake.BeforeCall("machine.list", func(int) { fake.setMachine("devbox", "connected") })
+	client, _ := standaloneClient(t, fake)
+	got, err := client.List(t.Context(), ListOptions{Machine: "devbox"})
+	if err == nil || !strings.Contains(err.Error(), "devbox") || !strings.Contains(err.Error(), "connecting") || got != nil {
+		t.Fatalf("connecting snapshot: %+v, %v", got, err)
 	}
 }
 

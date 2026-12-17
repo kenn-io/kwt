@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -311,11 +312,26 @@ func (c *Client) Watch(ctx context.Context, opts ListOptions, changed func([]Ter
 	})
 }
 
+// qualifiedAddress matches a connected machine's terminal address such as
+// devbox/t7, using Core's local address syntax for the part after the slash.
+var qualifiedAddress = regexp.MustCompile(`^[^/\s]+/t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$`)
+
+// rejectQualified keeps copied read-only addresses from matching local labels.
+func rejectQualified(pattern string) error {
+	if qualifiedAddress.MatchString(pattern) {
+		return fmt.Errorf("%q is a connected machine's terminal address; kwt only lists it, so use a local address", pattern)
+	}
+	return nil
+}
+
 // Resolve deliberately refuses ambiguous patterns. Exact immutable addresses
 // win; a label or name must identify exactly one terminal before any mutation.
 func Resolve(terminals []Terminal, pattern string) (*Terminal, error) {
 	if pattern == "" {
 		return nil, fmt.Errorf("a terminal address or pattern is required")
+	}
+	if err := rejectQualified(pattern); err != nil {
+		return nil, err
 	}
 	for i := range terminals {
 		if terminals[i].Address == pattern {
