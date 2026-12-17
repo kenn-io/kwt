@@ -63,17 +63,10 @@ func (m *Manager) takeCopyMatches() ([]string, error) {
 	for _, pattern := range setting.CopyFiles {
 		matches, err := copyFileMatches(root, pattern)
 		if err != nil {
-			return nil, fmt.Errorf("copy_files: %w", err)
+			fmt.Fprintf(os.Stderr, "[kwt] file copy error: invalid glob pattern %q: %v\n", pattern, err)
+			continue
 		}
-		for _, file := range matches {
-			info, err := os.Stat(filepath.Join(root, file))
-			if err != nil {
-				return nil, err
-			}
-			if !info.IsDir() {
-				files = append(files, file)
-			}
-		}
+		files = append(files, matches...)
 	}
 	return files, nil
 }
@@ -118,10 +111,25 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 	if err := os.MkdirAll(privateObjects, 0700); err != nil {
 		return snap, err
 	}
-	run := func(args ...string) ([]byte, error) {
-		return g.RunBytesWithEnvironment(map[string]string{"GIT_INDEX_FILE": tmp, "GIT_LITERAL_PATHSPECS": "1", "GIT_OBJECT_DIRECTORY": privateObjects, "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}, args...)
+	env := map[string]string{"GIT_INDEX_FILE": tmp, "GIT_LITERAL_PATHSPECS": "1", "GIT_OBJECT_DIRECTORY": privateObjects, "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
+	run := func(args ...string) ([]byte, error) { return g.RunBytesWithEnvironment(env, args...) }
+	large := func(args ...string) ([]byte, error) {
+		f, err := os.CreateTemp(dir, "git-output-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(f.Name())
+		err = g.RunToWriterWithEnvironment(f, env, args...)
+		closeErr := f.Close()
+		if err != nil {
+			return nil, err
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		return os.ReadFile(f.Name())
 	}
-	unmerged, err := run("ls-files", "-u", "-z")
+	unmerged, err := large("ls-files", "-u", "-z")
 	if err != nil {
 		return snap, err
 	}
@@ -154,7 +162,7 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 	}
 	selectedTree := indexTree
 	if len(disk) > 0 {
-		flags, err := run(append([]string{"ls-files", "-v", "-z", "--"}, disk...)...)
+		flags, err := large(append([]string{"ls-files", "-v", "-z", "--"}, disk...)...)
 		if err != nil {
 			return snap, err
 		}
@@ -172,16 +180,7 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 		}
 		selectedTree = strings.TrimSpace(string(tree))
 	}
-	for _, p := range paths {
-		if p == "." {
-			continue
-		}
-		if _, err := run("rev-parse", "--verify", selectedTree+":"+p); err != nil {
-			if _, err := run("rev-parse", "--verify", snap.head+":"+p); err != nil {
-				return snap, fmt.Errorf("--take path %q absent from source and HEAD", p)
-			}
-		}
-	}
+
 	// Compare selected entries including their modes, while allowing unrelated index changes.
 	for _, p := range paths {
 		if p == "." {
@@ -194,27 +193,71 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 		}
 		snap.selected += string(entry) + "\x00"
 	}
-	for _, file := range copies {
-		for _, sel := range takes {
-			if overlaps(file, sel.path) {
-				if _, err := run("cat-file", "-e", selectedTree+":"+file); err == nil {
-					return snap, fmt.Errorf("copy_files match %q conflicts with --take %q", file, sel.path)
-				}
-				if _, err := run("cat-file", "-e", snap.head+":"+file); err == nil {
-					return snap, fmt.Errorf("copy_files match %q conflicts with --take %q", file, sel.path)
+	// Enumerate trees once for conflict checks and submodule boundaries.
+	entries := map[string]bool{}
+	submodules := map[string]bool{}
+	for _, rev := range []string{snap.head, selectedTree} {
+		listing, err := large("ls-tree", "-r", "-z", rev)
+		if err != nil {
+			return snap, err
+		}
+		for _, record := range strings.Split(string(listing), "\x00") {
+			metadata, name, ok := strings.Cut(record, "\t")
+			if !ok {
+				continue
+			}
+			entries[name] = true
+			if strings.HasPrefix(metadata, "160000 ") {
+				submodules[name] = true
+				for _, sel := range takes {
+					if sel.path == name || strings.HasPrefix(sel.path, name+"/") {
+						return snap, fmt.Errorf("--take cannot select inside submodule %q", name)
+					}
 				}
 			}
 		}
 	}
-	raw, err := run(append([]string{"diff-tree", "-r", "--raw", "-z", "--no-renames", snap.head, selectedTree, "--"}, paths...)...)
+	if len(disk) > 0 && len(submodules) > 0 {
+		status, err := large(append([]string{"status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=none", "--"}, disk...)...)
+		if err != nil {
+			return snap, err
+		}
+		for _, record := range strings.Split(string(status), "\x00") {
+			if len(record) >= 4 && submodules[record[3:]] {
+				return snap, fmt.Errorf("--take cannot carry changes in submodule %q", record[3:])
+			}
+		}
+	}
+
+	for _, p := range paths {
+		if p == "." {
+			continue
+		}
+		if _, err := run("rev-parse", "--verify", selectedTree+":"+p); err != nil {
+			if _, err := run("rev-parse", "--verify", snap.head+":"+p); err != nil {
+				return snap, fmt.Errorf("--take path %q absent from source and HEAD", p)
+			}
+		}
+	}
+	for _, file := range copies {
+		for _, sel := range takes {
+			if overlaps(filepath.ToSlash(file), sel.path) && entries[filepath.ToSlash(file)] {
+				return snap, fmt.Errorf("copy_files match %q conflicts with --take %q", file, sel.path)
+			}
+		}
+	}
+	raw, err := large(append([]string{"diff-tree", "-r", "--raw", "-z", "--no-renames", snap.head, selectedTree, "--"}, paths...)...)
 	if err != nil {
 		return snap, err
 	}
-	for _, entry := range strings.Split(string(raw), "\x00") {
-		if strings.HasPrefix(entry, ":160000 ") || strings.Contains(entry, " 160000 ") {
+	records := strings.Split(string(raw), "\x00")
+	for i := 0; i+1 < len(records); i += 2 {
+		fields := strings.Fields(records[i])
+		if len(fields) >= 2 && (fields[0] == ":160000" || fields[1] == "160000") {
 			return snap, errors.New("--take cannot carry submodule commit changes")
 		}
 	}
+
 	if patch != "" {
 		// Write directly to the file so binary patches bypass the Git output limit.
 		args := []string{"diff-tree", "-r", "--binary", "--full-index", "--no-renames",
@@ -225,72 +268,70 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 	return snap, err
 }
 
-func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shared.CreateResult, error) {
+func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shared.CreateResult, []string, error) {
 	var result shared.CreateResult
 	takes, err := parseTakes(opts.Takes)
 	if err != nil {
-		return result, err
+		return result, nil, err
 	}
 	copies, err := m.takeCopyMatches()
 	if err != nil {
-		return result, err
+		return result, nil, err
 	}
 	root, err := m.git.GetRepositoryPath()
 	if err != nil {
-		return result, err
+		return result, nil, err
 	}
 	dir, err := os.MkdirTemp("", "kwt-take-")
 	if err != nil {
-		return result, err
+		return result, nil, err
 	}
 	defer os.RemoveAll(dir)
 	patch := filepath.Join(dir, "changes.patch")
 	before, err := captureTakes(ctx, root, dir, takes, copies, patch)
 	if err != nil {
-		return result, fmt.Errorf("capture --take: %w", err)
+		return result, nil, fmt.Errorf("capture --take: %w", err)
 	}
 	opts.baseRef, opts.RequireGeneration = before.head, true
 	result, err = m.createGit(ctx, opts)
 	if err != nil {
-		return result, err
+		return result, nil, err
 	}
-	if err = m.applyTakes(ctx, root, result.Path, patch, takes, before, opts.takeCopies); err == nil {
-		return result, nil
+	copies, err = m.applyTakes(ctx, root, result.Path, patch, takes, before)
+	if err == nil {
+		return result, copies, nil
 	}
 	// A canceled transfer must still clean up the acquired checkout.
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	_, cleanupErr := result.Rollback(cleanup, managed.RollbackFreshOwned)
 	if cleanupErr != nil {
-		return result, errors.Join(err, fmt.Errorf("remove incomplete worktree: %w", cleanupErr))
+		return result, nil, errors.Join(err, fmt.Errorf("remove incomplete worktree: %w", cleanupErr))
 	}
-	return shared.CreateResult{}, fmt.Errorf("apply --take: %w", err)
+	return shared.CreateResult{}, nil, fmt.Errorf("apply --take: %w", err)
 }
 
-func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes []take, before takeSnapshot, finalCopies *[]string) error {
+func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes []take, before takeSnapshot) ([]string, error) {
 	copies, err := m.takeCopyMatches()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	after, err := captureTakes(ctx, root, filepath.Dir(patch), takes, copies, "")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if before != after {
-		return errors.New("--take input changed during creation")
-	}
-	if finalCopies != nil {
-		*finalCopies = copies
+		return nil, errors.New("--take input changed during creation")
 	}
 	info, err := os.Stat(patch)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if info.Size() > 0 {
 		g := git.NewWithContext(ctx, dst)
 		indexPath, err := g.RunWithContext(ctx, "rev-parse", "--git-path", "index")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		indexPath = strings.TrimSpace(indexPath)
 		if !filepath.IsAbs(indexPath) {
@@ -298,15 +339,15 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 		}
 		data, err := os.ReadFile(indexPath)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		privateIndex := filepath.Join(filepath.Dir(patch), "destination-index")
 		if err := os.WriteFile(privateIndex, data, 0600); err != nil {
-			return err
+			return nil, err
 		}
 		objects, err := g.RunWithContext(ctx, "rev-parse", "--git-path", "objects")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		objects = strings.TrimSpace(objects)
 		if !filepath.IsAbs(objects) {
@@ -315,19 +356,76 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 		env := map[string]string{"GIT_INDEX_FILE": privateIndex, "GIT_OBJECT_DIRECTORY": filepath.Join(filepath.Dir(patch), "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
 		run := func(args ...string) ([]byte, error) { return g.RunBytesWithEnvironment(env, args...) }
 		if _, err := run("apply", "--cached", "--binary", "--whitespace=nowarn", patch); err != nil {
-			return err
+			return nil, err
 		}
 		tree, err := run("write-tree")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		// Start from the real checkout index so read-tree refuses to overwrite dirty files.
 		if err := os.WriteFile(privateIndex, data, 0600); err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := run("read-tree", "-m", "-u", before.head, strings.TrimSpace(string(tree))); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return ctx.Err()
+	resolvedRoot, err := filepath.EvalSymlinks(dst)
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range copies {
+		copyPath := filepath.Join(resolvedRoot, file)
+		resolved, err := resolveCopyPath(copyPath)
+		if err != nil || resolved == copyPath {
+			continue // The shared copy loop reports unrelated failures.
+		}
+		for _, sel := range takes {
+			selected, err := resolveCopyPath(filepath.Join(dst, filepath.FromSlash(sel.path)))
+			if err != nil {
+				return nil, err
+			}
+			rel, err := filepath.Rel(selected, resolved)
+			if err == nil && (rel == "." || filepath.IsLocal(rel)) {
+				return nil, fmt.Errorf("copy_files match %q conflicts with --take %q", file, sel.path)
+			}
+		}
+	}
+	return copies, ctx.Err()
+}
+
+// Resolve existing symlinks, including parent directories, even for missing leaves.
+func resolveCopyPath(p string) (string, error) { return resolveCopyPathDepth(p, 0) }
+
+func resolveCopyPathDepth(p string, depth int) (string, error) {
+	if depth > 40 {
+		return "", fmt.Errorf("too many symlinks in %q", p)
+	}
+	parent := filepath.Dir(p)
+	if parent == p {
+		return p, nil
+	}
+	resolved, err := resolveCopyPathDepth(parent, depth+1)
+	if err != nil {
+		return "", err
+	}
+	p = filepath.Join(resolved, filepath.Base(p))
+	info, err := os.Lstat(p)
+	if os.IsNotExist(err) {
+		return p, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return p, nil
+	}
+	target, err := os.Readlink(p)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(resolved, target)
+	}
+	return resolveCopyPathDepth(filepath.Clean(target), depth+1)
 }
