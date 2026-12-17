@@ -66,6 +66,26 @@ func (m *Manager) takeCopyMatches() ([]string, error) {
 	return files, nil
 }
 
+// Git parses alternates as a path list; C-style quoting protects separators.
+func quoteAlternate(p string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		switch {
+		case c == '\\' || c == '"':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c < 32 || c == 127:
+			fmt.Fprintf(&b, "\\%03o", c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 type takeSnapshot struct{ head, selected string }
 
 // Capture through a private index. Updating only the disk selections there
@@ -106,7 +126,7 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 	if err := os.MkdirAll(privateObjects, 0700); err != nil {
 		return snap, err
 	}
-	env := map[string]string{"GIT_INDEX_FILE": tmp, "GIT_LITERAL_PATHSPECS": "1", "GIT_OBJECT_DIRECTORY": privateObjects, "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
+	env := map[string]string{"GIT_INDEX_FILE": tmp, "GIT_LITERAL_PATHSPECS": "1", "GIT_OBJECT_DIRECTORY": privateObjects, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoteAlternate(objects)}
 	run := func(args ...string) ([]byte, error) { return g.RunBytesWithEnvironment(env, args...) }
 	large := func(args ...string) ([]byte, error) {
 		f, err := os.CreateTemp(dir, "git-output-")
@@ -305,13 +325,6 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 	if err != nil {
 		return nil, err
 	}
-	after, err := captureTakes(ctx, root, filepath.Dir(patch), takes, copies, "")
-	if err != nil {
-		return nil, err
-	}
-	if before != after {
-		return nil, errors.New("--take input changed during creation")
-	}
 	info, err := os.Stat(patch)
 	if err != nil {
 		return nil, err
@@ -342,7 +355,7 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 		if !filepath.IsAbs(objects) {
 			objects = filepath.Join(dst, objects)
 		}
-		env := map[string]string{"GIT_INDEX_FILE": privateIndex, "GIT_OBJECT_DIRECTORY": filepath.Join(filepath.Dir(patch), "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
+		env := map[string]string{"GIT_INDEX_FILE": privateIndex, "GIT_OBJECT_DIRECTORY": filepath.Join(filepath.Dir(patch), "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoteAlternate(objects)}
 		run := func(args ...string) ([]byte, error) { return g.RunBytesWithEnvironment(env, args...) }
 		if _, err := run("apply", "--cached", "--binary", "--whitespace=nowarn", patch); err != nil {
 			return nil, err
@@ -386,6 +399,13 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 				return nil, fmt.Errorf("copy_files match %q conflicts with --take %q", file, sel.path)
 			}
 		}
+	}
+	after, err := captureTakes(ctx, root, filepath.Dir(patch), takes, copies, "")
+	if err != nil {
+		return nil, err
+	}
+	if before != after {
+		return nil, errors.New("--take input changed during creation")
 	}
 	return copies, ctx.Err()
 }

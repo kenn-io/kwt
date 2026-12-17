@@ -1,7 +1,6 @@
 package worktree
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -194,10 +193,13 @@ func TestTakeLargeSelection(t *testing.T) {
 	require.Greater(t, len(want), 1<<20)
 	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "large"), want, 0644))
 	require.NoError(t, r.run("add", "large"))
-	var got bytes.Buffer
-	g := git.NewWithContext(t.Context(), r.Path)
-	require.NoError(t, g.RunToWriterWithEnvironment(&got, nil, "show", ":large"))
-	require.Equal(t, want, got.Bytes())
+	dst := filepath.Join(t.TempDir(), "dst")
+	m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{})
+	_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{":large"}})
+	require.NoError(t, err)
+	got, err := os.ReadFile(filepath.Join(dst, "large"))
+	require.NoError(t, err)
+	require.Equal(t, want, got)
 }
 
 func TestTakeCopyConflict(t *testing.T) {
@@ -268,22 +270,16 @@ func TestTakeCopyConflict(t *testing.T) {
 		require.Equal(t, "primary", string(got))
 	})
 	t.Run("staged deletion", func(t *testing.T) {
-		for _, deleted := range []bool{true} {
-			t.Run("exact match", func(t *testing.T) {
-				r := NewTestRepository(t)
-				src := filepath.Join(t.TempDir(), "src")
-				require.NoError(t, r.run("worktree", "add", "-b", "linked", src))
-				if deleted {
-					_, err := git.NewWithContext(t.Context(), src).RunWithContext(t.Context(), "rm", "README.md")
-					require.NoError(t, err)
-				}
-				dst := filepath.Join(t.TempDir(), "dst")
-				m := New(git.NewWithContext(t.Context(), src), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"README.md"}}}})
-				_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{":README.md"}})
-				require.ErrorContains(t, err, "copy_files")
-				require.NoDirExists(t, dst)
-			})
-		}
+		r := NewTestRepository(t)
+		src := filepath.Join(t.TempDir(), "src")
+		require.NoError(t, r.run("worktree", "add", "-b", "linked", src))
+		_, err := git.NewWithContext(t.Context(), src).RunWithContext(t.Context(), "rm", "README.md")
+		require.NoError(t, err)
+		dst := filepath.Join(t.TempDir(), "dst")
+		m := New(git.NewWithContext(t.Context(), src), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"README.md"}}}})
+		_, err = m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{":README.md"}})
+		require.ErrorContains(t, err, "copy_files")
+		require.NoDirExists(t, dst)
 	})
 	t.Run("symlink aliases", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
@@ -426,23 +422,17 @@ func TestTakeFilters(t *testing.T) {
 		require.NoError(t, r.run("config", "filter.lossy.clean", "tr a-z A-Z"))
 		require.NoError(t, r.run("config", "filter.lossy.smudge", "cat"))
 		require.NoError(t, os.WriteFile(filepath.Join(r.Path, ".gitattributes"), []byte("*.filtered filter=lossy\n"), 0644))
-		for _, name := range []string{"one.filtered"} {
-			require.NoError(t, os.WriteFile(filepath.Join(r.Path, name), []byte("base"), 0644))
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(r.Path, "one.filtered"), []byte("base"), 0644))
 		require.NoError(t, r.run("add", "."))
 		require.NoError(t, r.run("commit", "-m", "filters"))
-		for _, name := range []string{"one.filtered"} {
-			require.NoError(t, os.WriteFile(filepath.Join(r.Path, name), []byte("new content"), 0644))
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(r.Path, "one.filtered"), []byte("new content"), 0644))
 		dst := filepath.Join(t.TempDir(), "dst")
 		m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{})
 		_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{".:one.filtered"}})
 		require.NoError(t, err)
-		for _, name := range []string{"one.filtered"} {
-			data, err := os.ReadFile(filepath.Join(dst, name))
-			require.NoError(t, err)
-			require.Equal(t, "NEW CONTENT", string(data))
-		}
+		data, err := os.ReadFile(filepath.Join(dst, "one.filtered"))
+		require.NoError(t, err)
+		require.Equal(t, "NEW CONTENT", string(data))
 	})
 }
 
@@ -542,4 +532,51 @@ func TestTakeInputRecheck(t *testing.T) {
 			require.Error(t, r.run("show-ref", "--verify", "refs/heads/take"))
 		})
 	}
+}
+
+func TestTakeObjectDirectorySeparator(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("colon in directory name")
+	}
+	r := NewTestRepository(t)
+	root := filepath.Join(t.TempDir(), "repo:objects")
+	require.NoError(t, os.Rename(r.Path, root))
+	r.Path = root
+	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte("changed"), 0644))
+	dst := filepath.Join(t.TempDir(), "dst")
+	m := New(git.NewWithContext(t.Context(), root), &models.Config{})
+	_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{".:README.md"}})
+	require.NoError(t, err)
+	got, err := os.ReadFile(filepath.Join(dst, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "changed", string(got))
+}
+
+func TestTakeInputChangesDuringMaterialization(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell filter")
+	}
+	r := NewTestRepository(t)
+	require.NoError(t, os.WriteFile(filepath.Join(r.Path, ".gitattributes"), []byte("README.md filter=change-source\n"), 0644))
+	require.NoError(t, r.run("add", ".gitattributes"))
+	require.NoError(t, r.run("commit", "-m", "attributes"))
+	file := filepath.Join(r.Path, "README.md")
+	require.NoError(t, os.WriteFile(file, []byte("selected"), 0644))
+	t.Setenv("KWT_TAKE_SOURCE", file)
+	marker := filepath.Join(t.TempDir(), "setup")
+	t.Setenv("KWT_SETUP_MARKER", marker)
+	dst := filepath.Join(t.TempDir(), "dst")
+	m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupCommands: []string{`echo seen > "$KWT_SETUP_MARKER"`}}}})
+	create := m.createGit
+	m.createGit = func(ctx context.Context, opts CreateOptions) (shared.CreateResult, error) {
+		result, err := create(ctx, opts)
+		require.NoError(t, err)
+		require.NoError(t, r.run("config", "filter.change-source.smudge", `printf changed > "$KWT_TAKE_SOURCE"; cat`))
+		return result, nil
+	}
+	_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{".:README.md"}})
+	require.ErrorContains(t, err, "input changed")
+	require.NoFileExists(t, marker)
+	require.NoDirExists(t, dst)
+	require.Error(t, r.run("show-ref", "--verify", "refs/heads/take"))
 }
