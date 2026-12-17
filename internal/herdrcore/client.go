@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -67,6 +68,14 @@ func (t Terminal) Context() string    { return t.Labels[labelContext] }
 // Finished reports a final exit. A spawn that timed out may still start, so it
 // counts as live.
 func (t Terminal) Finished() bool { return t.State == "finished" && t.Reason != "spawn_pending" }
+
+// checkLaunch keeps actions from treating an uncertain spawn as a final exit.
+func (t Terminal) checkLaunch() error {
+	if t.State == "finished" && !t.Finished() {
+		return fmt.Errorf("Core terminal %s launch pending; check again with 'hc get %s'", t.Address, t.Address)
+	}
+	return nil
+}
 
 // ValidAddress reports whether address is a local Core terminal address such
 // as t7. Connected machines' terminals (machine/t7) are not kwt's.
@@ -294,15 +303,32 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 	})
 }
 
-// Resolve deliberately refuses ambiguous patterns. Exact immutable addresses
-// win; a label or name must identify exactly one terminal before any mutation.
-func Resolve(terminals []Terminal, pattern string) (*Terminal, error) {
+// An isolated hc 0.1.23 run --name validation showed that Core reserves t
+// followed by a nonzero digit, then digits or consonants except l.
+// ValidAddress only checks whether a value is safe to pass as a local address.
+var coreAddress = regexp.MustCompile(`^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$`)
+
+// IsAddress reports whether a selector is a canonical local Core address.
+func IsAddress(selector string) bool { return coreAddress.MatchString(selector) }
+
+func missingAddressError(address string) error {
+	return fmt.Errorf("no matching Core terminal at %q; use --pattern to search labels and names", address)
+}
+
+// Resolve never falls back from a stale Core address to a label match.
+// With patternOnly, even an address searches just identifiers, contexts and names.
+func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal, error) {
 	if pattern == "" {
 		return nil, fmt.Errorf("a terminal address or pattern is required")
 	}
-	for i := range terminals {
-		if terminals[i].Address == pattern {
-			return &terminals[i], nil
+	if !patternOnly {
+		for i := range terminals {
+			if terminals[i].Address == pattern {
+				return &terminals[i], nil
+			}
+		}
+		if IsAddress(pattern) {
+			return nil, missingAddressError(pattern)
 		}
 	}
 	var matches []*Terminal
@@ -319,20 +345,34 @@ func Resolve(terminals []Terminal, pattern string) (*Terminal, error) {
 	case 1:
 		return matches[0], nil
 	default:
-		return nil, fmt.Errorf("multiple Core terminals match %q; use an exact address from 'kwt herdr list'", pattern)
+		return nil, fmt.Errorf("multiple Core terminals match %q; narrow the pattern or use an exact address from 'kwt herdr list' without --pattern", pattern)
 	}
+}
+
+// CheckAttach rejects direct attachment to a protected workspace.
+func (t Terminal) CheckAttach() error {
+	if t.Context() == ContextProtectedWorkspace {
+		return fmt.Errorf("protected workspaces require kwt pr attach so current provenance and credentials are checked")
+	}
+	return nil
 }
 
 func (c *Client) Attach(ctx context.Context, address string) error {
 	err := c.do(ctx, nil, func(s *session) error {
 		terminal, err := getManaged(ctx, s, address)
 		if err != nil {
+			if IsAddress(address) && IsKind(err, "not_found") {
+				return fmt.Errorf("%w: %w", missingAddressError(address), err)
+			}
+			return err
+		}
+		if err := terminal.checkLaunch(); err != nil {
 			return err
 		}
 		if terminal.State != "live" {
 			return fmt.Errorf("terminal is finished; inspect its output with 'hc read %s'", address)
 		}
-		return nil
+		return terminal.CheckAttach()
 	})
 	if err != nil {
 		return err
@@ -371,7 +411,10 @@ func (c *Client) Kill(ctx context.Context, address string) error {
 		if err != nil {
 			return err
 		}
-		if terminal.State != "finished" {
+		if err := terminal.checkLaunch(); err != nil {
+			return err
+		}
+		if !terminal.Finished() {
 			if err := s.kill(ctx, address); err != nil {
 				return fmt.Errorf("kill Core terminal %s (inspect before retrying): %w", address, err)
 			}

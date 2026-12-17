@@ -22,6 +22,7 @@ type fakeHerdrClient struct {
 	opts          herdrcore.RunOptions
 	listUnmanaged bool
 	attached      string
+	attachErr     error
 	killed        []string
 	renameAddress string
 	renameID      string
@@ -43,8 +44,11 @@ func (f *fakeHerdrClient) Watch(ctx context.Context, all, unmanaged bool, change
 }
 
 func (f *fakeHerdrClient) Attach(ctx context.Context, address string) error {
+	if f.err != nil {
+		return f.err
+	}
 	f.attached = address
-	return f.err
+	return f.attachErr
 }
 func (f *fakeHerdrClient) Kill(ctx context.Context, address string) error {
 	f.killed = append(f.killed, address)
@@ -53,6 +57,64 @@ func (f *fakeHerdrClient) Kill(ctx context.Context, address string) error {
 func (f *fakeHerdrClient) Rename(ctx context.Context, address, identifier string) error {
 	f.renameAddress, f.renameID = address, identifier
 	return f.err
+}
+
+func TestHerdrTerminalSelectors(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	for _, action := range []string{"attach", "rename", "kill"} {
+		for _, tc := range []struct {
+			name  string
+			exact bool
+			args  []string
+			want  string
+		}{
+			{"stale", false, []string{"t7"}, ""},
+			{"exact", true, []string{"t7"}, "t7"},
+			{"pattern", true, []string{"--pattern", "t7"}, "t42"},
+		} {
+			t.Run(action+"/"+tc.name, func(t *testing.T) {
+				f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t42", Labels: map[string]string{"kwt.identifier": "build-t70"}}}}
+				if tc.exact {
+					f.sessions = append(f.sessions, herdrcore.Terminal{Address: "t7"})
+				}
+				if action == "attach" && !tc.exact {
+					f.attachErr = errors.New("terminal not found")
+				}
+				args := append([]string{action}, tc.args...)
+				switch action {
+				case "rename":
+					args = append(args, "--", "new")
+				case "kill":
+					args = append(args, "--force")
+				}
+				cmd := newHerdrCommand(f)
+				cmd.SetContext(t.Context())
+				cmd.SetArgs(args)
+				err := cmd.Execute()
+				if f.attachErr != nil {
+					require.ErrorIs(t, err, f.attachErr)
+					assert.Equal(t, "t7", f.attached)
+					return
+				}
+				if tc.want == "" {
+					assert.EqualError(t, err, `no matching Core terminal at "t7"; use --pattern to search labels and names`)
+					assert.Empty(t, f.attached)
+					assert.Empty(t, f.renameAddress)
+					assert.Empty(t, f.killed)
+					return
+				}
+				require.NoError(t, err)
+				switch action {
+				case "attach":
+					assert.Equal(t, tc.want, f.attached)
+				case "rename":
+					assert.Equal(t, tc.want, f.renameAddress)
+				case "kill":
+					assert.Equal(t, []string{tc.want}, f.killed)
+				}
+			})
+		}
+	}
 }
 
 func TestHerdrRename(t *testing.T) {
@@ -176,6 +238,7 @@ func TestHerdrKillConfirmationAndAmbiguity(t *testing.T) {
 		{"confirm", []string{"kill", "t1"}, "yes\n", false, 1},
 		{"ambiguous", []string{"kill", "auth", "--force"}, "", true, 0},
 		{"all", []string{"kill", "--all", "--force"}, "", false, 2},
+		{"all with pattern", []string{"kill", "--all", "--pattern", "--force"}, "", true, 0},
 		{"missing", []string{"kill", "--force"}, "", true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -198,6 +261,16 @@ func TestHerdrKillConfirmationAndAmbiguity(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHerdrAttachPendingOutsideLiveList(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	f := &fakeHerdrClient{attachErr: errors.New("launch pending; inspect with hc get t7")}
+	cmd := newHerdrCommand(f)
+	cmd.SetContext(t.Context())
+	cmd.SetArgs([]string{"attach", "t7"})
+	require.ErrorIs(t, cmd.Execute(), f.attachErr)
+	assert.Equal(t, "t7", f.attached)
 }
 
 func TestHerdrAttachPropagatesFailure(t *testing.T) {
@@ -327,7 +400,7 @@ func TestHerdrAttachRefusesProtectedWorkspace(t *testing.T) {
 	cmd := newHerdrCommand(f)
 	cmd.SetContext(t.Context())
 	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetArgs([]string{"attach", "t91"})
+	cmd.SetArgs([]string{"attach", "protected-workspace"})
 	require.ErrorContains(t, cmd.Execute(), "pr attach")
 	assert.Empty(t, f.attached)
 }

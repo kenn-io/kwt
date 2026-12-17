@@ -1786,9 +1786,9 @@ unmanaged terminals. kwt does not install Core or change its settings.
 ```sh
 kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach] [--auto-cleanup] "command"
 kwt herdr list [--all] [--include-unmanaged] [--json | --csv] [--watch]
-kwt herdr attach <address-or-pattern>
-kwt herdr kill [<address-or-pattern> | --all] [--force]
-kwt herdr rename <address-or-pattern> -- <identifier>
+kwt herdr attach [--pattern] <address-or-pattern>
+kwt herdr kill [[--pattern] <address-or-pattern> | --all] [--force]
+kwt herdr rename [--pattern] <address-or-pattern> -- <identifier>
 ```
 
 `run` executes a shell command in the current directory or a resolved worktree.
@@ -1823,13 +1823,23 @@ relist fails, it writes an error to stderr and exits non-zero. It does not
 reconnect, so a front end can treat exit as the end of the stream. JSON and
 CSV cannot be combined.
 
-`attach` and `kill` accept an exact immutable address or a case-insensitive
-substring of the identifier, context, or name. Multiple matches require a
-more specific pattern or exact address; no arbitrary terminal is selected.
+`attach`, `kill`, and `rename` treat Core addresses such as `t7` and `t1b` as
+exact. If `t7` disappears, `kwt herdr kill t7` fails even if another terminal
+has the identifier `build-t70`. Other text matches a case-insensitive substring
+of the identifier, context, or name. Use `kwt herdr attach --pattern t7` to
+search those fields even when an address `t7` exists. A pattern must match
+exactly one terminal.
+
+If Core reports a pending launch, `attach` and `kill` leave the terminal alone.
+The process can still start. `kwt herdr attach t7` checks `t7` directly even
+when it is absent from the live list. Check the address again with `hc get t7`,
+replacing `t7` with the address in the error.
+
 `kill` confirms unless `--force` is supplied. `--all` covers kwt-managed local
 terminals, including finished records. Live terminals are killed before their
 records are removed; finished records are removed directly. Errors stop that
-operation and never trigger automatic retries.
+operation and never trigger automatic retries. `kill --all` stops at the first
+pending launch and preserves its record.
 
 `rename` sets the `kwt.identifier` label through Core's `terminal.label` call.
 The Core address and name do not change. Patterns resolve like `attach` and
