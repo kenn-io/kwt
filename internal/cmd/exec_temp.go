@@ -63,7 +63,6 @@ func runExecTemp(ctx context.Context, args *execArgs) (err error) {
 	}
 	child := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 	child.Dir = checkout.Path()
-	child.Env = git.WithoutRepositoryBindings(child.Environ())
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := child.Start(); err != nil {
 		return err

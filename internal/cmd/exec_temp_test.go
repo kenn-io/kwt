@@ -189,15 +189,3 @@ func TestExecTempChangeHelper(t *testing.T) {
 	fmt.Print(path)
 	os.Exit(42)
 }
-
-func TestExecTempGitEnvironment(t *testing.T) {
-	repo := newTUITestRepo(t)
-	// A Git hook may pass its own checkout and index to kwt.
-	c := tempExecCommand(t, repo, "--rev", "HEAD", "--", "git", "rev-parse", "--show-toplevel")
-	c.Env = append(c.Env, "GIT_DIR="+filepath.Join(repo, ".git"), "GIT_WORK_TREE="+repo)
-	out, err := c.Output()
-	require.NoError(t, err)
-	path := filepath.FromSlash(strings.TrimSpace(string(out)))
-	require.True(t, filepath.IsAbs(path))
-	require.NoDirExists(t, path)
-}
