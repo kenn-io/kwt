@@ -71,6 +71,9 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
 
+		if len(args) == 1 && args[0] == "--relative" {
+			return getWorktreeCompletions(cmd, nil, toComplete)
+		}
 		if len(args) == 0 || (len(args) == 1 && !strings.HasPrefix(args[0], "-")) {
 			return getWorktreeCompletions(cmd, args, toComplete)
 		}
@@ -279,36 +282,40 @@ func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern s
 	return selected, nil
 }
 
-func startExecInDirectory(ctx context.Context, target *models.Worktree, relative bool, command func(string) *exec.Cmd) (error, bool) {
+func startExecInDirectory(ctx context.Context, target *models.Worktree, relative bool, command func(string) *exec.Cmd) (*exec.Cmd, error) {
 	var cmd *exec.Cmd
 	start := func(dir string) error {
-		cmd = command(dir)
-		return cmd.Start()
+		candidate := command(dir)
+		if err := candidate.Start(); err != nil {
+			return err
+		}
+		cmd = candidate
+		return nil
 	}
 	if !relative {
 		if err := start(target.Path); err != nil {
-			return err, false
+			return nil, err
 		}
-		return cmd.Wait(), true
+		return cmd, nil
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
-		return err, false
+		return nil, err
 	}
 	g := git.NewForInventory(ctx, cwd, nil)
 	source, err := g.GetRepositoryPath()
 	if err != nil {
-		return err, false
+		return nil, err
 	}
 	repo, err := g.WorktreeRepository(ctx, nil)
 	if err != nil {
-		return err, false
+		return nil, err
 	}
 	var dir string
 	// Hold the repository lock through Start, but not Wait: the child may use kwt.
 	identity := shared.IdentityPolicy{FileName: "kwt-generation", Value: target.Generation}
 	err = repo.WithIdentity(ctx, target.Path, identity, func(scope *shared.Scope) error {
-		if _, err := scope.ReadIdentity(ctx, source, identity.FileName); err != nil {
+		if _, err := scope.ReadIdentity(ctx, source, identity.FileName); err != nil && !errors.Is(err, shared.ErrWorktreeGenerationNotFound) {
 			return err
 		}
 		_, rel, err := execSubdir(source, cwd)
@@ -333,13 +340,9 @@ func startExecInDirectory(ctx context.Context, target *models.Worktree, relative
 		return start(dir)
 	})
 	if err != nil {
-		if cmd != nil && cmd.Process != nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}
-		return fmt.Errorf("validate or start --relative command: %w", err), false
+		return cmd, fmt.Errorf("validate or start --relative command: %w", err)
 	}
-	return cmd.Wait(), true
+	return cmd, nil
 }
 
 func execSubdir(root, dir string) (string, string, error) {
@@ -359,30 +362,48 @@ func execSubdir(root, dir string) (string, string, error) {
 }
 
 func executeInWorktree(ctx context.Context, target *models.Worktree, args *execArgs) error {
-	err, started := startExecInDirectory(ctx, target, args.relative, func(dir string) *exec.Cmd {
+	cmd, startErr := startExecInDirectory(ctx, target, args.relative, func(dir string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 		cmd.Dir = dir
 		cmd.Env = os.Environ()
+		if args.relative {
+			cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
+		}
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		return cmd
 	})
-	if args.relative && !started {
-		return err
+	var err error
+	if cmd != nil {
+		err = cmd.Wait()
 	}
-
-	if args.stay {
-		// The child could have replaced the checkout or its subdirectory.
-		// Run the shell regardless of the original command's exit status.
-		// Shell exit status remains ignored, but validation/start errors are kept.
-		shellErr, shellStarted := startExecInDirectory(ctx, target, args.relative, func(dir string) *exec.Cmd {
-			return shellCommand(ctx, dir)
-		})
-		if args.relative && !shellStarted {
-			return errors.Join(err, shellErr)
+	if startErr != nil {
+		if err == nil {
+			err = startErr
+		} else {
+			err = errors.Join(startErr, err)
+		}
+		if args.relative {
+			return err
 		}
 	}
 
+	if args.stay {
+		// Revalidate after the child, which may have replaced the checkout.
+		shell, shellErr := startExecInDirectory(ctx, target, args.relative, func(dir string) *exec.Cmd {
+			cmd := shellCommand(ctx, dir)
+			if args.relative {
+				cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
+			}
+			return cmd
+		})
+		if shell != nil {
+			_ = shell.Wait()
+		}
+		if args.relative && shellErr != nil {
+			return errors.Join(err, shellErr)
+		}
+	}
 	return err
 }

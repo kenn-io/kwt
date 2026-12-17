@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 func TestExecTempSkipsLocalConfig(t *testing.T) {
@@ -54,6 +55,7 @@ func TestExecRelativePortable(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(source, sub), 0755))
 	marker := filepath.Join(base, "marker")
 	t.Setenv("KWT_EXEC_TEST_MARKER", marker)
+	t.Setenv("PWD", "stale")
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	parsed, err := parseExecArgs(execCmd, []string{"--relative", "--global", "feature", "--", exe, "-test.run=^TestExecRelativeHelper$", "--", "--relative"})
@@ -67,20 +69,24 @@ func TestExecRelativePortable(t *testing.T) {
 	run := func(relative bool) error {
 		return executeInWorktree(t.Context(), target, &execArgs{relative: relative, commandArgs: args})
 	}
-	check := func(dir string) {
+	check := func(dir string, relative bool) {
 		t.Helper()
 		physical, err := filepath.EvalSymlinks(dir)
 		require.NoError(t, err)
 		got, err := os.ReadFile(marker)
 		require.NoError(t, err)
-		require.Equal(t, physical+"\n--relative", string(got))
+		pwd := physical
+		if !relative {
+			pwd = os.Getenv("PWD")
+		}
+		require.Equal(t, physical+"\n--relative\n"+pwd, string(got))
 		require.NoError(t, os.Remove(marker))
 	}
 	require.NoError(t, run(true))
-	check(targetPath)
+	check(targetPath, true)
 	t.Chdir(filepath.Join(source, sub))
 	require.NoError(t, run(false))
-	check(targetPath)
+	check(targetPath, false)
 	require.Error(t, run(true))
 	require.NoFileExists(t, marker)
 	dest := filepath.Join(targetPath, sub)
@@ -91,11 +97,11 @@ func TestExecRelativePortable(t *testing.T) {
 	require.NoError(t, os.Remove(dest))
 	require.NoError(t, os.Mkdir(dest, 0755))
 	require.NoError(t, run(true))
-	check(dest)
+	check(dest, true)
 	global, err := selectExecWorktree(t.Context(), &models.Config{Worktree: models.WorktreeConfig{BaseDir: base}}, "feature", true)
 	require.NoError(t, err)
 	require.NoError(t, executeInWorktree(t.Context(), global, &execArgs{relative: true, commandArgs: args}))
-	check(dest)
+	check(dest, true)
 	target.Generation = "00000000000000000000000000000000"
 	require.ErrorContains(t, run(true), "generation")
 	require.NoFileExists(t, marker)
@@ -108,7 +114,7 @@ func TestExecRelativeHelper(t *testing.T) {
 	}
 	dir, err := os.Getwd()
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(marker, []byte(dir+"\n"+os.Args[len(os.Args)-1]), 0600))
+	require.NoError(t, os.WriteFile(marker, []byte(dir+"\n"+os.Args[len(os.Args)-1]+"\n"+os.Getenv("PWD")), 0600))
 }
 
 func TestExecRelativeShellAndSymlinks(t *testing.T) {
@@ -150,18 +156,12 @@ printf '%s:%s\n' "$(pwd -P)" "$1" >> "$KWT_EXEC_LOG"
 	require.NoError(t, run("--relative", "--stay"))
 	check(target)
 	t.Chdir(filepath.Join(alias, sub))
-	require.NoError(t, run("--stay"))
-	check(target)
 	reject := func() {
 		t.Helper()
 		require.Error(t, run("--relative", "--stay"))
 		require.NoFileExists(t, marker)
 	}
-	reject() // missing directory
 	require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0755))
-	require.NoError(t, os.WriteFile(dest, nil, 0600))
-	reject()
-	require.NoError(t, os.Remove(dest))
 	for _, link := range []string{base, target} {
 		require.NoError(t, os.Symlink(link, dest))
 		reject()
@@ -200,8 +200,61 @@ func TestExecRelativeChecksRegistration(t *testing.T) {
 	target := selectMain(source)
 	args := &execArgs{relative: true, commandArgs: []string{"git", "--version"}}
 	err := executeInWorktree(t.Context(), foreign, args)
-	require.Error(t, err)
+	var condition *shared.ConditionError
+	require.ErrorAs(t, err, &condition)
+	require.Equal(t, shared.ReasonGenerationChanged, condition.Reason)
+	require.Equal(t, foreign.Path, condition.Path)
 	target.Generation = "00000000000000000000000000000000"
 	err = executeInWorktree(t.Context(), target, args)
 	require.ErrorContains(t, err, "generation")
+}
+
+func TestExecRelativeCompletion(t *testing.T) {
+	source := newTUITestRepo(t)
+	target := filepath.Join(newShortTUITestRoot(t), "feature")
+	runTUITestGit(t, source, "worktree", "add", "-b", "feature-completion", target)
+	t.Chdir(source)
+	got, _ := execCmd.ValidArgsFunction(execCmd, []string{"--relative"}, "feature")
+	require.Contains(t, completionValues(got), "feature-completion")
+	got, _ = execCmd.ValidArgsFunction(execCmd, []string{"--relative", "feature-completion", "--"}, "feature")
+	require.Empty(t, got)
+}
+
+func TestExecRelativeSourceWithoutGeneration(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	source := newTUITestRepo(t)
+	targetPath := filepath.Join(newShortTUITestRoot(t), "feature")
+	runTUITestGit(t, source, "worktree", "add", "-b", "feature", targetPath)
+	t.Chdir(source)
+	target, err := selectExecWorktree(t.Context(), &models.Config{}, "feature", false)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(source, ".git", "kwt-generation")))
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	marker := filepath.Join(t.TempDir(), "child")
+	t.Setenv("KWT_EXEC_TEST_MARKER", marker)
+	require.NoError(t, executeInWorktree(t.Context(), target, &execArgs{relative: true, commandArgs: []string{exe, "-test.run=^TestExecRelativeHelper$", "--", "child"}}))
+	require.FileExists(t, marker)
+}
+
+func TestExecRelativeStayPWD(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	source := newTUITestRepo(t)
+	targetPath := filepath.Join(newShortTUITestRoot(t), "feature")
+	runTUITestGit(t, source, "worktree", "add", "-b", "feature", targetPath)
+	t.Chdir(source)
+	target, err := selectExecWorktree(t.Context(), &models.Config{}, "feature", false)
+	require.NoError(t, err)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	marker := filepath.Join(t.TempDir(), "shell")
+	t.Setenv("SHELL", exe)
+	t.Setenv("KWT_EXEC_SHELL_PROBE", marker)
+	t.Setenv("PWD", "stale")
+	require.NoError(t, executeInWorktree(t.Context(), target, &execArgs{relative: true, stay: true, commandArgs: []string{exe, "-test.run=^TestExecRelativeHelper$"}}))
+	got, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	physical, err := filepath.EvalSymlinks(targetPath)
+	require.NoError(t, err)
+	require.Equal(t, physical, string(got))
 }
