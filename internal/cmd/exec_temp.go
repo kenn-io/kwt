@@ -18,9 +18,29 @@ func runExecTemp(ctx context.Context, args *execArgs) (err error) {
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
-	checkout, err := worktree.CreateTemporary(ctx, git.NewForInventory(ctx, "", nil), args.rev)
+	acquire, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type acquisition struct {
+		checkout *worktree.TemporaryCheckout
+		err      error
+	}
+	created := make(chan acquisition, 1)
+	go func() {
+		checkout, err := worktree.CreateTemporary(acquire, git.NewForInventory(acquire, "", nil), args.rev)
+		created <- acquisition{checkout, err}
+	}()
+	var result acquisition
+	var interrupted error
+	select {
+	case result = <-created:
+	case sig := <-signals:
+		interrupted = &signalExitError{code: 128 + int(sig.(syscall.Signal))}
+		cancel()
+		result = <-created
+	}
+	checkout, err := result.checkout, result.err
 	if err != nil {
-		return err
+		return errors.Join(interrupted, err)
 	}
 	defer func() {
 		if args.keep {
@@ -33,6 +53,9 @@ func runExecTemp(ctx context.Context, args *execArgs) (err error) {
 		err = errors.Join(err, checkout.Discard(cleanup))
 	}()
 
+	if interrupted != nil {
+		return interrupted
+	}
 	select {
 	case sig := <-signals:
 		return &signalExitError{code: 128 + int(sig.(syscall.Signal))}
@@ -50,7 +73,9 @@ func runExecTemp(ctx context.Context, args *execArgs) (err error) {
 	for {
 		select {
 		case sig := <-signals:
-			_ = child.Process.Signal(sig)
+			if sig == syscall.SIGTERM {
+				_ = child.Process.Signal(sig)
+			}
 		case err := <-done:
 			if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 				if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {

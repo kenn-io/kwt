@@ -74,7 +74,7 @@ func (c *TemporaryCheckout) Discard(ctx context.Context) error {
 	err := c.repo.WithLock(ctx, func(s *shared.Scope) error {
 		check, err := s.InspectRemoval(ctx, shared.RemovalRequest{
 			Path: c.Path(), Force: true,
-			Conditions: &shared.RemovalConditions{Head: c.oid, Generation: c.result.IdentityValue},
+			Conditions: &shared.RemovalConditions{Head: c.oid},
 		})
 		if err != nil {
 			return err

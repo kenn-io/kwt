@@ -103,18 +103,23 @@ kwt serve
 
 `kwt exec --temp [--rev REV] [--keep] -- command [args...]` runs the command
 at the root of a private, detached Git worktree. It resolves `REV` once
-(default `HEAD`), so uncommitted changes in your working tree stay out of
-the run. Each invocation gets its own files. There is no session, kwt setup
-or post-checkout hook. Git filters still apply. Ports, databases, Git refs
+(default `HEAD`), so uncommitted changes, untracked and ignored files, and
+uninitialized submodule contents stay out of the run. Each invocation gets
+its own files. There is no session, kwt setup or post-checkout hook. Git filters still apply. Ports, databases, Git refs
 and files outside the checkout remain shared.
 
-Writes in the checkout are disposable. kwt forwards interrupts, waits for
-the command and removes the checkout even if the command fails. Use
-`--keep` to retain the files. kwt also leaves the checkout alone if it
+Writes in the checkout are disposable. kwt forwards SIGTERM; terminal SIGINT
+and SIGHUP reach the foreground command directly; SIGINT and SIGHUP sent only
+to kwt are not forwarded. kwt waits for the command and removes the checkout
+even if the command fails. Background processes are not stopped. Use `--keep`
+to retain the files. kwt also leaves the checkout alone if it
 cannot verify ownership, the directory changed, the worktree is locked,
 or HEAD moved or attached to a branch. It prints the retained path to
 stderr. Inspect it before removing it with `git worktree remove <path>`.
-kwt never deletes a branch during this cleanup.
+kwt never deletes a branch during this cleanup. A crash or SIGKILL can leave a
+registered checkout; inspect it, then run `git worktree remove --force <path>`
+to remove it. If Git left it locked while initializing, unlock it first with
+`git worktree unlock <path>`.
 
 `kwt daemon start` replaces a compatible running daemon only when the invoking
 build is provably newer and `daemon.auto_restart` is `"newer"`. `kwt daemon
