@@ -166,13 +166,8 @@ func (result *LandCheck) classify(ctx context.Context, files []FileChange, incom
 		}
 		compared[i] = pathEntry{key, path}
 	}
-	slices.SortFunc(compared, func(a, b pathEntry) int {
-		if n := cmp.Compare(a.key, b.key); n != 0 {
-			return n
-		}
-		return cmp.Compare(a.original, b.original)
-	})
-	lookup := func(path string, matches []string) ([]string, error) {
+	slices.SortFunc(compared, func(a, b pathEntry) int { return cmp.Compare(a.key, b.key) })
+	lookup := func(path string, matches []string) []string {
 		path = strings.TrimSuffix(path, "/")
 		if ignoreCase {
 			path = strings.ToLower(path)
@@ -193,27 +188,18 @@ func (result *LandCheck) classify(ctx context.Context, files []FileChange, incom
 		prefix := path + "/"
 		i := sort.Search(len(compared), func(i int) bool { return compared[i].key >= prefix })
 		for i < len(compared) && strings.HasPrefix(compared[i].key, prefix) {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
 			matches = append(matches, compared[i].original)
 			i++
 		}
-		return matches, nil
+		return matches
 	}
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		matches, err := lookup(file.Path, []string{})
-		if err != nil {
-			return err
-		}
+		matches := lookup(file.Path, []string{})
 		if file.OriginalPath != "" {
-			matches, err = lookup(file.OriginalPath, matches)
-			if err != nil {
-				return err
-			}
+			matches = lookup(file.OriginalPath, matches)
 		}
 		slices.Sort(matches)
 		matches = slices.Compact(matches)
@@ -248,9 +234,6 @@ func inspectLand(ctx context.Context, source, target string, names []string,
 	dst, err := observeLand(ctx, repo, target, "target", names)
 	if err != nil {
 		return LandCheck{}, err
-	}
-	if src.GitDir == dst.GitDir {
-		return LandCheck{}, inspectionInvalid("expected distinct worktrees of the same repository")
 	}
 	pending, err := collect(ctx, source, names)
 	if err != nil {
