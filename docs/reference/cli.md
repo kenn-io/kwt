@@ -1777,18 +1777,18 @@ such as `list`, `status`, `get`, and `exec`.
 ## `kwt herdr`
 
 Requires the Herdr Core CLI, `hc`, on `PATH`; this is separate from the older
-`herdr` multiplexer. Commands operate on the current local Core session. By
-default, `list` shows only terminals carrying `kwt.managed=true`; pass
-`--include-unmanaged` to include personal local terminals started outside kwt.
-Remote terminals are always excluded. `attach` and `kill` never act on
-unmanaged terminals. kwt does not install Core or change its settings.
+`herdr` multiplexer. By default, `list` shows local terminals carrying
+`kwt.managed=true`. Pass `--include-unmanaged` to include terminals started
+outside kwt. Only `list` can select another machine. `attach`, `rename` and
+`kill` act only on local managed terminals. kwt does not install Core or
+change its settings.
 
 ```sh
-kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach] [--auto-cleanup] "command"
-kwt herdr list [--all] [--include-unmanaged] [--json | --csv] [--watch]
+kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach | --json] [--auto-cleanup] "command"
+kwt herdr list [--machine name] [--all] [--include-unmanaged] [--json | --csv] [--agent-status] [--watch]
 kwt herdr attach <address-or-pattern>
-kwt herdr kill [<address-or-pattern> | --all] [--force]
-kwt herdr rename <address-or-pattern> -- <identifier>
+kwt herdr kill [<address-or-pattern> | --all] [--force] [--json]
+kwt herdr rename [--json] <address-or-pattern> -- <identifier>
 ```
 
 `run` executes a shell command in the current directory or a resolved worktree.
@@ -1811,11 +1811,57 @@ An ordinary command exit leaves Core's finished terminal record and history.
 observed). It does not restart a shell or retry a command. A launch error may
 have an uncertain outcome: inspect `kwt herdr list --all` before retrying.
 
-`list` shows address, identifier, context, state, and launch directory. JSON
-includes the Core address, name, title, turn, labels, argv, cwd, state, creation
-timestamp, exit code, agent status (`state`, `kind`, `app`, `msg`, and `title`),
-and child `records` by ID when supplied by Core. Terminals started by kwt have
-`labels["kwt.managed"]` set to `"true"`. `--watch` prints the initial
+Use `run --json` to get the address from the launch reply, even when several
+terminals share a label. It prints one object such as
+`{"address":"t7","identifier":"dev","cwd":"/repo"}`. You cannot combine
+`--json` and `--no-detach`. To rename that terminal, use
+`kwt herdr rename --json t7 -- -api`. It prints
+`{"address":"t7","identifier":"-api"}`.
+
+`kill --json` prompts on stderr unless you pass `--force`. It prints an array
+in selection order, such as
+`[{"address":"t7","identifier":"-api","outcome":"removed"}]`.
+An empty selection with `--all` prints `[]`. Declining leaves every address
+`not_attempted`. After the first error, later addresses are also
+`not_attempted`. The failing entry includes an `error` and an outcome of
+`failed` for a known failure or `uncertain` if Core may have applied the
+request. If this call stopped the terminal but record removal failed, the entry also
+contains `"stopped":true`; the record may remain.
+
+In JSON mode, failed launches and renames print no result. Exit status 4
+means kwt lost confirmation of a change or could not write the result.
+A signal can also interrupt a change (exit 130 or 143). Inspect
+`kwt herdr list --all` before trying again. kwt never retries the change.
+
+`list` shows address, identifier, context, process state, and launch directory.
+Use `kwt herdr list --machine devbox --watch --json` to follow terminals on
+a machine already connected to Core. Only addresses on that machine appear,
+including the prefix, for example `devbox/t7`. The same `--all` and
+`--include-unmanaged` filters apply: a terminal launched outside kwt on
+devbox needs `--include-unmanaged`. Omit `--watch` for one snapshot.
+
+A connected machine with no matching terminals returns `[]` in JSON.
+If the machine is missing or disconnected, kwt names it on stderr and exits
+with an error. A watch checks the connection even on quiet heartbeats and
+refreshes the listing after missed events. kwt never connects the machine.
+
+Use `kwt herdr list --watch --agent-status` to follow an agent while its process
+stays live. The table and CSV append `source`, `agent_state`, `kind`, `progress`,
+and `message`. A `kwt` child record supplies all five columns when present.
+Otherwise they show the `root` record, or stay blank if neither exists.
+Progress is a percentage. A blank value means no percentage was reported.
+Both formats escape control characters and literal backslashes in these new
+agent columns. The original columns retain their values.
+
+JSON includes agent status without `--agent-status`. It always includes
+`reported`, which stays true if a program clears a previous report. When
+available, `status_ms` gives the last change of the root status word in
+milliseconds since the epoch. It does not timestamp child records or progress
+updates. JSON includes the Core address, name, title, turn, labels,
+argv, cwd, process state, creation timestamp, exit code, root `status` and
+child `records` by ID. Each status can include `state`, `kind`, `app`, `title`,
+`progress` (including zero) and the original `msg`. Terminals started by kwt
+have `labels["kwt.managed"]` set to `"true"`. `--watch` prints the initial
 listing and prints it again when Core reports a change that alters the output;
 it stays quiet for heartbeats and stops on cancellation. Changes that arrive
 while it reads cost one more read, not one each. If Core goes away or a
@@ -1826,6 +1872,9 @@ CSV cannot be combined.
 `attach` and `kill` accept an exact immutable address or a case-insensitive
 substring of the identifier, context, or name. Multiple matches require a
 more specific pattern or exact address; no arbitrary terminal is selected.
+A qualified address copied from `--machine` output, such as `devbox/t7`, is
+read-only: `attach`, `rename`, and `kill` refuse it instead of matching a local
+terminal whose label contains it.
 `kill` confirms unless `--force` is supplied. `--all` covers kwt-managed local
 terminals, including finished records. Live terminals are killed before their
 records are removed; finished records are removed directly. Errors stop that

@@ -133,7 +133,7 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	finished, err := c.List(t.Context(), true, false)
+	finished, err := c.List(t.Context(), ListOptions{All: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,24 +159,31 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 		defer cancel()
 		_ = c.Kill(ctx, terminal.Address)
 	})
-	sessions, err := c.List(t.Context(), false, false)
+	if terminal.Identifier() != "lifecycle" || terminal.Directory != fixture {
+		t.Fatalf("launch reply: %+v", terminal)
+	}
+	sessions, err := c.List(t.Context(), ListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(sessions) != 1 || sessions[0].Address != terminal.Address || sessions[0].Directory != fixture || sessions[0].Identifier() != "lifecycle" {
 		t.Fatalf("unexpected terminals: %+v", sessions)
 	}
-	if err := c.Rename(t.Context(), terminal.Address, "renamed-lifecycle"); err != nil {
+	renamed, err := c.Rename(t.Context(), terminal.Address, "renamed-lifecycle")
+	if err != nil {
 		t.Fatal(err)
 	}
-	sessions, err = c.List(t.Context(), false, false)
+	if renamed.Address != terminal.Address || renamed.Identifier() != "renamed-lifecycle" {
+		t.Fatalf("rename reply: %+v", renamed)
+	}
+	sessions, err = c.List(t.Context(), ListOptions{})
 	if err != nil || len(sessions) != 1 || sessions[0].Identifier() != "renamed-lifecycle" || sessions[0].Labels[labelManaged] != "true" || sessions[0].Context() != "test" {
 		t.Fatalf("renamed terminal: %+v: %v", sessions, err)
 	}
 	if err := c.Kill(t.Context(), terminal.Address); err != nil {
 		t.Fatal(err)
 	}
-	sessions, err = c.List(t.Context(), true, false)
+	sessions, err = c.List(t.Context(), ListOptions{All: true})
 	if err != nil || len(sessions) != 0 {
 		t.Fatalf("cleanup list %+v: %v", sessions, err)
 	}
@@ -187,7 +194,7 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 	if output, err := hcCLI("wait", "--json", "--timeout", "15", "--", automatic.Address); err != nil && !strings.Contains(string(output), "not_found") {
 		t.Fatalf("wait for automatic cleanup: %v: %s", err, output)
 	}
-	sessions, err = c.List(t.Context(), true, false)
+	sessions, err = c.List(t.Context(), ListOptions{All: true})
 	if err != nil || len(sessions) != 0 {
 		t.Fatalf("automatic cleanup list %+v: %v", sessions, err)
 	}

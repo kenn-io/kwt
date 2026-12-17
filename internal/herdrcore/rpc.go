@@ -9,6 +9,31 @@ import (
 	"io"
 )
 
+// ErrOutcomeUncertain means Core may have applied a mutation. Inspect before retrying.
+var ErrOutcomeUncertain = errors.New("herdr Core mutation outcome is uncertain")
+
+// Keep the original diagnostic and cause for non-JSON callers.
+type uncertainError struct{ error }
+
+func (e uncertainError) Unwrap() error        { return e.error }
+func (e uncertainError) Is(target error) bool { return target == ErrOutcomeUncertain }
+
+// mutatesCore reports whether a lost reply can hide an applied mutation.
+func mutatesCore(method string) bool {
+	switch method {
+	case "terminal.run", "terminal.label", "terminal.kill", "terminal.rm":
+		return true
+	}
+	return false
+}
+
+func noReply(method string, err error) error {
+	if mutatesCore(method) {
+		return uncertainError{err}
+	}
+	return err
+}
+
 // RPCError is an error Core returned for one call. Kind is Core's stable
 // error kind, such as not_found, name_taken or live.
 type RPCError struct {
@@ -78,15 +103,19 @@ func (s *session) call(ctx context.Context, method string, params, result any) e
 	if err != nil {
 		return err
 	}
-	if _, err := s.writer.Write(append(request, '\n')); err != nil {
-		return fmt.Errorf("herdr Core %s: %w", method, contextOr(ctx, err))
+	if n, err := s.writer.Write(append(request, '\n')); err != nil {
+		err = fmt.Errorf("herdr Core %s: %w", method, contextOr(ctx, err))
+		if n == 0 {
+			return err
+		}
+		return noReply(method, err)
 	}
 	if !s.scanner.Scan() {
 		err := s.scanner.Err()
 		if err == nil {
 			err = io.ErrUnexpectedEOF
 		}
-		return fmt.Errorf("herdr Core %s: connection closed: %w", method, contextOr(ctx, err))
+		return noReply(method, fmt.Errorf("herdr Core %s: connection closed: %w", method, contextOr(ctx, err)))
 	}
 	var reply struct {
 		ID     int             `json:"id"`
@@ -101,19 +130,22 @@ func (s *session) call(ctx context.Context, method string, params, result any) e
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(s.scanner.Bytes(), &reply); err != nil {
-		return fmt.Errorf("herdr Core %s: decode reply: %w", method, err)
+		return noReply(method, fmt.Errorf("herdr Core %s: decode reply: %w", method, err))
 	}
 	if reply.ID != s.id {
-		return fmt.Errorf("herdr Core %s: reply id %d does not match request %d", method, reply.ID, s.id)
+		return noReply(method, fmt.Errorf("herdr Core %s: reply id %d does not match request %d", method, reply.ID, s.id))
 	}
 	if reply.Error != nil {
 		return &RPCError{Method: method, Code: reply.Error.Code, Message: reply.Error.Message, Kind: reply.Error.Data.Kind, Hint: reply.Error.Data.Hint}
+	}
+	if len(reply.Result) == 0 && mutatesCore(method) {
+		return noReply(method, fmt.Errorf("herdr Core %s: missing result", method))
 	}
 	if result == nil {
 		return nil
 	}
 	if err := json.Unmarshal(reply.Result, result); err != nil {
-		return fmt.Errorf("herdr Core %s: decode result: %w", method, err)
+		return noReply(method, fmt.Errorf("herdr Core %s: decode result: %w", method, err))
 	}
 	return nil
 }
@@ -127,24 +159,67 @@ func contextOr(ctx context.Context, err error) error {
 }
 
 type terminalList struct {
-	Terminals []Terminal `json:"terminals"`
+	Terminals []Terminal    `json:"terminals"`
+	Machines  []machineView `json:"machines"`
 }
 
-// list lists terminals on this machine, optionally restricted to live or
-// kwt-managed ones. Core also lists connected machines' terminals as machine/tN;
-// kwt owns none.
-func (s *session) list(ctx context.Context, all, managedOnly bool) ([]Terminal, error) {
+type machineView struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+// machineConnected accepts only a connected machine of that name.
+func machineConnected(machines []machineView, name string) error {
+	for _, m := range machines {
+		if m.Name == name {
+			if m.State == "connected" {
+				return nil
+			}
+			return fmt.Errorf("Core machine %q is %s", name, m.State)
+		}
+	}
+	return fmt.Errorf("Core machine %q is missing", name)
+}
+
+// A connected machine can have no terminals, even when it disconnects
+// without a terminal event. Check its state on the listing connection.
+func (s *session) checkMachine(ctx context.Context, name string) error {
+	var reply struct {
+		Machines []machineView `json:"machines"`
+	}
+	if err := s.call(ctx, "machine.list", map[string]any{}, &reply); err != nil {
+		return fmt.Errorf("check Core machine %q: %w", name, err)
+	}
+	return machineConnected(reply.Machines, name)
+}
+
+// checkSnapshot requires the machine to be connected in the terminal.list
+// reply itself, then on machine.list, so the inventory and state are paired.
+func (s *session) checkSnapshot(ctx context.Context, name string, machines []machineView) error {
+	if err := machineConnected(machines, name); err != nil {
+		return err
+	}
+	return s.checkMachine(ctx, name)
+}
+
+func (s *session) list(ctx context.Context, opts ListOptions) ([]Terminal, error) {
 	var list terminalList
-	params := map[string]any{"all": all}
-	if managedOnly {
+	params := map[string]any{"all": opts.All}
+	if !opts.IncludeUnmanaged {
 		params["labels"] = map[string]string{labelManaged: "true"}
 	}
 	if err := s.call(ctx, "terminal.list", params, &list); err != nil {
 		return nil, err
 	}
+	if opts.Machine != "" {
+		if err := s.checkSnapshot(ctx, opts.Machine, list.Machines); err != nil {
+			return nil, err
+		}
+	}
 	result := make([]Terminal, 0, len(list.Terminals))
 	for _, terminal := range list.Terminals {
-		if (managedOnly && terminal.Labels[labelManaged] != "true") || !ValidAddress(terminal.Address) {
+		if !opts.matches(terminal.Address) || (!opts.All && terminal.State == "finished") ||
+			(!opts.IncludeUnmanaged && terminal.Labels[labelManaged] != "true") {
 			continue
 		}
 		result = append(result, terminal)
@@ -153,7 +228,9 @@ func (s *session) list(ctx context.Context, all, managedOnly bool) ([]Terminal, 
 }
 
 // managed lists kwt-managed terminals on this machine, finished ones included.
-func (s *session) managed(ctx context.Context) ([]Terminal, error) { return s.list(ctx, true, true) }
+func (s *session) managed(ctx context.Context) ([]Terminal, error) {
+	return s.list(ctx, ListOptions{All: true})
+}
 
 func (s *session) get(ctx context.Context, address string) (*Terminal, error) {
 	if !ValidAddress(address) {
@@ -175,7 +252,7 @@ func (s *session) run(ctx context.Context, params map[string]any) (*Terminal, er
 		return nil, err
 	}
 	if !ValidAddress(terminal.Address) {
-		return nil, fmt.Errorf("herdr Core returned an invalid launch record")
+		return nil, uncertainError{fmt.Errorf("herdr Core returned an invalid launch record")}
 	}
 	return &terminal, nil
 }
@@ -188,7 +265,7 @@ func (s *session) subscribe(ctx context.Context) error {
 	return s.call(ctx, "events.subscribe", map[string]any{}, nil)
 }
 
-func (s *session) changes(ctx context.Context, dirty chan<- struct{}, onNotification func()) error {
+func (s *session) changes(ctx context.Context, opts ListOptions, dirty, heartbeat chan<- struct{}, onNotification func()) error {
 	for {
 		if !s.scanner.Scan() {
 			err := s.scanner.Err()
@@ -207,13 +284,18 @@ func (s *session) changes(ctx context.Context, dirty chan<- struct{}, onNotifica
 		if err := json.Unmarshal(s.scanner.Bytes(), &message); err != nil {
 			return fmt.Errorf("herdr Core events: decode notification: %w", err)
 		}
-		if message.Method == "missed" ||
-			(message.Method == "event" && ValidAddress(message.Params.Terminal) &&
-				message.Params.Type != "size" && message.Params.Type != "foreground") {
-			select {
-			case dirty <- struct{}{}:
-			default:
-			}
+		var notify chan<- struct{}
+		switch {
+		case message.Method == "heartbeat":
+			notify = heartbeat
+		case message.Method == "missed" ||
+			(message.Method == "event" && opts.matches(message.Params.Terminal) &&
+				message.Params.Type != "size" && message.Params.Type != "foreground"):
+			notify = dirty
+		}
+		select {
+		case notify <- struct{}{}:
+		default:
 		}
 		if onNotification != nil {
 			onNotification()

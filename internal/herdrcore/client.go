@@ -6,10 +6,11 @@ package herdrcore
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
-	"slices"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -48,17 +49,20 @@ type Terminal struct {
 	Reason    string            `json:"reason"`
 	CreatedMS int64             `json:"created_ms"`
 	ExitCode  *int              `json:"exit_code,omitempty"`
+	StatusMS  *uint64           `json:"status_ms,omitempty"`
+	Reported  bool              `json:"reported"`
 	Status    *Status           `json:"status,omitempty"`
 	Records   map[string]Status `json:"records,omitempty"`
 }
 
 // Status is the program's own reported state, when Core has one.
 type Status struct {
-	App   string `json:"app,omitempty"`
-	State string `json:"state"`
-	Kind  string `json:"kind,omitempty"`
-	Msg   string `json:"msg,omitempty"`
-	Title string `json:"title,omitempty"`
+	App      string `json:"app,omitempty"`
+	State    string `json:"state"`
+	Kind     string `json:"kind,omitempty"`
+	Msg      string `json:"msg,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Progress *uint8 `json:"progress,omitempty"`
 }
 
 func (t Terminal) Identifier() string { return t.Labels[labelIdentifier] }
@@ -193,33 +197,36 @@ func getManaged(ctx context.Context, s *session, address string) (*Terminal, err
 	return terminal, nil
 }
 
-// List returns local terminals, filtering to kwt-managed ones unless unmanaged
-// is true. Workspace terminals appear too when the ambient route reaches the
-// workspace Core.
-func (c *Client) List(ctx context.Context, all, unmanaged bool) ([]Terminal, error) {
+// ListOptions selects live managed terminals on the local Core by default.
+// Machine only selects a read-only view, never a route for mutations.
+type ListOptions struct {
+	Machine          string
+	All              bool
+	IncludeUnmanaged bool
+}
+
+func (o ListOptions) matches(address string) bool {
+	if o.Machine == "" {
+		return ValidAddress(address)
+	}
+	machine, local, ok := strings.Cut(address, "/")
+	return ok && machine == o.Machine && ValidAddress(local)
+}
+
+// List returns a snapshot of the selected terminals.
+func (c *Client) List(ctx context.Context, opts ListOptions) ([]Terminal, error) {
 	var terminals []Terminal
 	err := c.do(ctx, nil, func(s *session) error {
 		var err error
-		terminals, err = listOn(ctx, s, all, unmanaged)
+		terminals, err = s.list(ctx, opts)
 		return err
 	})
 	return terminals, err
 }
 
-func listOn(ctx context.Context, s *session, all, unmanaged bool) ([]Terminal, error) {
-	terminals, err := s.list(ctx, all, !unmanaged)
-	if err != nil {
-		return nil, err
-	}
-	if !all {
-		terminals = slices.DeleteFunc(terminals, func(t Terminal) bool { return t.State == "finished" })
-	}
-	return terminals, nil
-}
-
 // Watch follows Core's event stream and invokes changed for the initial list
 // and each batch of notifications that may alter the requested listing.
-func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]Terminal) error) error {
+func (c *Client) Watch(ctx context.Context, opts ListOptions, changed func([]Terminal) error) error {
 	watchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	return c.do(watchCtx, nil, func(events *session) error {
@@ -231,10 +238,14 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 		}
 		dirty := make(chan struct{}, 1)
 		dirty <- struct{}{}
+		var heartbeat chan struct{}
+		if opts.Machine != "" {
+			heartbeat = make(chan struct{}, 1)
+		}
 		var readErr error
 		read := make(chan struct{})
 		go func() {
-			readErr = events.changes(watchCtx, dirty, c.onNotification)
+			readErr = events.changes(watchCtx, opts, dirty, heartbeat, c.onNotification)
 			close(read)
 			// Cancel watchCtx after closing read so a blocked handshake or
 			// relist unblocks immediately and always observes readErr.
@@ -248,6 +259,17 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 			// Cancel watchCtx before inner c.do closes s and waits for hc connect,
 			// so an oversized terminal.list reply cannot block Wait.
 			defer cancel()
+			listingError := func(err error) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				select {
+				case <-read:
+					return readErr
+				default:
+					return err
+				}
+			}
 			for {
 				select {
 				case <-read:
@@ -261,18 +283,14 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 					}
 					<-read
 					return readErr
+				case <-heartbeat:
+					if err := s.checkMachine(watchCtx, opts.Machine); err != nil {
+						return listingError(err)
+					}
 				case <-dirty:
-					terminals, err := listOn(watchCtx, s, all, unmanaged)
+					terminals, err := s.list(watchCtx, opts)
 					if err != nil {
-						if ctx.Err() != nil {
-							return ctx.Err()
-						}
-						select {
-						case <-read:
-							return readErr
-						default:
-							return err
-						}
+						return listingError(err)
 					}
 					if err := changed(terminals); err != nil {
 						return err
@@ -294,11 +312,26 @@ func (c *Client) Watch(ctx context.Context, all, unmanaged bool, changed func([]
 	})
 }
 
+// qualifiedAddress matches a connected machine's terminal address such as
+// devbox/t7, using Core's local address syntax for the part after the slash.
+var qualifiedAddress = regexp.MustCompile(`^[^/\s]+/t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$`)
+
+// rejectQualified keeps copied read-only addresses from matching local labels.
+func rejectQualified(pattern string) error {
+	if qualifiedAddress.MatchString(pattern) {
+		return fmt.Errorf("%q is a connected machine's terminal address; kwt only lists it, so use a local address", pattern)
+	}
+	return nil
+}
+
 // Resolve deliberately refuses ambiguous patterns. Exact immutable addresses
 // win; a label or name must identify exactly one terminal before any mutation.
 func Resolve(terminals []Terminal, pattern string) (*Terminal, error) {
 	if pattern == "" {
 		return nil, fmt.Errorf("a terminal address or pattern is required")
+	}
+	if err := rejectQualified(pattern); err != nil {
+		return nil, err
 	}
 	for i := range terminals {
 		if terminals[i].Address == pattern {
@@ -340,12 +373,21 @@ func (c *Client) Attach(ctx context.Context, address string) error {
 	return c.attach(ctx, strippedEnvironment(nil), address)
 }
 
+// ErrTerminalStopped indicates this call stopped a terminal before removal failed.
+var ErrTerminalStopped = errors.New("herdr Core terminal was stopped")
+
+type stoppedError struct{ error }
+
+func (e stoppedError) Unwrap() error        { return e.error }
+func (e stoppedError) Is(target error) bool { return target == ErrTerminalStopped }
+
 // Rename changes only a kwt-managed terminal's identifier label. Core's
 // address, name, and running program remain unchanged.
-func (c *Client) Rename(ctx context.Context, address, identifier string) error {
+func (c *Client) Rename(ctx context.Context, address, identifier string) (*Terminal, error) {
 	if strings.TrimSpace(identifier) == "" {
-		return fmt.Errorf("a non-empty identifier is required")
+		return nil, fmt.Errorf("a non-empty identifier is required")
 	}
+	var renamed Terminal
 	err := c.do(ctx, nil, func(s *session) error {
 		terminal, err := getManaged(ctx, s, address)
 		if err != nil {
@@ -357,12 +399,12 @@ func (c *Client) Rename(ctx context.Context, address, identifier string) error {
 		return s.call(ctx, "terminal.label", map[string]any{
 			"terminal": address,
 			"labels":   map[string]string{labelIdentifier: identifier},
-		}, nil)
+		}, &renamed)
 	})
 	if err != nil {
-		return fmt.Errorf("rename Core terminal %s: %w", address, err)
+		return nil, fmt.Errorf("rename Core terminal %s: %w", address, err)
 	}
-	return nil
+	return &renamed, nil
 }
 
 func (c *Client) Kill(ctx context.Context, address string) error {
@@ -378,7 +420,11 @@ func (c *Client) Kill(ctx context.Context, address string) error {
 		}
 		// Core's --rm may already have removed the record.
 		if err := s.remove(ctx, address); err != nil {
-			return fmt.Errorf("remove Core terminal %s (inspect before retrying): %w", address, err)
+			err = fmt.Errorf("remove Core terminal %s (inspect before retrying): %w", address, err)
+			if terminal.State != "finished" {
+				return stoppedError{err}
+			}
+			return err
 		}
 		return nil
 	})

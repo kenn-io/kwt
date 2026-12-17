@@ -1,9 +1,11 @@
 package herdrcore
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -54,7 +56,7 @@ func TestWatchListsAgainOnChange(t *testing.T) {
 	listings := make(chan []Terminal, 4)
 	done := make(chan error, 1)
 	go func() {
-		done <- client.Watch(ctx, false, false, func(terminals []Terminal) error {
+		done <- client.Watch(ctx, ListOptions{}, func(terminals []Terminal) error {
 			listings <- terminals
 			return nil
 		})
@@ -66,6 +68,17 @@ func TestWatchListsAgainOnChange(t *testing.T) {
 	fake.Emit("event", map[string]any{"type": "status", "terminal": managed.Address})
 	if got := await(t, listings); got[0].Status == nil || got[0].Status.State != "blocked" {
 		t.Fatalf("changed listing: %+v", got)
+	}
+	progress := uint8(50)
+	fake.Update(managed.Address, func(terminal *Terminal) { terminal.Status.Progress = &progress })
+	fake.Emit("event", map[string]any{"type": "status", "terminal": managed.Address})
+	if got := await(t, listings); got[0].Status == nil || got[0].Status.Progress == nil || *got[0].Status.Progress != 50 || got[0].StatusMS != nil {
+		t.Fatalf("progress listing: %+v", got)
+	}
+	fake.Update(managed.Address, func(terminal *Terminal) { terminal.Status = nil })
+	fake.Emit("event", map[string]any{"type": "status", "terminal": managed.Address})
+	if got := await(t, listings); got[0].Status != nil {
+		t.Fatalf("cleared listing: %+v", got)
 	}
 	fake.Emit("event", map[string]any{"type": "status", "terminal": "work/t7"})
 	fake.Emit("event", map[string]any{"type": "size", "terminal": managed.Address})
@@ -79,6 +92,9 @@ func TestWatchListsAgainOnChange(t *testing.T) {
 	fake.Emit("missed", map[string]any{"seq": 3})
 	await(t, listings)
 	cancel()
+	if fake.Calls("machine.list") != 0 {
+		t.Error("local watch checked machines")
+	}
 	if err := await(t, done); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Watch error = %v, want context canceled", err)
 	}
@@ -96,7 +112,7 @@ func TestWatchCoalescesChanges(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		calls := 0
-		done <- client.Watch(ctx, false, false, func([]Terminal) error {
+		done <- client.Watch(ctx, ListOptions{}, func([]Terminal) error {
 			calls++
 			listed <- calls
 			if calls == 2 {
@@ -132,7 +148,7 @@ func TestWatchEndsWhenCoreGoes(t *testing.T) {
 	listed := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- client.Watch(t.Context(), false, false, func([]Terminal) error {
+		done <- client.Watch(t.Context(), ListOptions{}, func([]Terminal) error {
 			listed <- struct{}{}
 			return nil
 		})
@@ -151,7 +167,7 @@ func TestWatchUnblocksBlockedRelistWhenEventsDisconnect(t *testing.T) {
 	secondListStarted := make(chan struct{})
 	unblockList := make(chan struct{})
 	defer close(unblockList)
-	fake.BeforeList(func(call int) {
+	fake.BeforeCall("terminal.list", func(call int) {
 		if call == 2 {
 			close(secondListStarted)
 			<-unblockList
@@ -160,7 +176,7 @@ func TestWatchUnblocksBlockedRelistWhenEventsDisconnect(t *testing.T) {
 	listed := make(chan struct{}, 2)
 	done := make(chan error, 1)
 	go func() {
-		done <- client.Watch(t.Context(), false, false, func([]Terminal) error {
+		done <- client.Watch(t.Context(), ListOptions{}, func([]Terminal) error {
 			listed <- struct{}{}
 			return nil
 		})
@@ -200,7 +216,7 @@ func TestWatchUnblocksSecondConnectWhenEventsDisconnect(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- client.Watch(t.Context(), false, false, func([]Terminal) error { return nil })
+		done <- client.Watch(t.Context(), ListOptions{}, func([]Terminal) error { return nil })
 	}()
 	await(t, secondDialStarted)
 	fake.CloseSubscribers()
@@ -234,7 +250,7 @@ func TestWatchReturnsListErrorWhileEventsStayOpen(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- client.Watch(t.Context(), false, false, func([]Terminal) error { return nil })
+		done <- client.Watch(t.Context(), ListOptions{}, func([]Terminal) error { return nil })
 	}()
 	if err := await(t, done); err == nil || !strings.Contains(err.Error(), "list boom") {
 		t.Fatalf("Watch error = %v, want list boom", err)
@@ -248,8 +264,15 @@ func TestRunLaunchesCommandThroughCredentialHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	second, err := client.Run(t.Context(), RunOptions{Executable: "/opt/kwt", Directory: "/repo", Identifier: "auth", Command: "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if terminal.Address == second.Address || terminal.Identifier() != "auth" || second.Identifier() != "auth" || fake.Calls("terminal.list") != 0 {
+		t.Fatalf("duplicate launches: %+v, %+v; lists: %d", terminal, second, fake.Calls("terminal.list"))
+	}
 	stored := fake.Terminals()
-	if len(stored) != 1 || stored[0].Address != terminal.Address {
+	if len(stored) != 2 || stored[0].Address != terminal.Address || stored[1].Address != second.Address {
 		t.Fatalf("launched %+v, Core holds %+v", terminal, stored)
 	}
 	want := []string{"/opt/kwt", "herdr", "_run-command", "--strip", "CUSTOM_TOKEN", "--", "npm run dev"}
@@ -289,8 +312,9 @@ func TestTerminalUnmarshalsCoreListPayload(t *testing.T) {
 		"rows": 24,
 		"title": "Claude Code",
 		"turn": 3,
-		"status": {"state": "blocked", "kind": "permission", "msg": "Allow access?", "title": "Permission required"},
-		"records": {"kwt": {"state": "working", "app": "claude", "kind": null}}
+		"status_ms": 123, "reported": true,
+		"status": {"state": "blocked", "kind": "permission", "msg": "Allow access?", "title": "Permission required", "progress": 75},
+		"records": {"kwt": {"state": "working", "app": "claude", "kind": null, "progress": 0, "msg": "a\tb\n\u001b[31m"}}
 	}`
 
 	var terminal Terminal
@@ -313,6 +337,15 @@ func TestTerminalUnmarshalsCoreListPayload(t *testing.T) {
 	if record.State != "working" || record.App != "claude" || record.Kind != "" {
 		t.Fatalf("kwt record = %+v", record)
 	}
+	encoded, err := json.Marshal(terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"status_ms":123`, `"reported":true`, `"progress":75`, `"progress":0`, `"msg":"a\tb\n\u001b[31m"`} {
+		if !strings.Contains(string(encoded), field) {
+			t.Errorf("missing %s in %s", field, encoded)
+		}
+	}
 }
 
 func TestListReturnsManagedAndUnmanagedTerminals(t *testing.T) {
@@ -324,15 +357,15 @@ func TestListReturnsManagedAndUnmanagedTerminals(t *testing.T) {
 	fake.Add(Terminal{Address: "work/t7", Labels: managed})
 	client, _ := standaloneClient(t, fake)
 
-	current, err := client.List(t.Context(), false, false)
+	current, err := client.List(t.Context(), ListOptions{})
 	if err != nil || len(current) != 1 || current[0].Address != live.Address {
 		t.Fatalf("live list %+v: %v", current, err)
 	}
-	all, err := client.List(t.Context(), true, false)
+	all, err := client.List(t.Context(), ListOptions{All: true})
 	if err != nil || len(all) != 2 || all[1].Address != finished.Address {
 		t.Fatalf("full list %+v: %v", all, err)
 	}
-	unmanaged, err := client.List(t.Context(), false, true)
+	unmanaged, err := client.List(t.Context(), ListOptions{IncludeUnmanaged: true})
 	if err != nil || len(unmanaged) != 2 || unmanaged[1].Address != "t3" {
 		t.Fatalf("unmanaged list %+v: %v", unmanaged, err)
 	}
@@ -355,6 +388,22 @@ func TestResolveExactAddressWinsAndAmbiguityFails(t *testing.T) {
 	}
 	if _, err := Resolve(terminals, "missing"); err == nil {
 		t.Fatal("unmatched pattern resolved")
+	}
+}
+
+func TestResolveQualifiedAddressDoesNotMatchLocalIdentifier(t *testing.T) {
+	terminals := []Terminal{{Address: "t1", Labels: map[string]string{labelIdentifier: "build devbox/t7"}}}
+	if got, err := Resolve(terminals, "devbox/t7"); err == nil {
+		t.Errorf("qualified address resolved to local terminal: %+v", got)
+	}
+	for _, label := range []string{"feature/test", "feature/team"} {
+		terminals[0].Labels[labelIdentifier] = label
+		if got, err := Resolve(terminals, label); err != nil || got.Address != "t1" {
+			t.Errorf("ordinary label %q: %+v, %v", label, got, err)
+		}
+	}
+	if got, err := Resolve(terminals, "t1"); err != nil || got.Address != "t1" {
+		t.Errorf("local address: %+v, %v", got, err)
 	}
 }
 
@@ -390,8 +439,12 @@ func TestRenameSetsIdentifierLabel(t *testing.T) {
 	fake := StartFakeCore(t)
 	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true", labelIdentifier: "build"}})
 	client, _ := standaloneClient(t, fake)
-	if err := client.Rename(t.Context(), managed.Address, "api"); err != nil {
+	renamed, err := client.Rename(t.Context(), managed.Address, "api")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if renamed.Identifier() != "api" {
+		t.Fatalf("rename reply identifier = %q, want api", renamed.Identifier())
 	}
 	stored := fake.Terminals()[0]
 	if stored.Identifier() != "api" {
@@ -418,7 +471,7 @@ func TestRenameRefusals(t *testing.T) {
 			fake := StartFakeCore(t)
 			terminal := fake.Add(Terminal{Labels: tc.labels})
 			client, _ := standaloneClient(t, fake)
-			err := client.Rename(t.Context(), terminal.Address, tc.value)
+			_, err := client.Rename(t.Context(), terminal.Address, tc.value)
 			if err == nil {
 				t.Fatal("Rename succeeded")
 			}
@@ -449,5 +502,318 @@ func TestStrippedEnvironmentRemovesCredentials(t *testing.T) {
 		if name == "CUSTOM_TOKEN" || name == "KWT_GITHUB_TOKEN" {
 			t.Fatalf("protected variable inherited: %s", name)
 		}
+	}
+}
+
+func TestMutationOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		method, state string
+		drop, stopped bool
+	}{
+		{"terminal.run", "", false, false}, {"terminal.run", "", true, false},
+		{"terminal.label", "live", false, false}, {"terminal.label", "live", true, false},
+		{"terminal.kill", "live", false, false}, {"terminal.kill", "live", true, false},
+		{"terminal.rm", "live", false, true}, {"terminal.rm", "live", true, true},
+		{"terminal.rm", "finished", false, false},
+	} {
+		t.Run(fmt.Sprintf("%s/%s/drop=%t", tc.method, tc.state, tc.drop), func(t *testing.T) {
+			fake := StartFakeCore(t)
+			client, _ := standaloneClient(t, fake)
+			if tc.method != "terminal.run" {
+				fake.Add(Terminal{Address: "t1", State: tc.state, Labels: map[string]string{labelManaged: "true"}})
+			}
+			if tc.drop {
+				fake.DropReply(tc.method)
+			} else {
+				fake.Fail(tc.method, &RPCError{Kind: "refused", Message: "refused"})
+			}
+			var err error
+			switch tc.method {
+			case "terminal.run":
+				_, err = client.Run(t.Context(), RunOptions{Executable: "kwt", Directory: "/repo", Command: "true"})
+			case "terminal.label":
+				_, err = client.Rename(t.Context(), "t1", "changed")
+			default:
+				err = client.Kill(t.Context(), "t1")
+			}
+			if err == nil || errors.Is(err, ErrOutcomeUncertain) != tc.drop || errors.Is(err, ErrTerminalStopped) != tc.stopped || (!tc.drop && !IsKind(err, "refused")) {
+				t.Fatalf("unexpected mutation error: %v", err)
+			}
+			if got := fake.Calls(tc.method); got != 1 {
+				t.Fatalf("%s called %d times, want once", tc.method, got)
+			}
+			if !tc.drop {
+				return
+			}
+			records := fake.Terminals()
+			switch tc.method {
+			case "terminal.run":
+				if len(records) != 1 {
+					t.Fatalf("launch: %+v", records)
+				}
+			case "terminal.label":
+				if records[0].Identifier() != "changed" {
+					t.Fatalf("rename: %+v", records)
+				}
+			case "terminal.kill":
+				if !records[0].Finished() {
+					t.Fatalf("kill: %+v", records)
+				}
+			case "terminal.rm":
+				if len(records) != 0 {
+					t.Fatalf("remove: %+v", records)
+				}
+			}
+		})
+	}
+}
+
+func TestMutationReplyBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, reply                string
+		cancel, uncertain, result, success bool
+	}{
+		{"before dispatch", "terminal.label", "", true, false, false, false},
+		{"read failure", "terminal.get", "", false, false, false, false},
+		{"mismatched refusal", "terminal.label", `{"id":2,"error":{"message":"no"}}`, false, true, false, false},
+		{"missing result", "terminal.kill", `{"id":1}`, false, true, false, false},
+		{"list missing result", "terminal.list", `{"id":1}`, false, false, true, false},
+		{"get missing result", "terminal.get", `{"id":1}`, false, false, true, false},
+		{"subscription missing result", "events.subscribe", `{"id":1}`, false, false, false, true},
+		{"malformed reply", "terminal.rm", `{`, false, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			var sent strings.Builder
+			s := &session{scanner: bufio.NewScanner(strings.NewReader(tc.reply)), writer: &sent}
+			var result any
+			var target any
+			if tc.result {
+				target = &result
+			}
+			err := s.call(ctx, tc.method, nil, target)
+			if (err == nil) != tc.success || errors.Is(err, ErrOutcomeUncertain) != tc.uncertain {
+				t.Fatalf("call error: %v, want uncertain=%v", err, tc.uncertain)
+			}
+			if tc.cancel && (!errors.Is(err, context.Canceled) || sent.Len() != 0) {
+				t.Fatalf("canceled call: %q, %v", sent.String(), err)
+			}
+		})
+	}
+}
+
+type cancelOnKillWriter struct {
+	strings.Builder
+	cancel context.CancelFunc
+}
+
+func (w *cancelOnKillWriter) Write(p []byte) (int, error) {
+	n, err := w.Builder.Write(p)
+	if strings.Contains(string(p), "terminal.kill") {
+		w.cancel()
+	}
+	return n, err
+}
+
+func TestMutationCancelBeforeRemove(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	replies := `{"id":1,"result":{"address":"t1","state":"live","labels":{"kwt.managed":"true"}}}` + "\n" + `{"id":2,"result":{}}` + "\n"
+	sent := &cancelOnKillWriter{cancel: cancel}
+	client := &Client{connect: func(context.Context, []string) (*session, error) {
+		return &session{scanner: bufio.NewScanner(strings.NewReader(replies)), writer: sent, closer: func() error { return nil }}, nil
+	}}
+	err := client.Kill(ctx, "t1")
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrTerminalStopped) || errors.Is(err, ErrOutcomeUncertain) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(sent.String(), "terminal.rm") {
+		t.Fatalf("remove dispatched: %s", sent.String())
+	}
+}
+
+func (f *FakeCore) setMachine(name, state string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.machines = []map[string]string{{"name": name, "state": state}}
+}
+
+func TestListMachine(t *testing.T) {
+	fake := StartFakeCore(t)
+	client, _ := standaloneClient(t, fake)
+	opts := ListOptions{Machine: "devbox"}
+	for _, state := range []string{"missing", "connecting", "needs_login", "unreachable"} {
+		if state != "missing" {
+			fake.setMachine("devbox", state)
+		}
+		if got, err := client.List(t.Context(), opts); err == nil || !strings.Contains(err.Error(), "devbox") || !strings.Contains(err.Error(), state) || got != nil {
+			t.Fatalf("%s: %+v, %v", state, got, err)
+		}
+	}
+	fake.setMachine("devbox", "connected")
+	managed := map[string]string{labelManaged: "true"}
+	for _, address := range []string{"t7", "devbox/t7", "devbox2/t7", "/t7", "devbox/", "devbox/-bad", "devbox/t7/t8"} {
+		fake.Add(Terminal{Address: address, Labels: managed})
+	}
+	fake.Add(Terminal{Address: "devbox/t8", Labels: managed, State: "finished"})
+	fake.Add(Terminal{Address: "devbox/t9"})
+	got, err := client.List(t.Context(), opts)
+	if err != nil || len(got) != 1 || got[0].Address != "devbox/t7" {
+		t.Fatalf("managed live: %+v, %v", got, err)
+	}
+	opts.All, opts.IncludeUnmanaged = true, true
+	got, err = client.List(t.Context(), opts)
+	if err != nil || len(got) != 3 || got[1].Address != "devbox/t8" || got[2].Address != "devbox/t9" {
+		t.Fatalf("all: %+v, %v", got, err)
+	}
+}
+
+func TestListMachineRejectsDisconnectedSnapshot(t *testing.T) {
+	fake := StartFakeCore(t)
+	fake.setMachine("devbox", "connecting")
+	fake.BeforeCall("machine.list", func(int) { fake.setMachine("devbox", "connected") })
+	client, _ := standaloneClient(t, fake)
+	got, err := client.List(t.Context(), ListOptions{Machine: "devbox"})
+	if err == nil || !strings.Contains(err.Error(), "devbox") || !strings.Contains(err.Error(), "connecting") || got != nil {
+		t.Fatalf("connecting snapshot: %+v, %v", got, err)
+	}
+}
+
+func TestWatchMachine(t *testing.T) {
+	fake := StartFakeCore(t)
+	fake.setMachine("devbox", "connected")
+	client, _ := standaloneClient(t, fake)
+	connect := client.connect
+	closed := 0
+	client.connect = func(ctx context.Context, env []string) (*session, error) {
+		s, err := connect(ctx, env)
+		if err == nil {
+			closeSession := s.closer
+			s.closer = func() error { closed++; return closeSession() }
+		}
+		return s, err
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	listings := make(chan []Terminal, 5)
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Watch(ctx, ListOptions{Machine: "devbox"}, func(rows []Terminal) error {
+			listings <- rows
+			return nil
+		})
+	}()
+	if got := await(t, listings); got == nil || len(got) != 0 {
+		t.Fatalf("empty: %+v", got)
+	}
+	fake.setMachine("devbox", "unreachable")
+	fake.Emit("heartbeat", map[string]any{"seq": 1})
+	if err := await(t, done); err == nil || !strings.Contains(err.Error(), "devbox") || !strings.Contains(err.Error(), "unreachable") || closed != 2 || len(listings) != 0 {
+		t.Fatalf("disconnect: err=%v closed=%d extra snapshots=%d", err, closed, len(listings))
+	}
+}
+
+func TestWatchMachineHeartbeatEventsDisconnect(t *testing.T) {
+	fake := StartFakeCore(t)
+	fake.setMachine("devbox", "connected")
+	client, _ := standaloneClient(t, fake)
+	started, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	fake.BeforeCall("machine.list", func(call int) {
+		if call == 2 {
+			close(started)
+			<-release
+		}
+	})
+	listed, done := make(chan struct{}, 1), make(chan error, 1)
+	go func() {
+		done <- client.Watch(t.Context(), ListOptions{Machine: "devbox"}, func([]Terminal) error {
+			listed <- struct{}{}
+			return nil
+		})
+	}()
+	await(t, listed)
+	fake.Emit("heartbeat", map[string]any{"seq": 1})
+	await(t, started)
+	fake.CloseSubscribers()
+	if err := await(t, done); err == nil || !strings.Contains(err.Error(), "herdr Core events: connection closed") || errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch error = %v, want event-stream disconnect", err)
+	}
+}
+
+func TestWatchMachineIgnoresOtherMachines(t *testing.T) {
+	fake := StartFakeCore(t)
+	client, _ := standaloneClient(t, fake)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, err := client.connect(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.closer()
+	if err := s.subscribe(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dirty, notifications, done := make(chan struct{}, 1), make(chan struct{}, 1), make(chan error, 1)
+	go func() {
+		done <- s.changes(ctx, ListOptions{Machine: "devbox"}, dirty, nil, func() { notifications <- struct{}{} })
+	}()
+	for _, address := range []string{"t7", "devbox2/t7", "devbox/t7/t8"} {
+		fake.Emit("event", map[string]any{"terminal": address, "type": "status"})
+		await(t, notifications)
+		select {
+		case <-dirty:
+			t.Fatalf("unrelated address %q triggered relist", address)
+		default:
+		}
+	}
+	cancel()
+	await(t, done)
+}
+
+func TestWatchMachineProgressAndResync(t *testing.T) {
+	fake := StartFakeCore(t)
+	fake.setMachine("devbox", "connected")
+	for _, address := range []string{"t7", "devbox/t7", "devbox2/t7"} {
+		fake.Add(Terminal{Address: address, Labels: map[string]string{labelManaged: "true"}, Status: &Status{State: "working"}})
+	}
+	client, _ := standaloneClient(t, fake)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	listings := make(chan []Terminal, 5)
+	done := make(chan error, 1)
+	go func() {
+		done <- client.Watch(ctx, ListOptions{Machine: "devbox"}, func(rows []Terminal) error {
+			listings <- rows
+			return nil
+		})
+	}()
+	if got := await(t, listings); len(got) != 1 || got[0].Address != "devbox/t7" {
+		t.Fatalf("initial: %+v", got)
+	}
+	for _, address := range []string{"t7", "devbox2/t7", "devbox/t7/t8"} {
+		fake.Emit("event", map[string]any{"terminal": address, "type": "status"})
+	}
+	for i, method := range []string{"event", "missed"} {
+		progress := uint8(40 + i)
+		fake.Update("devbox/t7", func(row *Terminal) { row.Status.Progress = &progress })
+		params := map[string]any{}
+		if method == "event" {
+			params["terminal"] = "devbox/t7"
+			params["type"] = "status"
+		}
+		fake.Emit(method, params)
+		got := await(t, listings)
+		if len(got) != 1 || got[0].Address != "devbox/t7" || got[0].Status == nil || got[0].Status.Progress == nil || *got[0].Status.Progress != progress {
+			t.Fatalf("%s: %+v", method, got)
+		}
+	}
+	cancel()
+	if err := await(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }
