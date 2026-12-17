@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -278,26 +279,33 @@ func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern s
 	return selected, nil
 }
 
-func execDirectory(ctx context.Context, target *models.Worktree, relative bool) (string, error) {
+func startExecInDirectory(ctx context.Context, target *models.Worktree, relative bool, command func(string) *exec.Cmd) (error, bool) {
+	var cmd *exec.Cmd
+	start := func(dir string) error {
+		cmd = command(dir)
+		return cmd.Start()
+	}
 	if !relative {
-		return target.Path, nil
+		if err := start(target.Path); err != nil {
+			return err, false
+		}
+		return cmd.Wait(), true
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
-		return "", err
+		return err, false
 	}
 	g := git.NewForInventory(ctx, cwd, nil)
 	source, err := g.GetRepositoryPath()
 	if err != nil {
-		return "", err
+		return err, false
 	}
 	repo, err := g.WorktreeRepository(ctx, nil)
 	if err != nil {
-		return "", err
+		return err, false
 	}
 	var dir string
-	// Check both registrations in the caller's repository. Release its lock
-	// before waiting for a command that may itself use kwt.
+	// Hold the repository lock through Start, but not Wait: the child may use kwt.
 	identity := shared.IdentityPolicy{FileName: "kwt-generation", Value: target.Generation}
 	err = repo.WithIdentity(ctx, target.Path, identity, func(scope *shared.Scope) error {
 		if _, err := scope.ReadIdentity(ctx, source, identity.FileName); err != nil {
@@ -322,12 +330,16 @@ func execDirectory(ctx context.Context, target *models.Worktree, relative bool) 
 		if !info.IsDir() {
 			return fmt.Errorf("not a directory: %q", dir)
 		}
-		return nil
+		return start(dir)
 	})
 	if err != nil {
-		return "", fmt.Errorf("--relative requires matching directories in registered worktrees of the same repository: %w", err)
+		if cmd != nil && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+		return fmt.Errorf("validate or start --relative command: %w", err), false
 	}
-	return dir, nil
+	return cmd.Wait(), true
 }
 
 func execSubdir(root, dir string) (string, string, error) {
@@ -347,29 +359,29 @@ func execSubdir(root, dir string) (string, string, error) {
 }
 
 func executeInWorktree(ctx context.Context, target *models.Worktree, args *execArgs) error {
-	worktreePath, err := execDirectory(ctx, target, args.relative)
-	if err != nil {
+	err, started := startExecInDirectory(ctx, target, args.relative, func(dir string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
+		cmd.Dir = dir
+		cmd.Env = os.Environ()
+		cmd.Stdin = os.Stdin
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		return cmd
+	})
+	if args.relative && !started {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
-
-	cmd.Dir = worktreePath
-	cmd.Env = os.Environ()
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	err = cmd.Run()
 
 	if args.stay {
 		// The child could have replaced the checkout or its subdirectory.
-		worktreePath, dirErr := execDirectory(ctx, target, args.relative)
-		if dirErr != nil {
-			return dirErr
+		// Run the shell regardless of the original command's exit status.
+		// Shell exit status remains ignored, but validation/start errors are kept.
+		shellErr, shellStarted := startExecInDirectory(ctx, target, args.relative, func(dir string) *exec.Cmd {
+			return shellCommand(ctx, dir)
+		})
+		if args.relative && !shellStarted {
+			return errors.Join(err, shellErr)
 		}
-		// Launch a new shell in the worktree directory after command execution
-		// Run the shell regardless of the original command's exit status
-		_ = LaunchShell(ctx, worktreePath)
 	}
 
 	return err

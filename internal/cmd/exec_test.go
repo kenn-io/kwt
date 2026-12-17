@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -42,7 +43,75 @@ func TestExecuteInWorktreeStopsWhenCommandContextIsCanceled(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-func TestExecRelative(t *testing.T) {
+func TestExecRelativePortable(t *testing.T) {
+	base := newShortTUITestRoot(t)
+	initCommandTestConfig(t, base)
+	source := newTUITestRepo(t)
+	targetPath := filepath.Join(base, "project", "feature")
+	require.NoError(t, os.MkdirAll(filepath.Dir(targetPath), 0755))
+	runTUITestGit(t, source, "worktree", "add", "-b", "feature", targetPath)
+	sub := filepath.Join("services", "api server")
+	require.NoError(t, os.MkdirAll(filepath.Join(source, sub), 0755))
+	marker := filepath.Join(base, "marker")
+	t.Setenv("KWT_EXEC_TEST_MARKER", marker)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	parsed, err := parseExecArgs(execCmd, []string{"--relative", "--global", "feature", "--", exe, "-test.run=^TestExecRelativeHelper$", "--", "--relative"})
+	require.NoError(t, err)
+	require.True(t, parsed.relative)
+	require.True(t, parsed.global)
+	args := parsed.commandArgs
+	t.Chdir(source)
+	target, err := selectExecWorktree(t.Context(), &models.Config{}, "feature", false)
+	require.NoError(t, err)
+	run := func(relative bool) error {
+		return executeInWorktree(t.Context(), target, &execArgs{relative: relative, commandArgs: args})
+	}
+	check := func(dir string) {
+		t.Helper()
+		physical, err := filepath.EvalSymlinks(dir)
+		require.NoError(t, err)
+		got, err := os.ReadFile(marker)
+		require.NoError(t, err)
+		require.Equal(t, physical+"\n--relative", string(got))
+		require.NoError(t, os.Remove(marker))
+	}
+	require.NoError(t, run(true))
+	check(targetPath)
+	t.Chdir(filepath.Join(source, sub))
+	require.NoError(t, run(false))
+	check(targetPath)
+	require.Error(t, run(true))
+	require.NoFileExists(t, marker)
+	dest := filepath.Join(targetPath, sub)
+	require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0755))
+	require.NoError(t, os.WriteFile(dest, nil, 0600))
+	require.Error(t, run(true))
+	require.NoFileExists(t, marker)
+	require.NoError(t, os.Remove(dest))
+	require.NoError(t, os.Mkdir(dest, 0755))
+	require.NoError(t, run(true))
+	check(dest)
+	global, err := selectExecWorktree(t.Context(), &models.Config{Worktree: models.WorktreeConfig{BaseDir: base}}, "feature", true)
+	require.NoError(t, err)
+	require.NoError(t, executeInWorktree(t.Context(), global, &execArgs{relative: true, commandArgs: args}))
+	check(dest)
+	target.Generation = "00000000000000000000000000000000"
+	require.ErrorContains(t, run(true), "generation")
+	require.NoFileExists(t, marker)
+}
+
+func TestExecRelativeHelper(t *testing.T) {
+	marker := os.Getenv("KWT_EXEC_TEST_MARKER")
+	if marker == "" {
+		return
+	}
+	dir, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(marker, []byte(dir+"\n"+os.Args[len(os.Args)-1]), 0600))
+}
+
+func TestExecRelativeShellAndSymlinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX shell as both the child and the stay shell")
 	}
@@ -104,8 +173,11 @@ printf '%s:%s\n' "$(pwd -P)" "$1" >> "$KWT_EXEC_LOG"
 
 	// The command can replace its own subdirectory before --stay.
 	err := runExec(execCmd, []string{"--relative", "--stay", "feature", "--", "sh", "-c",
-		`mv "$1" "$1.old" && ln -s "$2" "$1"`, "sh", dest, base})
+		`mv "$1" "$1.old" && ln -s "$2" "$1" && exit 23`, "sh", dest, base})
 	require.ErrorContains(t, err, "outside worktree")
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	require.Equal(t, 23, exitErr.ExitCode())
 	require.NoFileExists(t, marker)
 }
 
@@ -126,9 +198,10 @@ func TestExecRelativeChecksRegistration(t *testing.T) {
 	}
 	foreign := selectMain(other)
 	target := selectMain(source)
-	_, err := execDirectory(t.Context(), foreign, true)
-	require.ErrorContains(t, err, "same repository")
+	args := &execArgs{relative: true, commandArgs: []string{"git", "--version"}}
+	err := executeInWorktree(t.Context(), foreign, args)
+	require.Error(t, err)
 	target.Generation = "00000000000000000000000000000000"
-	_, err = execDirectory(t.Context(), target, true)
+	err = executeInWorktree(t.Context(), target, args)
 	require.ErrorContains(t, err, "generation")
 }
