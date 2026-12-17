@@ -414,6 +414,44 @@ func TestKillRefusesUnmanagedTerminal(t *testing.T) {
 	}
 }
 
+func TestActionsRefuseTerminalThatLostManagement(t *testing.T) {
+	for _, action := range []string{"attach", "rename", "kill"} {
+		t.Run(action, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			terminal := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
+			client, attached := standaloneClient(t, fake)
+			terminals, err := client.List(t.Context(), false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected, err := Resolve(terminals, terminal.Address, false)
+			if err != nil || selected.Address != terminal.Address {
+				t.Fatalf("select terminal: %v, %v", selected, err)
+			}
+			fake.Update(terminal.Address, func(terminal *Terminal) { delete(terminal.Labels, labelManaged) })
+			switch action {
+			case "attach":
+				err = client.Attach(t.Context(), selected.Address)
+			case "rename":
+				err = client.Rename(t.Context(), selected.Address, "new")
+			case "kill":
+				err = client.Kill(t.Context(), selected.Address)
+			}
+			if err == nil || !strings.Contains(err.Error(), "not a kwt-managed terminal") {
+				t.Fatalf("%s error = %v, want unmanaged refusal", action, err)
+			}
+			if len(*attached) != 0 {
+				t.Fatalf("unexpected attaches: %v", *attached)
+			}
+			for _, method := range []string{"terminal.label", "terminal.kill", "terminal.rm"} {
+				if calls := fake.Calls(method); calls != 0 {
+					t.Errorf("%s calls = %d, want 0", method, calls)
+				}
+			}
+		})
+	}
+}
+
 func TestRenameSetsIdentifierLabel(t *testing.T) {
 	fake := StartFakeCore(t)
 	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true", labelIdentifier: "build"}})

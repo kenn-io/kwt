@@ -85,7 +85,7 @@ func TestHerdrTerminalSelectors(t *testing.T) {
 				cmd.SetArgs(args)
 				err := cmd.Execute()
 				if tc.want == "" {
-					assert.Error(t, err)
+					assert.EqualError(t, err, `no matching Core terminal at "t7"; use --pattern to search labels and names`)
 					assert.Empty(t, f.attached)
 					assert.Empty(t, f.renameAddress)
 					assert.Empty(t, f.killed)

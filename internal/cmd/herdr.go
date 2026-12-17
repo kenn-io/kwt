@@ -42,6 +42,7 @@ Workspace commands use workspace.backend; tmux remains the default.`,
 		Example: `  kwt herdr run -w feature/auth --id dev "npm run dev"
   kwt herdr list --all --json
   kwt herdr attach dev
+  kwt herdr attach --pattern t7
   kwt herdr kill dev
   kwt herdr rename t7 -- api`,
 	}
