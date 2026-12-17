@@ -100,23 +100,22 @@ func readBundle(r io.Reader) (*Handoff, error) {
 	return &b, nil
 }
 
+var errHandoffLimit = errors.New("handoff output exceeds 64 MiB")
+
 type patchBuffer struct{ buf bytes.Buffer }
 
 func (b *patchBuffer) Write(p []byte) (int, error) {
 	if len(p) > maxHandoffPatch-b.buf.Len() {
-		return 0, errors.New("handoff patch exceeds 64 MiB")
+		return 0, errHandoffLimit
 	}
 	return b.buf.Write(p)
 }
 
-func handoffDiff(g *git.Git, base string, env map[string]string) ([]byte, error) {
+func handoffDiff(ctx context.Context, g *git.Git, base string) ([]byte, error) {
 	args := []string{"-c", "core.quotePath=true", "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules=none"}
-	if env != nil {
-		args = append(args, "--cached")
-	}
 	var dst patchBuffer
-	if err := g.RunToWriterWithEnvironment(&dst, env, append(args, base, "--")...); err != nil {
-		return nil, errors.New("cannot generate handoff patch (maximum 64 MiB)")
+	if err := g.RunToWriterWithEnvironment(&dst, nil, append(args, base, "--")...); err != nil {
+		return nil, handoffCommandError(ctx, err, "cannot generate handoff patch")
 	}
 	return dst.buf.Bytes(), nil
 }
@@ -141,28 +140,25 @@ func ExportHandoff(ctx context.Context, root, name string) (*Handoff, []string, 
 	// Git diff may silently omit disk changes for entries with these flags.
 	var flags patchBuffer
 	if err := g.RunToWriterWithEnvironment(&flags, nil, "ls-files", "-v", "-z"); err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		return nil, nil, errors.New("cannot inspect index flags")
+		return nil, nil, handoffCommandError(ctx, err, "cannot inspect index flags")
 	}
 	for _, entry := range bytes.Split(flags.buf.Bytes(), []byte{0}) {
 		if len(entry) >= 3 && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
 			return nil, nil, fmt.Errorf("handoff cannot export an assume-unchanged or skip-worktree entry: %q", entry[2:])
 		}
 	}
-	omitted, err := g.RunBytesWithEnvironment(nil, "ls-files", "--others", "--exclude-standard", "-z")
+	omitted, err := handoffOutput(ctx, g, nil, nil, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
-		return nil, nil, errors.New("cannot enumerate omitted files")
+		return nil, nil, handoffCommandError(ctx, err, "cannot enumerate omitted files")
 	}
-	raw, err := g.RunBytesWithEnvironment(nil, "diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", b.Base, "--")
+	raw, err := handoffOutput(ctx, g, nil, nil, "diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", b.Base, "--")
 	if err != nil {
-		return nil, nil, errors.New("cannot inspect tracked edits")
+		return nil, nil, handoffCommandError(ctx, err, "cannot inspect tracked edits")
 	}
 	if err := checkHandoffPaths(raw); err != nil {
 		return nil, nil, err
 	}
-	b.patch, err = handoffDiff(g, b.Base, nil)
+	b.patch, err = handoffDiff(ctx, g, b.Base)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -178,27 +174,87 @@ func ExportHandoff(ctx context.Context, root, name string) (*Handoff, []string, 
 
 // Inspect Git's NUL-separated raw diff, not a list of paths from the sender.
 func checkHandoffPaths(raw []byte) error {
+	_, err := handoffRawPaths(raw)
+	return err
+}
+
+func handoffRawPaths(raw []byte) (map[string]bool, error) {
+	paths := make(map[string]bool)
 	for len(raw) > 0 {
 		meta, rest, ok := bytes.Cut(raw, []byte{0})
 		name, tail, found := bytes.Cut(rest, []byte{0})
 		p := string(name)
 		fields := strings.Fields(strings.TrimPrefix(string(meta), ":"))
 		if !ok || !found || len(fields) != 5 || p == "." || path.Clean(p) != p || !filepath.IsLocal(p) || strings.ContainsAny(p, "\\:") {
-			return errors.New("invalid handoff path")
+			return nil, errors.New("invalid handoff path")
 		}
 		for _, part := range strings.Split(p, "/") {
 			if strings.EqualFold(part, ".git") {
-				return errors.New("handoff cannot modify Git metadata")
+				return nil, errors.New("handoff cannot modify Git metadata")
 			}
 		}
 		for _, mode := range fields[:2] {
 			if mode != "000000" && mode != "100644" && mode != "100755" {
-				return errors.New("handoff does not support symlink or submodule changes")
+				return nil, errors.New("handoff does not support symlink or submodule changes")
 			}
 		}
+		if paths[p] || (fields[4] != "A" && fields[4] != "M" && fields[4] != "D") {
+			return nil, errors.New("invalid or duplicate handoff record")
+		}
+		paths[p] = true
 		raw = tail
 	}
-	return nil
+	return paths, nil
+}
+
+// handoffOutput bounds all Git listings without exposing their contents in errors.
+func handoffOutput(ctx context.Context, g *git.Git, input io.Reader, env map[string]string, args ...string) ([]byte, error) {
+	var dst patchBuffer
+	if err := g.RunWithStreams(input, &dst, env, args...); err != nil {
+		return nil, handoffCommandError(ctx, err, "cannot read handoff output")
+	}
+	return dst.buf.Bytes(), nil
+}
+
+func handoffCommandError(ctx context.Context, err error, message string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, errHandoffLimit) {
+		return errHandoffLimit
+	}
+	return errors.New(message)
+}
+
+func handoffNumstatPaths(data []byte) (map[string]bool, error) {
+	paths := make(map[string]bool)
+	for len(data) > 0 {
+		record, rest, ok := bytes.Cut(data, []byte{0})
+		fields := bytes.SplitN(record, []byte{'\t'}, 3)
+		if !ok || len(fields) != 3 || len(fields[2]) == 0 {
+			return nil, errors.New("invalid handoff patch record")
+		}
+		for _, count := range fields[:2] {
+			if string(count) == "-" {
+				continue
+			}
+			if len(count) == 0 {
+				return nil, errors.New("invalid handoff patch record")
+			}
+			for _, c := range count {
+				if c < '0' || c > '9' {
+					return nil, errors.New("invalid handoff patch record")
+				}
+			}
+		}
+		p := string(fields[2])
+		if paths[p] {
+			return nil, errors.New("duplicate handoff patch record")
+		}
+		paths[p] = true
+		data = rest
+	}
+	return paths, nil
 }
 
 // ReadHandoff validates against an isolated index even when the caller is dirty.
@@ -245,24 +301,35 @@ func ReadHandoff(ctx context.Context, root, name string) (*Handoff, error) {
 	if _, err := g.RunBytesWithEnvironment(env, "-c", "core.hooksPath="+filepath.Join(dir, "no-hooks"), "read-tree", b.Base); err != nil {
 		return nil, errors.New("cannot read handoff base locally")
 	}
-	for _, args := range [][]string{{"--cached", "--check"}, {"--cached"}} {
-		if err := b.apply(g, env, args...); err != nil {
-			return nil, err
-		}
-	}
-	raw, err := g.RunBytesWithEnvironment(env, "diff-index", "--cached", "--raw", "-z", "--no-renames", b.Base, "--")
+	args := []string{"-c", "core.hooksPath=" + filepath.Join(dir, "no-hooks"), "apply", "--whitespace=nowarn", "--cached", "--check", "--numstat", "-z"}
+	stats, err := handoffOutput(ctx, g, bytes.NewReader(b.patch), env, args...)
 	if err != nil {
-		return nil, errors.New("cannot inspect handoff edits")
+		return nil, handoffCommandError(ctx, err, "handoff patch cannot be applied cleanly")
 	}
-	if err := checkHandoffPaths(raw); err != nil {
+	declared, err := handoffNumstatPaths(stats)
+	if err != nil {
 		return nil, err
 	}
-	// Accept only the patch Git would generate for the verified regular files.
-	// Extra records (including transient paths) must not reach the checkout.
-	patch, err := handoffDiff(g, b.Base, env)
-	if err != nil || !bytes.Equal(patch, b.patch) {
-		return nil, errors.New("handoff patch does not match the verified edits")
+	if err := b.apply(g, env, "--cached"); err != nil {
+		return nil, err
 	}
+	raw, err := handoffOutput(ctx, g, nil, env, "diff-index", "--cached", "--raw", "-z", "--no-renames", b.Base, "--")
+	if err != nil {
+		return nil, handoffCommandError(ctx, err, "cannot inspect handoff edits")
+	}
+	actual, err := handoffRawPaths(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(declared) != len(actual) {
+		return nil, errors.New("handoff patch records do not match verified edits")
+	}
+	for p := range declared {
+		if !actual[p] {
+			return nil, errors.New("handoff patch records do not match verified edits")
+		}
+	}
+
 	return b, nil
 }
 
@@ -273,12 +340,19 @@ func (b *Handoff) apply(g *git.Git, env map[string]string, extra ...string) erro
 		args = append([]string{"-c", "core.hooksPath=" + filepath.Join(filepath.Dir(env["GIT_INDEX_FILE"]), "no-hooks")}, args...)
 	}
 	if err := g.RunWithStreams(bytes.NewReader(b.patch), io.Discard, env, args...); err != nil {
-		if errors.Is(err, context.Canceled) {
-			return context.Canceled
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return errContext(err)
 		}
 		return errors.New("handoff patch cannot be applied cleanly")
 	}
 	return nil
+}
+
+func errContext(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	return context.Canceled
 }
 
 // Apply writes unstaged changes only after the caller verifies the checkout.
