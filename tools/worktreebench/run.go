@@ -15,18 +15,16 @@ import (
 func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, command func(context.Context, string, string) error) ([]sample, groupMetrics, error) {
 	f := t.fixture
 	dest := filepath.Join(f.Root, "dest")
-	spares := filepath.Join(f.Root, "spares")
-	for _, p := range []string{dest, spares} {
-		if err := os.MkdirAll(p, 0700); err != nil {
-			return nil, groupMetrics{}, err
-		}
+	before, beforeEntries, err := prepareGroup(ctx, t)
+	if err != nil {
+		return nil, groupMetrics{}, err
 	}
 	samples := make([]sample, n)
 	ledgers := make([]targetLedger, n)
 	var wg sync.WaitGroup
 	start := clock()
 	for i := range n {
-		ledgers[i] = targetLedger{path: filepath.Join(dest, fmt.Sprintf("checkout-%d", i)), spare: filepath.Join(spares, fmt.Sprintf("spare-%d", i)), marker: fmt.Sprintf("bench-marker-%d", i), pool: "bench-pool.lock"}
+		ledgers[i] = targetLedger{path: filepath.Join(dest, fmt.Sprintf("checkout-%d", i)), spare: filepath.Join(f.Root, "spares", fmt.Sprintf("spare-%d", i)), marker: fmt.Sprintf("bench-marker-%d", i), pool: "bench-pool.lock"}
 		samples[i] = sample{Target: t.name, Concurrency: n, Path: ledgers[i].path, Phases: map[string]int64{}}
 		wg.Add(1)
 		go func(i int) {
@@ -134,23 +132,11 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 			g.LeakedRegistrations = append(g.LeakedRegistrations, filepath.ToSlash(rel))
 		}
 	}
-	for _, p := range []string{filepath.Join(f.Repo, ".git", "worktrees"), dest, spares} {
-		u, count, e := measure(p, true, func(path string) bool { return path == filepath.Join(spares, "bench-pool.lock") })
-		if e != nil {
-			return samples, g, e
-		}
-		g.LeftoverEntries += count
-		g.Leftover.Apparent += u.Apparent
-		if u.Allocated != nil {
-			if g.Leftover.Allocated == nil {
-				v := int64(0)
-				g.Leftover.Allocated = &v
-			}
-			*g.Leftover.Allocated += *u.Allocated
-		} else {
-			g.Leftover.AllocationUnavailable = u.AllocationUnavailable
-		}
+	after, afterEntries, err := groupFootprint(f)
+	if err != nil {
+		return samples, g, err
 	}
+	g.LeftoverEntries, g.Leftover = afterEntries-beforeEntries, after.plus(before, -1)
 	if len(g.LeakedRegistrations) > 0 || g.LeftoverEntries > 0 || g.Leftover.Apparent > 0 || g.Leftover.Allocated != nil && *g.Leftover.Allocated > 0 {
 		g.Failed = true
 	}
@@ -177,4 +163,40 @@ func rejectGroup(samples []sample, reason string) {
 			samples[i].Reason = reason
 		}
 	}
+}
+
+// prepareGroup creates the group's directories and measures the storage it
+// starts from, so growth excludes fixture generation and earlier groups. An
+// untimed inventory first lets kwt create its one-time repository lock files,
+// which persist by design and are not left behind by the group.
+func prepareGroup(ctx context.Context, t *target) (usage, int64, error) {
+	for _, p := range []string{"dest", "spares"} {
+		if err := os.MkdirAll(filepath.Join(t.fixture.Root, p), 0700); err != nil {
+			return usage{}, 0, err
+		}
+	}
+	if _, err := t.inventory(ctx); err != nil {
+		return usage{}, 0, err
+	}
+	return groupFootprint(t.fixture)
+}
+
+// groupFootprint measures the storage a group can leave behind: everything in
+// the repository's Git directory (objects, refs, registrations), the
+// destinations and the spares. The shared pool lock is not a leftover.
+func groupFootprint(f fixture) (usage, int64, error) {
+	spares := filepath.Join(f.Root, "spares")
+	total, entries := usage{}, int64(0)
+	if allocationAvailable {
+		zero := int64(0)
+		total.Allocated = &zero
+	}
+	for _, p := range []string{filepath.Join(f.Repo, ".git"), filepath.Join(f.Root, "dest"), spares} {
+		u, n, err := measure(p, true, func(path string) bool { return path == filepath.Join(spares, "bench-pool.lock") })
+		if err != nil {
+			return usage{}, 0, err
+		}
+		total, entries = total.plus(u, 1), entries+n
+	}
+	return total, entries, nil
 }

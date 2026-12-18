@@ -49,3 +49,17 @@ func measure(root string, skipRoot bool, ignore func(string) bool) (usage, int64
 	return u, count, err
 }
 func diskUsage(root string) (usage, error) { u, _, err := measure(root, false, nil); return u, err }
+
+// plus returns u with v added (sign 1) or removed (sign -1). Allocated bytes
+// are reported only when both operands have them.
+func (u usage) plus(v usage, sign int64) usage {
+	r := usage{Apparent: u.Apparent + sign*v.Apparent, AllocationUnavailable: u.AllocationUnavailable}
+	if r.AllocationUnavailable == "" {
+		r.AllocationUnavailable = v.AllocationUnavailable
+	}
+	if u.Allocated != nil && v.Allocated != nil {
+		a := *u.Allocated + sign**v.Allocated
+		r.Allocated, r.AllocationUnavailable = &a, ""
+	}
+	return r
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -112,5 +113,59 @@ func TestInputReviewRepositoryLeftover(t *testing.T) {
 	}
 	if group.Leftover.Apparent < 8192 {
 		t.Fatalf("repository storage absent from leftover: %+v", group.Leftover)
+	}
+}
+
+func TestInputReviewRepositoryBaselineExcludesFixture(t *testing.T) {
+	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 64, 1<<20, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := newTarget(t.Context(), "git", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _, err := groupFootprint(f)
+	if err != nil || before.Apparent == 0 {
+		t.Fatalf("fixture generation left no repository storage to exclude: %+v, error: %v", before, err)
+	}
+	_, group, err := runGroup(t.Context(), target, 1, time.Now, func(_ context.Context, path, id string) error { return checkChild(path, f.Manifest, id) })
+	if err != nil || group.Failed || group.Leftover.Apparent != 0 || group.LeftoverEntries != 0 || group.Leftover.Allocated != nil && *group.Leftover.Allocated != 0 {
+		t.Fatalf("clean run reported growth: %+v, error: %v", group, err)
+	}
+}
+
+func TestInputReviewRepositoryGrowthRetained(t *testing.T) {
+	c := testConfig(t)
+	c.Targets, c.Concurrency, c.Rounds = []string{"git"}, []int{1}, 1
+	c.command = func(_ context.Context, path, id string) error {
+		if err := checkChild(path, manifestForTest(t, path), id); err != nil {
+			return err
+		}
+		repo := filepath.Join(filepath.Dir(filepath.Dir(path)), "repo")
+		return os.WriteFile(filepath.Join(repo, ".git", "objects", "review-leftover"), []byte("evidence"), 0600)
+	}
+	r, err := benchmark(t.Context(), c, io.Discard, false)
+	if r.RetainedRoot != "" {
+		t.Cleanup(func() { _ = os.RemoveAll(r.RetainedRoot) })
+	}
+	if err == nil || r.RetainedRoot == "" || len(r.Groups) != 1 || !r.Groups[0].Failed || r.Groups[0].Leftover.Apparent < int64(len("evidence")) || r.Groups[0].LeftoverEntries != 1 {
+		t.Fatalf("result=%+v err=%v", r, err)
+	}
+	data, err := os.ReadFile(filepath.Join(r.RetainedRoot, "1-git", "repo", ".git", "objects", "review-leftover"))
+	if err != nil || string(data) != "evidence" {
+		t.Fatalf("evidence=%q err=%v", data, err)
+	}
+}
+
+func TestUsagePlus(t *testing.T) {
+	a, b := int64(4096), int64(1024)
+	got := usage{Apparent: 10, Allocated: &a}.plus(usage{Apparent: 4, Allocated: &b}, -1)
+	if got.Apparent != 6 || got.Allocated == nil || *got.Allocated != 3072 || a != 4096 {
+		t.Fatalf("got %+v", got)
+	}
+	got = usage{Apparent: 10, Allocated: &a}.plus(usage{Apparent: 4, AllocationUnavailable: "n/a"}, -1)
+	if got.Allocated != nil || got.AllocationUnavailable != "n/a" {
+		t.Fatalf("got %+v", got)
 	}
 }

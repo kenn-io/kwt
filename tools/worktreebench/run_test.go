@@ -45,7 +45,7 @@ func TestBenchmarkTargetsAndReuse(t *testing.T) {
 		t.Fatalf("result: %+v", r)
 	}
 	for _, g := range r.Groups {
-		if g.Failed || g.LeakedRegistrations == nil || len(g.LeakedRegistrations) > 0 || g.LeftoverEntries != 0 {
+		if g.Failed || g.LeakedRegistrations == nil || len(g.LeakedRegistrations) > 0 || g.LeftoverEntries != 0 || g.Leftover.Apparent != 0 || g.Leftover.Allocated != nil && *g.Leftover.Allocated != 0 {
 			t.Fatalf("group: %+v", g)
 		}
 	}
