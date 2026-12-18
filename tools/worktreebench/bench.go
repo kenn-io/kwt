@@ -65,7 +65,8 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 	if err := c.validate(); err != nil {
 		return result, err
 	}
-	if err := os.MkdirAll(c.Out, 0700); err != nil {
+	file, err := createResultFile(c.Out)
+	if err != nil {
 		return result, err
 	}
 	defer func() {
@@ -73,11 +74,7 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 		if runErr != nil {
 			result.Error = runErr.Error()
 		}
-		data, err := json.MarshalIndent(result, "", "  ")
-		if err == nil {
-			err = os.WriteFile(filepath.Join(c.Out, "samples.json"), append(data, '\n'), 0600)
-		}
-		if err != nil && runErr == nil {
+		if err := writeResultFile(file, result); err != nil && runErr == nil {
 			runErr = err
 		}
 		fmt.Fprintf(out, "OS=%s/%s filesystem=%s Git=%s; page cache not flushed\n", result.Environment["os"], result.Environment["arch"], result.Environment["filesystem"], result.Environment["git"])
@@ -190,6 +187,23 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 	}
 	keep = false
 	return result, nil
+}
+
+// createResultFile reserves samples.json exclusively so a previous run's
+// results are never truncated, even by a concurrent benchmark.
+func createResultFile(dir string) (*os.File, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(filepath.Join(dir, "samples.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+}
+
+func writeResultFile(file *os.File, result benchResult) error {
+	data, err := json.MarshalIndent(result, "", "  ")
+	if err == nil {
+		_, err = file.Write(append(data, '\n'))
+	}
+	return errors.Join(err, file.Close())
 }
 
 func printSummary(out io.Writer, row summary) {
