@@ -28,6 +28,7 @@ func TestChangesSubprocessInspectsPrimaryAndLinkedWorktreesWithGuards(t *testing
 
 	primaryResult := runChangesSubprocessJSON(t, binary, home, primary, primary)
 	linkedResult := runChangesSubprocessJSON(t, binary, home, linked, linked)
+	assert.Equal(t, linkedResult.Worktree, runChangesSubprocessJSON(t, binary, home, linked, "").Worktree)
 	assert.Equal(t, "github.com/acme/widget", primaryResult.Worktree.Repository)
 	assert.Equal(t, "github.com/acme/widget", linkedResult.Worktree.Repository)
 	assert.Equal(
