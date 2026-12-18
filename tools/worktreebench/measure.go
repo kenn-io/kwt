@@ -37,7 +37,7 @@ func measure(root string, skipRoot bool, ignore func(string) bool) (usage, int64
 		}
 		count++
 		u.Apparent += info.Size()
-		_, blocks, ok := fileAllocation(info)
+		blocks, ok := fileAllocation(info)
 		if ok {
 			allocated += blocks
 		}

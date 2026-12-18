@@ -27,15 +27,11 @@ type target struct {
 }
 
 func newTarget(ctx context.Context, name string, f fixture) (*target, error) {
-	return newTargetWithRunner(ctx, name, f, nil)
-}
-
-func newTargetWithRunner(ctx context.Context, name string, f fixture, run managed.GitRunner) (*target, error) {
 	if !targetNames[name] {
 		return nil, fmt.Errorf("unknown target %q", name)
 	}
 	runner := (gitcmd.Runner{Env: fixtureEnv(f, false, ""), DisableSafeDirectoryForward: true}).WithConfig("core.hooksPath", os.DevNull)
-	repo, err := appgit.OpenWorktrees(ctx, worktree.RepositoryOptions{Path: f.Repo, Runner: runner, RunGit: run})
+	repo, err := appgit.OpenWorktrees(ctx, worktree.RepositoryOptions{Path: f.Repo, Runner: runner})
 	if err != nil {
 		return nil, err
 	}
