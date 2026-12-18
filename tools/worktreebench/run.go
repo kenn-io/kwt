@@ -114,9 +114,20 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 			g.Failed = true
 		}
 	}
-	entries, err := t.inventory(cleanupCtx)
-	if err != nil {
+	if err := measureLeftovers(cleanupCtx, t, &g, before, beforeEntries); err != nil {
+		g.Failed = true
 		return samples, g, err
+	}
+	return samples, g, ctx.Err()
+}
+
+// measureLeftovers records what the group left registered or on disk. A failed
+// measurement leaves g unmeasured, so the caller must fail the group.
+func measureLeftovers(ctx context.Context, t *target, g *groupMetrics, before usage, beforeEntries int64) error {
+	f := t.fixture
+	entries, err := t.inventory(ctx)
+	if err != nil {
+		return err
 	}
 	for _, e := range entries {
 		if utils.PathKey(e.Path) != utils.PathKey(f.Repo) {
@@ -126,20 +137,20 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 			}
 			rel, e2 := filepath.Rel(root, e.Path)
 			if e2 != nil {
-				return samples, g, e2
+				return e2
 			}
 			g.LeakedRegistrations = append(g.LeakedRegistrations, filepath.ToSlash(rel))
 		}
 	}
 	after, afterEntries, err := groupFootprint(f)
 	if err != nil {
-		return samples, g, err
+		return err
 	}
 	g.LeftoverEntries, g.Leftover = afterEntries-beforeEntries, after.plus(before, -1)
 	if len(g.LeakedRegistrations) > 0 || g.LeftoverEntries > 0 || g.Leftover.Apparent > 0 || g.Leftover.Allocated != nil && *g.Leftover.Allocated > 0 {
 		g.Failed = true
 	}
-	return samples, g, ctx.Err()
+	return nil
 }
 
 // recordCleanupFailure retains the original failure while reporting cleanup errors.
