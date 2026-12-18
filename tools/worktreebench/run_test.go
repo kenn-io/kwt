@@ -319,7 +319,19 @@ func TestGroupClock(t *testing.T) {
 	}
 }
 
-func TestGroupDetectsDestinationLeftover(t *testing.T) {
+func TestFailureResultAndDestinationLeftover(t *testing.T) {
+	t.Run("child failure result", func(t *testing.T) {
+		c := testConfig(t)
+		c.Targets, c.Concurrency, c.Rounds = []string{"git"}, []int{1}, 1
+		c.command = func(context.Context, string, string) error { return errors.New("failed child") }
+		result, err := benchmark(t.Context(), c, io.Discard, false)
+		if result.RetainedRoot != "" {
+			t.Cleanup(func() { _ = os.RemoveAll(result.RetainedRoot) })
+		}
+		if err == nil || result.RetainedRoot == "" || len(result.Groups) != 1 || !result.Groups[0].Failed || len(result.Samples) != 1 || result.Samples[0].Reason != "command" {
+			t.Fatalf("result=%+v err=%v", result, err)
+		}
+	})
 	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
 	if err != nil {
 		t.Fatal(err)
