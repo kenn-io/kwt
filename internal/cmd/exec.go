@@ -22,7 +22,7 @@ var (
 )
 
 var execCmd = &cobra.Command{
-	Use:                "exec [pattern] -- command [args...]",
+	Use:                "exec [pattern] -- command [args...]\n  kwt exec --temp [--rev REV] [--keep] -- command [args...]",
 	Short:              "Execute command in worktree directory",
 	DisableFlagParsing: true,
 	Long: `Execute a command in a worktree directory without changing the current directory.
@@ -30,11 +30,18 @@ var execCmd = &cobra.Command{
 The command runs in a subshell with the working directory set to the selected worktree.
 Use -- to separate kwt arguments from the command to execute.
 
+With --temp, run in a private detached checkout of the selected commit without
+session or worktree setup. Writes are disposable. Ports and databases are shared.
+Use --keep to retain the checkout and print its path to stderr.
+
 If multiple worktrees match the pattern, an interactive fuzzy finder will be shown.
 If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 	Example: `  # Run tests in a feature branch
   kwt exec feature -- npm test
   
+  # Test a commit without touching local edits
+  kwt exec --temp --rev HEAD -- go test ./...
+
   # Pull latest changes in main branch
   kwt exec main -- git pull
   
@@ -47,7 +54,9 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
   # Execute in global worktree
   kwt exec -g project:feature -- make build`,
 	Args: cobra.ArbitraryArgs,
-	RunE: runExec,
+	// The run function parses once before deciding whether local config is needed.
+	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+	RunE:              runExec,
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		// Disable file completion after --
 		if slices.Contains(args, "--") {
@@ -64,6 +73,9 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 
 func init() {
 	rootCmd.AddCommand(execCmd)
+	execCmd.Flags().Bool("temp", false, "Run in a disposable checkout")
+	execCmd.Flags().String("rev", "HEAD", "Commit to check out with --temp")
+	execCmd.Flags().Bool("keep", false, "Keep the temporary checkout")
 
 	execCmd.Flags().BoolVarP(&execGlobal, "global", "g", false, "Execute in global worktree")
 	execCmd.Flags().BoolVarP(&execStay, "stay", "s", false, "Stay in worktree directory after command execution")
@@ -72,6 +84,8 @@ func init() {
 // execArgs holds parsed execution arguments
 type execArgs struct {
 	pattern     string
+	temp, keep  bool
+	rev         string
 	commandArgs []string
 	global      bool
 	stay        bool
@@ -91,7 +105,25 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 			break
 		}
 
+		if rev, inline := strings.CutPrefix(arg, "--rev="); inline || arg == "--rev" {
+			if !inline && i+1 < len(args) {
+				i++
+				rev = args[i]
+			}
+			if rev == "" || strings.HasPrefix(rev, "-") {
+				return nil, fmt.Errorf("--rev requires a revision")
+			}
+			result.rev = rev
+			i++
+			continue
+		}
 		switch arg {
+		case "--temp":
+			result.temp = true
+			i++
+		case "--keep":
+			result.keep = true
+			i++
 		case "-g", "--global":
 			result.global = true
 			i++
@@ -116,6 +148,16 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 		return nil, fmt.Errorf("missing -- separator. Use: kwt exec [pattern] -- command [args...]")
 	}
 
+	if result.temp && (result.pattern != "" || result.global || result.stay) {
+		return nil, fmt.Errorf("--temp cannot be combined with a pattern, --global or --stay")
+	}
+	if !result.temp && (result.rev != "" || result.keep) {
+		return nil, fmt.Errorf("--rev and --keep require --temp")
+	}
+	if result.rev == "" {
+		result.rev = "HEAD"
+	}
+
 	// Extract command and its arguments
 	if dashDashIndex+1 >= len(args) {
 		return nil, fmt.Errorf("no command specified after --")
@@ -134,6 +176,16 @@ func runExec(cmd *cobra.Command, args []string) error {
 	// Check if parsedArgs is nil (e.g., when --help is used)
 	if parsedArgs == nil {
 		return nil
+	}
+
+	if parsedArgs.temp {
+		return runExecTemp(commandContext(cmd), parsedArgs)
+	}
+	if err := requireConfigInitialization(); err != nil {
+		return err
+	}
+	if err := mergeCwdLocal(); err != nil {
+		return err
 	}
 
 	// Set global variables for backward compatibility
