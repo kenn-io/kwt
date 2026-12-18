@@ -16,7 +16,7 @@ import (
 func TestCLI(t *testing.T) {
 	for _, arg := range []string{"-h"} {
 		t.Run(arg, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run=TestCLIHelper", "--", arg)
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=TestCLIHelper", "--", arg)
 			cmd.Env = append(os.Environ(), "WORKTREEBENCH_TEST_MAIN=1")
 			out, err := cmd.CombinedOutput()
 			if err != nil || !strings.Contains(string(out), "-concurrency") || !strings.Contains(string(out), "-out") {
@@ -29,7 +29,7 @@ func TestCLI(t *testing.T) {
 		if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command(os.Args[0], "-test.run=TestCLIHelper", "--", "-out", path)
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=TestCLIHelper", "--", "-out", path)
 		cmd.Env = append(os.Environ(), "WORKTREEBENCH_TEST_MAIN=1")
 		out, err := cmd.CombinedOutput()
 		if err == nil || !strings.Contains(string(out), path) {

@@ -17,17 +17,7 @@ import (
 
 func TestMain(m *testing.M) {
 	if os.Getenv("WORKTREEBENCH_CHILD") == "1" {
-		data, err := os.ReadFile(os.Args[1])
-		var manifest []manifestEntry
-		if err == nil {
-			err = json.Unmarshal(data, &manifest)
-		}
-		if err == nil {
-			err = checkChild(".", manifest, os.Getenv("WORKTREEBENCH_RUN_ID"))
-		}
-		if err != nil {
-			os.Exit(1)
-		}
+		main()
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -63,9 +53,10 @@ func TestBenchmarkTargetsAndReuse(t *testing.T) {
 			var first, reuse bool
 			for _, s := range r.Samples {
 				if s.Concurrency == n && s.Target == target {
-					if s.Class == "first" {
+					switch s.Class {
+					case "first":
 						first = true
-					} else if s.Class == "reuse" {
+					case "reuse":
 						reuse = true
 					}
 				}
@@ -120,10 +111,27 @@ func TestCancellationWritesJSON(t *testing.T) {
 	if err == nil || r.RetainedRoot == "" {
 		t.Fatalf("%+v %v", r, err)
 	}
-	if _, err = os.Stat(filepath.Join(c.Out, "samples.json")); err != nil {
+	t.Cleanup(func() { os.RemoveAll(r.RetainedRoot) })
+	doc := readResultForTest(t, filepath.Join(c.Out, "samples.json"))
+	if !strings.Contains(doc.Error, "cancel") || doc.RetainedRoot != r.RetainedRoot {
+		t.Fatalf("persisted error=%q retained=%q", doc.Error, doc.RetainedRoot)
+	}
+	if _, err = os.Stat(doc.RetainedRoot); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(r.RetainedRoot) })
+}
+
+func readResultForTest(t *testing.T, path string) benchResult {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc benchResult
+	if err = json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc
 }
 
 func TestBenchmarkPreservesExistingResultsOnFailure(t *testing.T) {
@@ -455,7 +463,17 @@ func TestInFlightCancellationCleansAcquiredCheckout(t *testing.T) {
 		t.Fatalf("result=%+v err=%v", r, err)
 	}
 	t.Cleanup(func() { os.RemoveAll(r.RetainedRoot) })
-	if _, err := os.Stat(filepath.Join(c.Out, "samples.json")); err != nil {
+	doc := readResultForTest(t, filepath.Join(c.Out, "samples.json"))
+	if !strings.Contains(doc.Error, "cancel") || doc.RetainedRoot != r.RetainedRoot {
+		t.Fatalf("persisted error=%q retained=%q", doc.Error, doc.RetainedRoot)
+	}
+	if _, err = os.Stat(doc.RetainedRoot); err != nil {
 		t.Fatal(err)
+	}
+	if len(doc.Groups) != 1 || !doc.Groups[0].Failed || doc.Groups[0].LeakedRegistrations == nil || len(doc.Groups[0].LeakedRegistrations) != 0 || doc.Groups[0].LeftoverEntries != 0 {
+		t.Fatalf("persisted groups=%+v", doc.Groups)
+	}
+	if len(doc.Samples) != 1 || !doc.Samples[0].Failed || doc.Samples[0].Reason != "command" {
+		t.Fatalf("persisted samples=%+v", doc.Samples)
 	}
 }
