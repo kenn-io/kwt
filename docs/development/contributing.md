@@ -94,14 +94,16 @@ dependency-free, so CI runs its tests with the root module's gotestsum build.
 Run `go run ./tools/worktreebench -out /path/to/results` to compare native Git,
 kwt shared creation, and kwt warm preparation and claim. The synthetic fixture
 uses private Git and kwt state; `-files`, `-ignored-files`, `-ignored-mb`,
-`-rounds`, `-concurrency`, and `-seed` control the workload. Use `-targets` to
+`-rounds`, `-concurrency`, and `-seed` control the workload. Each concurrency
+value must be between 1 and 256. Use `-targets` to
 select a comma-separated subset and `-tmp` to choose the fixture parent directory.
 Results and raw samples are written to `samples.json`; timing values are in
 nanoseconds. The kwt targets measure library calls and exclude the `kwt add` CLI,
 registry, and provenance work, so they do not represent the full user-facing cost.
 
 Each worker records preparation, checkout, dependency copy (`setup`), the child
-`command`, inventory, and cleanup. Time to first check includes preparation through
+`command`, inventory, and cleanup. Failed samples include the phase and its error
+message. Time to first check includes preparation through
 the command. The command checks dependency lengths and
 writes and rereads a sentinel; a separate untimed inspection verifies all file
 content and measures checkout disk usage. Group wall includes preparation through

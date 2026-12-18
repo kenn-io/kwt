@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"strconv"
@@ -15,7 +14,7 @@ import (
 func parseFlags(args []string) (benchConfig, error) {
 	var c benchConfig
 	fs := flag.NewFlagSet("worktreebench", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs.SetOutput(os.Stderr)
 	fs.StringVar(&c.Out, "out", "", "output directory")
 	fs.StringVar(&c.Tmp, "tmp", "", "temporary directory")
 	fs.Uint64Var(&c.Seed, "seed", 1, "fixture seed")
@@ -23,7 +22,7 @@ func parseFlags(args []string) (benchConfig, error) {
 	fs.IntVar(&c.IgnoredFiles, "ignored-files", 256, "dependency file count")
 	fs.IntVar(&c.IgnoredMB, "ignored-mb", 8, "dependency size in MiB")
 	fs.IntVar(&c.Rounds, "rounds", 3, "number of rounds")
-	concurrency := fs.String("concurrency", "1,2,4", "worker counts")
+	concurrency := fs.String("concurrency", "1,2,4", "worker counts (1–256)")
 	targets := fs.String("targets", "git,kwt-shared-create,kwt-shared-warm", "benchmark targets")
 	if err := fs.Parse(args); err != nil {
 		return c, err
@@ -60,9 +59,8 @@ func main() {
 		return
 	}
 	cfg, err := parseFlags(os.Args[1:])
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+	if flagsFailed(err) {
+		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -71,11 +69,19 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Synthetic benchmark root retained: %s\n", result.RetainedRoot)
 	}
 	if err != nil {
-		if result.Error != "" {
-			fmt.Fprintln(os.Stderr, result.Error)
-		} else {
-			fmt.Fprintln(os.Stderr, "benchmark failed; see samples.json")
-		}
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// flagsFailed prints parse errors and treats the standard help request as success.
+func flagsFailed(err error) bool {
+	if err == flag.ErrHelp {
+		return true
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	return false
 }

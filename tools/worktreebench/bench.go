@@ -41,13 +41,13 @@ type benchResult struct {
 }
 
 func (c benchConfig) validate() error {
-	if c.Out == "" || c.Rounds < 1 || c.Files < 0 || c.IgnoredMB < 0 || c.IgnoredFiles < 1 || len(c.Targets) == 0 || len(c.Concurrency) == 0 {
+	if c.Out == "" || c.Rounds < 1 || c.Files < 0 || c.IgnoredMB < 0 || c.IgnoredMB > int(^uint(0)>>1)/(1024*1024) || c.IgnoredFiles < 1 || len(c.Targets) == 0 || len(c.Concurrency) == 0 {
 		return errors.New("invalid benchmark configuration")
 	}
 	seenN := map[int]bool{}
 	for _, n := range c.Concurrency {
-		if n < 1 || seenN[n] {
-			return errors.New("concurrency must be positive and unique")
+		if n < 1 || n > 256 || seenN[n] {
+			return errors.New("concurrency must be between 1 and 256 and unique")
 		}
 		seenN[n] = true
 	}

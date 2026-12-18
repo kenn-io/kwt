@@ -38,7 +38,7 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 				s.Phases[name] = int64(clock().Sub(begin))
 				if err != nil {
 					s.Failed = true
-					s.Reason = name
+					s.Reason, s.Error = name, err.Error()
 					return false
 				}
 				return true
@@ -79,7 +79,7 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 			u, err := diskUsage(l.path)
 			if err != nil {
 				samples[i].Failed = true
-				samples[i].Reason = "disk measurement"
+				samples[i].Reason, samples[i].Error = "disk measurement", err.Error()
 			} else {
 				samples[i].Disk = &u
 			}
@@ -101,7 +101,7 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 			samples[i].Phases["cleanup"] = int64(clock().Sub(begin))
 			if err != nil {
 				samples[i].Failed = true
-				samples[i].Reason = "cleanup"
+				samples[i].Reason, samples[i].Error = "cleanup", err.Error()
 			}
 		}(i)
 	}

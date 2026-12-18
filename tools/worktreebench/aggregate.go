@@ -15,6 +15,7 @@ type sample struct {
 	Disk        *usage           `json:"disk,omitempty"`
 	Failed      bool             `json:"failed"`
 	Reason      string           `json:"reason,omitempty"`
+	Error       string           `json:"error,omitempty"`
 }
 type groupMetrics struct {
 	Target              string   `json:"target"`
