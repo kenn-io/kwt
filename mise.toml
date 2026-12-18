@@ -2,6 +2,6 @@ min_version = "2026.10.17"
 
 [tools]
 go = "1.27.5"
-prek = "0.5.7"
+prek = "0.6.1"
 "golangci-lint" = "2.15.0"
 "npm:oxfmt" = "latest"

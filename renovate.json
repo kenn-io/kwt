@@ -3,13 +3,18 @@
   "addLabels": ["dependencies"],
   "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
   "timezone": "America/New_York",
-  "enabledManagers": ["github-actions", "gomod"],
+  "enabledManagers": ["github-actions", "gomod", "mise", "custom.regex"],
   "osvVulnerabilityAlerts": true,
   "prCreation": "not-pending",
   "constraints": {
     "ghActionsLock": "v0.3.0"
   },
   "packageRules": [
+    {
+      "matchManagers": ["mise"],
+      "matchPackageNames": ["!j178/prek"],
+      "enabled": false
+    },
     {
       "matchManagers": ["gomod"],
       "groupName": "Go dependencies",
