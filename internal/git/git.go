@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"sort"
@@ -141,6 +142,31 @@ func (g *Git) RunCommandWithoutCredentials(
 // RunWithContext executes a git command with context support for cancellation and timeout.
 func (g *Git) RunWithContext(ctx context.Context, args ...string) (string, error) {
 	return g.runWithContext(ctx, args...)
+}
+
+// RunToWriterWithEnvironment streams Git stdout while keeping stderr bounded.
+func (g *Git) RunToWriterWithEnvironment(dst io.Writer, overrides map[string]string, args ...string) error {
+	cmd := g.command(args...)
+	cmd.Dir = g.workDir
+	environment := os.Environ()
+	if g.environment != nil {
+		environment = g.environment
+	}
+	cmd.Env = environmentWithOverrides(environment, overrides)
+	cmd.Stdout = dst
+	stderr := boundedBuffer{limit: commandOutputLimit}
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if stderr.exceeded {
+		err = errors.Join(err, ErrStderrLimitExceeded)
+	}
+	if err != nil {
+		if g.ctx != nil && g.ctx.Err() != nil {
+			err = errors.Join(err, g.ctx.Err())
+		}
+		return fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, stderr.String())
+	}
+	return nil
 }
 
 // RunBytesWithEnvironment executes a Git command with deterministic

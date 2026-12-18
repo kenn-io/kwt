@@ -226,6 +226,12 @@ spaces. `repository` may also be a glob such as `**/acme/widget`; trusted
 repository-local glob selectors remain repository selectors rather than being
 resolved as paths beneath that repository.
 
+With `kwt add -b --take`, a `copy_files` match that overlaps a selected path
+and exists in the selected snapshot or HEAD stops creation. Ignored, untracked
+files are not selected and can still be copied. Other files copy from the
+primary checkout before
+`setup_commands` run.
+
 Existing local and remote branches and PR imports skip `copy_files` and
 `setup_commands` by default, including when you later open or attach to the
 workspace. Run any desired project bootstrap explicitly after reviewing the

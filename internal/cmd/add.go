@@ -35,6 +35,7 @@ var (
 	addSelectLayout         bool
 	addNoLaunch             bool
 	addFrom                 string
+	addTakes                []string
 	addExpectedRepository   string
 	addExpectedRegistration string
 
@@ -57,6 +58,10 @@ If that remote base is unavailable, it falls back to local main, then master,
 then the branch checked out in the primary worktree. Repository setup runs
 automatically when -b creates a new branch.
 
+With -b, use --take :PATH for the staged version or --take .:PATH for
+the version on disk. This starts at the current HEAD and leaves the selected
+changes unstaged before setup. Paths are relative to the repository root.
+
 Use --from with a fetched remote ref to create a local tracking branch and its
 worktree. Shorthand such as origin/topic is verified and resolved to its full
 refs/remotes/... identity before creation. Existing local and remote-branch
@@ -74,6 +79,9 @@ the checkout and explicitly open it. Opening does not run repository setup.`,
 
   # Create new branch and worktree
   kwt add -b feature/api-v2
+
+  # Take staged changes under pkg and the current README from disk
+  kwt add -b spike --take :pkg --take .:README.md
 
   # Create a tracking worktree from a remote branch
   kwt add --from origin/feature/review feature/review
@@ -102,6 +110,8 @@ func init() {
 		"Fuzzy-pick a workspace layout")
 	addCmd.Flags().BoolVar(&addNoLaunch, "no-launch", false,
 		"Create the worktree without launching a workspace")
+	addCmd.Flags().StringArrayVar(&addTakes, "take", nil,
+		"Seed a new branch from :PATH (index) or .:PATH (disk), repeatable")
 	addCmd.Flags().StringVar(&addFrom, "from", "",
 		"Create a local tracking branch from this remote ref")
 	addCmd.Flags().StringVar(
@@ -122,6 +132,7 @@ func init() {
 	); err != nil {
 		panic(err)
 	}
+	addCmd.MarkFlagsMutuallyExclusive("take", "interactive", "from")
 	addCmd.MarkFlagsMutuallyExclusive("layout", "select-layout")
 	addCmd.MarkFlagsMutuallyExclusive("branch", "from", "interactive")
 }
@@ -161,6 +172,10 @@ func runAdd(cmd *cobra.Command, args []string) error {
 				"expected project registration fingerprint is invalid",
 				false, nil, nil,
 			)
+		}
+
+		if len(addTakes) != 0 && !addBranch {
+			return fmt.Errorf("--take requires -b")
 		}
 
 		var branch string
@@ -309,7 +324,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		}
 		err = guard.run(commandContext, func() error {
 			created, mutationErr := ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{
-				Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch,
+				Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
 				RequireGeneration: addExpires != "" || launch,
 			})
 			worktreePath, worktreeGeneration = created.Path, created.IdentityValue
