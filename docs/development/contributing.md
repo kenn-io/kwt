@@ -108,9 +108,11 @@ the command. The command checks dependency lengths and
 writes and rereads a sentinel; a separate untimed inspection verifies all file
 content and measures checkout disk usage. Group wall includes preparation through
 cleanup but excludes inspection, which is reported separately. Allocated bytes
-are reported where supported. Leftover measurements cover the repository's
-`.git` directory, destinations, and spares. First and reuse rounds share a
-fixture; the page
+are reported where supported. Apparent and allocated bytes are summed per path,
+so a hardlinked file counts once per path, and blocks shared through
+copy-on-write clones count once per path; neither figure is unique storage.
+Leftover measurements cover the repository's `.git` directory, destinations,
+and spares. First and reuse rounds share a fixture; the page
 cache is not flushed, so neither is a cold-cache measurement. A failed run
 retains its private root, whose path appears in the JSON and on stderr; large
 fixtures can therefore consume substantial disk space until removed. Other
