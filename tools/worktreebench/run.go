@@ -69,22 +69,11 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 	wg.Wait()
 	beforeInspection := clock()
 	if ctx.Err() == nil {
-		if err := checkManifest(f.Repo, f.Manifest, "source"); err != nil {
-			for i := range samples {
-				if !samples[i].Failed {
-					samples[i].Failed = true
-					samples[i].Reason = "verification"
-				}
-			}
+		if !verifyGroup(t, ledgers, samples) {
+			rejectGroup(samples, "verification")
 		}
 		for i, l := range ledgers {
 			if samples[i].Failed {
-				continue
-			}
-			id := fmt.Sprintf("%s-%d-%d", t.name, t.round, i)
-			if err := checkManifest(l.path, f.Manifest, id); err != nil {
-				samples[i].Failed = true
-				samples[i].Reason = "verification"
 				continue
 			}
 			u, err := diskUsage(l.path)
@@ -121,12 +110,7 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 	g := groupMetrics{Target: t.name, Concurrency: n, Round: t.round, Wall: int64(beforeInspection.Sub(start) + end.Sub(afterInspection)), Inspection: int64(afterInspection.Sub(beforeInspection))}
 	if ctx.Err() != nil {
 		g.Failed = true
-		for i := range samples {
-			if !samples[i].Failed {
-				samples[i].Failed = true
-				samples[i].Reason = "canceled"
-			}
-		}
+		rejectGroup(samples, "canceled")
 	}
 	for _, s := range samples {
 		if s.Failed {
@@ -171,4 +155,26 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 		g.Failed = true
 	}
 	return samples, g, ctx.Err()
+}
+
+// verifyGroup checks the source and every sibling checkout that has not failed.
+// Every check runs so one report covers the whole group.
+func verifyGroup(t *target, ledgers []targetLedger, samples []sample) bool {
+	ok := checkManifest(t.fixture.Repo, t.fixture.Manifest, "source") == nil
+	for i, l := range ledgers {
+		if !samples[i].Failed && checkManifest(l.path, t.fixture.Manifest, fmt.Sprintf("%s-%d-%d", t.name, t.round, i)) != nil {
+			ok = false
+		}
+	}
+	return ok
+}
+
+// rejectGroup fails every sample that has not already failed, keeping earlier reasons.
+func rejectGroup(samples []sample, reason string) {
+	for i := range samples {
+		if !samples[i].Failed {
+			samples[i].Failed = true
+			samples[i].Reason = reason
+		}
+	}
 }

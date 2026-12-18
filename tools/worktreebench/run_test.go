@@ -173,6 +173,35 @@ func TestCorruptionFailsVerification(t *testing.T) {
 		})
 	}
 }
+
+func TestSiblingCorruptionRejectsWholeGroup(t *testing.T) {
+	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := newTarget(t.Context(), "git", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples, group, err := runGroup(t.Context(), target, 2, time.Now, func(_ context.Context, path, id string) error {
+		if err := checkChild(path, f.Manifest, id); err != nil {
+			return err
+		}
+		if strings.HasSuffix(path, "checkout-0") {
+			return os.WriteFile(filepath.Join(path, "source/000000.dat"), []byte("corrupt"), 0600)
+		}
+		return nil
+	})
+	if err != nil || !group.Failed {
+		t.Fatalf("group: %+v, error: %v", group, err)
+	}
+	for _, s := range samples {
+		if !s.Failed || s.Reason != "verification" {
+			t.Errorf("accepted sample despite sibling corruption: %+v", s)
+		}
+	}
+}
+
 func TestLeftoverEntries(t *testing.T) {
 	for _, kind := range []string{"dir", "file"} {
 		t.Run(kind, func(t *testing.T) {
