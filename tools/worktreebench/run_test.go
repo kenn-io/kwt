@@ -235,6 +235,32 @@ func TestSiblingCorruptionRejectsWholeGroup(t *testing.T) {
 	}
 }
 
+func TestFailedAcquiredSiblingRejectsSurvivingSample(t *testing.T) {
+	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := newTarget(t.Context(), "git", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples, group, err := runGroup(t.Context(), target, 2, time.Now, func(_ context.Context, path, id string) error {
+		if strings.HasSuffix(path, "checkout-0") {
+			return errors.New("synthetic child failure")
+		}
+		return checkChild(path, f.Manifest, id)
+	})
+	if err != nil || !group.Failed {
+		t.Fatalf("group: %+v, error: %v", group, err)
+	}
+	if !samples[0].Failed || samples[0].Reason != "command" || samples[0].Error != "synthetic child failure" {
+		t.Errorf("original failure lost: %+v", samples[0])
+	}
+	if !samples[1].Failed || samples[1].Reason != "verification" {
+		t.Errorf("accepted sample with unverified acquired sibling: %+v", samples[1])
+	}
+}
+
 func TestLeftoverEntries(t *testing.T) {
 	for _, kind := range []string{"dir", "file"} {
 		t.Run(kind, func(t *testing.T) {
