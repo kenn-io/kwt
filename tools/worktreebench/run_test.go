@@ -133,6 +133,26 @@ func TestCancellationWritesJSON(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(r.RetainedRoot) })
 }
+
+func TestBenchmarkPreservesExistingResultsOnFailure(t *testing.T) {
+	c := testConfig(t)
+	if err := os.MkdirAll(c.Out, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(c.Out, "samples.json")
+	const previous = "previous benchmark results\n"
+	if err := os.WriteFile(path, []byte(previous), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.Tmp = filepath.Join(t.TempDir(), "missing")
+	if _, err := benchmark(t.Context(), c, io.Discard, false); err == nil {
+		t.Fatal("expected benchmark failure")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != previous {
+		t.Fatalf("existing results changed: %q, %v", data, err)
+	}
+}
 func TestInterruptedAddReportsRegistration(t *testing.T) {
 	if os.PathSeparator == '\\' {
 		t.Skip("shell hook")
