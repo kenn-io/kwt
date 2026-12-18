@@ -200,6 +200,54 @@ func TestGitBackendLinkVerifiesSourceAndPreservesCheckout(t *testing.T) {
 	}
 }
 
+func TestGitBackendLinkVerifiesProjectSSHAuthority(t *testing.T) {
+	repo, backend := newBackendRepo(t)
+	path := filepath.Join(t.TempDir(), "existing")
+	runGit(t, repo, "worktree", "add", "-b", "local-name", path)
+	runGit(t, repo, "config", "branch.local-name.merge", "refs/heads/feature/widgets")
+	runGit(t, repo, "remote", "add", "fork", "git@github-work:octocat/widget.git")
+	runGit(t, repo, "config", "branch.local-name.pushRemote", "origin")
+	runGit(t, repo, "config", "remote.origin.pushurl", "https://github.com/acme/widget.git")
+	for _, tc := range []struct {
+		name, origin, fork string
+		wantErr            bool
+	}{
+		{"project alias", "git@github-work:acme/widget.git", "", false},
+		{"fork alias", "git@github-work:acme/widget.git", "git@github-work:octocat/widget.git", false},
+		{"fork port", "ssh://git@github.com:22/acme/widget.git", "ssh://git@github.com:22/octocat/widget.git", false},
+		{"unrelated HTTPS host", "https://example.org/acme/widget.git", "", true},
+		{"other alias", "git@github-work:acme/widget.git", "git@github-other:octocat/widget.git", true},
+		{"other port", "ssh://git@github.com:22/acme/widget.git", "ssh://git@github.com:2222/octocat/widget.git", true},
+		{"wrong owner", "git@github-work:acme/widget.git", "git@github-work:other/widget.git", true},
+		{"wrong project", "git@github-work:other/widget.git", "git@github-work:octocat/widget.git", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runGit(t, repo, "remote", "set-url", "origin", tc.origin)
+			remote := "origin"
+			if tc.fork != "" {
+				remote = "fork"
+				runGit(t, repo, "remote", "set-url", remote, tc.fork)
+			}
+			runGit(t, repo, "config", "branch.local-name.remote", remote)
+			before := runGit(t, repo, "config", "--local", "--list")
+			called := false
+			err := backend.WithLinkWorkspace(t.Context(), path, testPR(42, remote == "fork"), func(Workspace, []Workspace) error {
+				called = true
+				return nil
+			})
+			if tc.wantErr {
+				var typed *Error
+				require.ErrorAs(t, err, &typed)
+				assert.Equal(t, CodeRepositoryMismatch, typed.Code)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, !tc.wantErr, called)
+			assert.Equal(t, before, runGit(t, repo, "config", "--local", "--list"))
+		})
+	}
+}
+
 func TestLinkPersistsAcrossServiceRestartWithoutCreatingImport(t *testing.T) {
 	repo, backend := newBackendRepo(t)
 	path := filepath.Join(t.TempDir(), "existing")

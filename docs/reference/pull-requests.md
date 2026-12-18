@@ -61,7 +61,10 @@ ID from `kwt pr list`. The checkout must be a linked Git worktree of the
 selected project, not its primary checkout. The local branch name can differ,
 but the branch must track exactly one upstream matching the PR's source
 repository and branch. For a fork PR, that means tracking the fork, not the
-base repository.
+base repository. The upstream can use the same SSH host alias and port as the
+project’s `origin` fetch URL. For example, if `origin` is
+`git@github-work:acme/widget.git`, the fork can use
+`git@github-work:octocat/widget.git`.
 
 Linking does not fetch, check out, reset, push, change Git configuration, run
 setup, or touch uncommitted files. It only records metadata (including the

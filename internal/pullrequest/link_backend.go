@@ -57,8 +57,11 @@ func (b *GitBackend) WithLinkWorkspace(ctx context.Context, path string, pr Pull
 			if err != nil {
 				return err
 			}
-			identity, valid := urlutil.CanonicalRepositoryIdentityFromRemote(strings.TrimSpace(string(remoteURL)))
-			if !valid || !EqualRepositoryIdentity(identity, pr.Source.Repository.Identity) {
+			matches, err := linkSourceMatches(ctx, scope, strings.TrimSpace(string(remoteURL)), pr)
+			if err != nil {
+				return err
+			}
+			if !matches {
 				return NewError(CodeRepositoryMismatch, "workspace upstream repository does not match the pull request source", false, nil)
 			}
 			entry.TmuxAttachMode = models.TmuxAttachNone
@@ -66,4 +69,39 @@ func (b *GitBackend) WithLinkWorkspace(ctx context.Context, path string, pr Pull
 		}
 		return NewError(CodeConflict, "workspace disappeared while linking", true, nil)
 	})
+}
+
+func linkSourceMatches(ctx context.Context, scope *shared.Scope, remoteURL string, pr PullRequest) (bool, error) {
+	upstream, ok := urlutil.CanonicalRepositoryInfoFromRemote(remoteURL)
+	if !ok {
+		return false, nil
+	}
+	if EqualRepositoryIdentity(upstream.FullPath, pr.Source.Repository.Identity) {
+		return true, nil
+	}
+
+	// Trust an SSH alias or port only when the project's origin uses it.
+	// Compare fetch URLs: a separate push URL need not use the same transport.
+	if !matchesSSHRepositoryPath(remoteURL, upstream, pr.Source.Repository.Identity) {
+		return false, nil
+	}
+	out, err := scope.RunGit(ctx, "", "remote", "get-url", "origin")
+	if err != nil {
+		return false, err
+	}
+	originURL := strings.TrimSpace(string(out))
+	origin, ok := urlutil.CanonicalRepositoryInfoFromRemote(originURL)
+	return ok && strings.EqualFold(origin.Host, upstream.Host) &&
+		matchesSSHRepositoryPath(originURL, origin, pr.Repository.Identity), nil
+}
+
+func matchesSSHRepositoryPath(raw string, remote *urlutil.RepositoryInfo, identity string) bool {
+	// A canonical remote without a URL scheme uses Git's SCP syntax.
+	if scheme, _, explicit := strings.Cut(raw, "://"); explicit &&
+		!strings.EqualFold(scheme, "ssh") && !strings.EqualFold(scheme, "git+ssh") {
+		return false
+	}
+	host, _, ok := strings.Cut(identity, "/")
+	_, path, hasPath := strings.Cut(remote.FullPath, "/")
+	return ok && hasPath && EqualRepositoryIdentity(host+"/"+path, identity)
 }
