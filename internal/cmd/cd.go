@@ -90,23 +90,17 @@ Or, to use the old behavior (launching a new shell), run:
 		pattern = args[0]
 	}
 
-	var worktreePath string
-	if cdGlobal {
-		worktreePath, err = getGlobalWorktreePathForExec(cfg, pattern)
-	} else {
-		worktreePath, err = getLocalWorktreePathForExec(cfg, pattern)
-	}
-
+	target, err := selectExecWorktree(commandContext(cmd), cfg, pattern, cdGlobal)
 	if err != nil {
 		return err
 	}
 
 	// Called from shell wrapper: print path to stdout
 	if isCdShimActive() {
-		fmt.Println(worktreePath)
+		fmt.Println(target.Path)
 		return nil
 	}
 
 	// Default behavior: launch a new shell
-	return LaunchShell(commandContext(cmd), worktreePath)
+	return LaunchShell(commandContext(cmd), target.Path)
 }
