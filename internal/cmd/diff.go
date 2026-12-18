@@ -20,6 +20,9 @@ func init() {
 		Args:              cobra.ExactArgs(1),
 		PersistentPreRunE: globalOnlyPreRun,
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+			if args[0] == "" {
+				return fmt.Errorf("worktree path must not be empty")
+			}
 			root, err := changesPath(args)
 			if err != nil {
 				return err

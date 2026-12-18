@@ -35,7 +35,7 @@ func TestDiffDiscardsPatchOnGenerationChange(t *testing.T) {
 		if reads == 2 {
 			runStatusTestGit(t, primary, "worktree", "remove", "--force", path)
 			runStatusTestGit(t, primary, "worktree", "add", path, "feature")
-			_, err := openSharedWorktrees(t, gitpkg.New(primary)).EnsureIdentity(ctx, path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			_, err := openSharedWorktrees(t, gitpkg.NewWithContext(ctx, primary)).EnsureIdentity(ctx, path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 			require.NoError(t, err)
 		}
 		return read(ctx, root, protected)
@@ -68,6 +68,7 @@ func TestDiffOutputIgnoresDisplayConfig(t *testing.T) {
 	runStatusTestGit(t, path, "update-index", "--cacheinfo", "160000,"+strings.TrimSpace(string(head))+",outside-submodule")
 	runStatusTestGit(t, path, "config", "diff.noprefix", "true")
 	runStatusTestGit(t, path, "config", "diff.context", "0")
+	t.Setenv("GIT_DIFF_OPTS", "--unified=0")
 	runStatusTestGit(t, path, "config", "diff.ignoreSubmodules", "all")
 	require.NoError(t, os.WriteFile(filepath.Join(path, name), []byte(strings.Replace(original, "four", "changed", 1)), 0o644))
 	stat, err := collectDiff(t.Context(), path, nil, "HEAD", []string{name}, false)
@@ -173,7 +174,7 @@ func TestDiffRejectsUnsafeInputs(t *testing.T) {
 		require.ErrorAs(t, err, &typed)
 		assert.Equal(t, service.InvalidRequest, typed.Code, p)
 	}
-	for _, from := range []string{"", "--help"} {
+	for _, from := range []string{"", "--help", "^HEAD"} {
 		_, err := s.Diff(t.Context(), t.TempDir(), from, nil, false)
 		var typed *service.Error
 		require.ErrorAs(t, err, &typed)

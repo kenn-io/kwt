@@ -21,7 +21,7 @@ type DiffResult struct {
 func (s *inspectionService) Diff(
 	ctx context.Context, root, from string, paths []string, patch bool,
 ) (DiffResult, error) {
-	if from == "" || strings.HasPrefix(from, "-") {
+	if from == "" || strings.HasPrefix(from, "-") || strings.HasPrefix(from, "^") {
 		return DiffResult{}, inspectionInvalid("--from requires a local commit")
 	}
 	for _, path := range paths {
@@ -57,6 +57,7 @@ func collectDiff(
 			"GIT_OPTIONAL_LOCKS":  "0",
 			"GIT_NO_LAZY_FETCH":   "1",
 			"GIT_ALLOW_PROTOCOL":  "",
+			"GIT_DIFF_OPTS":       "", // Otherwise it overrides --unified even on the command line.
 			"GIT_ICASE_PATHSPECS": "0",
 			"GIT_GLOB_PATHSPECS":  "0",
 			"LC_ALL":              "C",
