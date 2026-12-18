@@ -67,7 +67,7 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 	wg.Wait()
 	beforeInspection := clock()
 	if ctx.Err() == nil {
-		if !verifyGroup(t, ledgers, samples) {
+		if !verifyGroup(t, ledgers, samples) || hasUnverifiedSibling(ledgers, samples) {
 			rejectGroup(samples, "verification")
 		}
 		for i, l := range ledgers {
@@ -161,6 +161,17 @@ func verifyGroup(t *target, ledgers []targetLedger, samples []sample) bool {
 		}
 	}
 	return ok
+}
+
+// hasUnverifiedSibling reports whether a failed sample's checkout was acquired,
+// so verifyGroup skipped it and surviving samples cannot be trusted.
+func hasUnverifiedSibling(ledgers []targetLedger, samples []sample) bool {
+	for i, l := range ledgers {
+		if l.completed && samples[i].Failed {
+			return true
+		}
+	}
+	return false
 }
 
 // rejectGroup fails every sample that has not already failed, keeping earlier reasons.
