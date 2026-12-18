@@ -38,9 +38,9 @@ func TestFailedGroupRetainsLeftoverMeasurements(t *testing.T) {
 func TestCheckoutDiskSummarized(t *testing.T) {
 	a, b := int64(4096), int64(8192)
 	samples := []sample{
-		{Target: "git", Concurrency: 2, Class: "reuse", Disk: &usage{Apparent: 10, Allocated: &a}},
-		{Target: "git", Concurrency: 2, Class: "reuse", Disk: &usage{Apparent: 30, Allocated: &b}},
-		{Target: "git", Concurrency: 2, Class: "reuse", Failed: true, Disk: &usage{Apparent: 100, Allocated: &b}},
+		{Target: "git", Concurrency: 2, Class: "reuse", Phases: map[string]int64{}, Disk: &usage{Apparent: 10, Allocated: &a}},
+		{Target: "git", Concurrency: 2, Class: "reuse", Phases: map[string]int64{}, Disk: &usage{Apparent: 30, Allocated: &b}},
+		{Target: "git", Concurrency: 2, Class: "reuse", Failed: true, Phases: map[string]int64{}, Disk: &usage{Apparent: 100, Allocated: &b}},
 	}
 	want := map[string]summary{
 		"checkout_bytes":           {N: 2, Failures: 1, Min: 10, Median: 20, Max: 30},
