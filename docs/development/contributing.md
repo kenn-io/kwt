@@ -112,12 +112,16 @@ are reported where supported. Apparent and allocated bytes are summed per path,
 so a hardlinked file counts once per path, and blocks shared through
 copy-on-write clones count once per path; neither figure is unique storage.
 Leftover measurements cover the repository's `.git` directory, destinations,
-and spares. First and reuse rounds share a fixture; the page
-cache is not flushed, so neither is a cold-cache measurement. A failed run
+and spares. Concurrency values run in the specified order; target order rotates
+across concurrency values and rounds. First and reuse rounds share a fixture; the
+page cache is not flushed, so neither is a cold-cache measurement. A failed run
 retains its private root, whose path appears in the JSON and on stderr; large
 fixtures can therefore consume substantial disk space until removed. Other
 independent groups continue, but later rounds using a failed fixture are skipped,
 so the comparison may be incomplete.
+For example, concurrent native Git checkouts can fail with a `commondir` read
+error; that checkout failure is recorded, later fixture rounds are skipped, and
+the private root is retained as evidence.
 
 ### Shared build cache and debugging
 

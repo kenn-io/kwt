@@ -111,7 +111,7 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 		}
 	}
 	failed := false
-	for _, n := range c.Concurrency {
+	for index, n := range c.Concurrency {
 		failedFixtures := map[string]bool{}
 		fixtures := map[string]fixture{}
 		for _, name := range c.Targets {
@@ -127,7 +127,7 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 			}
 		}
 		for round := 0; round < c.Rounds; round++ {
-			for _, name := range rotate(c.Targets, round) {
+			for _, name := range rotate(c.Targets, round+index) {
 				if failedFixtures[name] {
 					continue
 				}
