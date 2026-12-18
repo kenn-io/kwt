@@ -482,12 +482,14 @@ func TestWarmClaimReusesPreparedBareOverride(t *testing.T) {
 			git(t, root, "clone", "--bare", root, bare)
 			git(t, bare, "config", "extensions.worktreeConfig", "true")
 			req := warmRequest(t)
-			configs := 0
+			bareConfigs := 0
 			coordinator, err := worktree.NewCoordinator(kwtPolicy())
 			require.NoError(t, err)
 			repo, err := coordinator.Open(t.Context(), worktree.RepositoryOptions{Path: bare, Runner: hooklessRunner(), RunGit: func(ctx context.Context, r gitcmd.Runner, dir string, args ...string) ([]byte, error) {
-				if len(args) > 0 && args[0] == "config" {
-					configs++
+				// Kit also reads config to detect isolation when moving a checkout.
+				// Count only commands that inspect or write the bare override.
+				if len(args) > 0 && args[0] == "config" && slices.Contains(args, "core.bare") {
+					bareConfigs++
 				}
 				return r.Output(ctx, dir, args...)
 			}})
@@ -502,7 +504,7 @@ func TestWarmClaimReusesPreparedBareOverride(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(metadata, "config.worktree"), []byte("[core] bare = false\n"), 0o600))
 			}
 			require.Equal(t, "false", git(t, req.Path, "rev-parse", "--is-bare-repository"))
-			configs = 0
+			bareConfigs = 0
 
 			result, claimed, err := repo.ClaimWarm(t.Context(), worktree.WarmClaimRequest{Warm: req, Create: worktree.CreateRequest{Git: managed.CreateWorktreeOptions{Path: filepath.Join(t.TempDir(), "workspace"), Branch: "claimed", BaseRef: "HEAD", Mode: managed.CheckoutNewBranch}}})
 
@@ -510,9 +512,9 @@ func TestWarmClaimReusesPreparedBareOverride(t *testing.T) {
 			require.True(t, claimed)
 			require.Equal(t, "false", git(t, result.Path, "rev-parse", "--is-bare-repository"))
 			if layout == "prepared" {
-				require.Zero(t, configs, "a prepared override needs no Git config commands")
+				require.Zero(t, bareConfigs, "a prepared override needs no bare config commands")
 			} else {
-				require.NotZero(t, configs, "an unrecognized config file must be resolved by Git")
+				require.NotZero(t, bareConfigs, "an unrecognized config file must be resolved by Git")
 			}
 		})
 	}
