@@ -110,6 +110,10 @@ func (b *GitBackend) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
+	return b.workspaces(worktrees)
+}
+
+func (b *GitBackend) workspaces(worktrees []shared.Entry) ([]Workspace, error) {
 	info, ok := urlutil.CanonicalRepositoryInfo(b.project.Identity)
 	if !ok {
 		return nil, fmt.Errorf("invalid project repository identity %q", b.project.Identity)

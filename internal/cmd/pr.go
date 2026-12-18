@@ -33,6 +33,7 @@ import (
 type prService interface {
 	List(context.Context, pullrequest.Project, string) ([]pullrequest.PullRequest, error)
 	Import(context.Context, pullrequest.Project, string) (pullrequest.ImportResult, error)
+	Link(context.Context, pullrequest.Project, string, string) (pullrequest.ImportResult, error)
 }
 
 type verifiedPRProvenance struct {
@@ -86,7 +87,7 @@ func provenanceGenerationMatches(recorded, live string) bool {
 
 var prCmd = &cobra.Command{
 	Use:   "pr",
-	Short: "Discover and import pull requests as kwt workspaces",
+	Short: "Discover, link, and import pull requests as kwt workspaces",
 	Args:  prNoArgs,
 	// Pull-request commands select an explicit globally registered project.
 	// A caller's cwd-local config must never alter a remote/SSH automation call.
@@ -133,7 +134,7 @@ var prAttachCmd = &cobra.Command{
 
 func init() {
 	rootCmd.AddCommand(prCmd)
-	prCmd.AddCommand(prListCmd, prImportCmd, prAttachCmd)
+	prCmd.AddCommand(prListCmd, prImportCmd, prLinkCmd, prAttachCmd)
 	prCmd.PersistentFlags().StringVar(&prProject, "project", "", "registered project identity, name, or path (defaults to current repository)")
 	prCmd.PersistentFlags().BoolVar(&prJSON, "json", true, "emit the stable JSON automation contract")
 	prListCmd.Flags().StringVar(&prState, "state", "open", "pull-request state: open, closed, or all")
@@ -302,6 +303,11 @@ func runPRImport(cmd *cobra.Command, args []string) error {
 		if !prStartSession {
 			return nil
 		}
+		if result.Status == pullrequest.ImportLinked {
+			result.SessionStartError = pullrequest.NewError(pullrequest.CodeConflict,
+				"linked worktree uses ordinary sessions; use kwt open instead", false, nil)
+			return nil
+		}
 		if cfg.Workspace.UsesCore() {
 			var endpoint workspaceRuntime.Endpoint
 			startErr := withPRWorkspaceGeneration(cmd.Context(), project.Path, result.Workspace.Path, result.Workspace.Generation, func() error {
@@ -352,7 +358,9 @@ func runPRImport(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return writePRError(cmd, err)
 	}
-	projectPRCoreWorkspaces(cmd.Context(), cfg, cmd.ErrOrStderr(), &result.Workspace)
+	if result.Status != pullrequest.ImportLinked {
+		projectPRCoreWorkspaces(cmd.Context(), cfg, cmd.ErrOrStderr(), &result.Workspace)
+	}
 	result.PullRequest.Workspace = &result.Workspace
 	return writePRJSON(cmd, result)
 }
@@ -1367,7 +1375,7 @@ func defaultNewPRService(
 		return nil, project, err
 	}
 	project.Identity = repository.Identity
-	g := gitadapter.New(project.Path)
+	g := gitadapter.NewWithContext(ctx, project.Path)
 	manager := worktree.New(g, cfg)
 	backend := pullrequest.NewGitBackend(
 		g,
@@ -1379,13 +1387,16 @@ func defaultNewPRService(
 		cfg.Fleet.TokenEnv,
 		config.LoadTrustedMergeDrivers,
 	)
-	return pullrequest.NewService(
+	storePath := prStorePath()
+	linkPath := filepath.Join(filepath.Dir(storePath), "pull-request-links.json")
+	svc := pullrequest.NewService(
 		provider,
 		backend,
-		pullrequest.NewFileStore(prStorePath()),
+		pullrequest.NewFileStore(storePath),
 		requestedRepository.Identity,
 		repository.Identity,
-	), project, nil
+	)
+	return svc.WithLinkStore(pullrequest.NewFileStore(linkPath)), project, nil
 }
 
 func resolvePRProject(cfg *models.Config, selector string) (pullrequest.Project, error) {
@@ -1601,7 +1612,9 @@ func nonNilPullRequests(prs []pullrequest.PullRequest) []pullrequest.PullRequest
 func prsWithCoreWorkspaces(ctx context.Context, cfg *models.Config, stderr io.Writer, prs []pullrequest.PullRequest) []pullrequest.PullRequest {
 	workspaces := make([]*pullrequest.Workspace, len(prs))
 	for i := range prs {
-		workspaces[i] = prs[i].Workspace
+		if !prs[i].Linked {
+			workspaces[i] = prs[i].Workspace
+		}
 	}
 	projectPRCoreWorkspaces(ctx, cfg, stderr, workspaces...)
 	return prs
