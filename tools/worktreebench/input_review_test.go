@@ -169,3 +169,26 @@ func TestUsagePlus(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestInputReviewCleanupPreservesCommandError(t *testing.T) {
+	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := newTarget(t.Context(), "git", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples, group, err := runGroup(t.Context(), target, 1, time.Now, func(ctx context.Context, path, _ string) error {
+		if _, err := runGit(ctx, f, "worktree", "lock", "--reason", "synthetic cleanup failure", path); err != nil {
+			return err
+		}
+		return errors.New("synthetic command failure")
+	})
+	if err != nil || !group.Failed || len(samples) != 1 || samples[0].Reason != "command" || !strings.Contains(samples[0].Error, "synthetic command failure") {
+		t.Fatalf("samples=%+v group=%+v err=%v", samples, group, err)
+	}
+	if !strings.Contains(samples[0].Error, "locked") {
+		t.Fatalf("cleanup failure missing from sample: %+v", samples[0])
+	}
+}

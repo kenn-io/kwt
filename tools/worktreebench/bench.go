@@ -74,8 +74,8 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 		if runErr != nil {
 			result.Error = runErr.Error()
 		}
-		if err := writeResultFile(file, result); err != nil && runErr == nil {
-			runErr = err
+		if err := writeResultFile(file, result); err != nil {
+			runErr = errors.Join(runErr, err)
 		}
 		fmt.Fprintf(out, "OS=%s/%s filesystem=%s Git=%s; page cache not flushed\n", result.Environment["os"], result.Environment["arch"], result.Environment["filesystem"], result.Environment["git"])
 		for _, row := range result.Summary {

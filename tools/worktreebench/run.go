@@ -98,8 +98,7 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 			err := t.cleanupCheckout(cleanupCtx, &ledgers[i])
 			samples[i].Phases["cleanup"] = int64(clock().Sub(begin))
 			if err != nil {
-				samples[i].Failed = true
-				samples[i].Reason, samples[i].Error = "cleanup", err.Error()
+				recordCleanupFailure(&samples[i], err)
 			}
 		}(i)
 	}
@@ -141,6 +140,15 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 		g.Failed = true
 	}
 	return samples, g, ctx.Err()
+}
+
+// recordCleanupFailure retains the original failure while reporting cleanup errors.
+func recordCleanupFailure(s *sample, err error) {
+	if s.Failed {
+		s.Error = fmt.Sprintf("%s; cleanup: %v", s.Error, err)
+	} else {
+		s.Failed, s.Reason, s.Error = true, "cleanup", err.Error()
+	}
 }
 
 // verifyGroup checks the source and every sibling checkout that has not failed.
