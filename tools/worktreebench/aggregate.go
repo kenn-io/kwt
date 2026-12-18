@@ -78,7 +78,8 @@ func summarize(samples []sample, observations []groupMetrics) []summary {
 			}
 			if g.Failed {
 				failures[k]++
-			} else {
+			}
+			if !g.Failed || (metric != "wall" && metric != "inspection") {
 				values[k] = append(values[k], v)
 			}
 		}

@@ -306,3 +306,71 @@ func TestWarmLeavesOnlyPoolLock(t *testing.T) {
 		t.Fatalf("spares=%v err=%v", entries, err)
 	}
 }
+
+func TestWarmFirstCheckIncludesPreparation(t *testing.T) {
+	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := newTarget(t.Context(), "kwt-shared-warm", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tick atomic.Int64
+	clock := func() time.Time { return time.Unix(0, tick.Add(1)) }
+	s, g, err := runGroup(t.Context(), target, 1, clock, func(_ context.Context, path, id string) error { return checkChild(path, f.Manifest, id) })
+	if err != nil || g.Failed || s[0].Phases["to_first_check"] != 4 {
+		t.Fatalf("samples=%+v group=%+v err=%v", s, g, err)
+	}
+}
+
+func TestBenchmarkContinuesWithoutReusingFailedFixture(t *testing.T) {
+	c := testConfig(t)
+	c.Targets = []string{"git", "kwt-shared-create"}
+	c.Concurrency = []int{1}
+	c.Rounds = 2
+	c.command = func(_ context.Context, path, id string) error {
+		if strings.HasPrefix(id, "git-0-") {
+			if err := os.WriteFile(filepath.Join(filepath.Dir(path), "evidence"), []byte("preserve"), 0600); err != nil {
+				return err
+			}
+			return errors.New("child failed")
+		}
+		return checkChild(path, manifestForTest(t, path), id)
+	}
+	r, err := benchmark(t.Context(), c, io.Discard, false)
+	if err == nil || !strings.Contains(err.Error(), "incomplete") || r.RetainedRoot == "" {
+		t.Fatalf("result=%+v err=%v", r, err)
+	}
+	t.Cleanup(func() { os.RemoveAll(r.RetainedRoot) })
+	if len(r.Groups) != 3 {
+		t.Fatalf("groups=%+v", r.Groups)
+	}
+	for _, g := range r.Groups {
+		if g.Target == "git" && g.Round != 0 || g.Target != "git" && g.Failed {
+			t.Fatalf("group=%+v", g)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(r.RetainedRoot, "1-git", "dest", "evidence"))
+	if err != nil || string(data) != "preserve" {
+		t.Fatalf("evidence=%q err=%v", data, err)
+	}
+}
+
+func TestInFlightCancellationCleansAcquiredCheckout(t *testing.T) {
+	c := testConfig(t)
+	c.Targets = []string{"git"}
+	c.Concurrency = []int{1}
+	c.Rounds = 1
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c.command = func(ctx context.Context, path, id string) error { cancel(); <-ctx.Done(); return ctx.Err() }
+	r, err := benchmark(ctx, c, io.Discard, false)
+	if !errors.Is(err, context.Canceled) || r.RetainedRoot == "" || len(r.Groups) != 1 || !r.Groups[0].Failed || len(r.Groups[0].LeakedRegistrations) != 0 || r.Groups[0].LeftoverEntries != 0 {
+		t.Fatalf("result=%+v err=%v", r, err)
+	}
+	t.Cleanup(func() { os.RemoveAll(r.RetainedRoot) })
+	if _, err := os.Stat(filepath.Join(c.Out, "samples.json")); err != nil {
+		t.Fatal(err)
+	}
+}

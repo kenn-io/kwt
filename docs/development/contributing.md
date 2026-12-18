@@ -99,13 +99,16 @@ samples are written to `samples.json`; timing values are in nanoseconds. The kwt
 and exclude the `kwt add` CLI, registry, and provenance work.
 
 Each worker records preparation, checkout, dependency copy (`setup`), the child
-`command`, inventory, and cleanup. The command checks dependency lengths and
+`command`, inventory, and cleanup. Time to first check includes preparation through
+the command. The command checks dependency lengths and
 writes and rereads a sentinel; a separate untimed inspection verifies all file
 content and measures checkout disk usage. Group wall includes preparation through
 cleanup but excludes inspection, which is reported separately. Allocated bytes
 are reported where supported. First and reuse rounds share a fixture; the page
 cache is not flushed, so neither is a cold-cache measurement. A failed run
-retains its private root, whose path appears in the JSON and on stderr.
+retains its private root, whose path appears in the JSON and on stderr. Other
+independent groups continue, but later rounds using a failed fixture are skipped,
+so the comparison may be incomplete.
 
 ### Shared build cache and debugging
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"go.kenn.io/kwt/internal/filesystem"
+	"go.kenn.io/kwt/internal/utils"
 	appworktree "go.kenn.io/kwt/internal/worktree"
 	"os"
 	"path/filepath"
@@ -61,7 +62,7 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 			if !phase("command", func() error { return command(ctx, l.path, id) }) {
 				return
 			}
-			s.Phases["to_first_check"] = s.Phases["checkout"] + s.Phases["setup"] + s.Phases["command"]
+			s.Phases["to_first_check"] = s.Phases["prepare"] + s.Phases["checkout"] + s.Phases["setup"] + s.Phases["command"]
 			phase("inventory", func() error { _, err := t.inventory(ctx); return err })
 		}(i)
 	}
@@ -137,7 +138,7 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 		return samples, g, err
 	}
 	for _, e := range entries {
-		if !samePath(e.Path, f.Repo) {
+		if utils.PathKey(e.Path) != utils.PathKey(f.Repo) {
 			root := f.Root
 			if resolved, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil {
 				root = resolved
@@ -170,13 +171,4 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 		g.Failed = true
 	}
 	return samples, g, ctx.Err()
-}
-func samePath(a, b string) bool {
-	if p, e := filepath.EvalSymlinks(a); e == nil {
-		a = p
-	}
-	if p, e := filepath.EvalSymlinks(b); e == nil {
-		b = p
-	}
-	return filepath.Clean(a) == filepath.Clean(b)
 }

@@ -16,17 +16,14 @@ var targetNames = map[string]bool{"git": true, "kwt-shared-create": true, "kwt-s
 
 type targetLedger struct {
 	path, spare, marker, pool string
-	result                    worktree.CreateResult
 	completed                 bool
 }
 type target struct {
-	name        string
-	round       int
-	cleanupHook func()
-	fixture     fixture
-	repo        *worktree.Repository
-	metrics     groupMetrics
-	gitArgs     []string
+	name    string
+	round   int
+	fixture fixture
+	repo    *worktree.Repository
+	gitArgs []string
 }
 
 func newTarget(ctx context.Context, name string, f fixture) (*target, error) {
@@ -65,12 +62,12 @@ func (t *target) checkout(ctx context.Context, l *targetLedger) error {
 	var err error
 	if t.name == "kwt-shared-warm" {
 		var claimed bool
-		l.result, claimed, err = t.repo.ClaimWarm(ctx, worktree.WarmClaimRequest{Warm: t.warm(l), Create: req})
+		_, claimed, err = t.repo.ClaimWarm(ctx, worktree.WarmClaimRequest{Warm: t.warm(l), Create: req})
 		if err == nil && !claimed {
 			err = errors.New("warm claim missed")
 		}
 	} else {
-		l.result, err = t.repo.Create(ctx, req)
+		_, err = t.repo.Create(ctx, req)
 	}
 	l.completed = err == nil
 	return err

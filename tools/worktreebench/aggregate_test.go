@@ -15,3 +15,22 @@ func TestGroupWallCountedOnce(t *testing.T) {
 	}
 	t.Fatal("missing wall")
 }
+
+func TestFailedGroupRetainsLeftoverMeasurements(t *testing.T) {
+	allocated := int64(4096)
+	groups := []groupMetrics{{Target: "git", Concurrency: 1, Class: "first", Failed: true, Wall: 9, LeftoverEntries: 1, Leftover: usage{Apparent: 12, Allocated: &allocated}}}
+	want := map[string]int64{"leftover_entries": 1, "leftover_bytes": 12, "leftover_allocated_bytes": 4096}
+	for _, row := range summarize(nil, groups) {
+		if v, ok := want[row.Metric]; ok {
+			if row.N != 1 || row.Failures != 1 || row.Median != v {
+				t.Errorf("%s: %+v", row.Metric, row)
+			}
+			delete(want, row.Metric)
+		} else if row.Metric == "wall" && (row.N != 0 || row.Failures != 1) {
+			t.Errorf("wall: %+v", row)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing rows: %v", want)
+	}
+}

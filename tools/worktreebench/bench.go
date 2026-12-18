@@ -113,7 +113,9 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 			}
 		}
 	}
+	failed := false
 	for _, n := range c.Concurrency {
+		failedFixtures := map[string]bool{}
 		fixtures := map[string]fixture{}
 		for _, name := range c.Targets {
 			f, e := makeFixtureWithCount(ctx, filepath.Join(root, fmt.Sprintf("%d-%s", n, name)), c.Seed, c.Files, c.IgnoredMB*1024*1024, c.IgnoredFiles)
@@ -129,6 +131,9 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 		}
 		for round := 0; round < c.Rounds; round++ {
 			for _, name := range rotate(c.Targets, round) {
+				if failedFixtures[name] {
+					continue
+				}
 				f := fixtures[name]
 				t, e := newTarget(ctx, name, f)
 				if e != nil {
@@ -166,15 +171,22 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 					return result, e
 				}
 				if g.Failed {
-					return result, errors.New("benchmark failed or left artifacts")
+					failed = true
+					failedFixtures[name] = true
 				}
 			}
 		}
-		for _, f := range fixtures {
+		for name, f := range fixtures {
+			if failedFixtures[name] {
+				continue
+			}
 			if err := os.RemoveAll(f.Root); err != nil {
 				return result, err
 			}
 		}
+	}
+	if failed {
+		return result, errors.New("benchmark failed or left artifacts; comparison may be incomplete")
 	}
 	keep = false
 	return result, nil

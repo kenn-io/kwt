@@ -53,10 +53,6 @@ func runGit(ctx context.Context, f fixture, args ...string) (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
-func makeFixture(ctx context.Context, root string, seed uint64, files int, dependencyBytes int) (fixture, error) {
-	return makeFixtureWithCount(ctx, root, seed, files, dependencyBytes, 0)
-}
-
 func makeFixtureWithCount(ctx context.Context, root string, seed uint64, files, dependencyBytes, dependencyFiles int) (fixture, error) {
 	f := fixture{Root: root, Repo: filepath.Join(root, "repo")}
 	if files < 0 || dependencyBytes < 0 || dependencyFiles < 0 {
