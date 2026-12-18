@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,7 +45,7 @@ func TestBenchmarkTargetsAndReuse(t *testing.T) {
 		t.Fatalf("result: %+v", r)
 	}
 	for _, g := range r.Groups {
-		if g.Failed || len(g.LeakedRegistrations) > 0 || g.LeftoverEntries != 0 {
+		if g.Failed || g.LeakedRegistrations == nil || len(g.LeakedRegistrations) > 0 || g.LeftoverEntries != 0 {
 			t.Fatalf("group: %+v", g)
 		}
 	}
@@ -71,6 +72,25 @@ func TestBenchmarkTargetsAndReuse(t *testing.T) {
 			if first == "" || first != reuse {
 				t.Fatalf("fixture not reused for %s %d", target, n)
 			}
+		}
+	}
+}
+
+func TestFailedSummaryOmitsMissingStatistics(t *testing.T) {
+	c := testConfig(t)
+	c.Targets, c.Concurrency, c.Rounds = []string{"git"}, []int{1}, 1
+	c.command = func(context.Context, string, string) error { return errors.New("failed child") }
+	var out bytes.Buffer
+	r, err := benchmark(t.Context(), c, &out, false)
+	if r.RetainedRoot != "" {
+		t.Cleanup(func() { os.RemoveAll(r.RetainedRoot) })
+	}
+	if err == nil {
+		t.Fatal("expected benchmark failure")
+	}
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.Contains(line, " n=0 ") && (strings.Contains(line, "median=") || strings.Contains(line, "range=")) {
+			t.Errorf("missing values rendered as statistics: %s", line)
 		}
 	}
 }

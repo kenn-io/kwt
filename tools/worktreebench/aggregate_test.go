@@ -34,3 +34,27 @@ func TestFailedGroupRetainsLeftoverMeasurements(t *testing.T) {
 		t.Fatalf("missing rows: %v", want)
 	}
 }
+
+func TestCheckoutDiskSummarized(t *testing.T) {
+	a, b := int64(4096), int64(8192)
+	samples := []sample{
+		{Target: "git", Concurrency: 2, Class: "reuse", Disk: &usage{Apparent: 10, Allocated: &a}},
+		{Target: "git", Concurrency: 2, Class: "reuse", Disk: &usage{Apparent: 30, Allocated: &b}},
+		{Target: "git", Concurrency: 2, Class: "reuse", Failed: true, Disk: &usage{Apparent: 100, Allocated: &b}},
+	}
+	want := map[string]summary{
+		"checkout_bytes":           {N: 2, Failures: 1, Min: 10, Median: 20, Max: 30},
+		"checkout_allocated_bytes": {N: 2, Failures: 1, Min: 4096, Median: 6144, Max: 8192},
+	}
+	for _, row := range summarize(samples, nil) {
+		if expected, ok := want[row.Metric]; ok {
+			if row.N != expected.N || row.Failures != expected.Failures || row.Min != expected.Min || row.Median != expected.Median || row.Max != expected.Max {
+				t.Errorf("%s: %+v", row.Metric, row)
+			}
+			delete(want, row.Metric)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing checkout disk summaries: %v", want)
+	}
+}

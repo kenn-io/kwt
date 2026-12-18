@@ -94,9 +94,11 @@ dependency-free, so CI runs its tests with the root module's gotestsum build.
 Run `go run ./tools/worktreebench -out /path/to/results` to compare native Git,
 kwt shared creation, and kwt warm preparation and claim. The synthetic fixture
 uses private Git and kwt state; `-files`, `-ignored-files`, `-ignored-mb`,
-`-rounds`, `-concurrency`, and `-seed` control the workload. Results and raw
-samples are written to `samples.json`; timing values are in nanoseconds. The kwt targets measure library calls
-and exclude the `kwt add` CLI, registry, and provenance work.
+`-rounds`, `-concurrency`, and `-seed` control the workload. Use `-targets` to
+select a comma-separated subset and `-tmp` to choose the fixture parent directory.
+Results and raw samples are written to `samples.json`; timing values are in
+nanoseconds. The kwt targets measure library calls and exclude the `kwt add` CLI,
+registry, and provenance work, so they do not represent the full user-facing cost.
 
 Each worker records preparation, checkout, dependency copy (`setup`), the child
 `command`, inventory, and cleanup. Time to first check includes preparation through
@@ -104,9 +106,13 @@ the command. The command checks dependency lengths and
 writes and rereads a sentinel; a separate untimed inspection verifies all file
 content and measures checkout disk usage. Group wall includes preparation through
 cleanup but excludes inspection, which is reported separately. Allocated bytes
-are reported where supported. First and reuse rounds share a fixture; the page
+are reported where supported and count blocks per path, so shared blocks from
+hardlinks or clones can be counted more than once. Leftover measurements cover
+worktree registrations, destinations, and spares, not repository objects or refs.
+First and reuse rounds share a fixture; the page
 cache is not flushed, so neither is a cold-cache measurement. A failed run
-retains its private root, whose path appears in the JSON and on stderr. Other
+retains its private root, whose path appears in the JSON and on stderr; large
+fixtures can therefore consume substantial disk space until removed. Other
 independent groups continue, but later rounds using a failed fixture are skipped,
 so the comparison may be incomplete.
 

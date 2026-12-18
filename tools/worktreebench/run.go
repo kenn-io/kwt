@@ -107,7 +107,7 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 	}
 	wg.Wait()
 	end := clock()
-	g := groupMetrics{Target: t.name, Concurrency: n, Round: t.round, Wall: int64(beforeInspection.Sub(start) + end.Sub(afterInspection)), Inspection: int64(afterInspection.Sub(beforeInspection))}
+	g := groupMetrics{Target: t.name, Concurrency: n, Round: t.round, Wall: int64(beforeInspection.Sub(start) + end.Sub(afterInspection)), Inspection: int64(afterInspection.Sub(beforeInspection)), LeakedRegistrations: []string{}}
 	if ctx.Err() != nil {
 		g.Failed = true
 		rejectGroup(samples, "canceled")

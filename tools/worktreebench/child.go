@@ -62,7 +62,7 @@ func checkChild(root string, manifest []manifestEntry, runID string) error {
 	return nil
 }
 
-// checkManifest verifies every copy after all children have reached the barrier.
+// checkManifest verifies a copy after the children have finished.
 func checkManifest(root string, manifest []manifestEntry, sentinel string) error {
 	for _, entry := range manifest {
 		if entry.Path == sentinelPath {

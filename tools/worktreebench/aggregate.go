@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"slices"
 	"sort"
 )
@@ -44,11 +45,25 @@ type summaryKey struct {
 	class, metric string
 }
 
+func sampleMetrics(s sample) map[string]int64 {
+	metrics := maps.Clone(s.Phases)
+	if metrics == nil {
+		metrics = make(map[string]int64)
+	}
+	if s.Disk != nil {
+		metrics["checkout_bytes"] = s.Disk.Apparent
+		if s.Disk.Allocated != nil {
+			metrics["checkout_allocated_bytes"] = *s.Disk.Allocated
+		}
+	}
+	return metrics
+}
+
 func summarize(samples []sample, observations []groupMetrics) []summary {
 	values := map[summaryKey][]int64{}
 	failures := map[summaryKey]int{}
 	for _, s := range samples {
-		for k := range s.Phases {
+		for k := range sampleMetrics(s) {
 			values[summaryKey{s.Target, s.Concurrency, s.Class, k}] = nil
 		}
 	}
@@ -61,7 +76,7 @@ func summarize(samples []sample, observations []groupMetrics) []summary {
 				failures[k]++
 				continue
 			}
-			if v, ok := s.Phases[k.metric]; ok {
+			if v, ok := sampleMetrics(s)[k.metric]; ok {
 				values[k] = append(values[k], v)
 			}
 		}

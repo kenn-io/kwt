@@ -82,7 +82,7 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 		}
 		fmt.Fprintf(out, "OS=%s/%s filesystem=%s Git=%s; page cache not flushed\n", result.Environment["os"], result.Environment["arch"], result.Environment["filesystem"], result.Environment["git"])
 		for _, row := range result.Summary {
-			fmt.Fprintf(out, "%s %d %s %s: n=%d failures=%d median=%d range=%d–%d\n", row.Target, row.Concurrency, row.Class, row.Metric, row.N, row.Failures, row.Median, row.Min, row.Max)
+			printSummary(out, row)
 		}
 	}()
 	root, err := os.MkdirTemp(c.Tmp, "worktreebench-")
@@ -190,4 +190,12 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 	}
 	keep = false
 	return result, nil
+}
+
+func printSummary(out io.Writer, row summary) {
+	fmt.Fprintf(out, "%s %d %s %s: n=%d failures=%d", row.Target, row.Concurrency, row.Class, row.Metric, row.N, row.Failures)
+	if row.N > 0 {
+		fmt.Fprintf(out, " median=%d range=%d–%d", row.Median, row.Min, row.Max)
+	}
+	fmt.Fprintln(out)
 }
