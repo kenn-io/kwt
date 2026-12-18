@@ -24,6 +24,7 @@ verified with the repo's commands.
 | `internal/discovery`   | Worktree discovery.                                                |
 | `internal/status`      | Git status collection and worktree change inspection.              |
 | `internal/worktree`    | Worktree creation, setup commands, and copied files.               |
+| `tools/worktreebench`  | Synthetic worktree cost benchmark.                                 |
 | `internal/testharness` | Isolated Go test runner.                                           |
 | `pkg/models`           | Shared data models.                                                |
 | `docs`                 | Website tier (`docs/website`) and Zensical docs.                   |
@@ -87,6 +88,40 @@ the remaining arguments inside the same isolation. gotestsum writes the
 tests' `go test -json` events. CI uploads them when a test failed, and on
 every workflow run attempt after the first. The bootstrap module stays
 dependency-free, so CI runs its tests with the root module's gotestsum build.
+
+### Worktree cost benchmark
+
+Run `go run ./tools/worktreebench -out /path/to/results` to compare native Git,
+kwt shared creation, and kwt warm preparation and claim. The synthetic fixture
+uses private Git and kwt state; `-files`, `-ignored-files`, `-ignored-mb`,
+`-rounds`, `-concurrency`, and `-seed` control the workload. Each concurrency
+value must be between 1 and 256. Use `-targets` to
+select a comma-separated subset and `-tmp` to choose the fixture parent directory.
+Results and raw samples are written to `samples.json`; timing values are in
+nanoseconds. The kwt targets measure library calls and exclude the `kwt add` CLI,
+registry, and provenance work, so they do not represent the full user-facing cost.
+
+Each worker records preparation, checkout, dependency copy (`setup`), the child
+`command`, inventory, and cleanup. Failed samples include the phase and its error
+message. Time to first check includes preparation through
+the command. The command checks dependency lengths and
+writes and rereads a sentinel; a separate untimed inspection verifies all file
+content and measures checkout disk usage. Group wall includes preparation through
+cleanup but excludes inspection, which is reported separately. Allocated bytes
+are reported where supported. Apparent and allocated bytes are summed per path,
+so a hardlinked file counts once per path, and blocks shared through
+copy-on-write clones count once per path; neither figure is unique storage.
+Leftover measurements cover the repository's `.git` directory, destinations,
+and spares. Concurrency values run in the specified order; target order rotates
+across concurrency values and rounds. First and reuse rounds share a fixture; the
+page cache is not flushed, so neither is a cold-cache measurement. A failed run
+retains its private root, whose path appears in the JSON and on stderr; large
+fixtures can therefore consume substantial disk space until removed. Other
+independent groups continue, but later rounds using a failed fixture are skipped,
+so the comparison may be incomplete.
+For example, concurrent native Git checkouts can fail with a `commondir` read
+error; that checkout failure is recorded, later fixture rounds are skipped, and
+the private root is retained as evidence.
 
 ### Shared build cache and debugging
 
