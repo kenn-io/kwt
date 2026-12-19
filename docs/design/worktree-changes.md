@@ -1,8 +1,8 @@
 ---
 type: Explanation
 title: Worktree Change Inspection
-description: Explain the worktree change inspection engine and its boundaries.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: The worktree inspection engine reports exact Git changes while checking worktree identity and generation.
+generated: { by: codex/gpt-5.6-sol, at: "2026-08-23T19:10:26Z", x-model-estimated: true }
 ---
 
 # Worktree Change Inspection

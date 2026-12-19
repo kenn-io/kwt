@@ -1,8 +1,8 @@
 ---
 type: Explanation
 title: Threat model
-description: Describe the trust boundaries and security assumptions of kwt.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: The threat model distinguishes trusted local state from untrusted inputs and repository automation.
+generated: { by: claude-code/claude-opus-5-5, at: "2026-11-30T03:14:24Z" }
 ---
 
 # Threat model

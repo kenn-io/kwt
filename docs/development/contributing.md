@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Contributing
-description: Contribute and verify changes to kwt.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: Contributor guidance covers repository layout, local checks, documentation, releases, and test discipline.
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-16T13:05:06Z" }
 ---
 
 # Contributing

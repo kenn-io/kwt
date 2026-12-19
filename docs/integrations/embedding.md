@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Embed and connect kwt
-description: Integrate kwt with scripts, terminal front ends, and Go applications.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: Integrate kwt through Go packages, its daemon, workspace endpoints, and SSH connections.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-06T20:26:41Z" }
 ---
 
 # Embed and connect kwt

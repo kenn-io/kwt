@@ -1,8 +1,8 @@
 ---
 type: Explanation
 title: TUI and Project Registry
-description: Describe the dashboard and cross-project registry design.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: The dashboard uses a global project registry and freshness checks to manage worktrees across repositories.
+generated: { by: codex/gpt-5.6-sol, at: "2026-08-22T20:30:17Z", x-model-estimated: true }
 ---
 
 # TUI and Project Registry

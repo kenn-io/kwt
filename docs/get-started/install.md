@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Install kwt
-description: Install kwt using a supported distribution method.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: Install kwt with Homebrew, Go, PyPI, a release archive, or a source build.
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-13T19:30:42Z" }
 ---
 
 # Install kwt

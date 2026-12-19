@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Releasing kwt
-description: Coordinate and verify a kwt release.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: Release guidance covers publication preparation, build identity, and artifact verification.
+generated: { by: codex/gpt-6-astra, at: "2026-10-08T03:40:10Z", x-model-estimated: true }
 ---
 
 # Releasing kwt

@@ -1,8 +1,8 @@
 ---
 type: Explanation
 title: Worktree Maintenance
-description: Explain the design and boundaries of worktree maintenance.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: Worktree maintenance separates structural repair from policies for removing live worktrees.
+generated: { by: codex/gpt-5.6-sol, at: "2026-08-11T11:20:45Z", x-model-estimated: true }
 ---
 
 # Worktree Maintenance

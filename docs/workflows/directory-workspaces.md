@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Directory workspaces
-description: Create and manage workspaces for non-Git directories.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: Register and manage non-Git directory workspaces with tmux or Herdr Core sessions.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-06T20:26:41Z" }
 ---
 
 # Directory workspaces

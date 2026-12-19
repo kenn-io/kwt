@@ -1,8 +1,8 @@
 ---
 type: Reference
 title: Releases
-description: Describe kwt versioning and release practices.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: Kwt uses semantic versions and publishes releases through multiple distribution channels.
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-13T19:30:42Z" }
 ---
 
 # Releases

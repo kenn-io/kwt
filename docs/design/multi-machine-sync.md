@@ -1,8 +1,8 @@
 ---
 type: Explanation
 title: Multi-machine Sync Architecture
-description: Explain the architecture and boundaries of multi-machine sync.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: Multi-machine sync combines worktree observations across trusted hosts without transferring files.
+generated: { by: codex/gpt-5.6-sol, at: "2026-08-02T22:26:47Z", x-model-estimated: true }
 ---
 
 # Multi-machine Sync Architecture

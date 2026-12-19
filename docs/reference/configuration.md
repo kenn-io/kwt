@@ -1,8 +1,8 @@
 ---
 type: Reference
 title: Configuration
-description: Look up global and repository configuration options.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: Global and repository configuration covers worktree paths, layouts, agents, setup, and trust.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-06T20:26:41Z" }
 ---
 
 # Configuration

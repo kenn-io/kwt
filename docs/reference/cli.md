@@ -1,8 +1,8 @@
 ---
 type: Reference
 title: CLI reference
-description: Look up command behavior, JSON fields, and automation contracts.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: The CLI reference documents command behavior, JSON fields, exit status, and automation contracts.
+generated: { by: unknown/unknown, at: "2026-12-18T21:30:49Z" }
 ---
 
 # CLI reference

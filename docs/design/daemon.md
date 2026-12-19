@@ -1,8 +1,8 @@
 ---
 type: Explanation
 title: Local service daemon
-description: Explain the local service daemon and its ownership boundaries.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: The local daemon owns worktree inventory, repository approvals, removals, and SSH leases.
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-06T16:28:59Z" }
 ---
 
 # Local service daemon

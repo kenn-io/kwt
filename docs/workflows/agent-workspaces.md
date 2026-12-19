@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Agent workspaces
-description: Manage isolated workspaces for coding agents.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
+description: Create isolated coding-agent workspaces, configure layouts, track status, and restore sessions.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-06T20:26:41Z" }
 ---
 
 # Agent workspaces
