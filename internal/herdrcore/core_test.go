@@ -1,12 +1,14 @@
 package herdrcore
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	hc "go.kenn.io/kwt/herdrcore"
 )
@@ -15,6 +17,20 @@ const testGeneration = "0123456789abcdef0123456789abcdef"
 
 func testWorkspace(t *testing.T) Workspace {
 	return Workspace{Directory: filepath.Join(t.TempDir(), "repo"), Generation: testGeneration, Identifier: "kwt-wt-repo-main", Command: "claude"}
+}
+
+func TestCoreDeadlineIncludesStalledList(t *testing.T) {
+	fake := StartFakeCore(t)
+	core := NewCore(fake.Socket(), nil)
+	core.operationTimeout = 250 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	fake.BeforeList(func(int) { <-ctx.Done() })
+
+	_, err := core.List(ctx)
+	if fake.Calls("terminal.list") != 1 || !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("expected Core to time out a pending list before the caller's deadline, got %v (caller: %v)", err, ctx.Err())
+	}
 }
 
 func TestEstablishLaunchesOnceAndReopensLiveTerminal(t *testing.T) {

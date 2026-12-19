@@ -22,9 +22,6 @@ const (
 	labelContainingGeneration = "kwt.containing_generation"
 )
 
-// operationTimeout bounds one connection to Core, including every call on it.
-const operationTimeout = 10 * time.Second
-
 var (
 	// ErrUnavailable means the configured Core socket could not be reached. An
 	// unreachable Core is not proof that no workspace survives.
@@ -52,36 +49,41 @@ func recoverable(format string, args ...any) error {
 // It dials that socket directly, so observation never starts Core, and runs hc
 // only to attach. It never retries mutations.
 type Core struct {
-	socket         string
-	protectedNames []string
-	executable     string // kwt binary the helper runs; os.Executable when empty
+	socket           string
+	operationTimeout time.Duration // Includes the handshake and every call on the connection.
+	protectedNames   []string
+	executable       string // kwt binary the helper runs; os.Executable when empty
 }
 
 func NewCore(socket string, protectedNames []string) *Core {
-	return &Core{socket: socket, protectedNames: append([]string(nil), protectedNames...)}
+	return &Core{
+		socket:           socket,
+		operationTimeout: 10 * time.Second,
+		protectedNames:   append([]string(nil), protectedNames...),
+	}
 }
 
 func (c *Core) Socket() string { return c.socket }
 
-func (c *Core) do(ctx context.Context, operation func(*hc.Client) error) error {
+func (c *Core) do(ctx context.Context, operation func(context.Context, *hc.Client) error) error {
 	if !filepath.IsAbs(c.socket) {
 		return fmt.Errorf("workspace.core_socket must be absolute")
 	}
-	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	ctx, cancel := context.WithTimeout(ctx, c.operationTimeout)
 	defer cancel()
 	s, err := hc.Dial(ctx, c.socket)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = s.Close() }()
-	return operation(s)
+	return operation(ctx, s)
 }
 
 // List returns every kwt-managed terminal on the configured Core, finished
 // records included.
 func (c *Core) List(ctx context.Context) ([]Terminal, error) {
 	var terminals []Terminal
-	err := c.do(ctx, func(s *hc.Client) error {
+	err := c.do(ctx, func(ctx context.Context, s *hc.Client) error {
 		var err error
 		terminals, err = listOn(ctx, s, true, false)
 		return err
@@ -269,7 +271,7 @@ func (c *Core) Establish(ctx context.Context, w Workspace, expected string) (*Te
 		}
 	}
 	var result *Terminal
-	err := c.do(ctx, func(s *hc.Client) error {
+	err := c.do(ctx, func(ctx context.Context, s *hc.Client) error {
 		existing, err := c.selectLive(ctx, s, w)
 		if err != nil {
 			return err
@@ -328,7 +330,7 @@ func (c *Core) selectLive(ctx context.Context, s *hc.Client, w Workspace) (*Term
 // created at createdMS, live or finished.
 func (c *Core) Current(ctx context.Context, w Workspace, address string, createdMS int64) (*Terminal, error) {
 	var terminal *Terminal
-	err := c.do(ctx, func(s *hc.Client) error {
+	err := c.do(ctx, func(ctx context.Context, s *hc.Client) error {
 		var err error
 		terminal, err = c.current(ctx, s, w, address, createdMS)
 		return err
@@ -356,7 +358,7 @@ func (c *Core) current(ctx context.Context, s *hc.Client, w Workspace, address s
 
 // Stop ends the expected workspace terminal and keeps its record as history.
 func (c *Core) Stop(ctx context.Context, w Workspace, address string, createdMS int64) error {
-	return c.do(ctx, func(s *hc.Client) error {
+	return c.do(ctx, func(ctx context.Context, s *hc.Client) error {
 		terminal, err := c.current(ctx, s, w, address, createdMS)
 		if err != nil || terminal.Finished() {
 			return err
@@ -368,7 +370,7 @@ func (c *Core) Stop(ctx context.Context, w Workspace, address string, createdMS 
 // RemoveFinished deletes a finished record captured before a worktree removal.
 // A record that is gone already is fine; one that restarted is left alone.
 func (c *Core) RemoveFinished(ctx context.Context, captured Terminal) error {
-	return c.do(ctx, func(s *hc.Client) error {
+	return c.do(ctx, func(ctx context.Context, s *hc.Client) error {
 		terminal, err := s.Get(ctx, captured.Address)
 		if hc.IsKind(err, "not_found") {
 			return nil

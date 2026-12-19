@@ -215,21 +215,36 @@ func stream(ctx context.Context, conn net.Conn, ch uint32, opts AttachOptions) (
 				var credit [4]byte
 				binary.LittleEndian.PutUint32(credit[:], uint32(n))
 				if err := writeFrame(conn, ch, creditFrame, credit[:]); err != nil {
+					// The reader may already have Core's exit while Out.Write
+					// was blocked. Close to interrupt any unfinished read, then
+					// take a complete exit without waiting for more network I/O.
+					_ = conn.Close()
+					select {
+					case next := <-frames:
+						if next.channel == ch && next.kind == closeFrame && len(next.payload) != 0 {
+							return decodeExit(next.payload)
+						}
+					case <-done:
+					}
 					return nil, err
 				}
 			case closeFrame:
 				if len(f.payload) == 0 {
 					return nil, nil
 				}
-				var exit Exit
-				if err := json.Unmarshal(f.payload, &exit); err != nil {
-					return nil, err
-				}
-				if exit.Reason == "" {
-					return nil, errors.New("missing Core stream close reason")
-				}
-				return &exit, nil
+				return decodeExit(f.payload)
 			}
 		}
 	}
+}
+
+func decodeExit(payload []byte) (*Exit, error) {
+	var exit Exit
+	if err := json.Unmarshal(payload, &exit); err != nil {
+		return nil, err
+	}
+	if exit.Reason == "" {
+		return nil, errors.New("missing Core stream close reason")
+	}
+	return &exit, nil
 }
