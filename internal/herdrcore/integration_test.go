@@ -1,6 +1,7 @@
 package herdrcore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	coreclient "go.kenn.io/kwt/herdrcore"
 )
 
 // Opt-in because this starts an isolated Core. Never point it at a personal
@@ -98,6 +101,30 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 	if output, err := start.CombinedOutput(); err != nil {
 		t.Fatalf("start isolated Core: %v: %s", err, output)
 	}
+	t.Run("native attach", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		socket := os.Getenv("HC_SOCKET")
+		client, err := coreclient.Dial(ctx, socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		term, err := client.Run(ctx, coreclient.RunOptions{Argv: []string{"sh", "-c", `read value && echo "answer-$((value+1))"; exit 23`}, Directory: fixture})
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := make(chan []byte, 1)
+		input <- []byte("41\r")
+		var output bytes.Buffer
+		exit, err := coreclient.Attach(ctx, socket, coreclient.AttachOptions{Address: term.Address, In: input, Out: &output, Size: coreclient.Size{Columns: 80, Rows: 24}})
+		if err != nil || exit == nil || exit.ExitCode == nil || *exit.ExitCode != 23 || !strings.Contains(output.String(), "answer-42") {
+			t.Fatalf("native attach: exit %+v, output %q, error %v", exit, output.String(), err)
+		}
+		if err := client.Remove(ctx, term.Address); err != nil {
+			t.Fatal(err)
+		}
+	})
 	// Only the server may supply the credential to launched terminals.
 	if err := os.Unsetenv("KWT_HERDR_FIXTURE_TOKEN"); err != nil {
 		t.Fatal(err)

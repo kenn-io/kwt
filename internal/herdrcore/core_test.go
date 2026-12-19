@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	hc "go.kenn.io/kwt/herdrcore"
 )
 
 const testGeneration = "0123456789abcdef0123456789abcdef"
@@ -157,7 +159,7 @@ func TestUncertainLaunchIsNotRetried(t *testing.T) {
 	if err == nil || fake.Calls("terminal.run") != 1 {
 		t.Fatalf("launch failure: %v runs=%d", err, fake.Calls("terminal.run"))
 	}
-	if !IsKind(err, "spawn_failed") || !strings.Contains(err.Error(), "check the shell") {
+	if !hc.IsKind(err, "spawn_failed") || !strings.Contains(err.Error(), "check the shell") {
 		t.Fatalf("Core's error was not surfaced: %v", err)
 	}
 }

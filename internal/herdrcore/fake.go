@@ -277,7 +277,7 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 	notFound := &RPCError{Message: fmt.Sprintf("no terminal %q", params.Terminal), Kind: "not_found"}
 	switch method {
 	case "hello":
-		return map[string]any{"generation": protocolGeneration, "framed": false, "core": map[string]string{"id": "fake"}}, nil
+		return map[string]any{"generation": 1, "framed": false, "core": map[string]string{"id": "fake"}}, nil
 	case "events.subscribe":
 		if len(params.Labels) > 0 {
 			return nil, &RPCError{Message: "events.subscribe does not accept labels", Kind: "invalid_params"}
