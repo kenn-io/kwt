@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Worktree Change Inspection
+description: Explain the worktree change inspection engine and its boundaries.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # Worktree Change Inspection
 
 Kwt has a local Git change engine for the transport-neutral Go inspection

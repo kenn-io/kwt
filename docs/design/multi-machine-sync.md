@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Multi-machine Sync Architecture
+description: Explain the architecture and boundaries of multi-machine sync.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # Multi-machine Sync Architecture
 
 Multi-machine sync is the opt-in layer for coordinating active Git worktrees

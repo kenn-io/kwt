@@ -1,3 +1,10 @@
+---
+type: Guide
+title: The kwt guide
+description: Work through practical steps for using and integrating kwt.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # The kwt guide
 
 Ten practical steps from your first repository to embedding kwt in your own

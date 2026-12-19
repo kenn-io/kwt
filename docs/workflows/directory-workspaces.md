@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Directory workspaces
+description: Create and manage workspaces for non-Git directories.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # Directory workspaces
 
 Use a directory workspace when you want a managed workspace session (tmux or

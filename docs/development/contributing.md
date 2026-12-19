@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Contributing
+description: Contribute and verify changes to kwt.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # Contributing
 
 `kwt` is a Go CLI/TUI project. Keep changes small, terminal-friendly, and

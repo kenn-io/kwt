@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Releasing kwt
+description: Coordinate and verify a kwt release.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # Releasing kwt
 
 Coordinate publication with the release operator. This repository does not

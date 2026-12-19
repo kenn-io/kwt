@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Embed and connect kwt
+description: Integrate kwt with scripts, terminal front ends, and Go applications.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # Embed and connect kwt
 
 kwt exposes the same worktree lifecycle used by its dashboard to scripts,

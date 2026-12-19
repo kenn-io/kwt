@@ -1,3 +1,10 @@
+---
+type: Reference
+title: CLI reference
+description: Look up command behavior, JSON fields, and automation contracts.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # CLI reference
 
 Use this page for stable command behavior, JSON fields, exit status, and guarded

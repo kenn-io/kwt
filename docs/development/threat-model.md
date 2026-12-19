@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Threat model
+description: Describe the trust boundaries and security assumptions of kwt.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # Threat model
 
 `kwt` is a local developer tool, not a sandbox for Git repositories. Security

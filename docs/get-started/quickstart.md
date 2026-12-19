@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Quickstart
+description: Start using kwt to manage worktrees.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # Quickstart
 
 ## Before you start

@@ -1,3 +1,10 @@
+---
+type: Reference
+title: Configuration
+description: Look up global and repository configuration options.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # Configuration
 
 Use global configuration for machine-wide worktree paths, layouts, agents,

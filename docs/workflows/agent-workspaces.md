@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Agent workspaces
+description: Manage isolated workspaces for coding agents.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # Agent workspaces
 
 Give each coding agent its own branch, worktree, and persistent workspace so parallel

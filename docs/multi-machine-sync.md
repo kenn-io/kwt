@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Multi-machine sync
+description: Compare and manage worktree state across trusted machines.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # Multi-machine sync
 
 Use multi-machine sync to compare worktree state across your trusted development

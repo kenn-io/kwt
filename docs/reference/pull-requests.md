@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Pull-request automation
+description: Import and attach to GitHub pull requests in isolated worktrees.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # Pull-request automation
 
 Use kwt to discover a GitHub pull request, import it into an isolated inert

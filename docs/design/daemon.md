@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Local service daemon
+description: Explain the local service daemon and its ownership boundaries.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # Local service daemon
 
 Kwt runs at most one writable local service daemon for each canonical kwt

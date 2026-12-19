@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: TUI and Project Registry
+description: Describe the dashboard and cross-project registry design.
+generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+---
+
 # TUI and Project Registry
 
 The dashboard is the primary `kwt` surface. It should let a user steer worktrees
