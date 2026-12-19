@@ -62,7 +62,7 @@ func (s *Scope) EnsureIdentity(ctx context.Context, path string, identity Identi
 		return "", err
 	}
 	if reserved != "" && comparableWorktreePath(path) == comparableWorktreePath(reserved) {
-		return "", errors.New("worktree creation in progress")
+		return "", ErrCreationInProgress
 	}
 	dir, err := s.repo.registration(ctx, path)
 	if err != nil {
@@ -168,7 +168,7 @@ func (s *Scope) WithIdentity(ctx context.Context, path string, expected Identity
 		return err
 	}
 	if reserved != "" {
-		return errors.New("worktree creation in progress")
+		return ErrCreationInProgress
 	}
 	value, err := s.ReadIdentity(ctx, path, expected.FileName)
 	if err != nil || value != expected.Value {

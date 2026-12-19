@@ -16,10 +16,11 @@ import (
 
 // TemporaryCheckout retains the evidence needed to discard disposable writes.
 type TemporaryCheckout struct {
-	repo   *shared.Repository
-	result shared.CreateResult
-	oid    string
-	parent string
+	repo           *shared.Repository
+	result         shared.CreateResult
+	oid            string
+	parent         string
+	onCreationWait func()
 }
 
 func (c *TemporaryCheckout) Path() string { return c.result.Path }
@@ -69,22 +70,39 @@ func CreateTemporary(ctx context.Context, g *git.Git, revision string) (*Tempora
 
 // Discard permits dirty files, but never a change of checkout or HEAD.
 func (c *TemporaryCheckout) Discard(ctx context.Context) error {
-	err := c.repo.WithLock(ctx, func(s *shared.Scope) error {
-		check, err := s.InspectRemoval(ctx, shared.RemovalRequest{
-			Path: c.Path(), Force: true,
-			Conditions: &shared.RemovalConditions{Head: c.oid},
-		})
-		if err != nil {
+	delay := 25 * time.Millisecond
+	for {
+		err := c.repo.WithLock(ctx, func(s *shared.Scope) error {
+			check, err := s.InspectRemoval(ctx, shared.RemovalRequest{
+				Path: c.Path(), Force: true,
+				Conditions: &shared.RemovalConditions{Head: c.oid},
+			})
+			if err != nil {
+				return err
+			}
+			if !check.Entry.Detached {
+				return errors.New("HEAD is no longer detached")
+			}
+			_, err = s.Rollback(ctx, c.result, managed.RollbackFreshOwned)
 			return err
+		})
+		if err == nil {
+			break
 		}
-		if !check.Entry.Detached {
-			return errors.New("HEAD is no longer detached")
+		if !errors.Is(err, shared.ErrCreationInProgress) {
+			return fmt.Errorf("left temporary checkout: %s: %w", c.Path(), err)
 		}
-		_, err = s.Rollback(ctx, c.result, managed.RollbackFreshOwned)
-		return err
-	})
-	if err != nil {
-		return fmt.Errorf("left temporary checkout: %s: %w", c.Path(), err)
+		if c.onCreationWait != nil {
+			c.onCreationWait()
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("left temporary checkout: %s: %w", c.Path(), errors.Join(err, ctx.Err()))
+		case <-timer.C:
+		}
+		delay = min(delay*2, 200*time.Millisecond)
 	}
 	if err := os.Remove(c.parent); err != nil {
 		return fmt.Errorf("left temporary directory: %s: %w", c.parent, err)

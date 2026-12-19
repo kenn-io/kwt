@@ -4,8 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 
+	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/git"
 	shared "go.kenn.io/kwt/worktree"
@@ -77,4 +79,48 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExecTempDiscardWaitsForConcurrentCreation(t *testing.T) {
+	repo := NewTestRepository(t)
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("TMP", os.Getenv("TMPDIR"))
+	t.Setenv("TEMP", os.Getenv("TMPDIR"))
+	checkout, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD")
+	require.NoError(t, err)
+	path := checkout.Path()
+
+	gitDir := filepath.Join(repo.Path, ".git")
+	lock := flock.New(filepath.Join(gitDir, "kwt-worktree-create.lock"), flock.SetPermissions(0o600))
+	require.NoError(t, lock.Lock())
+	record := filepath.Join(gitDir, "kwt-worktree-create.path")
+	require.NoError(t, os.WriteFile(record, []byte(filepath.Join(t.TempDir(), "other")), 0o600))
+	t.Cleanup(func() {
+		_ = os.Remove(record)
+		_ = lock.Unlock()
+	})
+
+	sawWait := make(chan struct{})
+	released := make(chan struct{})
+	var once sync.Once
+	checkout.onCreationWait = func() {
+		once.Do(func() {
+			close(sawWait)
+			<-released
+		})
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- checkout.Discard(t.Context())
+	}()
+
+	<-sawWait
+	require.NoError(t, os.Remove(record))
+	require.NoError(t, lock.Unlock())
+	close(released)
+
+	require.NoError(t, <-errCh)
+	require.NoDirExists(t, path)
+	require.NoDirExists(t, filepath.Dir(path))
 }
