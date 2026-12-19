@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Contributing
+description: How to build, test, document, and release kwt.
+generated: { by: codex/gpt-6, at: "2026-12-19T22:01:00Z" }
+---
+
 # Contributing
 
 `kwt` is a Go CLI/TUI project. Keep changes small, terminal-friendly, and
@@ -128,6 +135,16 @@ projection handling requires a new policy version and matching Ghosthub parity
 evidence. Do not pin tests to an incidental vendor version string.
 
 ## Docs
+
+Stage new Markdown files with `git add`, then run `make docs-frontmatter`.
+The pre-push hook checks tracked changes since the merge base with
+`origin/main`. Use `make docs-frontmatter DOCS_BASE=upstream/main` if your
+upstream remote is named `upstream`. PRs use the actual base commit.
+
+Follow [Kit's OKF profile](https://github.com/kenn-io/kit/blob/main/docs/adopting-docs.md)
+for new guides. For substantive edits, update `generated.by` and advance
+`generated.at`. Formatting alone needs no timestamp change. README files
+are exempt.
 
 Install the docs toolchain:
 

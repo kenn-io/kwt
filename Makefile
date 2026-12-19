@@ -150,6 +150,13 @@ bench:
 	@echo "Running benchmarks..."
 	@$(GO_TEST_RUNNER) -bench=. -benchmem $(TEST_PACKAGES)
 
+.PHONY: docs-frontmatter
+DOCS_BASE ?= origin/main
+export DOCS_BASE
+## docs-frontmatter: Check changed Markdown against DOCS_BASE
+docs-frontmatter:
+	@bash docs/scripts/frontmatter.sh "$$DOCS_BASE"
+
 ## docs-install: Install docs toolchain
 docs-install:
 	@cd docs && uv sync --frozen --no-dev
