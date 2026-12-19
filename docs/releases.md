@@ -2,7 +2,7 @@
 type: Reference
 title: Releases
 description: Describe kwt versioning and release practices.
-generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
 ---
 
 # Releases

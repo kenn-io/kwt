@@ -2,7 +2,7 @@
 type: Guide
 title: Worktree lifecycle and maintenance
 description: Create, inspect, repair, prune, and remove worktrees.
-generated: { by: codex/gpt-6, at: "2026-12-19T08:30:19Z" }
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:30:19Z" }
 ---
 
 # Worktree lifecycle and maintenance
