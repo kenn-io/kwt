@@ -17,12 +17,16 @@ import (
 
 func tempExecCommand(t *testing.T, repo string, args ...string) *exec.Cmd {
 	t.Helper()
+	return tempExecCommandInRoot(t, repo, newShortTUITestRoot(t), args...)
+}
+
+func tempExecCommandInRoot(t *testing.T, repo, tmp string, args ...string) *exec.Cmd {
+	t.Helper()
 	binary := cachedTestToolBinary(t, "./cmd/kwt", "kwt")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 	command := exec.CommandContext(ctx, binary, append([]string{"exec", "--temp"}, args...)...)
 	command.Dir = repo
-	tmp := newShortTUITestRoot(t)
 	command.Env = append(os.Environ(), "KWT_HOME="+t.TempDir(), "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp)
 	return command
 }
@@ -52,9 +56,10 @@ func TestExecTempConcurrent(t *testing.T) {
 	readme := filepath.Join(repo, "README.md")
 	require.NoError(t, os.WriteFile(readme, []byte("my edits"), 0600))
 	barrier := t.TempDir()
+	sharedTmp := newShortTUITestRoot(t)
 	var commands []*exec.Cmd
 	for _, variant := range []string{"a", "b"} {
-		c := tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempConcurrent$")
+		c := tempExecCommandInRoot(t, repo, sharedTmp, "--", os.Args[0], "-test.run=^TestExecTempConcurrent$")
 		c.Env = append(c.Env, "KWT_TEST_VARIANT="+variant, "KWT_TEST_BARRIER="+barrier)
 		c.Stdout, c.Stderr = &bytes.Buffer{}, &bytes.Buffer{}
 		require.NoError(t, c.Start())
