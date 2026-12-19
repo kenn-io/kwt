@@ -26,6 +26,7 @@ type groupMetrics struct {
 	Inspection          int64    `json:"inspection_ns"`
 	LeftoverEntries     int64    `json:"leftover_entries"`
 	Leftover            usage    `json:"leftover"`
+	LeftoverMeasured    bool     `json:"leftover_measured"`
 	LeakedRegistrations []string `json:"leaked_registrations"`
 	Failed              bool     `json:"failed"`
 }
@@ -95,7 +96,12 @@ func summarize(samples []sample, observations []groupMetrics) []summary {
 			if g.Failed {
 				failures[k]++
 			}
-			if !g.Failed || (metric != "wall" && metric != "inspection") {
+			isLeftover := metric == "leftover_entries" || metric == "leftover_bytes" || metric == "leftover_allocated_bytes"
+			if isLeftover {
+				if g.LeftoverMeasured {
+					values[k] = append(values[k], v)
+				}
+			} else if !g.Failed {
 				values[k] = append(values[k], v)
 			}
 		}

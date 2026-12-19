@@ -163,7 +163,9 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 					samples[i].Class = class
 				}
 				result.Samples = append(result.Samples, samples...)
-				result.Groups = append(result.Groups, g)
+				if g.Target != "" {
+					result.Groups = append(result.Groups, g)
+				}
 				if e != nil {
 					return result, e
 				}

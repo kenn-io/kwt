@@ -147,6 +147,7 @@ func measureLeftovers(ctx context.Context, t *target, g *groupMetrics, before us
 		return err
 	}
 	g.LeftoverEntries, g.Leftover = afterEntries-beforeEntries, after.plus(before, -1)
+	g.LeftoverMeasured = true
 	if len(g.LeakedRegistrations) > 0 || g.LeftoverEntries > 0 || g.Leftover.Apparent > 0 || g.Leftover.Allocated != nil && *g.Leftover.Allocated > 0 {
 		g.Failed = true
 	}
