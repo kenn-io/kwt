@@ -2,7 +2,7 @@
 type: Guide
 title: Multi-machine sync
 description: Compare observed worktree state across trusted machines and create local worktrees from remote observations.
-generated: { by: codex/gpt-5.6-sol, at: "2026-08-29T18:44:48Z", x-model-estimated: true }
+generated: { by: codex/gpt-5.6-sol, at: "2026-08-29T18:44:48Z" }
 ---
 
 # Multi-machine sync

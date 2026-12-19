@@ -2,7 +2,7 @@
 type: Explanation
 title: Worktree Change Inspection
 description: The worktree inspection engine reports exact Git changes while checking worktree identity and generation.
-generated: { by: codex/gpt-5.6-sol, at: "2026-08-23T19:10:26Z", x-model-estimated: true }
+generated: { by: codex/gpt-5.6-sol, at: "2026-08-23T19:10:26Z" }
 ---
 
 # Worktree Change Inspection

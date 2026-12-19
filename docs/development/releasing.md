@@ -2,7 +2,7 @@
 type: Guide
 title: Releasing kwt
 description: Release guidance covers publication preparation, build identity, and artifact verification.
-generated: { by: codex/gpt-6-astra, at: "2026-10-08T03:40:10Z", x-model-estimated: true }
+generated: { by: codex/gpt-6-astra, at: "2026-10-08T03:40:10Z" }
 ---
 
 # Releasing kwt
