@@ -10,22 +10,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	hc "go.kenn.io/kwt/herdrcore"
 )
 
 // standaloneClient talks to fake through the same session code hc connect uses.
 func standaloneClient(t *testing.T, fake *FakeCore) (*Client, *[]string) {
 	var attached []string
 	return &Client{
-		connect: func(ctx context.Context, _ []string) (*session, error) {
-			connection, err := (&net.Dialer{}).DialContext(ctx, "unix", fake.Socket())
-			if err != nil {
-				return nil, err
-			}
-			stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
-			return newSession(ctx, connection, connection, func() error {
-				stop()
-				return connection.Close()
-			})
+		connect: func(ctx context.Context, _ []string) (*hc.Client, error) {
+			return hc.Dial(ctx, fake.Socket())
 		},
 		attach: func(_ context.Context, _ []string, address string) error {
 			attached = append(attached, address)
@@ -181,22 +175,14 @@ func TestWatchUnblocksSecondConnectWhenEventsDisconnect(t *testing.T) {
 	secondDialStarted := make(chan struct{})
 	connects := 0
 	client := &Client{
-		connect: func(ctx context.Context, _ []string) (*session, error) {
+		connect: func(ctx context.Context, _ []string) (*hc.Client, error) {
 			connects++
 			if connects == 2 {
 				close(secondDialStarted)
 				<-ctx.Done()
 				return nil, ctx.Err()
 			}
-			connection, err := (&net.Dialer{}).DialContext(ctx, "unix", fake.Socket())
-			if err != nil {
-				return nil, err
-			}
-			stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
-			return newSession(ctx, connection, connection, func() error {
-				stop()
-				return connection.Close()
-			})
+			return hc.Dial(ctx, fake.Socket())
 		},
 	}
 	done := make(chan error, 1)
@@ -215,7 +201,7 @@ func TestWatchReturnsListErrorWhileEventsStayOpen(t *testing.T) {
 	fake.Fail("terminal.list", &RPCError{Message: "list boom", Kind: "internal"})
 	connects := 0
 	client := &Client{
-		connect: func(ctx context.Context, _ []string) (*session, error) {
+		connect: func(ctx context.Context, _ []string) (*hc.Client, error) {
 			connects++
 			waitForCancel := connects == 2
 			connection, err := (&net.Dialer{}).DialContext(ctx, "unix", fake.Socket())
@@ -223,7 +209,7 @@ func TestWatchReturnsListErrorWhileEventsStayOpen(t *testing.T) {
 				return nil, err
 			}
 			stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
-			return newSession(ctx, connection, connection, func() error {
+			return hc.NewClient(ctx, connection, connection, func() error {
 				if waitForCancel {
 					// Model hc connect blocking Wait until watchCtx cancels it.
 					<-ctx.Done()
