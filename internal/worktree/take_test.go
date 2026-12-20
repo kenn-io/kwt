@@ -171,7 +171,7 @@ func TestTakePrivateObjects(t *testing.T) {
 	before, err := g.RunWithContext(t.Context(), "count-objects")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "new"), []byte("unique new content"), 0644))
-	_, err = captureTakes(t.Context(), r.Path, t.TempDir(), []take{{path: "new", disk: true}}, nil, "")
+	_, err = captureTakes(t.Context(), r.Path, t.TempDir(), []take{{path: "new", disk: true}}, nil, "", nil)
 	require.NoError(t, err)
 	after, err := g.RunWithContext(t.Context(), "count-objects")
 	require.NoError(t, err)
@@ -469,7 +469,7 @@ func TestTakeIndexFlagsAndSubmodules(t *testing.T) {
 		require.NoError(t, r.run("-c", "protocol.file.allow=always", "submodule", "add", sub.Path, "sub"))
 		require.NoError(t, r.run("commit", "-am", "add submodule"))
 		require.NoError(t, os.WriteFile(filepath.Join(r.Path, "sub", "README.md"), []byte("dirty"), 0644))
-		_, err := captureTakes(t.Context(), r.Path, t.TempDir(), []take{{path: "", disk: true}}, nil, "")
+		_, err := captureTakes(t.Context(), r.Path, t.TempDir(), []take{{path: "", disk: true}}, nil, "", nil)
 		require.ErrorContains(t, err, "submodule")
 	})
 	t.Run("raw filename", func(t *testing.T) {
@@ -479,7 +479,7 @@ func TestTakeIndexFlagsAndSubmodules(t *testing.T) {
 		r := NewTestRepository(t)
 		name := ":160000 filename"
 		require.NoError(t, os.WriteFile(filepath.Join(r.Path, name), []byte("new"), 0644))
-		_, err := captureTakes(t.Context(), r.Path, t.TempDir(), []take{{path: name, disk: true}}, nil, "")
+		_, err := captureTakes(t.Context(), r.Path, t.TempDir(), []take{{path: name, disk: true}}, nil, "", nil)
 		require.NoError(t, err)
 	})
 }
@@ -579,4 +579,86 @@ func TestTakeInputChangesDuringMaterialization(t *testing.T) {
 	require.NoFileExists(t, marker)
 	require.NoDirExists(t, dst)
 	require.Error(t, r.run("show-ref", "--verify", "refs/heads/take"))
+}
+
+func TestTakeDiffContextOverrides(t *testing.T) {
+	for _, setting := range []string{"config", "environment"} {
+		t.Run(setting, func(t *testing.T) {
+			r := NewTestRepository(t)
+			file := filepath.Join(r.Path, "README.md")
+			require.NoError(t, os.WriteFile(file, []byte("one\ntwo\nthree\nfour\nfive\n"), 0644))
+			require.NoError(t, r.run("commit", "-am", "base"))
+			require.NoError(t, os.WriteFile(file, []byte("one\ntwo\nchanged\nfour\nfive\n"), 0644))
+			if setting == "config" {
+				require.NoError(t, r.run("config", "diff.context", "0"))
+			} else {
+				t.Setenv("GIT_DIFF_OPTS", "--unified=0")
+			}
+			dst := filepath.Join(t.TempDir(), "dst")
+			m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{})
+			_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{".:README.md"}})
+			require.NoError(t, err)
+			got, err := os.ReadFile(filepath.Join(dst, "README.md"))
+			require.NoError(t, err)
+			require.Equal(t, "one\ntwo\nchanged\nfour\nfive\n", string(got))
+		})
+	}
+}
+
+func TestTakeCredentialFilters(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell filter")
+	}
+	r := NewTestRepository(t)
+	require.NoError(t, os.WriteFile(filepath.Join(r.Path, ".gitattributes"), []byte("README.md filter=guard\n"), 0644))
+	require.NoError(t, r.run("add", ".gitattributes"))
+	require.NoError(t, r.run("commit", "-m", "attributes"))
+	dst := filepath.Join(t.TempDir(), "dst")
+	require.NoError(t, r.run("worktree", "add", "-b", "dest", dst))
+	guard := `test -z "$KWT_GITHUB_TOKEN$KWT_FLEET_TOKEN$CUSTOM_TOKEN" || exit 1; cat`
+	require.NoError(t, r.run("config", "filter.guard.clean", guard))
+	require.NoError(t, r.run("config", "filter.guard.smudge", guard))
+	require.NoError(t, r.run("config", "filter.guard.required", "true"))
+	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "README.md"), []byte("changed\n"), 0644))
+	t.Setenv("KWT_GITHUB_TOKEN", "synthetic")
+	t.Setenv("KWT_FLEET_TOKEN", "synthetic")
+	t.Setenv("CUSTOM_TOKEN", "synthetic")
+	cfg := &models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_TOKEN"}}
+	m := New(git.NewWithContext(t.Context(), r.Path), cfg)
+	dir := t.TempDir()
+	patch := filepath.Join(dir, "patch")
+	takes := []take{{path: "README.md", disk: true}}
+	snap, err := captureTakes(t.Context(), r.Path, dir, takes, nil, patch, cfg)
+	require.NoError(t, err)
+	_, err = m.applyTakes(t.Context(), r.Path, dst, patch, takes, snap)
+	require.NoError(t, err)
+	got, err := os.ReadFile(filepath.Join(dst, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "changed\n", string(got))
+}
+
+func TestTakeCopyCaseAlias(t *testing.T) {
+	r := NewTestRepository(t)
+	dst := filepath.Join(t.TempDir(), "dst")
+	require.NoError(t, r.run("worktree", "add", "-b", "dest", dst))
+	selected := filepath.Join(dst, "README.md")
+	alias := filepath.Join(dst, "readme.md")
+	a, err := os.Stat(selected)
+	require.NoError(t, err)
+	b, err := os.Stat(alias)
+	if os.IsNotExist(err) {
+		t.Skip("case-sensitive filesystem")
+	}
+	require.NoError(t, err)
+	require.True(t, os.SameFile(a, b))
+	// A copy selected from the primary checkout can use another spelling.
+	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "readme.md"), []byte("copy"), 0644))
+	m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"readme.md"}}}})
+	patch := filepath.Join(t.TempDir(), "patch")
+	require.NoError(t, os.WriteFile(patch, nil, 0600))
+	takes := []take{{path: "README.md"}}
+	snap, err := captureTakes(t.Context(), r.Path, filepath.Dir(patch), takes, nil, "", m.config)
+	require.NoError(t, err)
+	_, err = m.applyTakes(t.Context(), r.Path, dst, patch, takes, snap)
+	require.ErrorContains(t, err, "copy_files")
 }

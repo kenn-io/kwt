@@ -12,7 +12,9 @@ import (
 	"time"
 
 	managed "go.kenn.io/kit/git/managed"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
 
@@ -125,13 +127,13 @@ func checkUnmergedIndex(run func(...string) ([]byte, error)) error {
 	return nil
 }
 
-type takeSnapshot struct{ head, selected string }
+type takeSnapshot struct{ head, selected, entries string }
 
 // Capture through a private index. Updating only the disk selections there
 // lets one Git patch carry both sources, including binary and mode changes.
-func captureTakes(ctx context.Context, root, dir string, takes []take, copies []string, patch string) (takeSnapshot, error) {
+func captureTakes(ctx context.Context, root, dir string, takes []take, copies []string, patch string, cfg *models.Config) (takeSnapshot, error) {
 	var snap takeSnapshot
-	g := git.NewWithContext(ctx, root)
+	g := git.NewForInventory(ctx, root, credentials.ProtectedNames(cfg))
 	head, err := g.RunWithContext(ctx, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return snap, err
@@ -158,6 +160,7 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 		return snap, err
 	}
 	env["GIT_LITERAL_PATHSPECS"] = "1"
+	env["GIT_DIFF_OPTS"] = ""
 	run := func(args ...string) ([]byte, error) { return g.RunBytesWithEnvironment(env, args...) }
 	large := func(args ...string) ([]byte, error) {
 		f, err := os.CreateTemp(dir, "git-output-")
@@ -236,6 +239,7 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 	// Enumerate trees once for conflict checks and submodule boundaries.
 	entries := map[string]bool{}
 	submodules := map[string]bool{}
+	var entryNames strings.Builder
 	for _, rev := range []string{snap.head, selectedTree} {
 		listing, err := large("ls-tree", "-r", "-z", rev)
 		if err != nil {
@@ -247,11 +251,14 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 				continue
 			}
 			entries[name] = true
+			entryNames.WriteString(name)
+			entryNames.WriteByte(0)
 			if strings.HasPrefix(metadata, "160000 ") {
 				submodules[name] = true
 			}
 		}
 	}
+	snap.entries = entryNames.String()
 	if len(disk) > 0 && len(submodules) > 0 {
 		status, err := large(append([]string{"status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=none", "--"}, disk...)...)
 		if err != nil {
@@ -295,7 +302,7 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 
 	if patch != "" {
 		// Write directly to the file so binary patches bypass the Git output limit.
-		args := []string{"diff-tree", "-r", "--binary", "--full-index", "--no-renames",
+		args := []string{"diff-tree", "-r", "--binary", "--full-index", "--no-renames", "--unified=3",
 			"--output=" + patch, snap.head, selectedTree, "--"}
 		_, err = run(append(args, paths...)...)
 	}
@@ -322,7 +329,7 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	}
 	defer os.RemoveAll(dir)
 	patch := filepath.Join(dir, "changes.patch")
-	before, err := captureTakes(ctx, root, dir, takes, copies, patch)
+	before, err := captureTakes(ctx, root, dir, takes, copies, patch, m.config)
 	if err != nil {
 		return result, nil, fmt.Errorf("capture --take: %w", err)
 	}
@@ -355,7 +362,7 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 		return nil, err
 	}
 	if info.Size() > 0 {
-		g := git.NewWithContext(ctx, dst)
+		g := git.NewForInventory(ctx, dst, credentials.ProtectedNames(m.config))
 		indexPath, err := g.RunWithContext(ctx, "rev-parse", "--git-path", "index")
 		if err != nil {
 			return nil, err
@@ -407,6 +414,16 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 		if err != nil || (rel != "." && !filepath.IsLocal(rel)) {
 			return nil, fmt.Errorf("copy_files destination %q escapes worktree", file)
 		}
+		for _, name := range strings.Split(before.entries, "\x00") {
+			if name == "" {
+				continue
+			}
+			for _, sel := range takes {
+				if overlaps(name, sel.path) && sameFileAncestor(filepath.Join(dst, filepath.FromSlash(name)), resolved) {
+					return nil, fmt.Errorf("copy_files match %q conflicts with --take %q", file, sel.path)
+				}
+			}
+		}
 		if resolved == copyPath {
 			continue
 		}
@@ -421,14 +438,31 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 			}
 		}
 	}
-	after, err := captureTakes(ctx, root, filepath.Dir(patch), takes, copies, "")
+	after, err := captureTakes(ctx, root, filepath.Dir(patch), takes, copies, "", m.config)
 	if err != nil {
 		return nil, err
 	}
-	if before != after {
+	if before.head != after.head || before.selected != after.selected {
 		return nil, errors.New("--take input changed during creation")
 	}
 	return copies, ctx.Err()
+}
+
+// sameFileAncestor catches alternate spellings on case-insensitive filesystems.
+func sameFileAncestor(selected, target string) bool {
+	info, err := os.Stat(selected)
+	if err != nil {
+		return false
+	}
+	for p := target; ; p = filepath.Dir(p) {
+		other, err := os.Stat(p)
+		if err == nil && os.SameFile(info, other) {
+			return true
+		}
+		if filepath.Dir(p) == p {
+			return false
+		}
+	}
 }
 
 // Resolve existing symlinks, including parent directories, even for missing leaves.
