@@ -3,11 +3,12 @@ package git
 import (
 	"fmt"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 )
 
-var gitVersionPattern = regexp.MustCompile(`^git version ([0-9]+)\.([0-9]+)(?:\.([0-9]+))?`)
+var gitVersionPattern = regexp.MustCompile(`^git version ([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?:\.windows\.([0-9]+))?`)
 
 // RequireVersion verifies that the installed Git is at least major.minor.
 func RequireVersion(major, minor int) error {
@@ -52,4 +53,27 @@ func requireVersionOutput(output string, major, minor int) error {
 		)
 	}
 	return nil
+}
+
+// RequireIsolatedCheckoutVersion mirrors Kit's platform floors for previews
+// that do not run Kit's checkout. The actual creation enforces them again.
+func (g *Git) RequireIsolatedCheckoutVersion() error {
+	output, err := g.RunCommand("version")
+	if err != nil {
+		return fmt.Errorf("determine Git version: %w", err)
+	}
+	if runtime.GOOS != "windows" && !strings.Contains(output, ".windows.") {
+		if err := requireVersionOutput(output, 2, 42); err != nil {
+			return fmt.Errorf("isolated checkout requires Git 2.42.0 or newer: %w", err)
+		}
+		return nil
+	}
+	if requireVersionOutput(output, 2, 53) == nil {
+		match := gitVersionPattern.FindStringSubmatch(strings.TrimSpace(output))
+		build, _ := strconv.Atoi(match[4])
+		if match[1] != "2" || match[2] != "53" || (match[3] != "" && match[3] != "0") || build >= 3 {
+			return nil
+		}
+	}
+	return fmt.Errorf("isolated checkout requires Git for Windows 2.53.0.windows.3 or newer")
 }

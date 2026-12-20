@@ -590,7 +590,7 @@ func (r *Repository) mainRoot(ctx context.Context, entries []gitworktree.Porcela
 	}
 	if pathKey(r.path) != pathKey(r.commonDir) && pathKey(strings.TrimSpace(string(dir))) == pathKey(r.commonDir) {
 		root, err := r.run(ctx, r.path, "rev-parse", "--show-toplevel")
-		return strings.TrimSpace(string(root)), err
+		return strings.TrimSuffix(string(root), "\n"), err
 	}
 	if filepath.Base(r.commonDir) == ".git" {
 		root := filepath.Dir(r.commonDir)
@@ -644,7 +644,7 @@ func (r *Repository) PrimaryPath(ctx context.Context) (string, error) {
 	}
 	if pathKey(r.path) != pathKey(r.commonDir) && pathKey(strings.TrimSpace(string(dir))) == pathKey(r.commonDir) && !r.bare {
 		root, err := r.run(ctx, r.path, "rev-parse", "--show-toplevel")
-		return strings.TrimSpace(string(root)), err
+		return strings.TrimSuffix(string(root), "\n"), err
 	}
 	if filepath.Base(r.commonDir) == ".git" {
 		root := filepath.Dir(r.commonDir)

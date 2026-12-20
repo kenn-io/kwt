@@ -15,8 +15,9 @@ packages, local daemon, tmux or Rex endpoints, and SSH leases should start with
 [Embed and connect kwt](../integrations/embedding.md). Pull-request imports have
 their own [automation contract](pull-requests.md).
 
-kwt requires Git 2.20 or newer. `kwt pr import` requires Git 2.42.0 or newer on
-macOS and Linux, or Git for Windows 2.53.0.windows.3 or newer. `kwt doctor` and
+kwt requires Git 2.20 or newer. `kwt pr import` and `kwt handoff import` require
+Git 2.42.0 or newer on macOS and Linux, or Git for Windows 2.53.0.windows.3
+or newer. `kwt doctor` and
 the `kwt prune --expired` or `--merged` policies require Git 2.31 or newer:
 maintenance inventory relies on `git worktree list --expire`, and structural
 repair uses `git worktree repair`.
@@ -660,26 +661,48 @@ kwt handoff import --dry-run ../edits.kwt
 kwt handoff import ../edits.kwt carry
 ```
 
-Both checkouts need an `origin` identifying the same repository and the exact
-base commit must already exist locally. The dry run checks the patch against
-that commit in a private Git index. The second command creates a new branch
-named `carry` at that base in a fresh, unreviewed worktree. It skips setup and
-leaves the edits unstaged. New files have intent-to-add index entries so they
-remain visible to later exports. Review the checkout
-before starting a session. Existing checkouts keep their edits. If the import is
-killed, remove the new worktree with `kwt remove` and import again.
+Both machines need the same project identity. A canonical identity registered
+in kwt takes precedence over `origin`, so forks can share a pinned upstream.
+Otherwise, use a network `origin` that identifies the same repository. When
+importing from a linked checkout, its identity must also match the primary
+checkout. Handoff reads global configuration to protect credentials and skips
+repository-local kwt settings. Fix invalid global configuration before exporting.
+
+Import (including `--dry-run`) requires Git 2.42.0 or newer on macOS and Linux
+or Git for Windows 2.53.0.windows.3 or newer. The exact base commit must
+already exist locally. The dry run checks the patch against that commit in a
+private Git index. It does not reserve a branch or test directory permissions.
+Import refuses primary checkout paths ending in whitespace because checkout
+creation can strip that whitespace and select a different repository.
+
+The second command creates `carry` at the base in a fresh, unreviewed worktree.
+It skips setup and leaves edits unstaged. New files have intent-to-add index
+entries so later exports include them. Review the checkout before starting a
+session. Keep other tools from editing it during import. If kwt detects
+unexpected edits or a branch switch, it stops and preserves the checkout.
+
+After an interruption, inspect the worktree and save any edits you need.
+Retry with a fresh branch name, or, once the worktree is clean, run
+`kwt remove -b carry` from another checkout to remove both the worktree and
+branch before reusing `carry`. Plain `kwt remove` leaves the branch behind.
 
 Export saves the net change from HEAD for tracked regular files, including
-binary edits, executable bits (subject to Git’s `core.fileMode` setting) and deletions. It lists omitted non-ignored
-untracked files. It cannot preserve staging boundaries or carry conflicts,
-symlink changes or submodule changes. Export also refuses index entries marked
-assume-unchanged or skip-worktree, which can hide edits. The patch limit is 64 MiB.
-Portable paths cannot contain colons or backslashes. Export refuses to overwrite a file.
+binary edits, executable bits (subject to Git’s `core.fileMode` setting) and
+deletions. It lists omitted non-ignored untracked files even when there are
+no tracked changes to export. It cannot preserve staging boundaries. Export
+refuses conflicts and index entries marked assume-unchanged or skip-worktree,
+which can hide edits.
+
+Handoff rejects changes to symlinks, submodules and Git LFS files
+(`filter=lfs`). It also rejects file/directory replacements, case-only renames
+and paths that collide when case is ignored. Portable paths cannot contain
+colons or backslashes. The patch and each Git listing are limited to 64 MiB.
+Export refuses to overwrite a file.
 
 The bundle contains sensitive patch data. The SHA-256 checksum detects
 corruption. It cannot authenticate a sender. Only import bundles you trust.
 kwt never sends the bundle to the sync hub. After a successful import, if fleet
-sync is enabled, kwt publishes the usual worktree metadata only; it does not
+sync is enabled, kwt publishes the usual worktree metadata only. It does not
 publish the bundle path, patch content, or omitted untracked file names.
 
 ## `kwt changes`

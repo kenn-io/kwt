@@ -1655,9 +1655,14 @@ func verifyMaterializedHead(ctx context.Context, path string, info *dashboard.Fl
 }
 
 func rollbackMaterialization(ctx context.Context, created shared.CreateResult, verificationErr error) error {
+	return rollbackMaterializationWithPolicy(ctx, created, verificationErr, managed.RollbackFreshOwned)
+}
+
+func rollbackMaterializationWithPolicy(ctx context.Context, created shared.CreateResult, verificationErr error, policy managed.RollbackPolicy) error {
+	// Cleanup must still verify and release our acquisition after cancellation.
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if _, err := created.Rollback(cleanupCtx, managed.RollbackFreshOwned); err != nil {
+	if _, err := created.Rollback(cleanupCtx, policy); err != nil {
 		return errors.Join(verificationErr, fmt.Errorf("failed to remove rejected worktree or its auto-created branch: %w", err))
 	}
 	reg, err := registry.New()

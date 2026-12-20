@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,8 +15,10 @@ import (
 	"strings"
 	"unicode"
 
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/url"
+	"go.kenn.io/kwt/pkg/models"
 )
 
 const maxHandoffPatch = 64 << 20
@@ -31,16 +32,36 @@ type Handoff struct {
 	patch   []byte
 }
 
-func handoffProject(g *git.Git) (string, error) {
-	remote, err := g.GetRepositoryURL()
-	if err != nil {
-		return "", errors.New("handoff requires an origin remote")
+// CreateOptions selects an isolated new checkout at the verified commit.
+func (b *Handoff) CreateOptions(branch string) CreateOptions {
+	return CreateOptions{Branch: branch, baseRef: b.Base, NewBranch: true, isolatedNewBranch: true, SkipSetup: true}
+}
+
+func handoffProject(g *git.Git, projects []models.Project) (string, error) {
+	info, err := RepositoryInfoWithProjects(g, projects)
+	if err != nil || url.IsLocalFallbackIdentity(info.FullPath) || strings.IndexFunc(info.FullPath, unicode.IsControl) >= 0 {
+		return "", errors.New("handoff requires a registered project identity or a stable origin remote")
 	}
-	id, ok := url.CanonicalRepositoryIdentityFromRemote(remote)
-	if !ok || !sameHandoffProject(id, id) {
-		return "", errors.New("handoff requires a stable project identity from origin")
+	return info.FullPath, nil
+}
+
+// CheckProject uses the currently effective registration, including a pinned
+// upstream for a checkout whose origin is a fork.
+func (b *Handoff) CheckProject(g *git.Git, projects []models.Project) error {
+	project, err := handoffProject(g, projects)
+	if err != nil || url.FoldRepositoryIdentity(project) != url.FoldRepositoryIdentity(b.Project) {
+		return errors.New("handoff belongs to a different project")
 	}
-	return id, nil
+	return nil
+}
+
+// CheckDestination must also run under the project guard before creation.
+func (b *Handoff) CheckDestination(g *git.Git, mainPath string, projects []models.Project) error {
+	// Kit trims its project root. It could silently select a sibling repository.
+	if strings.TrimSpace(mainPath) != mainPath {
+		return errors.New("handoff import cannot use a primary checkout path ending in whitespace")
+	}
+	return b.CheckProject(g, projects)
 }
 
 func (b *Handoff) write(name string) error {
@@ -114,39 +135,13 @@ func validateHandoffHeader(line []byte, b *Handoff) error {
 	return nil
 }
 
-func sameHandoffProject(project, input string) bool {
-	if input != strings.TrimSpace(input) || strings.IndexFunc(input, unicode.IsControl) >= 0 {
-		return false
-	}
-	canonical, ok := url.CanonicalRepositoryIdentity(input)
-	return ok && canonical == input && url.FoldRepositoryIdentity(project) == url.FoldRepositoryIdentity(input)
-}
-
 var errHandoffLimit = errors.New("handoff output exceeds 64 MiB")
-
-type patchBuffer struct{ buf bytes.Buffer }
-
-func (b *patchBuffer) Write(p []byte) (int, error) {
-	if len(p) > maxHandoffPatch-b.buf.Len() {
-		return 0, errHandoffLimit
-	}
-	return b.buf.Write(p)
-}
-
-func handoffDiff(ctx context.Context, g *git.Git, base string) ([]byte, error) {
-	args := []string{"-c", "core.quotePath=true", "diff", "--unified=3", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules=none"}
-	var dst patchBuffer
-	if err := g.RunToWriterWithEnvironment(&dst, nil, append(args, base, "--")...); err != nil {
-		return nil, handoffCommandError(ctx, err, "cannot generate handoff patch")
-	}
-	return dst.buf.Bytes(), nil
-}
 
 // ExportHandoff captures the net tracked delta. Untracked paths are reported
 // to the sender only, never included in the bundle.
-func ExportHandoff(ctx context.Context, root, name string) (*Handoff, []string, error) {
-	g := git.NewOffline(ctx, root, nil)
-	project, err := handoffProject(g)
+func ExportHandoff(ctx context.Context, root, name string, cfg *models.Config) (*Handoff, []string, error) {
+	g := git.NewOffline(ctx, root, credentials.ProtectedNames(cfg))
+	project, err := handoffProject(g, cfg.Projects)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -155,94 +150,125 @@ func ExportHandoff(ctx context.Context, root, name string) (*Handoff, []string, 
 		return nil, nil, errors.New("handoff requires a local HEAD commit")
 	}
 	b := &Handoff{Version: 1, Project: project, Base: strings.TrimSpace(head)}
-	unmerged, err := g.RunBytesWithEnvironment(nil, "ls-files", "-u", "-z")
-	if err != nil || len(unmerged) > 0 {
-		return nil, nil, errors.New("cannot export an unreadable or unmerged index")
+	run := func(args ...string) ([]byte, error) {
+		return handoffOutput(ctx, g, nil, nil, args...)
 	}
-	// Git diff may silently omit disk changes for entries with these flags.
-	var flags patchBuffer
-	if err := g.RunToWriterWithEnvironment(&flags, nil, "ls-files", "-v", "-z"); err != nil {
-		return nil, nil, handoffCommandError(ctx, err, "cannot inspect index flags")
-	}
-	for _, entry := range bytes.Split(flags.buf.Bytes(), []byte{0}) {
-		if len(entry) >= 3 && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
-			return nil, nil, fmt.Errorf("handoff cannot export an assume-unchanged or skip-worktree entry (including sparse checkout): %q", entry[2:])
-		}
-	}
-	omitted, err := handoffOutput(ctx, g, nil, nil, "ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return nil, nil, handoffCommandError(ctx, err, "cannot enumerate omitted files")
-	}
-	raw, err := handoffOutput(ctx, g, nil, nil, "diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", b.Base, "--")
-	if err != nil {
-		return nil, nil, handoffCommandError(ctx, err, "cannot inspect tracked edits")
-	}
-	if err := checkHandoffPaths(raw); err != nil {
+	if err := checkUnmergedIndex(run); err != nil {
 		return nil, nil, err
 	}
-	b.patch, err = handoffDiff(ctx, g, b.Base)
+	if err := checkHandoffFlags(ctx, g); err != nil {
+		return nil, nil, err
+	}
+	omitted, err := run("ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, nil, err
+	}
+	names := strings.Split(string(omitted), "\x00")
+	names = names[:len(names)-1] // ls-files -z terminates every name.
+	// Check the source too: a dirty gitlink may have no applicable patch.
+	diff := []string{
+		"-c", "core.splitIndex=false", "-c", "core.quotePath=true",
+		"diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color",
+		"--ignore-submodules=none", "--src-prefix=a/", "--dst-prefix=b/",
+	}
+	raw, err := run(append(diff, "--raw", "-z", b.Base, "--")...)
+	if err != nil {
+		return nil, nil, err
+	}
+	paths, err := checkHandoffPaths(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(paths) == 0 {
+		return nil, names, errors.New("no tracked changes to export")
+	}
+	if err := checkHandoffFilters(ctx, g, nil, paths); err != nil {
+		return nil, nil, err
+	}
+	b.patch, err = run(append(diff, "--binary", "--full-index", "--unified=3", "--submodule=short", b.Base, "--")...)
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(b.patch) == 0 {
-		return nil, nil, errors.New("no tracked changes to export")
+		return nil, names, errors.New("no tracked changes to export")
+	}
+	// The source can change between Git commands. Validate the exact bytes
+	// we are about to publish with the same checks as import.
+	if err := b.validatePatch(ctx, g, root); err != nil {
+		return nil, nil, err
 	}
 	if err := b.write(name); err != nil {
 		return nil, nil, err
 	}
-	names := strings.Split(string(omitted), "\x00")
-	return b, names[:len(names)-1], nil
+	return b, names, nil
+}
+
+// ErrHandoffCheckoutChanged signals that even status-based rollback may
+// discard another writer's work (for example an assume-unchanged file).
+var ErrHandoffCheckoutChanged = errors.New("handoff checkout changed")
+
+func checkHandoffFlags(ctx context.Context, g *git.Git) error {
+	flags, err := handoffOutput(ctx, g, nil, nil, "ls-files", "-v", "-z")
+	if err != nil {
+		return err
+	}
+	if name := hiddenIndexEntry(flags); name != "" {
+		return fmt.Errorf("handoff cannot use an assume-unchanged or skip-worktree entry (including sparse checkout): %q", name)
+	}
+	return nil
 }
 
 // Inspect Git's NUL-separated raw diff, not a list of paths from the sender.
-func checkHandoffPaths(raw []byte) error {
+func checkHandoffPaths(raw []byte) ([]string, error) {
+	var names []string
 	for len(raw) > 0 {
 		meta, rest, ok := bytes.Cut(raw, []byte{0})
 		name, tail, found := bytes.Cut(rest, []byte{0})
 		p := string(name)
 		fields := strings.Fields(strings.TrimPrefix(string(meta), ":"))
 		if !ok || !found || len(fields) != 5 || p == "." || path.Clean(p) != p || !filepath.IsLocal(p) || strings.ContainsAny(p, "\\:") {
-			return errors.New("invalid handoff path")
+			return nil, errors.New("invalid handoff path")
 		}
 		for _, part := range strings.Split(p, "/") {
 			if strings.EqualFold(part, ".git") {
-				return errors.New("handoff cannot modify Git metadata")
+				return nil, errors.New("handoff cannot modify Git metadata")
 			}
 		}
 		for _, mode := range fields[:2] {
 			if mode != "000000" && mode != "100644" && mode != "100755" {
-				return errors.New("handoff does not support symlink or submodule changes")
+				return nil, errors.New("handoff does not support symlink or submodule changes")
 			}
 		}
 		if fields[4] != "A" && fields[4] != "M" && fields[4] != "D" {
-			return errors.New("invalid handoff record")
+			return nil, errors.New("invalid handoff record")
 		}
+		names = append(names, p)
 		raw = tail
 	}
-	return nil
+	return names, nil
 }
 
 // handoffOutput bounds all Git listings without exposing their contents in errors.
 func handoffOutput(ctx context.Context, g *git.Git, input io.Reader, env map[string]string, args ...string) ([]byte, error) {
-	var dst patchBuffer
-	if err := g.RunWithStreams(input, &dst, env, args...); err != nil {
+	out, err := g.RunBounded(input, maxHandoffPatch, env, args...)
+	if err != nil {
 		return nil, handoffCommandError(ctx, err, "cannot read handoff output")
 	}
-	return dst.buf.Bytes(), nil
+	return out, nil
 }
 
 func handoffCommandError(ctx context.Context, err error, message string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if errors.Is(err, errHandoffLimit) {
+	if errors.Is(err, git.ErrStdoutLimitExceeded) {
 		return errHandoffLimit
 	}
 	return errors.New(message)
 }
 
 // ReadHandoff validates against an isolated index even when the caller is dirty.
-func ReadHandoff(ctx context.Context, root, name string) (*Handoff, error) {
+func ReadHandoff(ctx context.Context, root, name string, cfg *models.Config) (*Handoff, error) {
 	f, err := os.Open(name)
 	if err != nil {
 		return nil, err
@@ -252,63 +278,200 @@ func ReadHandoff(ctx context.Context, root, name string) (*Handoff, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := git.NewOffline(ctx, root, nil)
-	project, err := handoffProject(g)
-	if err != nil || !sameHandoffProject(project, b.Project) {
-		return nil, errors.New("handoff belongs to a different project")
+	g := git.NewOffline(ctx, root, credentials.ProtectedNames(cfg))
+	if id, ok := url.CanonicalRepositoryIdentity(b.Project); !ok || id != b.Project || strings.IndexFunc(b.Project, unicode.IsControl) >= 0 {
+		return nil, errors.New("invalid handoff project")
 	}
-	if _, err := hex.DecodeString(b.Base); err != nil || (len(b.Base) != 40 && len(b.Base) != 64) {
+	if err := g.RequireIsolatedCheckoutVersion(); err != nil {
+		return nil, err
+	}
+	mainPath, err := g.GetMainRepositoryPath()
+	if err != nil {
+		return nil, err
+	}
+	primary := g
+	if mainPath != root {
+		if err := b.CheckProject(g, cfg.Projects); err != nil {
+			return nil, err
+		}
+		primary = git.NewOffline(ctx, mainPath, credentials.ProtectedNames(cfg))
+	}
+	if err := b.CheckDestination(primary, mainPath, cfg.Projects); err != nil {
+		return nil, err
+	}
+	if !git.ValidObjectID(b.Base) {
 		return nil, errors.New("invalid handoff base")
 	}
-	head, err := g.RunCommand("rev-parse", "--verify", b.Base+"^{commit}")
+	head, err := primary.RunCommand("rev-parse", "--verify", b.Base+"^{commit}")
 	if err != nil || strings.TrimSpace(head) != b.Base {
 		return nil, errors.New("exact handoff base commit is not available locally")
 	}
-	dir, err := os.MkdirTemp("", "kwt-handoff-")
-	if err != nil {
+	if err := b.validatePatch(ctx, primary, mainPath); err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(dir)
-	env, err := privateGitEnv(g, root, dir, "index")
-	if err != nil {
-		return nil, err
-	}
-	if _, err := g.RunBytesWithEnvironment(env, "-c", "core.hooksPath="+filepath.Join(dir, "no-hooks"), "read-tree", b.Base); err != nil {
-		return nil, errors.New("cannot read handoff base locally")
-	}
-	if err := b.apply(g, env, "--cached"); err != nil {
-		return nil, err
-	}
-	raw, err := handoffOutput(ctx, g, nil, env, "diff-index", "--cached", "--raw", "-z", "--no-renames", b.Base, "--")
-	if err != nil {
-		return nil, handoffCommandError(ctx, err, "cannot inspect handoff edits")
-	}
-	if err := checkHandoffPaths(raw); err != nil {
-		return nil, err
-	}
-
 	return b, nil
 }
 
-func (b *Handoff) apply(g *git.Git, env map[string]string, extra ...string) error {
-	args := append([]string{"-c", "core.hooksPath=/dev/null", "apply", "--whitespace=nowarn"}, extra...)
-	if err := g.RunWithStreams(bytes.NewReader(b.patch), io.Discard, env, args...); err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return errContext(err)
-		}
-		return errors.New("handoff patch cannot be applied cleanly")
+func (b *Handoff) readBase(ctx context.Context, g *git.Git, env map[string]string) error {
+	if _, err := g.RunBytesWithEnvironment(env, "-c", "core.splitIndex=false", "-c", "core.hooksPath=/dev/null", "read-tree", b.Base); err != nil {
+		return handoffCommandError(ctx, err, "cannot read handoff base locally")
 	}
 	return nil
 }
 
-func errContext(err error) error {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return context.DeadlineExceeded
+// withPatchedIndex resolves the patch against its base without touching the
+// caller's objects or index. A split index would still write into .git.
+func (b *Handoff) withPatchedIndex(ctx context.Context, g *git.Git, root string, inspect func(map[string]string) error) error {
+	dir, err := os.MkdirTemp("", "kwt-handoff-")
+	if err != nil {
+		return err
 	}
-	return context.Canceled
+	defer os.RemoveAll(dir)
+	env, err := privateGitEnv(g, root, dir, "index")
+	if err != nil {
+		return err
+	}
+	if err := b.readBase(ctx, g, env); err != nil {
+		return err
+	}
+	if err := b.apply(ctx, g, env, "--cached"); err != nil {
+		return err
+	}
+	return inspect(env)
 }
 
-// Apply writes unstaged changes only after the caller verifies the checkout.
-func (b *Handoff) Apply(ctx context.Context, dir string) error {
-	return b.apply(git.NewOffline(ctx, dir, nil), nil, "--intent-to-add")
+func (b *Handoff) validatePatch(ctx context.Context, g *git.Git, root string) error {
+	return b.withPatchedIndex(ctx, g, root, func(env map[string]string) error {
+		raw, err := handoffOutput(ctx, g, nil, env, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--ignore-submodules=none", b.Base, "--")
+		if err != nil {
+			return err
+		}
+		paths, err := checkHandoffPaths(raw)
+		if err != nil {
+			return err
+		}
+		if len(paths) == 0 {
+			return errors.New("handoff patch has no tracked changes")
+		}
+		if err := checkHandoffFilters(ctx, g, env, paths); err != nil {
+			return err
+		}
+		files, err := handoffOutput(ctx, g, nil, env, "ls-files", "-z")
+		if err != nil {
+			return err
+		}
+		if err := checkHandoffDestinations(paths, files); err != nil {
+			return err
+		}
+		// An edit can remove .gitattributes. Reuse the private index to
+		// inspect the base without requiring Git 2.40's check-attr --source.
+		if err := b.readBase(ctx, g, env); err != nil {
+			return err
+		}
+		return checkHandoffFilters(ctx, g, env, paths)
+	})
+}
+
+func checkHandoffFilters(ctx context.Context, g *git.Git, env map[string]string, paths []string) error {
+	args := []string{"check-attr", "-z", "--stdin"}
+	if env != nil {
+		args = append(args, "--cached")
+	}
+	input := strings.NewReader(strings.Join(paths, "\x00") + "\x00")
+	out, err := handoffOutput(ctx, g, input, env, append(args, "filter")...)
+	if err != nil {
+		return err
+	}
+	for _, name := range paths {
+		p, rest, _ := bytes.Cut(out, []byte{0})
+		attr, rest, _ := bytes.Cut(rest, []byte{0})
+		value, tail, ok := bytes.Cut(rest, []byte{0})
+		if !ok || string(p) != name || string(attr) != "filter" {
+			return errors.New("cannot inspect handoff attributes")
+		}
+		if strings.EqualFold(string(value), "lfs") {
+			return fmt.Errorf("handoff cannot carry Git LFS changes: %q", name)
+		}
+		out = tail
+	}
+	return nil
+}
+
+// Check changed paths (including deletions) together with the resulting
+// index. A private index can represent names that alias on disk and changes
+// between files and directories that --intent-to-add cannot install.
+func checkHandoffDestinations(changed []string, files []byte) error {
+	seen := make(map[string]string)
+	check := func(name string, record bool) error {
+		for p := name; p != "."; p = path.Dir(p) {
+			key := strings.ToLower(p)
+			spelling := p
+			if p != name {
+				spelling += "/"
+			}
+			if prev, ok := seen[key]; ok && prev != spelling {
+				return errors.New("handoff does not support case collisions or file/directory replacements")
+			}
+			if record {
+				seen[key] = spelling
+			}
+		}
+		return nil
+	}
+	for _, name := range changed {
+		if err := check(name, true); err != nil {
+			return err
+		}
+	}
+	for file := range bytes.SplitSeq(files, []byte{0}) {
+		if len(file) > 0 {
+			if err := check(string(file), false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (b *Handoff) apply(ctx context.Context, g *git.Git, env map[string]string, mode string) error {
+	args := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.splitIndex=false", "-c", "core.ignoreCase=false", "apply", "--whitespace=nowarn", mode}
+	if err := g.RunWithStreams(bytes.NewReader(b.patch), io.Discard, env, args...); err != nil {
+		return handoffCommandError(ctx, err, "handoff patch cannot be applied cleanly")
+	}
+	return nil
+}
+
+// Apply writes unstaged edits to the guarded checkout and compares them
+// against the expected result of the same patch in a private index.
+func (b *Handoff) Apply(ctx context.Context, g *git.Git, root, branch string) error {
+	return b.withPatchedIndex(ctx, g, root, func(env map[string]string) error {
+		if err := checkHandoffFlags(ctx, g); err != nil {
+			return fmt.Errorf("%w: %w", ErrHandoffCheckoutChanged, err)
+		}
+		status, err := handoffOutput(ctx, g, nil, nil, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
+		if err != nil {
+			return err
+		}
+		if len(status) != 0 {
+			return fmt.Errorf("%w: unexpected edits", ErrHandoffCheckoutChanged)
+		}
+		ref, err := g.RunCommand("symbolic-ref", "--quiet", "HEAD")
+		if err != nil || strings.TrimSuffix(ref, "\n") != "refs/heads/"+branch {
+			return fmt.Errorf("%w: branch changed", ErrHandoffCheckoutChanged)
+		}
+		if err := b.apply(ctx, g, nil, "--intent-to-add"); err != nil {
+			return err
+		}
+		if _, err := g.RunBytesWithEnvironment(env, "-c", "core.splitIndex=false", "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--"); err != nil {
+			return handoffCommandError(ctx, err, "restored files differ from the verified handoff")
+		}
+		extra, err := handoffOutput(ctx, g, nil, env, "ls-files", "--others", "-z")
+		if err != nil {
+			return err
+		}
+		if len(extra) != 0 {
+			return errors.New("unexpected files after handoff")
+		}
+		return nil
+	})
 }

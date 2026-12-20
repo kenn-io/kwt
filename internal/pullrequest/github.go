@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+	"go.kenn.io/kwt/internal/git"
 )
 
 type commandOutput func(context.Context, string, ...string) ([]byte, error)
@@ -268,7 +269,7 @@ func mapGitHubPullRequest(value *github.PullRequest) (PullRequest, error) {
 	if value.Head.Ref == nil || value.Head.SHA == nil || value.Base.Ref == nil ||
 		strings.TrimSpace(value.Head.GetRef()) == "" ||
 		strings.TrimSpace(value.Base.GetRef()) == "" ||
-		!validGitOID(value.Head.GetSHA()) {
+		!git.ValidObjectID(value.Head.GetSHA()) {
 		return PullRequest{}, NewError(CodeMalformedResponse,
 			"GitHub returned a pull request with incomplete branch information", false, nil)
 	}
@@ -307,20 +308,6 @@ func mapGitHubRepository(repository *github.Repository) (Repository, error) {
 		Identity: NormalizeRepositoryIdentity("github.com/" + owner + "/" + name),
 		CloneURL: cloneURL, SSHURL: repository.GetSSHURL(),
 	}, nil
-}
-
-func validGitOID(value string) bool {
-	if len(value) != 40 && len(value) != 64 {
-		return false
-	}
-	for _, digit := range value {
-		if (digit < '0' || digit > '9') &&
-			(digit < 'a' || digit > 'f') &&
-			(digit < 'A' || digit > 'F') {
-			return false
-		}
-	}
-	return true
 }
 
 func classifyGitHubError(err error, operation string) error {

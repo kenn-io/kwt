@@ -19,11 +19,10 @@ import (
 // Source names an already fetched remote branch; an empty source with
 // NewBranch=false attaches an existing local branch.
 type CreateOptions struct {
-	Branch, Path, Source string
-	Takes                []string
-	baseRef              string
-	// HandoffBase creates a new unreviewed branch at an already verified local commit.
-	HandoffBase                             string
+	Branch, Path, Source                    string
+	Takes                                   []string
+	baseRef                                 string
+	isolatedNewBranch                       bool
 	NewBranch, RequireGeneration, SkipSetup bool
 }
 
@@ -35,13 +34,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 		return shared.CreateResult{}, err
 	}
 	opts.Path = path
-	if opts.HandoffBase != "" {
-		if opts.Source != "" || len(opts.Takes) != 0 {
-			return shared.CreateResult{}, errors.New("handoff requires a fresh branch without other sources")
-		}
-		opts.SkipSetup, opts.RequireGeneration = true, true
-	}
-	if opts.HandoffBase != "" || opts.Source != "" || !opts.NewBranch {
+	if opts.isolatedNewBranch || opts.Source != "" || !opts.NewBranch {
 		if len(opts.Takes) > 0 {
 			return shared.CreateResult{}, errors.New("--take requires a new branch without --from")
 		}
@@ -72,7 +65,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 }
 
 func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts CreateOptions) (result shared.CreateResult, err error) {
-	isolated := opts.HandoffBase != "" || opts.Source != "" || !opts.NewBranch
+	isolated := opts.isolatedNewBranch || opts.Source != "" || !opts.NewBranch
 	var protected []string
 	var config []gitcmd.Config
 	if isolated {
@@ -110,9 +103,9 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 	req.Git.Checkout = managed.CheckoutIsolated
 	req.Git.Mode = managed.CheckoutExistingBranch
 	err = repo.WithLock(ctx, func(scope *shared.Scope) error {
-		if opts.HandoffBase != "" {
+		if opts.isolatedNewBranch {
 			req.Git.Mode = managed.CheckoutNewBranch
-			req.Git.BaseRef = opts.HandoffBase
+			req.Git.BaseRef = opts.baseRef
 		} else if opts.Source != "" {
 			reused, e := reusableTrackingBranch(ctx, scope, opts.Branch, opts.Source)
 			if e != nil {
@@ -130,7 +123,11 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_, cleanupErr := scope.Rollback(cleanupCtx, result, managed.RollbackFreshOwned)
+		policy := managed.RollbackFreshOwned
+		if opts.isolatedNewBranch {
+			policy = managed.RollbackUnchanged
+		}
+		_, cleanupErr := scope.Rollback(cleanupCtx, result, policy)
 		if cleanupErr != nil {
 			return errors.Join(createErr, fmt.Errorf("failed to remove incomplete worktree: %w", cleanupErr))
 		}

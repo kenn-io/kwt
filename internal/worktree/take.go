@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -103,6 +104,27 @@ func privateGitEnv(g *git.Git, root, dir, index string) (map[string]string, erro
 	return map[string]string{"GIT_INDEX_FILE": filepath.Join(dir, index), "GIT_OBJECT_DIRECTORY": privateObjects, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoteAlternate(objects)}, nil
 }
 
+// Hidden entries can silently exclude disk edits from a diff or git add.
+func hiddenIndexEntry(flags []byte) string {
+	for entry := range bytes.SplitSeq(flags, []byte{0}) {
+		if len(entry) >= 3 && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
+			return string(entry[2:])
+		}
+	}
+	return ""
+}
+
+func checkUnmergedIndex(run func(...string) ([]byte, error)) error {
+	unmerged, err := run("ls-files", "-u", "-z")
+	if err != nil {
+		return err
+	}
+	if len(unmerged) > 0 {
+		return errors.New("cannot use an index with unmerged entries")
+	}
+	return nil
+}
+
 type takeSnapshot struct{ head, selected string }
 
 // Capture through a private index. Updating only the disk selections there
@@ -153,12 +175,8 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 		}
 		return os.ReadFile(f.Name())
 	}
-	unmerged, err := large("ls-files", "-u", "-z")
-	if err != nil {
-		return snap, err
-	}
-	if len(unmerged) > 0 {
-		return snap, errors.New("--take cannot use an index with unmerged entries")
+	if err := checkUnmergedIndex(large); err != nil {
+		return snap, fmt.Errorf("--take %w", err)
 	}
 	tree, err := run("write-tree")
 	if err != nil {
@@ -190,10 +208,8 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 		if err != nil {
 			return snap, err
 		}
-		for _, entry := range strings.Split(string(flags), "\x00") {
-			if len(entry) > 0 && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
-				return snap, fmt.Errorf("--take disk selection has an assume-unchanged or skip-worktree entry: %s", entry[2:])
-			}
+		if name := hiddenIndexEntry(flags); name != "" {
+			return snap, fmt.Errorf("--take disk selection has an assume-unchanged or skip-worktree entry: %s", name)
 		}
 		if _, err := run(append([]string{"add", "-A", "--"}, disk...)...); err != nil {
 			return snap, err

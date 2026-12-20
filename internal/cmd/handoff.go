@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	managed "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
@@ -27,21 +28,21 @@ func newHandoffCommand() *cobra.Command {
 	var dryRun bool
 	export := &cobra.Command{
 		Use: "export FILE", Short: "Save tracked changes against HEAD to a new private file",
-		Args: cobra.ExactArgs(1), PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+		Args: cobra.ExactArgs(1),
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)
-			root, err := handoffRoot(ctx)
+			root, cfg, err := handoffRoot(ctx)
 			if err != nil {
 				return err
 			}
-			bundle, omitted, err := worktree.ExportHandoff(ctx, root, args[0])
+			bundle, omitted, err := worktree.ExportHandoff(ctx, root, args[0], cfg)
+			for _, name := range omitted {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Omitted untracked file %q\n", name)
+			}
 			if err != nil {
 				return err
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Exported %s at %s. Import restores unstaged edits. Keep the bundle private.\n", bundle.Project, bundle.Base)
-			for _, name := range omitted {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Omitted untracked file %q\n", name)
-			}
 			return nil
 		}),
 	}
@@ -58,21 +59,17 @@ func newHandoffCommand() *cobra.Command {
 		},
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
 			ctx := commandContext(cmd)
-			root, err := handoffRoot(ctx)
+			root, cfg, err := handoffRoot(ctx)
 			if err != nil {
 				return err
 			}
-			bundle, err := worktree.ReadHandoff(ctx, root, args[0])
+			bundle, err := worktree.ReadHandoff(ctx, root, args[0], cfg)
 			if err != nil {
 				return err
 			}
 			if dryRun {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Verified %s at %s. Import will restore unstaged edits in a new worktree. The checksum does not authenticate the sender.\n", bundle.Project, bundle.Base)
 				return nil
-			}
-			cfg, err := config.Load()
-			if err != nil {
-				return err
 			}
 			path, err := materializeHandoff(ctx, root, args[1], bundle, cfg)
 			if err != nil {
@@ -88,12 +85,19 @@ func newHandoffCommand() *cobra.Command {
 	return cmd
 }
 
-func handoffRoot(ctx context.Context) (string, error) {
+func handoffRoot(ctx context.Context) (string, *models.Config, error) {
+	// Never start Git (including filters) with an unknown credential policy.
+	snapshot, err := config.LoadGlobalSnapshot()
+	if err != nil {
+		return "", nil, err
+	}
 	cwd, err := os.Getwd()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return git.NewOffline(ctx, cwd, nil).GetRepositoryPath()
+	cfg := snapshot.Config
+	root, err := git.NewOffline(ctx, cwd, credentials.ProtectedNames(cfg)).GetRepositoryPath()
+	return root, cfg, err
 }
 
 func materializeHandoff(ctx context.Context, root, branch string, b *worktree.Handoff, cfg *models.Config) (string, error) {
@@ -103,13 +107,19 @@ func materializeHandoff(ctx context.Context, root, branch string, b *worktree.Ha
 		return "", errors.New("invalid handoff branch name")
 	}
 	var path string
-	err = runGuardedWorktreeOperation(ctx, root, func(mainPath string, _ []models.Project) error {
-		manager := worktree.New(git.NewOffline(ctx, mainPath, credentials.ProtectedNames(cfg)), cfg)
-		created, err := manager.Create(ctx, worktree.CreateOptions{Branch: branch, HandoffBase: b.Base})
+	err = runGuardedRepositoryOperation(ctx, g, func(mainPath string, projects []models.Project) error {
+		primary := git.NewOffline(ctx, mainPath, credentials.ProtectedNames(cfg))
+		if err := b.CheckDestination(primary, mainPath, projects); err != nil {
+			return err
+		}
+		guarded := *cfg
+		guarded.Projects = projects
+		manager := worktree.New(primary, &guarded)
+		created, err := manager.Create(ctx, b.CreateOptions(branch))
 		if err != nil {
 			return handoffCreateError(created, err)
 		}
-		if err := installHandoff(ctx, mainPath, created, b); err != nil {
+		if err := installHandoff(ctx, mainPath, created, b, &guarded); err != nil {
 			return err
 		}
 		path = created.Path
@@ -118,19 +128,28 @@ func materializeHandoff(ctx context.Context, root, branch string, b *worktree.Ha
 	return path, err
 }
 
-func installHandoff(ctx context.Context, root string, created shared.CreateResult, b *worktree.Handoff) error {
-	err := withCurrentWorktreeIdentity(ctx, root, created.Path, created.IdentityValue, func() error {
-		got, match, err := materializedHead(git.NewOffline(ctx, created.Path, nil), b.Base)
+func installHandoff(ctx context.Context, root string, created shared.CreateResult, b *worktree.Handoff, cfg *models.Config) error {
+	names := credentials.ProtectedNames(cfg)
+	primary := git.NewOffline(ctx, root, names)
+	err := withRepositoryWorktreeIdentity(ctx, primary, created.Path, created.IdentityValue, func() error {
+		if err := b.CheckProject(primary, cfg.Projects); err != nil {
+			return fmt.Errorf("%w: %w", worktree.ErrHandoffCheckoutChanged, err)
+		}
+		g := git.NewOffline(ctx, created.Path, names)
+		got, match, err := materializedHead(g, b.Base)
 		if err != nil {
 			return err
 		}
 		if !match {
-			return fmt.Errorf("handoff checkout at %s instead of %s", got, b.Base)
+			return fmt.Errorf("%w: HEAD at %s instead of %s", worktree.ErrHandoffCheckoutChanged, got, b.Base)
 		}
-		return b.Apply(ctx, created.Path)
+		return b.Apply(ctx, g, created.Path, created.Branch)
 	})
+	if errors.Is(err, worktree.ErrHandoffCheckoutChanged) {
+		return fmt.Errorf("handoff import stopped, checkout preserved at %s: %w", created.Path, err)
+	}
 	if err != nil {
-		return rollbackMaterialization(ctx, created, fmt.Errorf("handoff import at %s failed: %w", created.Path, err))
+		return rollbackMaterializationWithPolicy(ctx, created, fmt.Errorf("handoff import at %s failed: %w", created.Path, err), managed.RollbackUnchanged)
 	}
 	return nil
 }
@@ -139,5 +158,5 @@ func handoffCreateError(created shared.CreateResult, err error) error {
 	if created.Path == "" {
 		return err
 	}
-	return fmt.Errorf("handoff checkout preserved at %s; inspect registry ownership, then use kwt remove before retrying: %w", created.Path, err)
+	return fmt.Errorf("handoff checkout preserved at %s; inspect ownership, save edits and use kwt remove -b only on a clean checkout, or retry with a new branch: %w", created.Path, err)
 }

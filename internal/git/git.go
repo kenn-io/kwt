@@ -98,6 +98,7 @@ func NewOffline(ctx context.Context, dir string, protectedNames []string) *Git {
 	g.environment = environmentWithOverrides(g.environment, map[string]string{
 		"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_NO_REPLACE_OBJECTS": "1",
 		"GIT_OPTIONAL_LOCKS": "0",
+		"GIT_DIFF_OPTS":      "", // Otherwise --unified in the environment overrides the command line.
 	})
 	return g
 }
@@ -184,6 +185,20 @@ func (g *Git) RunWithStreams(src io.Reader, dst io.Writer, overrides map[string]
 		return fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, stderr.String())
 	}
 	return nil
+}
+
+// RunBounded keeps draining Git output after the limit so a broken pipe
+// cannot mask the size error. The caller chooses a bound for binary data.
+func (g *Git) RunBounded(src io.Reader, limit int, overrides map[string]string, args ...string) ([]byte, error) {
+	stdout := boundedBuffer{limit: limit}
+	err := g.RunWithStreams(src, &stdout, overrides, args...)
+	if stdout.exceeded {
+		return nil, errors.Join(ErrStdoutLimitExceeded, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return stdout.Bytes(), nil
 }
 
 // RunBytesWithEnvironment executes a Git command with deterministic

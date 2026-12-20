@@ -173,5 +173,20 @@ func (g *Git) getRootDir() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to get repository root: %w", err)
 	}
-	return strings.TrimSpace(output), nil
+	return strings.TrimSuffix(output, "\n"), nil
+}
+
+// ValidObjectID accepts full hexadecimal SHA-1 and SHA-256 object names.
+func ValidObjectID(value string) bool {
+	if len(value) != 40 && len(value) != 64 {
+		return false
+	}
+	for _, digit := range value {
+		if (digit < '0' || digit > '9') &&
+			(digit < 'a' || digit > 'f') &&
+			(digit < 'A' || digit > 'F') {
+			return false
+		}
+	}
+	return true
 }
