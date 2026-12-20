@@ -134,7 +134,7 @@ func (b *patchBuffer) Write(p []byte) (int, error) {
 }
 
 func handoffDiff(ctx context.Context, g *git.Git, base string) ([]byte, error) {
-	args := []string{"-c", "core.quotePath=true", "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules=none"}
+	args := []string{"-c", "core.quotePath=true", "diff", "--unified=3", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules=none"}
 	var dst patchBuffer
 	if err := g.RunToWriterWithEnvironment(&dst, nil, append(args, base, "--")...); err != nil {
 		return nil, handoffCommandError(ctx, err, "cannot generate handoff patch")

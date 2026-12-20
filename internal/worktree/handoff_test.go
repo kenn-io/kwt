@@ -96,19 +96,27 @@ func TestHandoffHiddenIndex(t *testing.T) {
 func TestHandoffDifferentDiffContext(t *testing.T) {
 	repo := NewTestRepository(t)
 	require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/handoff.git"))
-	file := filepath.Join(repo.Path, "long")
 	lines := strings.Repeat("unchanged\n", 20)
-	require.NoError(t, os.WriteFile(file, []byte(lines), 0600))
-	require.NoError(t, repo.run("add", "long"))
+	for _, name := range []string{"long", "other"} {
+		require.NoError(t, os.WriteFile(filepath.Join(repo.Path, name), []byte(lines), 0600))
+	}
+	require.NoError(t, repo.run("add", "long", "other"))
 	require.NoError(t, repo.run("commit", "-m", "fixture"))
-	require.NoError(t, os.WriteFile(file, []byte(strings.Repeat("unchanged\n", 10)+"changed\n"+strings.Repeat("unchanged\n", 9)), 0600))
-	require.NoError(t, repo.run("config", "diff.context", "5"))
-	bundle := filepath.Join(t.TempDir(), "bundle")
-	_, _, err := ExportHandoff(t.Context(), repo.Path, bundle)
-	require.NoError(t, err)
-	require.NoError(t, repo.run("config", "--unset", "diff.context"))
-	_, err = ReadHandoff(t.Context(), repo.Path, bundle)
-	require.NoError(t, err)
+	for _, name := range []string{"long", "other"} {
+		require.NoError(t, os.WriteFile(filepath.Join(repo.Path, name), []byte(strings.Repeat("unchanged\n", 10)+"changed\n"+strings.Repeat("unchanged\n", 9)), 0600))
+	}
+	for _, context := range []string{"0", "5"} {
+		t.Run(context, func(t *testing.T) {
+			require.NoError(t, repo.run("config", "diff.context", context))
+			bundle := filepath.Join(t.TempDir(), "bundle")
+			b, _, err := ExportHandoff(t.Context(), repo.Path, bundle)
+			require.NoError(t, err)
+			require.Contains(t, string(b.patch), "@@ -8,7 +8,7 @@")
+			require.NoError(t, repo.run("config", "--unset", "diff.context"))
+			_, err = ReadHandoff(t.Context(), repo.Path, bundle)
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestHandoffBinaryAndExecutable(t *testing.T) {
