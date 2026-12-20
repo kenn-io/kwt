@@ -35,7 +35,8 @@ type FakeCore struct {
 	listAllArgs []bool
 	failures    map[string]*RPCError
 	sent        []string
-	subs        map[net.Conn]struct{}
+	seq         int
+	subs        map[net.Conn]map[string]string
 	beforeList  func(call int)
 	wg          sync.WaitGroup
 }
@@ -51,7 +52,7 @@ func StartFakeCore(t TestingT) *FakeCore {
 	if err != nil {
 		t.Fatalf("fake Core directory: %v", err)
 	}
-	f := &FakeCore{socket: filepath.Join(dir, "core.sock"), calls: map[string]int{}, failures: map[string]*RPCError{}, subs: map[net.Conn]struct{}{}}
+	f := &FakeCore{socket: filepath.Join(dir, "core.sock"), calls: map[string]int{}, failures: map[string]*RPCError{}, subs: map[net.Conn]map[string]string{}}
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", f.socket)
 	if err != nil {
 		_ = os.RemoveAll(dir)
@@ -98,14 +99,49 @@ func (f *FakeCore) BeforeList(hook func(call int)) {
 	f.mu.Unlock()
 }
 
-// Emit sends a Core notification to every active events subscription. A
-// subscribed connection carries only notifications, as in Core's plain mode.
-func (f *FakeCore) Emit(method string, params any) {
+// Emit injects a notification. A missed notification replaces each
+// subscriber's view with a fresh snapshot of the stored terminals.
+func (f *FakeCore) Emit(method string, params map[string]any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for connection := range f.subs {
-		_ = json.NewEncoder(connection).Encode(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
+	if seq, ok := params["seq"].(int); ok {
+		f.seq = seq
+	} else if method == "event" {
+		f.seq++
+		params = maps.Clone(params)
+		params["seq"] = f.seq
 	}
+	for connection, filter := range f.subs {
+		payload := params
+		switch method {
+		case "event":
+			address, _ := params["terminal"].(string)
+			if t := f.find(address); len(filter) > 0 && (t == nil || !labelsMatch(t.Labels, filter)) {
+				continue
+			}
+		case "missed":
+			payload = f.snapshot(filter)
+		}
+		notify(connection, method, payload)
+	}
+}
+
+func notify(connection net.Conn, method string, params map[string]any) {
+	_ = json.NewEncoder(connection).Encode(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
+}
+
+func (f *FakeCore) snapshot(filter map[string]string) map[string]any {
+	return map[string]any{"seq": f.seq, "terminals": f.matchingTerminals(true, filter)}
+}
+
+func (f *FakeCore) matchingTerminals(all bool, filter map[string]string) []Terminal {
+	terminals := []Terminal{}
+	for _, t := range f.terminals {
+		if (all || t.State == "live") && labelsMatch(t.Labels, filter) {
+			terminals = append(terminals, t)
+		}
+	}
+	return terminals
 }
 
 // Add stores a terminal, assigning an address and creation time when absent.
@@ -229,7 +265,9 @@ func (f *FakeCore) serve(connection net.Conn) {
 		if json.Unmarshal(scanner.Bytes(), &request) != nil {
 			return
 		}
-		result, failure := f.handle(request.Method, request.Params)
+		// Keep the snapshot and subscription atomic with respect to events.
+		f.mu.Lock()
+		result, failure := f.handle(connection, request.Method, request.Params)
 		reply := map[string]any{"jsonrpc": "2.0", "id": request.ID}
 		if failure != nil {
 			reply["error"] = map[string]any{"code": -32000, "message": failure.Message, "data": map[string]string{"kind": failure.Kind, "hint": failure.Hint}}
@@ -237,26 +275,21 @@ func (f *FakeCore) serve(connection net.Conn) {
 			reply["result"] = result
 		}
 		if request.Method == "events.subscribe" && failure == nil {
-			f.mu.Lock()
 			err := encoder.Encode(reply)
-			if err == nil {
-				f.subs[connection] = struct{}{}
-			}
 			f.mu.Unlock()
 			if err != nil {
 				return
 			}
 			continue
 		}
+		f.mu.Unlock()
 		if encoder.Encode(reply) != nil {
 			return
 		}
 	}
 }
 
-func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *FakeCore) handle(connection net.Conn, method string, raw json.RawMessage) (any, *RPCError) {
 	f.calls[method]++
 	if failure := f.failures[method]; failure != nil {
 		return nil, failure
@@ -279,10 +312,8 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 	case "hello":
 		return map[string]any{"generation": 1, "framed": false, "core": map[string]string{"id": "fake"}}, nil
 	case "events.subscribe":
-		if len(params.Labels) > 0 {
-			return nil, &RPCError{Message: "events.subscribe does not accept labels", Kind: "invalid_params"}
-		}
-		return map[string]any{"seq": 0, "terminals": []Terminal{}}, nil
+		f.subs[connection] = params.Labels
+		return f.snapshot(params.Labels), nil
 	case "terminal.list":
 		call := f.calls[method]
 		hook := f.beforeList
@@ -292,12 +323,7 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 			f.mu.Lock()
 		}
 		f.listAllArgs = append(f.listAllArgs, params.All)
-		terminals := []Terminal{}
-		for _, t := range f.terminals {
-			if (params.All || t.State == "live") && labelsMatch(t.Labels, params.Labels) {
-				terminals = append(terminals, t)
-			}
-		}
+		terminals := f.matchingTerminals(params.All, params.Labels)
 		return map[string]any{"terminals": terminals, "hidden_finished": 0, "machines": []any{}}, nil
 	case "terminal.get":
 		if t := f.find(params.Terminal); t != nil {
@@ -320,12 +346,28 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 		if t == nil {
 			return nil, notFound
 		}
+		before := t.Labels
+		t.Labels = maps.Clone(before)
 		for key, value := range params.Labels {
 			if value == "" {
 				delete(t.Labels, key)
 			} else {
 				t.Labels[key] = value
 			}
+		}
+		f.seq++
+		for connection, filter := range f.subs {
+			// A terminal leaving the filter still needs to be removed by
+			// the subscriber. Only a new match needs the complete record.
+			was := labelsMatch(before, filter)
+			if !was && !labelsMatch(t.Labels, filter) {
+				continue
+			}
+			data := map[string]any{"labels": t.Labels}
+			if !was {
+				data["record"] = t
+			}
+			notify(connection, "event", map[string]any{"seq": f.seq, "terminal": t.Address, "type": "labels", "data": data})
 		}
 		return *t, nil
 	case "terminal.kill":
@@ -351,7 +393,7 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 
 func labelsMatch(labels, want map[string]string) bool {
 	for key, value := range want {
-		if labels[key] != value {
+		if got, ok := labels[key]; !ok || got != value {
 			return false
 		}
 	}
