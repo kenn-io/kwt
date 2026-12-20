@@ -662,3 +662,29 @@ func TestTakeCopyCaseAlias(t *testing.T) {
 	_, err = m.applyTakes(t.Context(), r.Path, dst, patch, takes, snap)
 	require.ErrorContains(t, err, "copy_files")
 }
+
+func TestTakeAliasCandidates(t *testing.T) {
+	index := newTakeAliasIndex(map[string]bool{"Dir/Café": true, "other": true}, []take{{path: "Dir"}})
+	require.Equal(t, []string{"Dir/Café"}, index.candidates("dir/Cafe\u0301/child"))
+	require.Empty(t, index.candidates("other"))
+}
+
+func TestTakeSelectedSymlinkCopyTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	r := NewTestRepository(t)
+	require.NoError(t, os.Symlink("README.md", filepath.Join(r.Path, "alias")))
+	require.NoError(t, r.run("add", "alias"))
+	require.NoError(t, r.run("commit", "-m", "alias"))
+	dst := filepath.Join(t.TempDir(), "dst")
+	require.NoError(t, r.run("worktree", "add", "-b", "dest", dst))
+	m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"README.md"}}}})
+	patch := filepath.Join(t.TempDir(), "patch")
+	require.NoError(t, os.WriteFile(patch, nil, 0600))
+	takes := []take{{path: "alias"}}
+	snap, err := captureTakes(t.Context(), r.Path, filepath.Dir(patch), takes, nil, "", m.config)
+	require.NoError(t, err)
+	_, err = m.applyTakes(t.Context(), r.Path, dst, patch, takes, snap)
+	require.ErrorContains(t, err, "copy_files")
+}

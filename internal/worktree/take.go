@@ -11,6 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
+
 	managed "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
@@ -127,7 +130,11 @@ func checkUnmergedIndex(run func(...string) ([]byte, error)) error {
 	return nil
 }
 
-type takeSnapshot struct{ head, selected, entries string }
+type takeSnapshot struct {
+	head, selected string
+	entries        map[string]bool
+	symlinks       map[string]bool
+}
 
 // Capture through a private index. Updating only the disk selections there
 // lets one Git patch carry both sources, including binary and mode changes.
@@ -239,7 +246,7 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 	// Enumerate trees once for conflict checks and submodule boundaries.
 	entries := map[string]bool{}
 	submodules := map[string]bool{}
-	var entryNames strings.Builder
+	symlinks := map[string]bool{}
 	for _, rev := range []string{snap.head, selectedTree} {
 		listing, err := large("ls-tree", "-r", "-z", rev)
 		if err != nil {
@@ -251,14 +258,16 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 				continue
 			}
 			entries[name] = true
-			entryNames.WriteString(name)
-			entryNames.WriteByte(0)
+			if strings.HasPrefix(metadata, "120000 ") {
+				symlinks[name] = true
+			}
 			if strings.HasPrefix(metadata, "160000 ") {
 				submodules[name] = true
 			}
 		}
 	}
-	snap.entries = entryNames.String()
+	snap.entries = entries
+	snap.symlinks = symlinks
 	if len(disk) > 0 && len(submodules) > 0 {
 		status, err := large(append([]string{"status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=none", "--"}, disk...)...)
 		if err != nil {
@@ -404,6 +413,24 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 	if err != nil {
 		return nil, err
 	}
+	aliases := newTakeAliasIndex(before.entries, takes)
+	// Selected symlinks may resolve to a differently named copy destination.
+	for name := range before.symlinks {
+		for _, sel := range takes {
+			if !overlaps(name, sel.path) {
+				continue
+			}
+			resolved, err := resolveCopyPath(filepath.Join(resolvedRoot, filepath.FromSlash(name)))
+			if err == nil {
+				rel, err := filepath.Rel(resolvedRoot, resolved)
+				if err == nil && filepath.IsLocal(rel) {
+					key := takeAliasKey(filepath.ToSlash(rel))
+					aliases[key] = append(aliases[key], name)
+				}
+			}
+			break
+		}
+	}
 	for _, file := range copies {
 		copyPath := filepath.Join(resolvedRoot, file)
 		resolved, err := resolveCopyPath(copyPath)
@@ -414,13 +441,12 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 		if err != nil || (rel != "." && !filepath.IsLocal(rel)) {
 			return nil, fmt.Errorf("copy_files destination %q escapes worktree", file)
 		}
-		for _, name := range strings.Split(before.entries, "\x00") {
-			if name == "" {
-				continue
-			}
-			for _, sel := range takes {
-				if overlaps(name, sel.path) && sameFileAncestor(filepath.Join(dst, filepath.FromSlash(name)), resolved) {
-					return nil, fmt.Errorf("copy_files match %q conflicts with --take %q", file, sel.path)
+		for _, name := range aliases.candidates(filepath.ToSlash(rel)) {
+			if sameFileAncestor(filepath.Join(dst, filepath.FromSlash(name)), resolved) {
+				for _, sel := range takes {
+					if overlaps(name, sel.path) {
+						return nil, fmt.Errorf("copy_files match %q conflicts with --take %q", file, sel.path)
+					}
 				}
 			}
 		}
@@ -446,6 +472,35 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 		return nil, errors.New("--take input changed during creation")
 	}
 	return copies, ctx.Err()
+}
+
+// takeAliasIndex narrows disk identity checks to selected names with a matching spelling.
+type takeAliasIndex map[string][]string
+
+func takeAliasKey(name string) string {
+	return norm.NFD.String(cases.Fold().String(norm.NFD.String(name)))
+}
+
+func newTakeAliasIndex(entries map[string]bool, takes []take) takeAliasIndex {
+	index := make(takeAliasIndex)
+	for name := range entries {
+		for _, sel := range takes {
+			if overlaps(name, sel.path) {
+				key := takeAliasKey(name)
+				index[key] = append(index[key], name)
+				break
+			}
+		}
+	}
+	return index
+}
+
+func (index takeAliasIndex) candidates(target string) []string {
+	var names []string
+	for p := target; p != "." && p != ""; p = path.Dir(p) {
+		names = append(names, index[takeAliasKey(p)]...)
+	}
+	return names
 }
 
 // sameFileAncestor catches alternate spellings on case-insensitive filesystems.
