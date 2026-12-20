@@ -184,6 +184,9 @@ func TestHandoffProjectIdentityComparison(t *testing.T) {
 		valid           bool
 	}{
 		{"https://github.com/Org/Repo.git", "github.com/org/repo", true},
+		{"ssh://git@example.com/team/my%20repo.git", "example.com/team/my repo", true},
+		{"ssh://git@example.com/team/my%20repo.git", "example.com/team/my repo\t", false},
+		{"ssh://git@example.com/team/my%20repo.git", "example.com/team/my\trepo", false},
 		{"https://example.com/Org/Repo.git", "example.com/org/repo", false},
 		{"https://github.com/Org/Repo.git", " github.com/Org/Repo\n", false},
 	} {

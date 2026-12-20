@@ -86,6 +86,23 @@ func quoteAlternate(p string) string {
 	return b.String()
 }
 
+// privateGitEnv isolates index and object writes while allowing reads from the repository.
+func privateGitEnv(g *git.Git, root, dir, index string) (map[string]string, error) {
+	objects, err := g.RunCommand("rev-parse", "--git-path", "objects")
+	if err != nil {
+		return nil, err
+	}
+	objects = strings.TrimSuffix(objects, "\n")
+	if !filepath.IsAbs(objects) {
+		objects = filepath.Join(root, objects)
+	}
+	privateObjects := filepath.Join(dir, "objects")
+	if err := os.MkdirAll(privateObjects, 0700); err != nil {
+		return nil, err
+	}
+	return map[string]string{"GIT_INDEX_FILE": filepath.Join(dir, index), "GIT_OBJECT_DIRECTORY": privateObjects, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoteAlternate(objects)}, nil
+}
+
 type takeSnapshot struct{ head, selected string }
 
 // Capture through a private index. Updating only the disk selections there
@@ -114,19 +131,11 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 	if err := os.WriteFile(tmp, data, 0600); err != nil {
 		return snap, err
 	}
-	objects, err := g.RunWithContext(ctx, "rev-parse", "--git-path", "objects")
+	env, err := privateGitEnv(g, root, dir, "index")
 	if err != nil {
 		return snap, err
 	}
-	objects = strings.TrimSpace(objects)
-	if !filepath.IsAbs(objects) {
-		objects = filepath.Join(root, objects)
-	}
-	privateObjects := filepath.Join(dir, "objects")
-	if err := os.MkdirAll(privateObjects, 0700); err != nil {
-		return snap, err
-	}
-	env := map[string]string{"GIT_INDEX_FILE": tmp, "GIT_LITERAL_PATHSPECS": "1", "GIT_OBJECT_DIRECTORY": privateObjects, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoteAlternate(objects)}
+	env["GIT_LITERAL_PATHSPECS"] = "1"
 	run := func(args ...string) ([]byte, error) { return g.RunBytesWithEnvironment(env, args...) }
 	large := func(args ...string) ([]byte, error) {
 		f, err := os.CreateTemp(dir, "git-output-")
@@ -335,7 +344,7 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 		if err != nil {
 			return nil, err
 		}
-		indexPath = strings.TrimSpace(indexPath)
+		indexPath = strings.TrimSuffix(indexPath, "\n")
 		if !filepath.IsAbs(indexPath) {
 			indexPath = filepath.Join(dst, indexPath)
 		}
@@ -347,15 +356,11 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 		if err := os.WriteFile(privateIndex, data, 0600); err != nil {
 			return nil, err
 		}
-		objects, err := g.RunWithContext(ctx, "rev-parse", "--git-path", "objects")
+		env, err := privateGitEnv(g, dst, filepath.Dir(patch), "destination-index")
 		if err != nil {
 			return nil, err
 		}
-		objects = strings.TrimSpace(objects)
-		if !filepath.IsAbs(objects) {
-			objects = filepath.Join(dst, objects)
-		}
-		env := map[string]string{"GIT_INDEX_FILE": privateIndex, "GIT_OBJECT_DIRECTORY": filepath.Join(filepath.Dir(patch), "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoteAlternate(objects)}
+		env["GIT_LITERAL_PATHSPECS"] = "1"
 		run := func(args ...string) ([]byte, error) { return g.RunBytesWithEnvironment(env, args...) }
 		if _, err := run("apply", "--cached", "--binary", "--whitespace=nowarn", patch); err != nil {
 			return nil, err

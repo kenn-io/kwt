@@ -115,7 +115,7 @@ func validateHandoffHeader(line []byte, b *Handoff) error {
 }
 
 func sameHandoffProject(project, input string) bool {
-	if strings.IndexFunc(input, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+	if input != strings.TrimSpace(input) || strings.IndexFunc(input, unicode.IsControl) >= 0 {
 		return false
 	}
 	canonical, ok := url.CanonicalRepositoryIdentity(input)
@@ -269,19 +269,10 @@ func ReadHandoff(ctx context.Context, root, name string) (*Handoff, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	objects, err := g.RunCommand("rev-parse", "--git-path", "objects")
+	env, err := privateGitEnv(g, root, dir, "index")
 	if err != nil {
 		return nil, err
 	}
-	objects = strings.TrimSuffix(objects, "\n")
-	if !filepath.IsAbs(objects) {
-		objects = filepath.Join(root, objects)
-	}
-	private := filepath.Join(dir, "objects")
-	if err := os.Mkdir(private, 0700); err != nil {
-		return nil, err
-	}
-	env := map[string]string{"GIT_INDEX_FILE": filepath.Join(dir, "index"), "GIT_OBJECT_DIRECTORY": private, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoteAlternate(objects)}
 	if _, err := g.RunBytesWithEnvironment(env, "-c", "core.hooksPath="+filepath.Join(dir, "no-hooks"), "read-tree", b.Base); err != nil {
 		return nil, errors.New("cannot read handoff base locally")
 	}
