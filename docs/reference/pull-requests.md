@@ -1,5 +1,5 @@
 ---
-type: Guide
+type: Reference
 title: Pull-request automation
 description: Discover and import GitHub pull requests into isolated worktrees with protected workspace attachment.
 generated: { by: "human:mariusvniekerk", at: "2026-12-10T21:39:48Z" }
