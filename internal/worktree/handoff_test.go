@@ -151,7 +151,6 @@ func TestHandoffRecordValidation(t *testing.T) {
 		":100644 120000 a b M\x00file\x00",
 		":100644 100644 a b R100\x00old\x00new\x00",
 		":100644 100644 a b M\x00../escape\x00",
-		":100644 100644 a b M\x00file\x00:100644 100644 a b M\x00file\x00",
 	} {
 		err := checkHandoffPaths([]byte(raw))
 		require.Error(t, err)

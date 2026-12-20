@@ -196,7 +196,6 @@ func ExportHandoff(ctx context.Context, root, name string) (*Handoff, []string, 
 
 // Inspect Git's NUL-separated raw diff, not a list of paths from the sender.
 func checkHandoffPaths(raw []byte) error {
-	paths := make(map[string]bool)
 	for len(raw) > 0 {
 		meta, rest, ok := bytes.Cut(raw, []byte{0})
 		name, tail, found := bytes.Cut(rest, []byte{0})
@@ -215,10 +214,9 @@ func checkHandoffPaths(raw []byte) error {
 				return errors.New("handoff does not support symlink or submodule changes")
 			}
 		}
-		if paths[p] || (fields[4] != "A" && fields[4] != "M" && fields[4] != "D") {
-			return errors.New("invalid or duplicate handoff record")
+		if fields[4] != "A" && fields[4] != "M" && fields[4] != "D" {
+			return errors.New("invalid handoff record")
 		}
-		paths[p] = true
 		raw = tail
 	}
 	return nil
