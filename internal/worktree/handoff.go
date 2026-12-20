@@ -61,7 +61,21 @@ func (b *Handoff) CheckDestination(g *git.Git, mainPath string, projects []model
 	if strings.TrimSpace(mainPath) != mainPath {
 		return errors.New("handoff import cannot use a primary checkout path ending in whitespace")
 	}
-	return b.CheckProject(g, projects)
+	return b.checkImportCheckout(g, projects)
+}
+
+func (b *Handoff) checkImportCheckout(g *git.Git, projects []models.Project) error {
+	if err := b.CheckProject(g, projects); err != nil {
+		return err
+	}
+	sparse, err := g.RunCommand("config", "--bool", "--default=false", "--get", "core.sparseCheckout")
+	if err != nil {
+		return errors.New("cannot determine whether the handoff destination uses sparse checkout")
+	}
+	if strings.TrimSpace(sparse) == "true" {
+		return errors.New("handoff import does not support sparse checkout")
+	}
+	return nil
 }
 
 func (b *Handoff) write(name string) error {
@@ -291,7 +305,7 @@ func ReadHandoff(ctx context.Context, root, name string, cfg *models.Config) (*H
 	}
 	primary := g
 	if mainPath != root {
-		if err := b.CheckProject(g, cfg.Projects); err != nil {
+		if err := b.checkImportCheckout(g, cfg.Projects); err != nil {
 			return nil, err
 		}
 		primary = git.NewOffline(ctx, mainPath, credentials.ProtectedNames(cfg))

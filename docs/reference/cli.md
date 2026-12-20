@@ -670,10 +670,16 @@ repository-local kwt settings. Fix invalid global configuration before exporting
 
 Import (including `--dry-run`) requires Git 2.42.0 or newer on macOS and Linux
 or Git for Windows 2.53.0.windows.3 or newer. The exact base commit must
-already exist locally. The dry run checks the patch against that commit in a
-private Git index. It does not reserve a branch or test directory permissions.
-Import refuses primary checkout paths ending in whitespace because checkout
-creation can strip that whitespace and select a different repository.
+already exist locally. Handoff ignores inherited `GIT_OBJECT_DIRECTORY` and
+`GIT_ALTERNATE_OBJECT_DIRECTORIES`. The dry run checks the patch against that
+commit in a private Git index. It does not reserve a branch or test directory
+permissions.
+
+Import and `--dry-run` both require full checkouts. If the current worktree or
+the primary worktree uses sparse checkout, run `git sparse-checkout disable`
+in each affected worktree before retrying. Import also refuses primary checkout
+paths ending in whitespace because checkout creation can strip that whitespace
+and select a different repository.
 
 The second command creates `carry` at the base in a fresh, unreviewed worktree.
 It skips setup and leaves edits unstaged. New files have intent-to-add index

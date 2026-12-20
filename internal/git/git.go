@@ -95,6 +95,10 @@ func NewForInventory(
 // during checkout. Object IDs must name the original objects, not replacements.
 func NewOffline(ctx context.Context, dir string, protectedNames []string) *Git {
 	g := NewForInventory(ctx, dir, protectedNames)
+	// Only explicit per-command overrides may route objects for a private index.
+	g.environment = credentials.StripEnvironment(g.environment, []string{
+		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	})
 	g.environment = environmentWithOverrides(g.environment, map[string]string{
 		"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_NO_REPLACE_OBJECTS": "1",
 		"GIT_OPTIONAL_LOCKS": "0",

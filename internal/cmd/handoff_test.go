@@ -32,6 +32,15 @@ func handoffFixture(t *testing.T) (string, string) {
 	return source, filepath.Join(root, "transfer.kwt")
 }
 
+func cloneHandoffReceiver(t *testing.T, source string) string {
+	t.Helper()
+	receiver := filepath.Join(filepath.Dir(source), "receiver")
+	runTUITestGit(t, source, "clone", source, receiver)
+	origin := strings.TrimSpace(runTUITestGitOutput(t, source, "remote", "get-url", "origin"))
+	runTUITestGit(t, receiver, "remote", "set-url", "origin", origin)
+	return receiver
+}
+
 func TestHandoffExportRequiresOnlyGlobalConfig(t *testing.T) {
 	source, file := handoffFixture(t)
 	runTUITestGit(t, source, "rm", "README.md")
@@ -323,6 +332,66 @@ func TestHandoffImportIgnoresGitDir(t *testing.T) {
 	require.False(t, tuiTestBranchExists(t, other, "carry-routed"))
 	listing := runTUITestGitOutput(t, source, "worktree", "list", "--porcelain")
 	require.Contains(t, listing, "branch refs/heads/carry-routed")
+}
+
+func TestHandoffIgnoresInheritedObjectDirectories(t *testing.T) {
+	source, file := handoffFixture(t)
+	receiver := cloneHandoffReceiver(t, source)
+	readme := filepath.Join(source, "README.md")
+	require.NoError(t, os.WriteFile(readme, []byte("source only\n"), 0600))
+	runTUITestGit(t, source, "commit", "-am", "source-only base")
+	require.NoError(t, os.WriteFile(readme, []byte("edited\n"), 0600))
+	_, err := handoffCLI(t, "export", file)
+	require.NoError(t, err)
+
+	t.Chdir(receiver)
+	for _, name := range []string{"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, filepath.Join(source, ".git", "objects"))
+			_, err := handoffCLI(t, "import", "--dry-run", file)
+			require.ErrorContains(t, err, "exact handoff base commit is not available locally")
+		})
+	}
+}
+
+func TestHandoffRejectsSparseDestination(t *testing.T) {
+	source, file := handoffFixture(t)
+	paths := []string{"in/one", "out/two"}
+	for _, name := range paths {
+		path := filepath.Join(source, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+		require.NoError(t, os.WriteFile(path, []byte("base\n"), 0600))
+	}
+	runTUITestGit(t, source, "add", "in", "out")
+	runTUITestGit(t, source, "commit", "-m", "sparse fixture")
+	receiver := cloneHandoffReceiver(t, source)
+	for _, name := range paths {
+		require.NoError(t, os.WriteFile(filepath.Join(source, name), []byte("edited\n"), 0600))
+	}
+	_, err := handoffCLI(t, "export", file)
+	require.NoError(t, err)
+
+	linked := filepath.Join(filepath.Dir(source), "linked")
+	runTUITestGit(t, receiver, "worktree", "add", "-b", "linked", linked)
+	check := func(name, root string) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(root)
+			_, err := handoffCLI(t, "import", "--dry-run", file)
+			require.ErrorContains(t, err, "sparse checkout")
+			_, err = handoffCLI(t, "import", file, "carry")
+			require.ErrorContains(t, err, "sparse checkout")
+			require.False(t, tuiTestBranchExists(t, receiver, "carry"))
+		})
+	}
+	runTUITestGit(t, linked, "sparse-checkout", "set", "in")
+	check("sparse linked checkout", linked)
+	runTUITestGit(t, linked, "sparse-checkout", "disable")
+	runTUITestGit(t, receiver, "sparse-checkout", "set", "in")
+	require.NoFileExists(t, filepath.Join(receiver, "out/two"))
+	require.FileExists(t, filepath.Join(linked, "out/two"))
+	check("sparse primary", receiver)
+	check("full linked checkout with sparse primary", linked)
 }
 
 func TestHandoffFleetHeadUsesGitRouting(t *testing.T) {
