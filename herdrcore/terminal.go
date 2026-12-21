@@ -64,7 +64,7 @@ func (s *Client) Run(ctx context.Context, opts RunOptions) (*Terminal, error) {
 		return nil, err
 	}
 	if !ValidAddress(terminal.Address) {
-		return nil, fmt.Errorf("herdr Core returned an invalid launch record")
+		return nil, uncertainError{fmt.Errorf("herdr Core returned an invalid launch record")}
 	}
 	return &terminal, nil
 }
@@ -113,9 +113,14 @@ func (s *Client) Get(ctx context.Context, address string) (*Terminal, error) {
 	return &terminal, nil
 }
 
-// Label updates the supplied labels. Empty values remove labels.
-func (s *Client) Label(ctx context.Context, address string, labels map[string]string) error {
-	return s.target(ctx, "terminal.label", address, map[string]any{"labels": labels}, nil)
+// Label updates the supplied labels and returns the changed record. Empty
+// values remove labels.
+func (s *Client) Label(ctx context.Context, address string, labels map[string]string) (*Terminal, error) {
+	var terminal Terminal
+	if err := s.target(ctx, "terminal.label", address, map[string]any{"labels": labels}, &terminal); err != nil {
+		return nil, err
+	}
+	return &terminal, nil
 }
 
 // Send delivers a message to the terminal.

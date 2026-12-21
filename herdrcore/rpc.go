@@ -38,6 +38,32 @@ func IsKind(err error, kind string) bool {
 	return ok && failure.Kind == kind
 }
 
+// ErrOutcomeUncertain means Core may have applied a change whose reply was
+// lost or unreadable. Inspect the terminals before trying again.
+var ErrOutcomeUncertain = errors.New("herdr Core mutation outcome is uncertain")
+
+// uncertainError keeps the original message and cause.
+type uncertainError struct{ error }
+
+func (e uncertainError) Unwrap() error        { return e.error }
+func (e uncertainError) Is(target error) bool { return target == ErrOutcomeUncertain }
+
+// mutatesCore reports whether a lost reply can hide an applied change.
+func mutatesCore(method string) bool {
+	switch method {
+	case "terminal.run", "terminal.label", "terminal.kill", "terminal.rm":
+		return true
+	}
+	return false
+}
+
+func noReply(method string, err error) error {
+	if mutatesCore(method) {
+		return uncertainError{err}
+	}
+	return err
+}
+
 // Hello describes the generation and capabilities negotiated on this connection.
 type Hello struct {
 	Generation int      `json:"generation"`
@@ -107,15 +133,19 @@ func (s *Client) call(ctx context.Context, method string, params, result any) er
 	if err != nil {
 		return err
 	}
-	if _, err := s.writer.Write(append(request, '\n')); err != nil {
-		return fmt.Errorf("herdr Core %s: %w", method, contextOr(ctx, err))
+	if n, err := s.writer.Write(append(request, '\n')); err != nil {
+		err = fmt.Errorf("herdr Core %s: %w", method, contextOr(ctx, err))
+		if n == 0 {
+			return err
+		}
+		return noReply(method, err)
 	}
 	if !s.scanner.Scan() {
 		err := s.scanner.Err()
 		if err == nil {
 			err = io.ErrUnexpectedEOF
 		}
-		return fmt.Errorf("herdr Core %s: connection closed: %w", method, contextOr(ctx, err))
+		return noReply(method, fmt.Errorf("herdr Core %s: connection closed: %w", method, contextOr(ctx, err)))
 	}
 	return decodeReply(s.scanner.Bytes(), s.id, method, result)
 }
@@ -138,19 +168,22 @@ func decodeReply(data []byte, id int, method string, result any) error {
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(data, &reply); err != nil {
-		return fmt.Errorf("herdr Core %s: decode reply: %w", method, err)
+		return noReply(method, fmt.Errorf("herdr Core %s: decode reply: %w", method, err))
 	}
 	if reply.ID != id {
-		return fmt.Errorf("herdr Core %s: reply id %d does not match request %d", method, reply.ID, id)
+		return noReply(method, fmt.Errorf("herdr Core %s: reply id %d does not match request %d", method, reply.ID, id))
 	}
 	if reply.Error != nil {
 		return &RPCError{Method: method, Code: reply.Error.Code, Message: reply.Error.Message, Kind: reply.Error.Data.Kind, Hint: reply.Error.Data.Hint}
+	}
+	if len(reply.Result) == 0 && mutatesCore(method) {
+		return noReply(method, fmt.Errorf("herdr Core %s: missing result", method))
 	}
 	if result == nil {
 		return nil
 	}
 	if err := json.Unmarshal(reply.Result, result); err != nil {
-		return fmt.Errorf("herdr Core %s: decode result: %w", method, err)
+		return noReply(method, fmt.Errorf("herdr Core %s: decode result: %w", method, err))
 	}
 	return nil
 }

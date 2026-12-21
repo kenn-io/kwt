@@ -34,6 +34,7 @@ type FakeCore struct {
 	calls       map[string]int
 	listAllArgs []bool
 	failures    map[string]*RPCError
+	dropReply   string
 	sent        []string
 	seq         int
 	subs        map[net.Conn]map[string]string
@@ -206,6 +207,13 @@ func (f *FakeCore) Fail(method string, failure *RPCError) {
 	f.failures[method] = failure
 }
 
+// DropReply disconnects after handling method, before sending its reply.
+func (f *FakeCore) DropReply(method string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dropReply = method
+}
+
 // Calls counts requests for method.
 func (f *FakeCore) Calls(method string) int {
 	f.mu.Lock()
@@ -268,6 +276,10 @@ func (f *FakeCore) serve(connection net.Conn) {
 		// Keep the snapshot and subscription atomic with respect to events.
 		f.mu.Lock()
 		result, failure := f.handle(connection, request.Method, request.Params)
+		if f.dropReply == request.Method {
+			f.mu.Unlock()
+			return
+		}
 		reply := map[string]any{"jsonrpc": "2.0", "id": request.ID}
 		if failure != nil {
 			reply["error"] = map[string]any{"code": -32000, "message": failure.Message, "data": map[string]string{"kind": failure.Kind, "hint": failure.Hint}}
