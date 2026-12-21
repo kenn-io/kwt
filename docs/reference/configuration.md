@@ -226,6 +226,9 @@ spaces. `repository` may also be a glob such as `**/acme/widget`; trusted
 repository-local glob selectors remain repository selectors rather than being
 resolved as paths beneath that repository.
 
+`copy_files` writes only inside the new worktree. If a symlink in the checkout
+leads a match outside it, kwt skips that file and prints a warning.
+
 With `kwt add -b --take`, a `copy_files` match that overlaps a selected path
 and exists in the selected snapshot or HEAD stops creation. Ignored, untracked
 files are not selected and can still be copied. Other files copy from the

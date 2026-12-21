@@ -1595,6 +1595,10 @@ func TestManagerAdd_ConfigurableSetupIntegration(t *testing.T) {
 	mockG := &mockGit{repoPath: repoDir}
 	m := newMockManager(mockG, cfg)
 
+	// The mock Git reports success without creating the checkout.
+	if err := os.Mkdir(filepath.Join(worktreeDir, "wt1"), 0755); err != nil {
+		t.Fatalf("failed to create checkout: %v", err)
+	}
 	_, err = m.Create(t.Context(), CreateOptions{Branch: "feature/test", Path: filepath.Join(worktreeDir, "wt1"), NewBranch: true})
 	if err != nil {
 		t.Fatalf("Add() error = %v", err)

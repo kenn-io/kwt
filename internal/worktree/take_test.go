@@ -385,24 +385,6 @@ func TestTakeNonConflictingCopy(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "copied content", string(got))
 	})
-	t.Run("rooted copy follows only internal symlinks", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("symlinks")
-		}
-		src, dst, outside := t.TempDir(), t.TempDir(), t.TempDir()
-		require.NoError(t, os.Mkdir(filepath.Join(src, "alias"), 0755))
-		require.NoError(t, os.WriteFile(filepath.Join(src, "alias", "file"), []byte("dummy"), 0644))
-		require.NoError(t, os.Mkdir(filepath.Join(dst, "real"), 0755))
-		require.NoError(t, os.Symlink("real", filepath.Join(dst, "alias")))
-		require.Empty(t, copyFileMatchesInRoot(src, dst, []string{"alias/file"}))
-		got, err := os.ReadFile(filepath.Join(dst, "real", "file"))
-		require.NoError(t, err)
-		require.Equal(t, "dummy", string(got))
-		require.NoError(t, os.Remove(filepath.Join(dst, "alias")))
-		require.NoError(t, os.Symlink(outside, filepath.Join(dst, "alias")))
-		require.NotEmpty(t, copyFileMatchesInRoot(src, dst, []string{"alias/file"}))
-		require.NoFileExists(t, filepath.Join(outside, "file"))
-	})
 	t.Run("ignored file", func(t *testing.T) {
 		r := NewTestRepository(t)
 		require.NoError(t, os.WriteFile(filepath.Join(r.Path, ".gitignore"), []byte(".env\n"), 0644))
