@@ -86,6 +86,25 @@ func quoteAlternate(p string) string {
 	return b.String()
 }
 
+// copyIndex keeps the index's modification time. Git compares it with each
+// entry's time to notice a file that was rewritten just after it was staged; a
+// newer copy would make Git treat that file as unchanged.
+func copyIndex(src, dst string) error {
+	// Read the time first: if Git replaces src meanwhile, an older time is safe.
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst, data, 0600); err != nil {
+		return err
+	}
+	return os.Chtimes(dst, info.ModTime(), info.ModTime())
+}
+
 type takeSnapshot struct{ head, selected string }
 
 // Capture through a private index. Updating only the disk selections there
@@ -106,12 +125,8 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, copies []
 	if !filepath.IsAbs(src) {
 		src = filepath.Join(root, src)
 	}
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return snap, err
-	}
 	tmp := filepath.Join(dir, "index")
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
+	if err := copyIndex(src, tmp); err != nil {
 		return snap, err
 	}
 	objects, err := g.RunWithContext(ctx, "rev-parse", "--git-path", "objects")
@@ -339,12 +354,8 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 		if !filepath.IsAbs(indexPath) {
 			indexPath = filepath.Join(dst, indexPath)
 		}
-		data, err := os.ReadFile(indexPath)
-		if err != nil {
-			return nil, err
-		}
 		privateIndex := filepath.Join(filepath.Dir(patch), "destination-index")
-		if err := os.WriteFile(privateIndex, data, 0600); err != nil {
+		if err := copyIndex(indexPath, privateIndex); err != nil {
 			return nil, err
 		}
 		objects, err := g.RunWithContext(ctx, "rev-parse", "--git-path", "objects")
@@ -365,7 +376,7 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 			return nil, err
 		}
 		// Start from the real checkout index so read-tree refuses to overwrite dirty files.
-		if err := os.WriteFile(privateIndex, data, 0600); err != nil {
+		if err := copyIndex(indexPath, privateIndex); err != nil {
 			return nil, err
 		}
 		if _, err := run("read-tree", "-m", "-u", before.head, strings.TrimSpace(string(tree))); err != nil {

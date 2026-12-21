@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/git"
@@ -26,6 +27,43 @@ func TestTakeSelectors(t *testing.T) {
 	for _, specs := range [][]string{{":pkg", ".:pkg2"}, {":"}, {".:"}} {
 		_, err := parseTakes(specs)
 		require.NoError(t, err)
+	}
+}
+
+// Git trusts an entry's recorded size and time unless the index is as old as
+// the entry. A rewrite in the same second as git add leaves exactly that state.
+func TestTakeFileRewrittenJustAfterStaging(t *testing.T) {
+	for _, tc := range []struct{ name, selector, attributes, want string }{
+		{"staged version", ":README.md", "", "staged"},
+		{"disk version", ".:README.md", "", "edited"},
+		{"disk version with line-ending conversion", ".:README.md", "README.md text\n", "edited"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewTestRepository(t)
+			require.NoError(t, r.run("config", "core.trustctime", "false"))
+			gitDir := filepath.Join(r.Path, ".git")
+			require.NoError(t, os.MkdirAll(filepath.Join(gitDir, "info"), 0755))
+			require.NoError(t, os.WriteFile(filepath.Join(gitDir, "info", "attributes"), []byte(tc.attributes), 0644))
+			file := filepath.Join(r.Path, "README.md")
+			second := time.Now().Add(-time.Hour).Truncate(time.Second)
+			write := func(content string) {
+				t.Helper()
+				require.NoError(t, os.WriteFile(file, []byte(content), 0644))
+				require.NoError(t, os.Chtimes(file, second, second))
+			}
+			write("staged")
+			require.NoError(t, r.run("add", "README.md"))
+			require.NoError(t, os.Chtimes(filepath.Join(gitDir, "index"), second, second))
+			write("edited")
+
+			dst := filepath.Join(t.TempDir(), "dst")
+			m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{})
+			_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{tc.selector}})
+			require.NoError(t, err)
+			got, err := os.ReadFile(filepath.Join(dst, "README.md"))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, string(got))
+		})
 	}
 }
 
