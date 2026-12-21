@@ -444,6 +444,7 @@ func (c *Controller) launchDetached(ctx context.Context, exited chan<- error) er
 	defer func() { _ = devNull.Close() }()
 	return kitdaemon.StartDetached(ctx, kitdaemon.StartDetachedOptions{
 		Executable: c.options.Executable,
+		Dir:        c.options.Home, // Do not keep the invoking worktree busy.
 		Args:       []string{"serve", "--daemon-child"},
 		Env: environmentWithCanonicalHome(
 			c.options.Environment,
@@ -526,13 +527,13 @@ func (c *Controller) buildOrder(observation Observation) BuildOrder {
 }
 
 func environmentWithCanonicalHome(environment []string, home string) []string {
-	result := make([]string, 0, len(environment)+1)
+	result := make([]string, 0, len(environment)+2)
 	for _, value := range environment {
 		name, _, ok := strings.Cut(value, "=")
-		if ok && strings.EqualFold(name, "KWT_HOME") {
+		if ok && (strings.EqualFold(name, "KWT_HOME") || name == "PWD") {
 			continue
 		}
 		result = append(result, value)
 	}
-	return append(result, "KWT_HOME="+home)
+	return append(result, "KWT_HOME="+home, "PWD="+home)
 }

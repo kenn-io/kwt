@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,46 @@ import (
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
+
+func TestMain(m *testing.M) {
+	// The detached launcher invokes this test binary as the daemon child.
+	if len(os.Args) == 3 && os.Args[1] == "serve" && os.Args[2] == "--daemon-child" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			os.Exit(1)
+		}
+		path := filepath.Join(os.Getenv("KWT_HOME"), "child-cwd")
+		if os.WriteFile(path, []byte(cwd+"\n"+os.Getenv("PWD")), 0o600) != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestDetachedDaemonWorkingDirectory(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "kwt home")
+	require.NoError(t, os.Mkdir(home, 0o700))
+	home, err := filepath.EvalSymlinks(home)
+	require.NoError(t, err)
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	checkout := t.TempDir()
+	t.Chdir(checkout)
+	t.Setenv("PWD", checkout)
+	c := NewController(ControllerOptions{Home: home, Executable: executable, AllowEphemeral: true})
+	exited := make(chan error, 1)
+	require.NoError(t, c.launchDetached(t.Context(), exited))
+	select {
+	case err := <-exited:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("detached child did not exit")
+	}
+	got, err := os.ReadFile(filepath.Join(home, "child-cwd"))
+	require.NoError(t, err)
+	assert.Equal(t, home+"\n"+home, string(got))
+}
 
 func TestReplacementDecision(t *testing.T) {
 	for _, test := range []struct {
