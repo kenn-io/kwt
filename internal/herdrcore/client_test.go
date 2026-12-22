@@ -235,8 +235,15 @@ func TestRunLaunchesCommandThroughCredentialHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	second, err := client.Run(t.Context(), RunOptions{Executable: "/opt/kwt", Directory: "/repo", Identifier: "auth", Command: "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if terminal.Address == second.Address || terminal.Identifier() != "auth" || second.Identifier() != "auth" || fake.Calls("terminal.list") != 0 {
+		t.Fatalf("duplicate launches: %+v, %+v; lists: %d", terminal, second, fake.Calls("terminal.list"))
+	}
 	stored := fake.Terminals()
-	if len(stored) != 1 || stored[0].Address != terminal.Address {
+	if len(stored) != 2 || stored[0].Address != terminal.Address || stored[1].Address != second.Address {
 		t.Fatalf("launched %+v, Core holds %+v", terminal, stored)
 	}
 	want := []string{"/opt/kwt", "herdr", "_run-command", "--strip", "CUSTOM_TOKEN", "--", "npm run dev"}
@@ -487,7 +494,7 @@ func TestActionsRefuseTerminalThatLostManagement(t *testing.T) {
 			case "attach":
 				err = client.Attach(t.Context(), selected.Address)
 			case "rename":
-				err = client.Rename(t.Context(), selected.Address, "new")
+				_, err = client.Rename(t.Context(), selected.Address, "new")
 			case "kill":
 				err = client.Kill(t.Context(), selected.Address)
 			}
@@ -510,8 +517,12 @@ func TestRenameSetsIdentifierLabel(t *testing.T) {
 	fake := StartFakeCore(t)
 	managed := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true", labelIdentifier: "build"}})
 	client, _ := standaloneClient(t, fake)
-	if err := client.Rename(t.Context(), managed.Address, "api"); err != nil {
+	renamed, err := client.Rename(t.Context(), managed.Address, "api")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if renamed.Identifier() != "api" {
+		t.Fatalf("rename reply identifier = %q, want api", renamed.Identifier())
 	}
 	stored := fake.Terminals()[0]
 	if stored.Identifier() != "api" {
@@ -538,7 +549,7 @@ func TestRenameRefusals(t *testing.T) {
 			fake := StartFakeCore(t)
 			terminal := fake.Add(Terminal{Labels: tc.labels})
 			client, _ := standaloneClient(t, fake)
-			err := client.Rename(t.Context(), terminal.Address, tc.value)
+			_, err := client.Rename(t.Context(), terminal.Address, tc.value)
 			if err == nil {
 				t.Fatal("Rename succeeded")
 			}
@@ -569,5 +580,100 @@ func TestStrippedEnvironmentRemovesCredentials(t *testing.T) {
 		if name == "CUSTOM_TOKEN" || name == "KWT_GITHUB_TOKEN" {
 			t.Fatalf("protected variable inherited: %s", name)
 		}
+	}
+}
+
+func TestMutationOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		method, state string
+		drop, stopped bool
+	}{
+		{"terminal.run", "", false, false}, {"terminal.run", "", true, false},
+		{"terminal.label", "live", false, false}, {"terminal.label", "live", true, false},
+		{"terminal.kill", "live", false, false}, {"terminal.kill", "live", true, false},
+		{"terminal.rm", "live", false, true}, {"terminal.rm", "live", true, true},
+		{"terminal.rm", "finished", false, false},
+	} {
+		t.Run(fmt.Sprintf("%s/%s/drop=%t", tc.method, tc.state, tc.drop), func(t *testing.T) {
+			fake := StartFakeCore(t)
+			client, _ := standaloneClient(t, fake)
+			if tc.method != "terminal.run" {
+				fake.Add(Terminal{Address: "t1", State: tc.state, Labels: map[string]string{labelManaged: "true"}})
+			}
+			if tc.drop {
+				fake.DropReply(tc.method)
+			} else {
+				fake.Fail(tc.method, &RPCError{Kind: "refused", Message: "refused"})
+			}
+			var err error
+			switch tc.method {
+			case "terminal.run":
+				_, err = client.Run(t.Context(), RunOptions{Executable: "kwt", Directory: "/repo", Command: "true"})
+			case "terminal.label":
+				_, err = client.Rename(t.Context(), "t1", "changed")
+			default:
+				err = client.Kill(t.Context(), "t1")
+			}
+			if err == nil || errors.Is(err, ErrOutcomeUncertain) != tc.drop || errors.Is(err, ErrTerminalStopped) != tc.stopped || (!tc.drop && !hc.IsKind(err, "refused")) {
+				t.Fatalf("unexpected mutation error: %v", err)
+			}
+			if got := fake.Calls(tc.method); got != 1 {
+				t.Fatalf("%s called %d times, want once", tc.method, got)
+			}
+			if !tc.drop {
+				return
+			}
+			records := fake.Terminals()
+			switch tc.method {
+			case "terminal.run":
+				if len(records) != 1 {
+					t.Fatalf("launch: %+v", records)
+				}
+			case "terminal.label":
+				if records[0].Identifier() != "changed" {
+					t.Fatalf("rename: %+v", records)
+				}
+			case "terminal.kill":
+				if !records[0].Finished() {
+					t.Fatalf("kill: %+v", records)
+				}
+			case "terminal.rm":
+				if len(records) != 0 {
+					t.Fatalf("remove: %+v", records)
+				}
+			}
+		})
+	}
+}
+
+type cancelOnKillWriter struct {
+	strings.Builder
+	cancel context.CancelFunc
+}
+
+func (w *cancelOnKillWriter) Write(p []byte) (int, error) {
+	n, err := w.Builder.Write(p)
+	if strings.Contains(string(p), "terminal.kill") {
+		w.cancel()
+	}
+	return n, err
+}
+
+func TestMutationCancelBeforeRemove(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	replies := `{"id":1,"result":{"generation":1}}` + "\n" +
+		`{"id":2,"result":{"address":"t1","state":"live","labels":{"kwt.managed":"true"}}}` + "\n" +
+		`{"id":3,"result":{}}` + "\n"
+	sent := &cancelOnKillWriter{cancel: cancel}
+	client := &Client{connect: func(ctx context.Context, _ []string) (*hc.Client, error) {
+		return hc.NewClient(ctx, strings.NewReader(replies), sent, func() error { return nil })
+	}}
+	err := client.Kill(ctx, "t1")
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrTerminalStopped) || errors.Is(err, ErrOutcomeUncertain) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(sent.String(), "terminal.rm") {
+		t.Fatalf("remove dispatched: %s", sent.String())
 	}
 }

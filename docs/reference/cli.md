@@ -1846,11 +1846,11 @@ Remote terminals are always excluded. `attach` and `kill` never act on
 unmanaged terminals. kwt does not install Core or change its settings.
 
 ```sh
-kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach] [--auto-cleanup] "command"
+kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach | --json] [--auto-cleanup] "command"
 kwt herdr list [--all] [--include-unmanaged] [--json | --csv] [--watch]
 kwt herdr attach [--pattern] <address-or-pattern>
-kwt herdr kill [[--pattern] <address-or-pattern> | --all] [--force]
-kwt herdr rename [--pattern] <address-or-pattern> -- <identifier>
+kwt herdr kill [[--pattern] <address-or-pattern> | --all] [--force] [--json]
+kwt herdr rename [--pattern] [--json] <address-or-pattern> -- <identifier>
 ```
 
 `run` executes a shell command in the current directory or a resolved worktree.
@@ -1872,6 +1872,28 @@ An ordinary command exit leaves Core's finished terminal record and history.
 `--auto-cleanup` delegates removal to Core's `--rm` lifecycle (after exit is
 observed). It does not restart a shell or retry a command. A launch error may
 have an uncertain outcome: inspect `kwt herdr list --all` before retrying.
+
+Use `run --json` to get the address from the launch reply, even when several
+terminals share a label. It prints one object such as
+`{"address":"t7","identifier":"dev","cwd":"/repo"}`. You cannot combine
+`--json` and `--no-detach`. To rename that terminal, use
+`kwt herdr rename --json t7 -- -api`. It prints
+`{"address":"t7","identifier":"-api"}`.
+
+`kill --json` prompts on stderr unless you pass `--force`. It prints an array
+in selection order, such as
+`[{"address":"t7","identifier":"-api","outcome":"removed"}]`.
+An empty selection with `--all` prints `[]`. Declining leaves every address
+`not_attempted`. After the first error, later addresses are also
+`not_attempted`. The failing entry includes an `error` and an outcome of
+`failed` for a known failure or `uncertain` if Core may have applied the
+request. If this call stopped the terminal but record removal failed, the entry also
+contains `"stopped":true`; the record may remain.
+
+In JSON mode, failed launches and renames print no result. Exit status 4
+means kwt lost confirmation of a change or could not write the result.
+A signal can also interrupt a change (exit 130 or 143). Inspect
+`kwt herdr list --all` before trying again. kwt never retries the change.
 
 `list` shows address, identifier, context, state, and launch directory. JSON
 includes the Core address, name, title, turn, labels, argv, cwd, state, creation
