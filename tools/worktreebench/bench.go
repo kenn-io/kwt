@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/shirou/gopsutil/v4/disk"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 )
 
@@ -99,16 +97,8 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 			runErr = err
 		}
 	}()
-	if parts, e := disk.Partitions(false); e == nil {
-		best := 0
-		for _, p := range parts {
-			mount := filepath.Clean(p.Mountpoint)
-			rel, e := filepath.Rel(mount, root)
-			if e == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && len(mount) > best {
-				result.Environment["filesystem"] = p.Fstype
-				best = len(mount)
-			}
-		}
+	if fstype := filesystemType(root); fstype != "" {
+		result.Environment["filesystem"] = fstype
 	}
 	failed := false
 	for index, n := range c.Concurrency {

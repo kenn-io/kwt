@@ -4,7 +4,30 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/shirou/gopsutil/v4/disk"
 )
+
+// filesystemType names the filesystem holding path. It lists every mount because
+// the physical-only listing omits tmpfs, overlay, and network filesystems, which
+// would report the disk underneath instead.
+func filesystemType(path string) string {
+	parts, err := disk.Partitions(true)
+	if err != nil {
+		return ""
+	}
+	fstype, best := "", 0
+	for _, p := range parts {
+		// Windows reports "C:", which is only absolute with a separator.
+		mount := filepath.Clean(p.Mountpoint + string(filepath.Separator))
+		rel, err := filepath.Rel(mount, path)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && len(mount) > best {
+			fstype, best = p.Fstype, len(mount)
+		}
+	}
+	return fstype
+}
 
 type usage struct {
 	Apparent              int64  `json:"apparent_bytes"`
