@@ -85,6 +85,7 @@ kwt pr import 17 --project github.com/acme/widget \
   --start-session --json
 kwt sync status
 kwt exec fix/parser-race -- go test ./internal/parser
+kwt exec --relative feature -- go test ./...
 kwt exec --temp --rev HEAD -- go test ./internal/parser
 kwt doctor
 kwt prune --merged --dry-run
@@ -102,6 +103,14 @@ kwt daemon restart
 kwt daemon stop
 kwt serve
 ```
+
+`kwt exec` runs at the selected worktree's root by default. From
+`services/api`, run `kwt exec --relative feature -- go test ./...` to test
+only the matching directory on `feature`. The `--stay` shell opens there too.
+Both worktrees must be registered in the same Git repository, even with
+`--global`. If the directory is missing, is a file, or resolves outside the
+target worktree, the command fails before launch. Only a caller at the root
+can map to the target root. You cannot combine `--relative` with `--temp`.
 
 `kwt exec --temp [--rev REV] [--keep] -- command [args...]` runs the command
 at the root of a private, detached Git worktree. It resolves `REV` once

@@ -46,6 +46,10 @@ func updateEnvVar(env []string, key, value string) []string {
 // LaunchShell launches an interactive shell in the specified directory.
 // Used by the cd command and by exec with the --stay flag.
 func LaunchShell(ctx context.Context, dir string) error {
+	return shellCommand(ctx, dir).Run()
+}
+
+func shellCommand(ctx context.Context, dir string) *exec.Cmd {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
@@ -75,5 +79,5 @@ func LaunchShell(ctx context.Context, dir string) error {
 	shellCmd.Stdout = os.Stdout
 	shellCmd.Stderr = os.Stderr
 
-	return shellCmd.Run()
+	return shellCmd
 }

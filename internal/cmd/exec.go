@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -14,6 +16,7 @@ import (
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 var (
@@ -22,12 +25,14 @@ var (
 )
 
 var execCmd = &cobra.Command{
-	Use:                "exec [pattern] -- command [args...]\n  kwt exec --temp [--rev REV] [--keep] -- command [args...]",
+	Use:                "exec [--relative] [pattern] -- command [args...]\n  kwt exec --temp [--rev REV] [--keep] -- command [args...]",
 	Short:              "Execute command in worktree directory",
 	DisableFlagParsing: true,
 	Long: `Execute a command in a worktree directory without changing the current directory.
 
 The command runs in a subshell with the working directory set to the selected worktree.
+With --relative, use the matching directory in another worktree of this repository.
+The directory must exist and resolve inside that worktree. --stay uses it too.
 Use -- to separate kwt arguments from the command to execute.
 
 With --temp, run in a private detached checkout of the selected commit without
@@ -39,6 +44,9 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 	Example: `  # Run tests in a feature branch
   kwt exec feature -- npm test
   
+  # Run tests in the same module on another branch
+  kwt exec --relative feature -- go test ./...
+
   # Test a commit without touching local edits
   kwt exec --temp --rev HEAD -- go test ./...
 
@@ -63,6 +71,9 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
 
+		if len(args) == 1 && args[0] == "--relative" {
+			return getWorktreeCompletions(cmd, nil, toComplete)
+		}
 		if len(args) == 0 || (len(args) == 1 && !strings.HasPrefix(args[0], "-")) {
 			return getWorktreeCompletions(cmd, args, toComplete)
 		}
@@ -73,6 +84,7 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 
 func init() {
 	rootCmd.AddCommand(execCmd)
+	execCmd.Flags().Bool("relative", false, "Run from the matching subdirectory of the selected worktree")
 	execCmd.Flags().Bool("temp", false, "Run in a disposable checkout")
 	execCmd.Flags().String("rev", "HEAD", "Commit to check out with --temp")
 	execCmd.Flags().Bool("keep", false, "Keep the temporary checkout")
@@ -85,6 +97,7 @@ func init() {
 type execArgs struct {
 	pattern     string
 	temp, keep  bool
+	relative    bool
 	rev         string
 	commandArgs []string
 	global      bool
@@ -118,6 +131,9 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 			continue
 		}
 		switch arg {
+		case "--relative":
+			result.relative = true
+			i++
 		case "--temp":
 			result.temp = true
 			i++
@@ -148,8 +164,8 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 		return nil, fmt.Errorf("missing -- separator. Use: kwt exec [pattern] -- command [args...]")
 	}
 
-	if result.temp && (result.pattern != "" || result.global || result.stay) {
-		return nil, fmt.Errorf("--temp cannot be combined with a pattern, --global or --stay")
+	if result.temp && (result.pattern != "" || result.global || result.stay || result.relative) {
+		return nil, fmt.Errorf("--temp cannot be combined with a pattern, --global, --stay or --relative")
 	}
 	if !result.temp && (result.rev != "" || result.keep) {
 		return nil, fmt.Errorf("--rev and --keep require --temp")
@@ -197,154 +213,168 @@ func runExec(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	var worktreePath string
-	if parsedArgs.global {
-		worktreePath, err = getGlobalWorktreePathForExec(cfg, parsedArgs.pattern)
-	} else {
-		worktreePath, err = getLocalWorktreePathForExec(cfg, parsedArgs.pattern)
-	}
-
+	target, err := selectExecWorktree(commandContext(cmd), cfg, parsedArgs.pattern, parsedArgs.global)
 	if err != nil {
 		return err
 	}
-
-	// Execute the command in the worktree directory
-	return executeInWorktree(commandContext(cmd), worktreePath, parsedArgs.commandArgs, parsedArgs.stay)
+	return executeInWorktree(commandContext(cmd), target, parsedArgs)
 }
 
-func getLocalWorktreePathForExec(cfg *models.Config, pattern string) (string, error) {
-	g, err := git.NewFromCwd()
-	if err != nil {
-		// Not in a git repo, try global
-		return getGlobalWorktreePathForExec(cfg, pattern)
+func selectExecWorktree(ctx context.Context, cfg *models.Config, pattern string, global bool) (*models.Worktree, error) {
+	if global {
+		return selectGlobalExecWorktree(ctx, cfg, pattern)
 	}
-
+	cwd, err := os.Getwd()
+	if err != nil {
+		return selectGlobalExecWorktree(ctx, cfg, pattern)
+	}
+	g := git.NewWithContext(ctx, cwd)
 	wm := worktree.New(g, cfg)
-
-	if pattern != "" {
-		// Get all matching worktrees
-		matches, err := wm.GetMatchingWorktrees(pattern)
-		if err != nil {
-			return "", err
-		}
-
-		if len(matches) == 0 {
-			return "", fmt.Errorf("no worktree found matching pattern: %s", pattern)
-		} else if len(matches) == 1 {
-			return matches[0].Path, nil
-		} else {
-			// Multiple matches - use fuzzy finder
-			f := CreateFinder(g, cfg)
-			selected, err := f.SelectWorktree(matches)
-			if err != nil {
-				return "", fmt.Errorf("worktree selection cancelled")
-			}
-			return selected.Path, nil
-		}
+	var matches []models.Worktree
+	if pattern == "" {
+		matches, err = wm.ListContext(ctx)
 	} else {
-		// No pattern - show all worktrees
-		worktrees, err := wm.List()
-		if err != nil {
-			return "", err
-		}
-
-		if len(worktrees) == 0 {
-			return "", fmt.Errorf("no worktrees found")
-		}
-
-		if len(worktrees) == 1 {
-			return worktrees[0].Path, nil
-		}
-
-		f := CreateFinder(g, cfg)
-		selected, err := f.SelectWorktree(worktrees)
-		if err != nil {
-			return "", fmt.Errorf("worktree selection cancelled")
-		}
-		return selected.Path, nil
+		matches, err = wm.GetMatchingWorktrees(pattern)
 	}
+	if err != nil {
+		return nil, err
+	}
+	if len(matches) == 0 {
+		if pattern == "" {
+			return nil, fmt.Errorf("no worktrees found")
+		}
+		return nil, fmt.Errorf("no worktree found matching pattern: %s", pattern)
+	}
+	if len(matches) == 1 {
+		return &matches[0], nil
+	}
+	selected, err := CreateFinder(g, cfg).SelectWorktree(matches)
+	if err != nil {
+		return nil, fmt.Errorf("worktree selection cancelled")
+	}
+	return selected, nil
 }
 
-func getGlobalWorktreePathForExec(cfg *models.Config, pattern string) (string, error) {
-	entries, err := discovery.DiscoverGlobalWorktrees(cfg.Worktree.BaseDir, cfg.Projects)
+func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern string) (*models.Worktree, error) {
+	entries, err := discovery.DiscoverGlobalWorktreesContext(ctx, cfg.Worktree.BaseDir, cfg.Projects)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	if len(entries) == 0 {
-		return "", fmt.Errorf("no worktrees found across all repositories")
+		return nil, fmt.Errorf("no worktrees found across all repositories")
 	}
-
-	var selected *discovery.GlobalWorktreeEntry
 
 	if pattern != "" {
-		// Pattern matching
-		matches := discovery.FilterGlobalWorktrees(entries, pattern)
-
-		if len(matches) == 0 {
-			return "", fmt.Errorf("no worktree matches pattern: %s", pattern)
-		} else if len(matches) == 1 {
-			selected = matches[0]
-		} else {
-			// Multiple matches - use fuzzy finder
-			worktrees := discovery.ConvertToWorktreeModels(matches, true)
-
-			f := CreateGlobalFinder(cfg)
-			selectedWT, err := f.SelectWorktree(worktrees)
-			if err != nil {
-				return "", fmt.Errorf("worktree selection cancelled")
-			}
-
-			// Find the corresponding entry
-			for _, entry := range matches {
-				if entry.Path == selectedWT.Path {
-					selected = entry
-					break
-				}
-			}
+		entries = discovery.FilterGlobalWorktrees(entries, pattern)
+		if len(entries) == 0 {
+			return nil, fmt.Errorf("no worktree matches pattern: %s", pattern)
 		}
-	} else {
-		// No pattern - show all in fuzzy finder
-		worktrees := discovery.ConvertToWorktreeModels(entries, true)
-
-		f := CreateGlobalFinder(cfg)
-		selectedWT, err := f.SelectWorktree(worktrees)
-		if err != nil {
-			return "", fmt.Errorf("worktree selection cancelled")
-		}
-
-		// Find the corresponding entry
-		for _, entry := range entries {
-			if entry.Path == selectedWT.Path {
-				selected = entry
-				break
-			}
+		if len(entries) == 1 {
+			selected := entries[0].Model()
+			return &selected, nil
 		}
 	}
-
-	if selected == nil {
-		return "", fmt.Errorf("no worktree selected")
+	selected, err := CreateGlobalFinder(cfg).SelectWorktree(discovery.ConvertToWorktreeModels(entries, true))
+	if err != nil {
+		return nil, fmt.Errorf("worktree selection cancelled")
 	}
-
-	return selected.Path, nil
+	return selected, nil
 }
 
-func executeInWorktree(ctx context.Context, worktreePath string, commandArgs []string, stay bool) error {
-	cmd := exec.CommandContext(ctx, commandArgs[0], commandArgs[1:]...)
+// execDirectory returns where a command for target starts. With relative, that
+// is the caller's subdirectory mapped into target.
+func execDirectory(ctx context.Context, target *models.Worktree, relative bool) (string, error) {
+	if !relative {
+		return target.Path, nil
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	g := git.NewForInventory(ctx, cwd, nil)
+	source, err := g.GetRepositoryPath()
+	if err != nil {
+		return "", err
+	}
+	repo, err := g.WorktreeRepository(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	// Reading the marker works while another worktree is being created.
+	generation, err := repo.ReadIdentity(ctx, target.Path, "kwt-generation")
+	if err == nil && generation != target.Generation {
+		err = &shared.ConditionError{Reason: shared.ReasonGenerationChanged, Path: target.Path}
+	}
+	if err != nil {
+		return "", fmt.Errorf("--relative requires the selected worktree to be unchanged and registered in the same repository: %w", err)
+	}
+	_, rel, err := execSubdir(source, cwd)
+	if err != nil {
+		return "", err
+	}
+	dir, mapped, err := execSubdir(target.Path, filepath.Join(target.Path, rel))
+	if err != nil {
+		return "", err
+	}
+	if rel != "." && mapped == "." {
+		return "", fmt.Errorf("%q resolves to the worktree root", rel)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("not a directory: %q", dir)
+	}
+	return dir, nil
+}
 
-	cmd.Dir = worktreePath
+func execSubdir(root, dir string) (string, string, error) {
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", "", err
+	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", "", err
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", "", fmt.Errorf("directory outside worktree: %q", dir)
+	}
+	return dir, rel, nil
+}
+
+func executeInWorktree(ctx context.Context, target *models.Worktree, args *execArgs) error {
+	dir, err := execDirectory(ctx, target, args.relative)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
+	cmd.Dir = dir
 	cmd.Env = os.Environ()
+	if args.relative {
+		cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
+	}
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
-	err := cmd.Run()
+	err = cmd.Run()
 
-	if stay {
-		// Launch a new shell in the worktree directory after command execution
+	if args.stay {
+		// Check again: the command may have replaced the checkout or its directory.
+		dir, dirErr := execDirectory(ctx, target, args.relative)
+		if dirErr != nil {
+			return errors.Join(err, dirErr)
+		}
+		shell := shellCommand(ctx, dir)
+		if args.relative {
+			shell.Env = updateEnvVar(shell.Env, "PWD", dir)
+		}
 		// Run the shell regardless of the original command's exit status
-		_ = LaunchShell(ctx, worktreePath)
+		_ = shell.Run()
 	}
-
 	return err
 }
