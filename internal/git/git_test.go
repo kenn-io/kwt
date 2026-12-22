@@ -1697,3 +1697,25 @@ func containsWorktreeWithPath(worktrees []shared.Entry, path string) bool {
 	}
 	return false
 }
+
+func TestRunWithContextPreservesExitStatus(t *testing.T) {
+	g := NewForInventory(t.Context(), t.TempDir(), nil)
+	_, err := g.RunWithContext(t.Context(), "rev-parse", "--verify", "HEAD")
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.NotZero(t, exit.ExitCode())
+}
+
+func TestRunWithContextKeepsOriginalErrorText(t *testing.T) {
+	dir := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "HEAD")
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	require.Error(t, cmd.Run())
+	_, err := NewForInventory(t.Context(), dir, nil).RunWithContext(t.Context(), "rev-parse", "--verify", "HEAD")
+	require.Error(t, err)
+	require.Equal(t, "git rev-parse --verify HEAD: "+stderr.String(), err.Error())
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"go.kenn.io/kit/fslink"
@@ -94,14 +95,29 @@ func (r *Repository) ObserveRegistration(ctx context.Context, path, identityFile
 	if strings.TrimSpace(string(inside)) != "true" {
 		return state, nil
 	}
-	paths, err := r.revParseAbsolute(ctx, path, "--show-toplevel", "--git-dir", "--git-common-dir")
-	if IsCheckoutAbsent(err) {
-		return state, nil
+	var paths []string
+	for _, option := range []string{"--show-toplevel", "--absolute-git-dir", "--git-common-dir"} {
+		out, err := r.run(ctx, path, "rev-parse", option)
+		if IsCheckoutAbsent(err) {
+			return state, nil
+		}
+		if err != nil {
+			return state, err
+		}
+		value := strings.TrimSuffix(string(out), "\n")
+		if runtime.GOOS == "windows" {
+			value = strings.TrimSuffix(value, "\r")
+		}
+		paths = append(paths, value)
 	}
-	if err != nil {
-		return state, err
+	if !filepath.IsAbs(paths[0]) || !filepath.IsAbs(paths[1]) {
+		return state, errors.New("unexpected registration path output")
 	}
-	state.Live = pathKey(paths[0]) == pathKey(path) && pathKey(paths[1]) == pathKey(state.GitDir) && pathKey(paths[2]) == pathKey(r.commonDir)
+	common := paths[2]
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(path, common)
+	}
+	state.Live = pathKey(paths[0]) == pathKey(path) && pathKey(paths[1]) == pathKey(state.GitDir) && pathKey(common) == pathKey(r.commonDir)
 	return state, nil
 }
 

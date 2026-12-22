@@ -211,28 +211,29 @@ func (e *sshClientExitError) Error() string {
 }
 func (e *sshClientExitError) ExitCode() int { return e.code }
 
-func runSSHExec(cmd *cobra.Command, args []string) (returnErr error) {
+func runSSHExec(cmd *cobra.Command, args []string) error {
+	target := kwt.SSHTarget{Hostname: args[0], User: sshExecUser, Port: sshExecPort}
+	return runLeasedSSHCommand(cmd, target, kwt.SSHHostKeyPolicy(sshExecHostKeyPolicy), sshExecRouteIdentity, sshExecQuiet, sshExecJSON, "ssh exec", args[1:])
+}
+
+func runLeasedSSHCommand(cmd *cobra.Command, target kwt.SSHTarget, policy kwt.SSHHostKeyPolicy, routeIdentity string, quiet, jsonOutput bool, prefix string, remote []string) (returnErr error) {
 	ctx := commandContext(cmd)
 	clientStarted := false
-	target := kwt.SSHTarget{Hostname: args[0], User: sshExecUser, Port: sshExecPort}
-	snapshot, result, control, err := acquireShortSSHLease(
-		cmd, target, kwt.SSHHostKeyPolicy(sshExecHostKeyPolicy),
-		sshExecRouteIdentity, sshExecQuiet,
-	)
+	snapshot, result, control, err := acquireShortSSHLease(cmd, target, policy, routeIdentity, quiet)
 	if err != nil {
-		return writeSSHClientFailure(cmd, "ssh exec", sshExecJSON, err)
+		return writeSSHClientFailure(cmd, prefix, jsonOutput, err)
 	}
 	defer func() {
 		if returnErr != nil && !isSSHClientExit(returnErr) {
 			returnErr = writeSSHClientFailure(
-				cmd, "ssh exec", sshExecJSON && !clientStarted, returnErr,
+				cmd, prefix, jsonOutput && !clientStarted, returnErr,
 			)
 		}
 		if releaseErr := releaseShortSSHLease(ctx, control, result.LeaseID); releaseErr != nil {
-			returnErr = errors.Join(
-				returnErr,
-				writeSSHClientFailure(cmd, "ssh exec", false, releaseErr),
-			)
+			cleanupErr := writeSSHClientFailure(cmd, prefix, false, releaseErr)
+			if prefix != "exec --on" || !clientStarted || (returnErr != nil && !isSSHClientExit(returnErr)) {
+				returnErr = errors.Join(returnErr, cleanupErr)
+			}
 		}
 	}()
 	workingDirectory, environment, err := captureSSHClientProcess()
@@ -241,7 +242,7 @@ func runSSHExec(cmd *cobra.Command, args []string) (returnErr error) {
 	}
 	arguments := append([]string(nil), result.Arguments...)
 	arguments = append(arguments, sshExecutionDestination(snapshot))
-	arguments = append(arguments, args[1:]...)
+	arguments = append(arguments, remote...)
 	exitCode, started, err := runShortSSHClient(
 		ctx, control, result.LeaseID,
 		func(processContext context.Context) (int, bool, error) {

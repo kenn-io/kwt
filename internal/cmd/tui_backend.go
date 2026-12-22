@@ -66,7 +66,6 @@ type tuiBackend struct {
 	unregisterWorkspace       func(name string) error
 	readFleetState            func(context.Context, *models.Config) (fleet.FleetState, error)
 	loadTargetConfig          func(string, bool) (*models.Config, error)
-	acknowledgeRemoteSource   func(string) error
 	now                       func() time.Time
 	queryInventory            func(context.Context, kwt.Request, bool, io.Writer) (kwt.Result, error)
 	removeWorktree            func(context.Context, kwt.RemovalRequest) (kwt.RemovalResult, error)
@@ -133,21 +132,20 @@ func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBacken
 			sessions.ResolveAllBestEffort,
 			tmuxDiagnosticReporter(os.Stderr),
 		),
-		liveEndpoints:           sessions.LiveEndpoints,
-		resolveLive:             sessions.ResolveLive,
-		ensureDirectory:         directoryEstablisher(sessions),
-		ensureWorktree:          sessions.EstablishWithGeneration,
-		attachSession:           sessions.Attach,
-		prepareResidentAttach:   sessions.PrepareResidentAttach,
-		registerProject:         registerProjectWithLifecycle,
-		registerWorkspace:       config.RegisterWorkspace,
-		unregisterWorkspace:     config.UnregisterWorkspace,
-		readFleetState:          readTUIFleetState,
-		acknowledgeRemoteSource: acknowledgeRemoteSourcePath,
-		removeWorktree:          removeDaemonWorktree,
-		resolveRemovalRoot:      repositoryRootForRowWithConfig,
-		runProjectOperation:     runTUIProjectOperation,
-		now:                     time.Now,
+		liveEndpoints:         sessions.LiveEndpoints,
+		resolveLive:           sessions.ResolveLive,
+		ensureDirectory:       directoryEstablisher(sessions),
+		ensureWorktree:        sessions.EstablishWithGeneration,
+		attachSession:         sessions.Attach,
+		prepareResidentAttach: sessions.PrepareResidentAttach,
+		registerProject:       registerProjectWithLifecycle,
+		registerWorkspace:     config.RegisterWorkspace,
+		unregisterWorkspace:   config.UnregisterWorkspace,
+		readFleetState:        readTUIFleetState,
+		removeWorktree:        removeDaemonWorktree,
+		resolveRemovalRoot:    repositoryRootForRowWithConfig,
+		runProjectOperation:   runTUIProjectOperation,
+		now:                   time.Now,
 	}
 	backend.cleanupEndpoint = sessions.KillMatching
 	backend.killProtectedEndpoint = backend.killProtectedTUIEndpoint
@@ -2121,10 +2119,9 @@ func (b *tuiBackend) OpenExistingResident(
 ) (*exec.Cmd, error) {
 	b.mu.Lock()
 	resolveLive := b.resolveLive
-	acknowledge := b.acknowledgeRemoteSource
 	prepare := b.prepareResidentAttach
 	b.mu.Unlock()
-	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, resolveLive, acknowledge)
+	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, resolveLive)
 	if err != nil {
 		return nil, err
 	}
@@ -2140,10 +2137,9 @@ func (b *tuiBackend) AttachOutsideTmux(ctx context.Context, row dashboard.Row, l
 func (b *tuiBackend) AttachExistingOutsideTmux(ctx context.Context, row dashboard.Row) error {
 	b.mu.Lock()
 	resolveLive := b.resolveLive
-	acknowledge := b.acknowledgeRemoteSource
 	attach := b.attachSession
 	b.mu.Unlock()
-	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, resolveLive, acknowledge)
+	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, resolveLive)
 	if err != nil {
 		return err
 	}
@@ -2154,7 +2150,6 @@ func resolveExistingWorkspaceEndpoint(
 	ctx context.Context,
 	row dashboard.Row,
 	resolveLive func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error),
-	acknowledge func(string) error,
 ) (workspaceRuntime.Endpoint, error) {
 	if row.Entry == nil && row.Workspace == nil {
 		return workspaceRuntime.Endpoint{}, fmt.Errorf("no worktree selected")
@@ -2166,11 +2161,6 @@ func resolveExistingWorkspaceEndpoint(
 	workspacePath := rowPaneRoot(row)
 	if err := rejectProtectedWorkspaceOpen(ctx, workspacePath, generation); err != nil {
 		return workspaceRuntime.Endpoint{}, err
-	}
-	if acknowledge != nil {
-		if err := acknowledge(workspacePath); err != nil {
-			return workspaceRuntime.Endpoint{}, err
-		}
 	}
 	if row.SessionName == "" {
 		return workspaceRuntime.Endpoint{}, fmt.Errorf("cached workspace has no session name")
@@ -2189,6 +2179,17 @@ func resolveExistingWorkspaceEndpoint(
 	if row.Endpoint.IsCore() && (!endpoint.IsCore() || endpoint.Address != row.Endpoint.Address || endpoint.CreatedMS != row.Endpoint.CreatedMS) {
 		return workspaceRuntime.Endpoint{}, fmt.Errorf("cached Core workspace was replaced; refresh before attaching")
 	}
+	if row.Entry != nil && generation != "" {
+		err := runGuardedWorktreeOperation(ctx, workspacePath, func(mainPath string, _ []models.Project) error {
+			return withCurrentWorktreeIdentity(ctx, mainPath, workspacePath, generation, func() error {
+				return recordOpenedWorktree(ctx, workspacePath, generation)
+			})
+		})
+		if err != nil {
+			return workspaceRuntime.Endpoint{}, err
+		}
+	}
+
 	return endpoint, nil
 }
 
@@ -2240,9 +2241,6 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 	if err := rejectProtectedWorkspaceOpen(ctx, rowPaneRoot(row), generation); err != nil {
 		return workspaceRuntime.Endpoint{}, err
 	}
-	if err := b.acknowledgeRemoteSource(rowPaneRoot(row)); err != nil {
-		return workspaceRuntime.Endpoint{}, err
-	}
 	layout, err := b.resolveLayout(row, layoutName, interactive)
 	if err != nil {
 		return workspaceRuntime.Endpoint{}, err
@@ -2277,6 +2275,9 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 			endpoint, establishErr = b.ensureWorktree(
 				ctx, sessionName, row.Entry.Path, row.Entry.Generation, layout,
 			)
+			if establishErr == nil {
+				establishErr = recordOpenedWorktree(ctx, row.Entry.Path, row.Entry.Generation)
+			}
 			return establishErr
 		},
 	)

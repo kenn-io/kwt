@@ -88,6 +88,7 @@ kwt pr import 17 --project github.com/acme/widget \
 kwt sync status
 kwt exec fix/parser-race -- go test ./internal/parser
 kwt exec --relative feature -- go test ./...
+kwt exec --on devbox widget:feature -- go test ./...
 kwt exec --temp --rev HEAD -- go test ./internal/parser
 kwt doctor
 kwt prune --merged --dry-run
@@ -113,6 +114,52 @@ Both worktrees must be registered in the same Git repository, even with
 `--global`. If the directory is missing, is a file, or resolves outside the
 target worktree, the command fails before launch. Only a caller at the root
 can map to the target root. You cannot combine `--relative` with `--temp`.
+
+`kwt exec --on HOST project:branch -- command [args...]` runs at the root
+of one existing checkout on the SSH host. Both names must match exactly.
+The host needs kwt on its non-interactive shell's PATH. Supply an SSH host
+alias or hostname only; user and port come from SSH config. The command defaults
+to the same strict host-key policy as `kwt ssh exec`, which requires a known
+key. Use `--host-key-policy review` with `--on` to review an unknown host key
+interactively before trusting it.
+
+On the host, register the project with `kwt projects add <path>` using an
+absolute path. The checkout needs a reviewed registry entry with a branch,
+absolute worktree path and existing current generation. It must be a live Git
+worktree of that project. The project path itself must be an absolute,
+normalized live checkout. Selection uses the checkout's exact Git registration
+and registry path, regardless of repository identity. Before launch, kwt checks
+that the checkout points to its registered Git directory and retains its existing
+generation; exec does not create a generation or review a checkout. Exactly one live member
+entry may match; stale or unrelated records do not count toward ambiguity.
+
+With a canonical network origin, `kwt add --expires <duration> <branch>` records
+these fields for a new checkout, which qualifies until its expiry. An already
+reviewed complete entry without an expiry also qualifies. For an unregistered Git worktree with an existing generation, inspect its contents
+first and explicitly open it on the host to record review without an expiry.
+Opening the same checkout generation again refreshes its branch and fills in a
+canonical repository identity when the origin provides one, while retaining
+other registry metadata. Opening does not replace an entry for another or
+missing generation; these entries remain available for local opens but do not
+qualify for remote execution. This also applies to `kwt open --start-session`. If the
+session opens but recording its review fails, kwt reports the failure; fix the
+registry and open it again to retry. Only a successful, generation-guarded
+worktree open records review; opening a directory workspace does not.
+
+Missing, ambiguous, unreviewed, expired and changed checkouts are refused.
+Reviewed pull-request workspaces can run commands directly; `kwt pr attach`
+attaches to their protected sessions separately.
+There is no file transfer, creation, setup or picker. You cannot combine
+`--on` with `--global`, `--relative`, `--stay` or `--temp`.
+The encoded request is limited to 16 KiB and is visible in process listings.
+Send secrets and large inputs on stdin. The command's output and exit code
+pass through. If the host lacks the helper, kwt reports the failure once.
+When a helper refusal and a child failure have the same exit code, stderr
+distinguishes them.
+The host strips `KWT_GITHUB_TOKEN`, `KWT_FLEET_TOKEN`, the globally configured
+fleet token variable and Git repository routing variables from the command's
+environment.
+Disconnecting the client does not guarantee that the host process exits.
 
 `kwt exec --temp [--rev REV] [--keep] -- command [args...]` runs the command
 at the root of a private, detached Git worktree. It resolves `REV` once

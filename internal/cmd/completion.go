@@ -123,6 +123,9 @@ func getGlobalWorktreeCompletions(_ *cobra.Command, args []string, toComplete st
 
 	var completions []string
 	for _, entry := range entries {
+		if entry.Repository == "" || entry.Branch == "" {
+			continue
+		}
 		fullName := fmt.Sprintf("%s:%s", entry.Repository, entry.Branch)
 		if strings.HasPrefix(fullName, toComplete) || strings.HasPrefix(entry.Repository, toComplete) || strings.HasPrefix(entry.Branch, toComplete) {
 			completions = append(completions, fmt.Sprintf("%s\tPath: %s", fullName, entry.Path))
