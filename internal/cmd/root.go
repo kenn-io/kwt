@@ -83,7 +83,7 @@ func Execute() {
 	// killed while waiting loses its state change, so the hook skips it.
 	// Folder browsing is read-only and must also skip initialization and migration.
 	if cmd, _, err := rootCmd.Find(os.Args[1:]); err == nil &&
-		(cmd == agentHookRunCmd || cmd == workspaceBrowseCmd || sessionSkipsConfig(cmd) || isHerdrRunHelper(cmd)) {
+		(cmd == agentHookRunCmd || cmd == workspaceBrowseCmd || cmd == landCmd || sessionSkipsConfig(cmd) || isHerdrRunHelper(cmd)) {
 		skipConfigInit = true
 	}
 	err := rootCmd.Execute()
