@@ -502,6 +502,33 @@ When `kwt add -b` creates a branch, it fetches `origin` and starts from its
 default branch. If that remote base is unavailable, it falls back to local
 `main`, then `master`, then the branch checked out in the primary worktree.
 
+To start at the current checkout's `HEAD` and bring selected changes along,
+pass `--take` with `-b` (repeatable):
+
+```sh
+kwt add -b spike --take :pkg --take .:README.md
+```
+
+Use `:PATH` for the staged version and `.:PATH` for the version on disk. The
+example above takes the staged files under `pkg` and the version of `README.md`
+on disk. Both arrive unstaged before setup or workspace launch, and kwt does not
+write to the source checkout's files or index. Disk selections include untracked
+files except ignored ones; explicitly selecting an ignored, untracked path
+fails. Git clean/checkout filters and line-ending conversion apply, so lossy
+filters can change the resulting bytes.
+
+Use literal paths from the repository root with forward slashes. Omit the
+path (`:` or `.:`) to select the whole checkout. Paths cannot overlap or
+contain `.` or `..` components. kwt captures the selection before it creates the
+worktree, so later edits to the source are not included. An unmerged index stops
+before worktree creation. A conflicting `copy_files` match removes the new
+worktree and branch and runs no setup. Disk selections reject paths marked
+assume-unchanged or skip-worktree. In a sparse checkout, kwt omits staged
+changes outside the sparse area from the new worktree without a message.
+Submodule changes are not supported. You cannot combine `--take` with `--from`
+or `-i`. If kwt cannot establish checkout identity, it keeps the worktree
+without applying the selection or running setup.
+
 `kwt add <branch>` checks out an existing local branch. Use
 `kwt add --from <remote-ref> <branch>` when a remote candidate must become a
 local tracking branch. Shorthand such as `origin/topic` is accepted, but kwt

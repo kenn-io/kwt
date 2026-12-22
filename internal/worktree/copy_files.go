@@ -13,16 +13,26 @@ import (
 // CopyFilesWithGlob copies files from srcRoot to dstRoot, supporting glob patterns and preserving directory structure.
 // Errors are returned for each failed copy, but copying continues for all files.
 func CopyFilesWithGlob(fs filesystem.FileSystemInterface, srcRoot, dstRoot string, patterns []string) []error {
+	if len(patterns) == 0 {
+		return nil
+	}
+	// A symlink in the checkout must not send a copy outside it.
+	root, err := os.OpenRoot(dstRoot)
+	if err != nil {
+		return []error{fmt.Errorf("open copy destination %q: %w", dstRoot, err)}
+	}
+	defer root.Close()
+
 	var errs []error
 	for _, pattern := range patterns {
-		patternErrs := copyFilesForPattern(fs, srcRoot, dstRoot, pattern)
+		patternErrs := copyFilesForPattern(fs, srcRoot, root, pattern)
 		errs = append(errs, patternErrs...)
 	}
 	return errs
 }
 
 // copyFilesForPattern processes a single glob pattern and copies matching files.
-func copyFilesForPattern(fs filesystem.FileSystemInterface, srcRoot, dstRoot, pattern string) []error {
+func copyFilesForPattern(fs filesystem.FileSystemInterface, srcRoot string, root *os.Root, pattern string) []error {
 	var errs []error
 
 	// matches are relative paths from srcRoot
@@ -32,6 +42,11 @@ func copyFilesForPattern(fs filesystem.FileSystemInterface, srcRoot, dstRoot, pa
 	}
 
 	for _, relPath := range matches {
+		// A linked worktree's .git is a file. Writing over it, directly or through
+		// a symlink, would point the new checkout at the source's branch and index.
+		if isGitPointer(root, relPath) {
+			continue
+		}
 		srcPath := filepath.Join(srcRoot, relPath)
 		info, err := fs.Stat(srcPath)
 		if err != nil {
@@ -42,7 +57,7 @@ func copyFilesForPattern(fs filesystem.FileSystemInterface, srcRoot, dstRoot, pa
 			continue
 		}
 
-		if err := copySingleFile(fs, srcRoot, dstRoot, srcPath); err != nil {
+		if err := copySingleFile(fs, root, srcPath, relPath); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -50,15 +65,20 @@ func copyFilesForPattern(fs filesystem.FileSystemInterface, srcRoot, dstRoot, pa
 	return errs
 }
 
-// copySingleFile copies a single file from srcPath to the corresponding path under dstRoot.
-func copySingleFile(fs filesystem.FileSystemInterface, srcRoot, dstRoot, srcPath string) (retErr error) {
-	relPath, err := filepath.Rel(srcRoot, srcPath)
+// isGitPointer reports whether writing relPath would replace root's .git.
+func isGitPointer(root *os.Root, relPath string) bool {
+	pointer, err := root.Stat(".git")
 	if err != nil {
-		return fmt.Errorf("compute relative path for %q: %w", srcPath, err)
+		return relPath == ".git"
 	}
+	dst, err := root.Stat(relPath)
+	return err == nil && os.SameFile(pointer, dst)
+}
 
-	dstPath := filepath.Join(dstRoot, relPath)
-	if err := fs.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
+// copySingleFile copies a single file from srcPath to relPath under root.
+func copySingleFile(fs filesystem.FileSystemInterface, root *os.Root, srcPath, relPath string) (retErr error) {
+	dstPath := filepath.Join(root.Name(), relPath)
+	if err := root.MkdirAll(filepath.Dir(relPath), 0755); err != nil {
 		return fmt.Errorf("create directory for %q: %w", dstPath, err)
 	}
 
@@ -72,7 +92,7 @@ func copySingleFile(fs filesystem.FileSystemInterface, srcRoot, dstRoot, srcPath
 		}
 	}()
 
-	dstFile, err := fs.Create(dstPath)
+	dstFile, err := root.Create(relPath)
 	if err != nil {
 		return fmt.Errorf("create destination file %q: %w", dstPath, err)
 	}

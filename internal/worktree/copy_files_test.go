@@ -3,8 +3,10 @@ package worktree
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/filesystem"
 )
 
@@ -109,6 +111,50 @@ func TestCopyFilesWithGlob(t *testing.T) {
 					t.Errorf("expected %s to NOT be copied", rel)
 				}
 			}
+		})
+	}
+}
+
+func TestCopyFilesStayInsideDestination(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	for _, tc := range []struct {
+		name, link string
+		inside     bool
+	}{
+		{"internal directory link", "alias", true},
+		{"external directory link", "alias", false},
+		{"external file link", "alias/file", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, dst, outside := t.TempDir(), t.TempDir(), t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(src, "alias"), 0755))
+			require.NoError(t, os.WriteFile(filepath.Join(src, "alias", "file"), []byte("copied"), 0644))
+			require.NoError(t, os.WriteFile(filepath.Join(outside, "file"), []byte("original"), 0644))
+			require.NoError(t, os.Mkdir(filepath.Join(dst, "real"), 0755))
+			target := outside
+			switch {
+			case tc.inside:
+				target = "real"
+			case tc.link == "alias/file":
+				require.NoError(t, os.Mkdir(filepath.Join(dst, "alias"), 0755))
+				target = filepath.Join(outside, "file")
+			}
+			require.NoError(t, os.Symlink(target, filepath.Join(dst, tc.link)))
+
+			errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"alias/*"})
+			if tc.inside {
+				require.Empty(t, errs)
+				got, err := os.ReadFile(filepath.Join(dst, "real", "file"))
+				require.NoError(t, err)
+				require.Equal(t, "copied", string(got))
+			} else {
+				require.Len(t, errs, 1)
+			}
+			got, err := os.ReadFile(filepath.Join(outside, "file"))
+			require.NoError(t, err)
+			require.Equal(t, "original", string(got))
 		})
 	}
 }
