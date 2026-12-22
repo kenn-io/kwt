@@ -1933,7 +1933,7 @@ unmanaged terminals. kwt does not install Core or change its settings.
 
 ```sh
 kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach | --json] [--auto-cleanup] "command"
-kwt herdr list [--all] [--include-unmanaged] [--json | --csv] [--watch]
+kwt herdr list [--all] [--include-unmanaged] [--json | --csv] [--agent-status] [--watch]
 kwt herdr attach [--pattern] <address-or-pattern>
 kwt herdr kill [[--pattern] <address-or-pattern> | --all] [--force] [--json]
 kwt herdr rename [--pattern] [--json] <address-or-pattern> -- <identifier>
@@ -1981,11 +1981,24 @@ means kwt lost confirmation of a change or could not write the result.
 A signal can also interrupt a change (exit 130 or 143). Inspect
 `kwt herdr list --all` before trying again. kwt never retries the change.
 
-`list` shows address, identifier, context, state, and launch directory. JSON
-includes the Core address, name, title, turn, labels, argv, cwd, state, creation
-timestamp, exit code, agent status (`state`, `kind`, `app`, `msg`, and `title`),
-and child `records` by ID when supplied by Core. Terminals started by kwt have
-`labels["kwt.managed"]` set to `"true"`. `--watch` prints the initial
+`list` shows address, identifier, context, process state, and launch directory.
+Use `kwt herdr list --watch --agent-status` to follow an agent while its process
+stays live. The table and CSV append `source`, `agent_state`, `kind`, `progress`,
+and `message`. A `kwt` child record supplies all five columns when present.
+Otherwise they show the `root` record, or stay blank if neither exists.
+Progress is a percentage. A blank value means no percentage was reported.
+Both formats escape control characters and literal backslashes in these new
+agent columns. The original columns retain their values.
+
+JSON includes agent status without `--agent-status`. It always includes
+`reported`, which stays true if a program clears a previous report. When
+available, `status_ms` gives the last change of the root status word in
+milliseconds since the epoch. It does not timestamp child records or progress
+updates. JSON includes the Core address, name, title, turn, labels,
+argv, cwd, process state, creation timestamp, exit code, root `status` and
+child `records` by ID. Each status can include `state`, `kind`, `app`, `title`,
+`progress` (including zero) and the original `msg`. Terminals started by kwt
+have `labels["kwt.managed"]` set to `"true"`. `--watch` prints the initial
 listing and prints it again when Core reports a change that alters the output;
 it stays quiet for heartbeats and stops on cancellation. Changes that arrive
 while it reads cost one more read, not one each. If Core goes away or a
