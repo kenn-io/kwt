@@ -15,9 +15,10 @@ packages, local daemon, tmux or Rex endpoints, and SSH leases should start with
 [Embed and connect kwt](../integrations/embedding.md). Pull-request imports have
 their own [automation contract](pull-requests.md).
 
-kwt requires Git 2.20 or newer. `kwt pr import` requires Git 2.42.0 or newer on
-macOS and Linux, or Git for Windows 2.53.0.windows.3 or newer. `kwt doctor` and
-the `kwt prune --expired` or `--merged` policies require Git 2.31 or newer:
+kwt requires Git 2.20 or newer. `kwt pr import` and `kwt exec --temp` require
+Git 2.42.0 or newer on macOS and Linux, or Git for Windows 2.53.0.windows.3 or
+newer. `kwt doctor` and the `kwt prune --expired` or `--merged` policies require
+Git 2.31 or newer:
 maintenance inventory relies on `git worktree list --expire`, and structural
 repair uses `git worktree repair`.
 Workspace attachment requires tmux 2.1 or newer. `kwt open --pane`,
@@ -42,7 +43,7 @@ underlying tmux error.
 | `kwt pr`         | Discover, import, and attach to GitHub pull requests.                            |
 | `kwt get`        | Print a matching worktree path.                                                  |
 | `kwt cd`         | Open a shell in a matching worktree.                                             |
-| `kwt exec`       | Run a command in a matching worktree.                                            |
+| `kwt exec`       | Run a command in an existing or temporary worktree.                              |
 | `kwt remove`     | Delete a worktree, optionally its branch.                                        |
 | `kwt doctor`     | Inspect or repair structural worktree consistency.                               |
 | `kwt prune`      | Remove live worktrees by an explicit policy.                                     |
@@ -84,6 +85,7 @@ kwt pr import 17 --project github.com/acme/widget \
   --start-session --json
 kwt sync status
 kwt exec fix/parser-race -- go test ./internal/parser
+kwt exec --temp --rev HEAD -- go test ./internal/parser
 kwt doctor
 kwt prune --merged --dry-run
 kwt workspace add ~/notes
@@ -100,6 +102,34 @@ kwt daemon restart
 kwt daemon stop
 kwt serve
 ```
+
+`kwt exec --temp [--rev REV] [--keep] -- command [args...]` runs the command
+at the root of a private, detached Git worktree. It resolves `REV` once
+(default `HEAD`), so uncommitted changes, untracked and ignored files, and
+uninitialized submodule contents stay out of the run. Each invocation gets
+its own files. There is no session, kwt setup, checkout hook, or tree-selected
+Git filter. Git LFS files therefore remain pointers. This mode requires Git
+2.42.0 or newer (Git for Windows 2.53.0.windows.3 or newer) and rejects
+incompatible worktree configuration. It enables `extensions.worktreeConfig` in
+the shared Git config, and that setting remains enabled after the temporary
+checkout is removed. kwt removes its built-in credential variables and the
+globally configured fleet token variable from checkout and command environments.
+Other environment variables, ports, databases, Git refs and files outside the
+checkout remain shared.
+
+Writes in the checkout are disposable. kwt forwards SIGTERM. Terminal SIGINT
+and SIGHUP reach the foreground command directly. SIGINT and SIGHUP sent only
+to kwt are not forwarded. kwt waits for the command and removes the checkout
+even if the command fails. Background processes are not stopped. Use `--keep`
+to retain the files. kwt also leaves the checkout alone if it
+cannot verify ownership, the directory changed, the worktree is locked,
+or HEAD moved or attached to a branch. It prints the retained path to
+stderr without changing the command’s exit status. Inspect it before removing
+it with `git worktree remove <path>`.
+kwt never deletes a branch during this cleanup. A crash or SIGKILL can leave a
+registered checkout; inspect it, then run `git worktree remove --force <path>`
+to remove it. If Git left it locked while initializing, unlock it first with
+`git worktree unlock <path>`.
 
 `kwt daemon start` replaces a compatible running daemon only when the invoking
 build is provably newer and `daemon.auto_restart` is `"newer"`. `kwt daemon

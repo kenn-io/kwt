@@ -93,15 +93,20 @@ func NewForInventory(
 func inventoryEnvironment(env, protectedNames []string) []string {
 	names := append(credentials.ProtectedNames(nil), protectedNames...)
 	filtered := credentials.StripEnvironment(env, names)
-	result := make([]string, 0, len(filtered)+1)
-	for _, entry := range filtered {
+	return append(WithoutRepositoryBindings(filtered), "GIT_TERMINAL_PROMPT=0")
+}
+
+// WithoutRepositoryBindings lets Git discover the checkout from a child's working directory.
+func WithoutRepositoryBindings(env []string) []string {
+	result := make([]string, 0, len(env)+1)
+	for _, entry := range env {
 		name, _, ok := strings.Cut(entry, "=")
 		if ok && isInventoryGitRedirect(name) {
 			continue
 		}
 		result = append(result, entry)
 	}
-	return append(result, "GIT_TERMINAL_PROMPT=0")
+	return result
 }
 
 func isInventoryGitRedirect(name string) bool {

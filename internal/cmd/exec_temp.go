@@ -1,0 +1,97 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
+	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/worktree"
+)
+
+func runExecTemp(ctx context.Context, args *execArgs) error {
+	snapshot, err := config.LoadGlobalSnapshot()
+	if err != nil {
+		return fmt.Errorf("load global credential policy: %w", err)
+	}
+	protected := credentials.ProtectedNames(snapshot.Config)
+	signals := make(chan os.Signal, 2)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(signals)
+	acquire, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type acquisition struct {
+		checkout *worktree.TemporaryCheckout
+		err      error
+	}
+	created := make(chan acquisition, 1)
+	go func() {
+		checkout, err := worktree.CreateTemporary(acquire, git.NewForInventory(acquire, "", protected), args.rev)
+		created <- acquisition{checkout, err}
+	}()
+	var result acquisition
+	var interrupted error
+	select {
+	case result = <-created:
+	case sig := <-signals:
+		interrupted = &signalExitError{code: 128 + int(sig.(syscall.Signal))}
+		cancel()
+		result = <-created
+	}
+	checkout, err := result.checkout, result.err
+	if err != nil {
+		return errors.Join(interrupted, err)
+	}
+	defer func() {
+		if args.keep {
+			fmt.Fprintln(os.Stderr, "kept temporary checkout:", checkout.Path())
+			return
+		}
+		// Cancellation of the command must not interrupt disposal of its writes.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := checkout.Discard(cleanup); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}()
+
+	if interrupted != nil {
+		return interrupted
+	}
+	select {
+	case sig := <-signals:
+		return &signalExitError{code: 128 + int(sig.(syscall.Signal))}
+	default:
+	}
+	child := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
+	child.Dir = checkout.Path()
+	child.Env = credentials.StripEnvironment(git.WithoutRepositoryBindings(child.Environ()), protected)
+	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := child.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+	for {
+		select {
+		case sig := <-signals:
+			if sig == syscall.SIGTERM {
+				_ = child.Process.Signal(sig)
+			}
+		case err := <-done:
+			if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+				if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+					return &signalExitError{code: 128 + int(status.Signal()), cause: err}
+				}
+			}
+			return err
+		}
+	}
+}
