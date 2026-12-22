@@ -42,9 +42,9 @@ func copyFilesForPattern(fs filesystem.FileSystemInterface, srcRoot string, root
 	}
 
 	for _, relPath := range matches {
-		// A linked worktree's .git is a file; copying it would point the new
-		// checkout at the source's branch and index.
-		if relPath == ".git" {
+		// A linked worktree's .git is a file. Writing over it, directly or through
+		// a symlink, would point the new checkout at the source's branch and index.
+		if isGitPointer(root, relPath) {
 			continue
 		}
 		srcPath := filepath.Join(srcRoot, relPath)
@@ -63,6 +63,16 @@ func copyFilesForPattern(fs filesystem.FileSystemInterface, srcRoot string, root
 	}
 
 	return errs
+}
+
+// isGitPointer reports whether writing relPath would replace root's .git.
+func isGitPointer(root *os.Root, relPath string) bool {
+	pointer, err := root.Stat(".git")
+	if err != nil {
+		return relPath == ".git"
+	}
+	dst, err := root.Stat(relPath)
+	return err == nil && os.SameFile(pointer, dst)
 }
 
 // copySingleFile copies a single file from srcPath to relPath under root.

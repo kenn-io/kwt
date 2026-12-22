@@ -371,8 +371,19 @@ func TestTakeKeepsOwnGitFile(t *testing.T) {
 	_, err := bare.RunWithContext(t.Context(), "worktree", "add", primary, "main")
 	require.NoError(t, err)
 	file := filepath.Join(primary, "README.md")
+	primaryGit := git.NewWithContext(t.Context(), primary)
+	copies := []string{".*"}
+	if runtime.GOOS != "windows" {
+		// A tracked link leads to the same .git file under another name.
+		require.NoError(t, os.Symlink(".git", filepath.Join(primary, "pointer")))
+		_, err = primaryGit.RunWithContext(t.Context(), "add", "pointer")
+		require.NoError(t, err)
+		_, err = primaryGit.RunWithContext(t.Context(), "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "link")
+		require.NoError(t, err)
+		copies = append(copies, "pointer")
+	}
 	require.NoError(t, os.WriteFile(file, []byte("selected"), 0644))
-	m := New(git.NewWithContext(t.Context(), primary), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{".*"}}}})
+	m := New(primaryGit, &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: copies}}})
 	dst := filepath.Join(root, "take")
 	_, err = m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{".:README.md"}})
 	require.NoError(t, err)
