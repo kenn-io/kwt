@@ -355,6 +355,23 @@ func TestAttachRefusesProtectedWorkspace(t *testing.T) {
 	}
 }
 
+func TestAttachRefusesMissingAddress(t *testing.T) {
+	fake := StartFakeCore(t)
+	client, attached := standaloneClient(t, fake)
+	err := client.Attach(t.Context(), "t7")
+	if err == nil || !strings.Contains(err.Error(), `no matching Core terminal at "t7"; use --pattern to search labels and names`) || !hc.IsKind(err, "not_found") {
+		t.Fatalf("missing address error = %v", err)
+	}
+	if len(*attached) != 0 || fake.Calls("terminal.get") != 1 {
+		t.Fatalf("missing address attached = %v; terminal.get calls = %d", *attached, fake.Calls("terminal.get"))
+	}
+	fake.Fail("terminal.get", &RPCError{Kind: "unavailable", Message: "unavailable"})
+	err = client.Attach(t.Context(), "t7")
+	if !hc.IsKind(err, "unavailable") || strings.Contains(err.Error(), "--pattern") || len(*attached) != 0 {
+		t.Errorf("attach while Core is unavailable = %v, attached %v", err, *attached)
+	}
+}
+
 func TestResolveExactAddressWinsAndAmbiguityFails(t *testing.T) {
 	terminals := []Terminal{{Address: "t1", Labels: map[string]string{labelIdentifier: "auth"}}, {Address: "t2", Labels: map[string]string{labelIdentifier: "auth-tests"}}}
 	got, err := Resolve(terminals, "t1", false)
@@ -371,6 +388,55 @@ func TestResolveExactAddressWinsAndAmbiguityFails(t *testing.T) {
 	}
 	if _, err := Resolve(terminals, "missing", false); err == nil {
 		t.Fatal("unmatched pattern resolved")
+	}
+}
+
+func TestPendingLaunch(t *testing.T) {
+	for _, next := range []string{"live", "exited"} {
+		t.Run(next, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			terminal := fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true", labelIdentifier: "build"}})
+			client, attached := standaloneClient(t, fake)
+			list, err := client.List(t.Context(), false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected, err := Resolve(list, "build", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake.Update(terminal.Address, func(t *Terminal) { t.State, t.Reason = "finished", "spawn_pending" })
+			for _, action := range []func(context.Context, string) error{client.Attach, client.Kill} {
+				err := action(t.Context(), selected.Address)
+				if err == nil || !strings.Contains(err.Error(), "pending") || !strings.Contains(err.Error(), "hc get t7") || strings.Contains(err.Error(), "finished") {
+					t.Errorf("pending launch: %v", err)
+				}
+			}
+			if len(*attached) != 0 || fake.Calls("terminal.kill") != 0 || fake.Calls("terminal.rm") != 0 || fake.Calls("terminal.run") != 0 {
+				t.Fatal("acted on pending terminal")
+			}
+			if next == "live" {
+				fake.Update(terminal.Address, func(t *Terminal) { t.State, t.Reason = "live", "" })
+				if err := client.Attach(t.Context(), terminal.Address); err != nil || !slices.Equal(*attached, []string{"t7"}) {
+					t.Fatalf("live attach: %v %v", err, *attached)
+				}
+			} else {
+				fake.Finish(terminal.Address)
+				if err := client.Attach(t.Context(), terminal.Address); err == nil || !strings.Contains(err.Error(), "finished") || len(*attached) != 0 {
+					t.Fatalf("finished attach: %v %v", err, *attached)
+				}
+			}
+			if err := client.Kill(t.Context(), terminal.Address); err != nil {
+				t.Fatal(err)
+			}
+			wantStops := 0
+			if next == "live" {
+				wantStops = 1
+			}
+			if fake.Calls("terminal.kill") != wantStops || fake.Calls("terminal.rm") != 1 || len(fake.Terminals()) != 0 {
+				t.Fatalf("stops %d removals %d", fake.Calls("terminal.kill"), fake.Calls("terminal.rm"))
+			}
+		})
 	}
 }
 

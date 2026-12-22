@@ -22,6 +22,7 @@ type fakeHerdrClient struct {
 	opts          herdrcore.RunOptions
 	listUnmanaged bool
 	attached      string
+	attachErr     error
 	killed        []string
 	renameAddress string
 	renameID      string
@@ -43,8 +44,11 @@ func (f *fakeHerdrClient) Watch(ctx context.Context, all, unmanaged bool, change
 }
 
 func (f *fakeHerdrClient) Attach(ctx context.Context, address string) error {
+	if f.err != nil {
+		return f.err
+	}
 	f.attached = address
-	return f.err
+	return f.attachErr
 }
 func (f *fakeHerdrClient) Kill(ctx context.Context, address string) error {
 	f.killed = append(f.killed, address)
@@ -73,6 +77,9 @@ func TestHerdrTerminalSelectors(t *testing.T) {
 				if tc.exact {
 					f.sessions = append(f.sessions, herdrcore.Terminal{Address: "t7"})
 				}
+				if action == "attach" && !tc.exact {
+					f.attachErr = errors.New("terminal not found")
+				}
 				args := append([]string{action}, tc.args...)
 				switch action {
 				case "rename":
@@ -84,6 +91,11 @@ func TestHerdrTerminalSelectors(t *testing.T) {
 				cmd.SetContext(t.Context())
 				cmd.SetArgs(args)
 				err := cmd.Execute()
+				if f.attachErr != nil {
+					require.ErrorIs(t, err, f.attachErr)
+					assert.Equal(t, "t7", f.attached)
+					return
+				}
 				if tc.want == "" {
 					assert.EqualError(t, err, `no matching Core terminal at "t7"; use --pattern to search labels and names`)
 					assert.Empty(t, f.attached)
@@ -251,6 +263,16 @@ func TestHerdrKillConfirmationAndAmbiguity(t *testing.T) {
 	}
 }
 
+func TestHerdrAttachPendingOutsideLiveList(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	f := &fakeHerdrClient{attachErr: errors.New("launch pending; inspect with hc get t7")}
+	cmd := newHerdrCommand(f)
+	cmd.SetContext(t.Context())
+	cmd.SetArgs([]string{"attach", "t7"})
+	require.ErrorIs(t, cmd.Execute(), f.attachErr)
+	assert.Equal(t, "t7", f.attached)
+}
+
 func TestHerdrAttachPropagatesFailure(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
 	f := &fakeHerdrClient{err: errors.New("core unavailable")}
@@ -378,7 +400,7 @@ func TestHerdrAttachRefusesProtectedWorkspace(t *testing.T) {
 	cmd := newHerdrCommand(f)
 	cmd.SetContext(t.Context())
 	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetArgs([]string{"attach", "t91"})
+	cmd.SetArgs([]string{"attach", "protected-workspace"})
 	require.ErrorContains(t, cmd.Execute(), "pr attach")
 	assert.Empty(t, f.attached)
 }
