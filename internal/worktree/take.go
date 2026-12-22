@@ -342,7 +342,7 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, copi
 	}
 	if _, err := run("read-tree", "-m", "-u", head, strings.TrimSpace(string(tree))); err != nil {
 		if copied && ctx.Err() == nil {
-			return fmt.Errorf("%w\nIf copy_files also writes a file Git names here, copy it or take it, not both.", err)
+			return fmt.Errorf("%w\nIf copy_files also writes a file Git names here, copy it or take it, not both", err)
 		}
 		return err
 	}
