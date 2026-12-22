@@ -124,13 +124,14 @@ target at one concurrency level in one round. Each worker records these phases:
 | `checkout`       | Creating the worktree or claiming the spare.                                                                                                      |
 | `setup`          | Copying the ignored `deps` directory.                                                                                                             |
 | `command`        | Running a child process that rewrites one file and checks dependency sizes.                                                                       |
-| `to_first_check` | Sum of `prepare`, `checkout`, `setup`, and `command`.                                                                                             |
+| `to_first_check` | Elapsed time from the start of the worker's first phase to the end of `command`, including any wait for other workers to finish `prepare`.        |
 | `inventory`      | Listing worktrees.                                                                                                                                |
 | `cleanup`        | Removing the worktree.                                                                                                                            |
 
-Because `to_first_check` includes `prepare`, subtract `prepare` to see what a
-caller waits for when a spare is already prepared. `wall` covers a whole group
-of workers and leaves out the untimed content check.
+For warm spares, `to_first_check` includes `prepare` and any wait for other
+workers. To see what a caller waits for when a spare is already prepared, add
+`checkout`, `setup`, and `command`. `wall` covers a whole group of workers and
+leaves out the untimed content check.
 
 When reading results:
 

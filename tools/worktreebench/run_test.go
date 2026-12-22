@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -279,7 +280,8 @@ func TestGroupClock(t *testing.T) {
 			if name == "git" && (group.Wall != 12 || group.Inspection != 1) {
 				t.Fatalf("group=%+v", group)
 			}
-			if name == "kwt-shared-warm" && samples[0].Phases["to_first_check"] != 4 {
+			// Seven ticks from the first of eight reads to the last, gaps between phases included.
+			if name == "kwt-shared-warm" && samples[0].Phases["to_first_check"] != 7 {
 				t.Fatalf("samples=%+v", samples)
 			}
 		})
@@ -385,24 +387,37 @@ func TestInFlightCancellationCleansAcquiredCheckout(t *testing.T) {
 	}
 }
 
-// Claims must not start while another worker is still filling its spare.
-func TestWarmClaimsStartAfterEverySpareIsReady(t *testing.T) {
-	const workers = 4
+// Holding back the last preparation must hold back every claim.
+func TestWarmClaimsWaitForEverySpare(t *testing.T) {
 	f, target := newTestTarget(t, "kwt-shared-warm")
-	var registered [workers]int
-	var next atomic.Int64
-	_, group, err := runGroup(t.Context(), target, workers, time.Now, func(_ context.Context, path, id string) error {
-		entries, err := os.ReadDir(filepath.Join(f.Repo, ".git", "worktrees"))
-		if err != nil {
-			return err
+	synctest.Test(t, func(t *testing.T) {
+		const workers = 2
+		lastPrepared, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		var reads atomic.Int64
+		clock := func() time.Time {
+			// One read starts the group, then each preparation reads twice.
+			if reads.Add(1) == 1+2*workers {
+				close(lastPrepared)
+				<-release
+			}
+			return time.Now()
 		}
-		registered[next.Add(1)-1] = len(entries)
-		return checkChild(path, f.Manifest, id)
+		var group groupMetrics
+		var err error
+		go func() {
+			defer close(done)
+			_, group, err = runGroup(t.Context(), target, workers, clock, func(_ context.Context, path, id string) error { return checkChild(path, f.Manifest, id) })
+		}()
+		<-lastPrepared
+		synctest.Wait()
+		claimed, readErr := os.ReadDir(filepath.Join(f.Root, "dest"))
+		close(release)
+		<-done
+		if readErr != nil || err != nil || group.Failed {
+			t.Fatalf("group=%+v err=%v read=%v", group, err, readErr)
+		}
+		if len(claimed) != 0 {
+			t.Fatalf("%d claims started before every spare was ready", len(claimed))
+		}
 	})
-	if err != nil || group.Failed {
-		t.Fatalf("group=%+v err=%v", group, err)
-	}
-	if registered != [workers]int{4, 4, 4, 4} {
-		t.Fatalf("worktrees registered at each first check = %v, want all 4", registered)
-	}
 }

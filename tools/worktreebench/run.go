@@ -32,10 +32,15 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 		go func(i int) {
 			defer wg.Done()
 			s, l := &samples[i], &ledgers[i]
+			var first, last time.Time
 			phase := func(name string, fn func() error) bool {
 				begin := clock()
+				if first.IsZero() {
+					first = begin
+				}
 				err := fn()
-				s.Phases[name] = int64(clock().Sub(begin))
+				last = clock()
+				s.Phases[name] = int64(last.Sub(begin))
 				if err != nil {
 					s.Failed = true
 					s.Reason, s.Error = name, err.Error()
@@ -67,7 +72,8 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 			if !phase("command", func() error { return command(ctx, l.path, id) }) {
 				return
 			}
-			s.Phases["to_first_check"] = s.Phases["prepare"] + s.Phases["checkout"] + s.Phases["setup"] + s.Phases["command"]
+			// Elapsed time, because the phases leave out the wait for other spares.
+			s.Phases["to_first_check"] = int64(last.Sub(first))
 			phase("inventory", func() error { _, err := t.inventory(ctx); return err })
 		}(i)
 	}
