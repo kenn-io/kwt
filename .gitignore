@@ -39,5 +39,3 @@ go.work.sum
 
 # gotestsum results written by CI test steps
 /gotestsum/
-
-/.roborev/
