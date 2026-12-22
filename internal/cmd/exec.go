@@ -25,7 +25,7 @@ var (
 )
 
 var execCmd = &cobra.Command{
-	Use:                "exec [--relative] [pattern] -- command [args...]\n  kwt exec --temp [--rev REV] [--keep] -- command [args...]",
+	Use:                "exec [--relative] [pattern] -- command [args...]\n  kwt exec --on HOST project:branch -- command [args...]\n  kwt exec --temp [--rev REV] [--keep] -- command [args...]",
 	Short:              "Execute command in worktree directory",
 	DisableFlagParsing: true,
 	Long: `Execute a command in a worktree directory without changing the current directory.
@@ -34,6 +34,9 @@ The command runs in a subshell with the working directory set to the selected wo
 With --relative, use the matching directory in another worktree of this repository.
 The directory must exist and resolve inside that worktree. --stay uses it too.
 Use -- to separate kwt arguments from the command to execute.
+
+With --on, use one exact, reviewed registry entry on the named SSH host.
+The host must already have kwt and the checkout. Put secrets on stdin.
 
 With --temp, run in a private detached checkout of the selected commit without
 session or worktree setup. Writes are disposable. Ports and databases are shared.
@@ -46,6 +49,9 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
   
   # Run tests in the same module on another branch
   kwt exec --relative feature -- go test ./...
+
+  # Run in a registered checkout on a build host
+  kwt exec --on devbox project:feature -- go test ./...
 
   # Test a commit without touching local edits
   kwt exec --temp --rev HEAD -- go test ./...
@@ -84,6 +90,8 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 
 func init() {
 	rootCmd.AddCommand(execCmd)
+	execCmd.Flags().String("host-key-policy", "strict", "SSH host key policy with --on: strict or review")
+	execCmd.Flags().String("on", "", "Run in an existing reviewed checkout on this SSH host")
 	execCmd.Flags().Bool("relative", false, "Run from the matching subdirectory of the selected worktree")
 	execCmd.Flags().Bool("temp", false, "Run in a disposable checkout")
 	execCmd.Flags().String("rev", "HEAD", "Commit to check out with --temp")
@@ -95,19 +103,22 @@ func init() {
 
 // execArgs holds parsed execution arguments
 type execArgs struct {
-	pattern     string
-	temp, keep  bool
-	relative    bool
-	rev         string
-	commandArgs []string
-	global      bool
-	stay        bool
+	pattern       string
+	on            string
+	hostKeyPolicy string
+	temp, keep    bool
+	relative      bool
+	rev           string
+	commandArgs   []string
+	global        bool
+	stay          bool
 }
 
 // parseExecArgs manually parses command arguments since DisableFlagParsing is true
 func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 	result := &execArgs{}
 	dashDashIndex := -1
+	positionals := 0
 
 	// Parse flags manually
 	i := 0
@@ -118,6 +129,30 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 			break
 		}
 
+		if host, inline := strings.CutPrefix(arg, "--on="); inline || arg == "--on" {
+			if !inline && i+1 < len(args) {
+				i++
+				host = args[i]
+			}
+			if result.on != "" || host == "" || strings.HasPrefix(host, "-") {
+				return nil, errors.New("--on requires one SSH host")
+			}
+			result.on = host
+			i++
+			continue
+		}
+		if policy, inline := strings.CutPrefix(arg, "--host-key-policy="); inline || arg == "--host-key-policy" {
+			if !inline && i+1 < len(args) {
+				i++
+				policy = args[i]
+			}
+			if result.hostKeyPolicy != "" || (policy != "strict" && policy != "review") {
+				return nil, errors.New("--host-key-policy requires strict or review")
+			}
+			result.hostKeyPolicy = policy
+			i++
+			continue
+		}
 		if rev, inline := strings.CutPrefix(arg, "--rev="); inline || arg == "--rev" {
 			if !inline && i+1 < len(args) {
 				i++
@@ -152,7 +187,7 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 			if strings.HasPrefix(arg, "-") {
 				return nil, fmt.Errorf("unknown flag: %s", arg)
 			}
-			// This is the pattern
+			positionals++
 			if result.pattern == "" {
 				result.pattern = arg
 			}
@@ -164,6 +199,21 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 		return nil, fmt.Errorf("missing -- separator. Use: kwt exec [pattern] -- command [args...]")
 	}
 
+	if result.hostKeyPolicy != "" && result.on == "" {
+		return nil, errors.New("--host-key-policy requires --on")
+	}
+	if result.hostKeyPolicy == "" {
+		result.hostKeyPolicy = "strict"
+	}
+	if result.on != "" {
+		project, branch, _ := strings.Cut(result.pattern, ":")
+		if positionals != 1 || !validExecOnSelector(project, branch) {
+			return nil, errors.New("--on requires exactly one project:branch")
+		}
+		if result.temp || result.relative || result.global || result.stay {
+			return nil, errors.New("--on cannot be combined with --temp, --relative, --global or --stay")
+		}
+	}
 	if result.temp && (result.pattern != "" || result.global || result.stay || result.relative) {
 		return nil, fmt.Errorf("--temp cannot be combined with a pattern, --global, --stay or --relative")
 	}
@@ -199,6 +249,11 @@ func runExec(cmd *cobra.Command, args []string) error {
 	}
 	if err := requireConfigInitialization(); err != nil {
 		return err
+	}
+	if parsedArgs.on != "" {
+		return withGracefulSignals(func(cmd *cobra.Command, _ []string) error {
+			return runExecOn(cmd, parsedArgs)
+		})(cmd, args)
 	}
 	if err := mergeCwdLocal(); err != nil {
 		return err

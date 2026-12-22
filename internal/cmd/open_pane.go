@@ -50,9 +50,6 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 	if err := rejectProtectedWorkspaceOpen(ctx, entry.Path, entry.Generation); err != nil {
 		return err
 	}
-	if err := acknowledgeRemoteSourcePath(entry.Path); err != nil {
-		return err
-	}
 	names := credentials.ProtectedNames(command.Config)
 	runner := tmuxrestore.Tmux{Socket: socket, StripNames: names}
 	return runGuardedWorktreeOperation(ctx, entry.Path, func(mainPath string, _ []models.Project) error {
@@ -83,7 +80,7 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 					return fmt.Errorf("record agent for restore on tmux pane %s: %w", newPane, err)
 				}
 			}
-			return nil
+			return recordOpenedWorktree(ctx, entry.Path, entry.Generation)
 		})
 	})
 }

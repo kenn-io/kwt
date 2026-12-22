@@ -447,7 +447,45 @@ func TestSSHExecResolvesAcquiresAndRunsThroughLease(t *testing.T) {
 	assert.Equal(t, int32(1), control.releases.Load())
 }
 
+type disconnectedExecLease struct{ *fakeSSHLeaseControl }
+
+func (c disconnectedExecLease) Hold(context.Context, string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader("")), nil
+}
+
 func TestSSHExecHoldsLeaseWhileClientRuns(t *testing.T) {
+	for _, tc := range []string{"cancel", "disconnect"} {
+		t.Run(tc, func(t *testing.T) {
+			fake := &fakeSSHLeaseControl{}
+			var lease sshLeaseControl = fake
+			if tc == "disconnect" {
+				lease = disconnectedExecLease{fake}
+			}
+			stubShortSSHLease(t, lease)
+			old := runSSHClientProcess
+			t.Cleanup(func() { runSSHClientProcess = old })
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			calls := 0
+			runSSHClientProcess = func(process context.Context, _ string, _ []string, _ string, _ []string, _ io.Reader, _ io.Writer, _ io.Writer) (int, bool, error) {
+				calls++
+				if tc == "cancel" {
+					cancel()
+				}
+				<-process.Done()
+				return -1, true, process.Err()
+			}
+			cmd, _, _ := sshResolveTestCommand()
+			cmd.SetContext(ctx)
+			err := runExec(cmd, []string{"--on", "build.example.test", "widget:feature", "--", "true"})
+			require.Error(t, err)
+			require.Equal(t, 1, calls)
+			require.EqualValues(t, 1, fake.releases.Load())
+			if tc == "disconnect" {
+				require.True(t, service.IsCode(err, service.SSHConnectionChanged), "%v", err)
+			}
+		})
+	}
 	oldRun := runSSHClientProcess
 	t.Cleanup(func() {
 		runSSHClientProcess = oldRun
@@ -962,4 +1000,32 @@ func sshResolveTestCommand() (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
 	return command, &stdout, &stderr
+}
+
+func TestExecOnPreservesChildStatusWhenLeaseReleaseFails(t *testing.T) {
+	oldRun := runSSHClientProcess
+	t.Cleanup(func() { runSSHClientProcess = oldRun })
+	for _, code := range []int{0, 42} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			control := &fakeSSHLeaseControl{releaseErr: service.NewError(service.SSHCleanupFailed, "release failed", true, nil, nil)}
+			stubShortSSHLease(t, control)
+			runSSHClientProcess = func(_ context.Context, _ string, _ []string, _ string, _ []string, _ io.Reader, _ io.Writer, _ io.Writer) (int, bool, error) {
+				if code != 0 {
+					return code, true, errors.New("child failed")
+				}
+				return 0, true, nil
+			}
+			command, _, stderr := sshResolveTestCommand()
+			err := runLeasedSSHCommand(command, kwt.SSHTarget{Hostname: "fixture.example"}, kwt.SSHHostKeyPolicyStrict, "", true, false, "exec --on", []string{"true"})
+			if code == 0 {
+				require.NoError(t, err)
+			} else {
+				var exitErr *sshClientExitError
+				require.ErrorAs(t, err, &exitErr)
+				assert.Equal(t, code, exitErr.ExitCode())
+				assert.NotContains(t, err.Error(), "release failed")
+			}
+			assert.Equal(t, 1, strings.Count(stderr.String(), "release failed"))
+		})
+	}
 }

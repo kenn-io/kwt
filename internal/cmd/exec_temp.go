@@ -70,10 +70,7 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 		return &signalExitError{code: 128 + int(sig.(syscall.Signal))}
 	default:
 	}
-	child := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
-	child.Dir = checkout.Path()
-	child.Env = credentials.StripEnvironment(git.WithoutRepositoryBindings(child.Environ()), protected)
-	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	child := execChild(ctx, args.commandArgs, checkout.Path(), protected)
 	if err := child.Start(); err != nil {
 		return err
 	}
@@ -86,12 +83,25 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 				_ = child.Process.Signal(sig)
 			}
 		case err := <-done:
-			if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-				if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-					return &signalExitError{code: 128 + int(status.Signal()), cause: err}
-				}
-			}
-			return err
+			return childSignalError(err)
 		}
 	}
+}
+
+// childSignalError maps signal termination to the shell's conventional status.
+func childSignalError(err error) error {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return &signalExitError{code: 128 + int(status.Signal()), cause: err}
+		}
+	}
+	return err
+}
+
+func execChild(ctx context.Context, argv []string, dir string, protected []string) *exec.Cmd {
+	child := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	child.Dir = dir
+	child.Env = credentials.StripEnvironment(git.WithoutRepositoryBindings(child.Environ()), protected)
+	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return child
 }

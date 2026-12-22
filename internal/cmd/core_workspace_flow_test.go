@@ -253,7 +253,7 @@ func TestCoreCachedAttachRefusesReplacementAddress(t *testing.T) {
 	row := dashboard.Row{Workspace: &dashboard.WorkspaceInfo{Name: "fixture", Path: t.TempDir()}, SessionName: "fixture", SessionLive: true, Endpoint: cached}
 	_, err := resolveExistingWorkspaceEndpoint(t.Context(), row, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
 		return replacement, nil
-	}, func(string) error { return nil })
+	})
 	if err == nil {
 		t.Fatal("cached attach switched to a replacement workspace")
 	}

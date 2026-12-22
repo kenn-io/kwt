@@ -329,8 +329,17 @@ func (g *Git) runWithContext(ctx context.Context, args ...string) (string, error
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), ctx.Err())
 		}
-		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), stderr.String())
+		return "", &commandError{message: fmt.Sprintf("git %s: %s", strings.Join(args, " "), stderr.String()), cause: err}
 	}
 
 	return stdout.String(), nil
 }
+
+// commandError retains Git's original diagnostic while exposing the process error.
+type commandError struct {
+	message string
+	cause   error
+}
+
+func (e *commandError) Error() string { return e.message }
+func (e *commandError) Unwrap() error { return e.cause }

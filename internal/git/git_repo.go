@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -40,7 +41,10 @@ func (g *Git) GetCommonDir() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to get git common dir: %w", err)
 	}
-	commonDir := strings.TrimSpace(commonDirOutput)
+	commonDir := strings.TrimSuffix(commonDirOutput, "\n")
+	if runtime.GOOS == "windows" {
+		commonDir = strings.TrimSuffix(commonDir, "\r")
+	}
 	if commonDir == "" {
 		return "", fmt.Errorf("git returned an empty common directory")
 	}

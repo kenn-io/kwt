@@ -176,7 +176,7 @@ func AcquireProjectClaim(
 	home string,
 	claim *ProjectClaim,
 ) (func() error, error) {
-	return acquireProjectClaim(ctx, home, claim, false)
+	return acquireProjectClaim(ctx, home, claim, false, false)
 }
 
 func AcquireRequiredProjectClaim(
@@ -184,7 +184,13 @@ func AcquireRequiredProjectClaim(
 	home string,
 	claim *ProjectClaim,
 ) (func() error, error) {
-	return acquireProjectClaim(ctx, home, claim, true)
+	return acquireProjectClaim(ctx, home, claim, true, false)
+}
+
+// AcquireRequiredProjectClaimWithTransition keeps project registration changes fenced
+// until the caller completes its short operation.
+func AcquireRequiredProjectClaimWithTransition(ctx context.Context, home string, claim *ProjectClaim) (func() error, error) {
+	return acquireProjectClaim(ctx, home, claim, true, true)
 }
 
 func acquireProjectClaim(
@@ -192,6 +198,7 @@ func acquireProjectClaim(
 	home string,
 	claim *ProjectClaim,
 	required bool,
+	holdTransition bool,
 ) (func() error, error) {
 	if claim == nil {
 		if required {
@@ -218,6 +225,9 @@ func acquireProjectClaim(
 		return nil, err
 	}
 	matched, matchErr = projectClaimMatches(ctx, home, claim)
+	if matchErr == nil && matched && holdTransition {
+		return func() error { return errors.Join(releaseProjectIdentitySet(releases), releaseTransition()) }, nil
+	}
 	transitionErr := releaseTransition()
 	if matchErr == nil && matched && transitionErr == nil {
 		return func() error { return releaseProjectIdentitySet(releases) }, nil

@@ -491,11 +491,6 @@ func openSelectedWorktreeWithResult(
 	); err != nil {
 		return err
 	}
-	if openExpectedRepository == "" {
-		if err := acknowledgeRemoteSourcePath(entry.Path); err != nil {
-			return err
-		}
-	}
 
 	// Only resolve the target repo's default layout (which requires
 	// finding its root and loading, and possibly trust-prompting for, its
@@ -558,6 +553,9 @@ func openSelectedWorktreeWithResult(
 			endpoint, establishErr = runner.EstablishWithGeneration(
 				commandCtx, session, entry.Path, entry.Generation, layout,
 			)
+			if establishErr == nil {
+				establishErr = recordOpenedWorktree(commandCtx, entry.Path, entry.Generation)
+			}
 			return establishErr
 		},
 	)
@@ -647,7 +645,7 @@ func openExpectedWorktree(
 				if establishErr != nil {
 					return establishErr
 				}
-				return acknowledgeRemoteSourcePath(current.Path)
+				return recordOpenedWorktree(ctx, current.Path, openExpectedGeneration)
 			},
 		)
 		var conditionErr *shared.ConditionError
@@ -710,9 +708,6 @@ func openSelectedDirectoryWorkspaceWithResult(
 		workspace.Path,
 		"",
 	); err != nil {
-		return err
-	}
-	if err := acknowledgeRemoteSourcePath(workspace.Path); err != nil {
 		return err
 	}
 	sessions, err := resolveDirectorySessions([]models.Workspace{workspace})

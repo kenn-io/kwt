@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/tmuxrestore"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
@@ -337,4 +338,16 @@ func TestOpenPaneReportsAgentMarkFailure(t *testing.T) {
 	require.Equal(t, "set-option", tmuxErr.Args[0])
 	require.ErrorContains(t, err, "synthetic-refusal")
 	require.Len(t, strings.Split(f.run("list-panes", "-t", f.caller, "-F", "#{pane_id}"), "\n"), 2)
+}
+
+func TestFailedOpenPanePreservesReview(t *testing.T) {
+	f := newPaneFixture(t)
+	reg, err := registry.New()
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: f.target, Branch: "main", Generation: f.generation, UnreviewedRemoteSource: true}))
+	t.Setenv("TMUX_PANE", "%999999")
+	require.Error(t, runOpenPane(t.Context(), &CommandContext{Config: &models.Config{}}, []string{"feature-branch"}, "", false))
+	reg, err = registry.New()
+	require.NoError(t, err)
+	require.True(t, reg.IsUnreviewedRemoteSource(f.target))
 }
