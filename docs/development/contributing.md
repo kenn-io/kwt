@@ -91,37 +91,59 @@ dependency-free, so CI runs its tests with the root module's gotestsum build.
 
 ### Worktree cost benchmark
 
-Run `go run ./tools/worktreebench -out /path/to/results` to compare native Git,
-kwt shared creation, and kwt warm preparation and claim. The synthetic fixture
-uses private Git and kwt state; `-files`, `-ignored-files`, `-ignored-mb`,
-`-rounds`, `-concurrency`, and `-seed` control the workload. Each concurrency
-value must be between 1 and 256. Use `-targets` to
-select a comma-separated subset and `-tmp` to choose the fixture parent directory.
-Results and raw samples are written to `samples.json`; timing values are in
-nanoseconds. The kwt targets measure library calls and exclude the `kwt add` CLI,
-registry, and provenance work, so they do not represent the full user-facing cost.
+`tools/worktreebench` times three checkout targets on a synthetic repository:
+`git worktree add`, `Repository.Create`, and `PrepareWarm` followed by
+`ClaimWarm`. Both Go targets come from `go.kenn.io/kwt/worktree`.
 
-Each worker records preparation, checkout, dependency copy (`setup`), the child
-`command`, inventory, and cleanup. Failed samples include the phase and its error
-message. Time to first check includes preparation through
-the command. The command checks dependency lengths and
-writes and rereads a sentinel; a separate untimed inspection verifies all file
-content and measures checkout disk usage. Group wall includes preparation through
-cleanup but excludes inspection, which is reported separately. Allocated bytes
-are reported where supported. Apparent and allocated bytes are summed per path,
-so a hardlinked file counts once per path, and blocks shared through
-copy-on-write clones count once per path; neither figure is unique storage.
-Leftover measurements cover the repository's `.git` directory, destinations,
-and spares. Concurrency values run in the specified order; target order rotates
-across concurrency values and rounds. First and reuse rounds share a fixture; the
-page cache is not flushed, so neither is a cold-cache measurement. A failed run
-retains its private root, whose path appears in the JSON and on stderr; large
-fixtures can therefore consume substantial disk space until removed. Other
-independent groups continue, but later rounds using a failed fixture are skipped,
-so the comparison may be incomplete.
-For example, concurrent native Git checkouts can fail with a `commondir` read
-error; that checkout failure is recorded, later fixture rounds are skipped, and
-the private root is retained as evidence.
+```sh
+go run ./tools/worktreebench -out /path/to/results -tmp /path/on/disk -rounds 21
+```
+
+The benchmark does not time `kwt add`. `kwt add` also fetches the default
+branch, creates a branch, and writes registry and provenance records. No kwt
+command uses warm spares.
+
+The fixture has its own Git config and never touches your kwt state. It goes in
+the system temporary directory unless you pass `-tmp`. On a tmpfs, checkout
+times and allocated bytes describe memory, not disk.
+
+Size the workload with `-files`, `-ignored-files`, and `-ignored-mb`. The
+default is 100 tracked files. At that size, checkout times mostly reflect how
+many Git processes each target starts, so pass a count close to your
+repository's file count before comparing checkout times. `-concurrency`,
+`-rounds`, `-targets`, and `-seed` control the rest.
+
+The benchmark writes `samples.json` to the `-out` directory and never overwrites
+an existing file. Times are in nanoseconds. A group is all workers for one
+target at one concurrency level in one round. Each worker records these phases:
+
+| Phase            | Covers                                                                             |
+| ---------------- | ---------------------------------------------------------------------------------- |
+| `prepare`        | Filling a warm spare. Workers share one pool lock, so `prepare` includes queueing. |
+| `checkout`       | Creating the worktree or claiming the spare.                                       |
+| `setup`          | Copying the ignored `deps` directory.                                              |
+| `command`        | Running a child process that rewrites one file and checks dependency sizes.        |
+| `to_first_check` | Sum of `prepare`, `checkout`, `setup`, and `command`.                              |
+| `inventory`      | Listing worktrees.                                                                 |
+| `cleanup`        | Removing the worktree.                                                             |
+
+Because `to_first_check` includes `prepare`, subtract `prepare` to see what a
+caller waits for when a spare is already prepared. `wall` covers a whole group
+of workers and leaves out the untimed content check.
+
+When reading results:
+
+- The benchmark never flushes the page cache, so no result is a cold run.
+- The benchmark labels round one `first` and later rounds `reuse`. Each target
+  and concurrency level has only one `first` group no matter how many rounds
+  you run, so compare the `reuse` rows.
+- Allocated bytes count hardlinks and copy-on-write clones once per path, so
+  they can exceed the space actually used.
+- If a group fails or leaks files, the run exits nonzero, skips that target's
+  remaining rounds at that concurrency only, and keeps the fixture. It prints
+  the fixture path and saves it as `retained_root`. Delete the fixture when
+  you are done. Concurrent `git worktree add` calls can fail this way with a
+  `commondir` read error.
 
 ### Shared build cache and debugging
 
