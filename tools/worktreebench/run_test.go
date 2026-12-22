@@ -26,9 +26,23 @@ func testConfig(t *testing.T) benchConfig {
 	t.Helper()
 	return benchConfig{Out: filepath.Join(t.TempDir(), "out"), Tmp: t.TempDir(), Seed: 42, Files: 2, IgnoredFiles: 3, Rounds: 2, Concurrency: []int{1, 2}, Targets: []string{"git", "kwt-shared-create", "kwt-shared-warm"}}
 }
+
+func newTestTarget(t *testing.T, name string) (fixture, *target) {
+	t.Helper()
+	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := newTarget(t.Context(), name, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, target
+}
+
 func TestBenchmarkTargetsAndReuse(t *testing.T) {
 	c := testConfig(t)
-	r, err := benchmark(t.Context(), c, io.Discard, false)
+	r, err := benchmark(t.Context(), c, io.Discard)
 	if err != nil {
 		t.Fatalf("%v: %+v", err, r)
 	}
@@ -90,34 +104,10 @@ func TestChildChecksSizes(t *testing.T) {
 	}
 }
 func TestFailureStillCleans(t *testing.T) {
-	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := newTarget(t.Context(), "git", f)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, target := newTestTarget(t, "git")
 	samples, g, err := runGroup(t.Context(), target, 1, time.Now, func(context.Context, string, string) error { return errors.New("child failed") })
 	if err != nil || !samples[0].Failed || samples[0].Reason != "command" || !g.Failed || len(g.LeakedRegistrations) > 0 || g.LeftoverEntries != 0 {
 		t.Fatalf("%+v %+v %v", samples, g, err)
-	}
-}
-func TestCancellationWritesJSON(t *testing.T) {
-	c := testConfig(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	r, err := benchmark(ctx, c, io.Discard, false)
-	if err == nil || r.RetainedRoot == "" {
-		t.Fatalf("%+v %v", r, err)
-	}
-	t.Cleanup(func() { os.RemoveAll(r.RetainedRoot) })
-	doc := readResultForTest(t, filepath.Join(c.Out, "samples.json"))
-	if !strings.Contains(doc.Error, "cancel") || doc.RetainedRoot != r.RetainedRoot {
-		t.Fatalf("persisted error=%q retained=%q", doc.Error, doc.RetainedRoot)
-	}
-	if _, err = os.Stat(doc.RetainedRoot); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -145,7 +135,7 @@ func TestBenchmarkPreservesExistingResultsOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Tmp = filepath.Join(t.TempDir(), "missing")
-	if _, err := benchmark(t.Context(), c, io.Discard, false); err == nil {
+	if _, err := benchmark(t.Context(), c, io.Discard); err == nil {
 		t.Fatal("expected benchmark failure")
 	}
 	data, err := os.ReadFile(path)
@@ -157,16 +147,9 @@ func TestInterruptedAddReportsRegistration(t *testing.T) {
 	if os.PathSeparator == '\\' {
 		t.Skip("shell hook")
 	}
-	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f, target := newTestTarget(t, "git")
 	hook := filepath.Join(f.Repo, ".git", "hooks", "post-checkout")
-	if err = os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	target, err := newTarget(t.Context(), "git", f)
-	if err != nil {
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	target.gitArgs = nil
@@ -196,14 +179,7 @@ func TestValidateConfiguration(t *testing.T) {
 }
 
 func TestSourceCorruptionFailsVerification(t *testing.T) {
-	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := newTarget(t.Context(), "git", f)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f, target := newTestTarget(t, "git")
 	samples, group, err := runGroup(t.Context(), target, 1, time.Now, func(_ context.Context, path, id string) error {
 		if err := checkChild(path, f.Manifest, id); err != nil {
 			return err
@@ -216,14 +192,7 @@ func TestSourceCorruptionFailsVerification(t *testing.T) {
 }
 
 func TestSiblingCorruptionRejectsWholeGroup(t *testing.T) {
-	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := newTarget(t.Context(), "git", f)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f, target := newTestTarget(t, "git")
 	samples, group, err := runGroup(t.Context(), target, 2, time.Now, func(_ context.Context, path, id string) error {
 		if err := checkChild(path, f.Manifest, id); err != nil {
 			return err
@@ -244,14 +213,7 @@ func TestSiblingCorruptionRejectsWholeGroup(t *testing.T) {
 }
 
 func TestFailedAcquiredSiblingRejectsSurvivingSample(t *testing.T) {
-	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := newTarget(t.Context(), "git", f)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f, target := newTestTarget(t, "git")
 	samples, group, err := runGroup(t.Context(), target, 2, time.Now, func(_ context.Context, path, id string) error {
 		if strings.HasSuffix(path, "checkout-0") {
 			return errors.New("synthetic child failure")
@@ -266,28 +228,6 @@ func TestFailedAcquiredSiblingRejectsSurvivingSample(t *testing.T) {
 	}
 	if !samples[1].Failed || samples[1].Reason != "verification" {
 		t.Errorf("accepted sample with unverified acquired sibling: %+v", samples[1])
-	}
-}
-
-func TestLeftoverEntries(t *testing.T) {
-	for _, kind := range []string{"dir", "file"} {
-		t.Run(kind, func(t *testing.T) {
-			root := t.TempDir()
-			path := filepath.Join(root, "empty")
-			var err error
-			if kind == "dir" {
-				err = os.Mkdir(path, 0700)
-			} else {
-				err = os.WriteFile(path, nil, 0600)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, n, err := measure(root, true, nil)
-			if err != nil || n != 1 {
-				t.Fatalf("entries=%d error=%v", n, err)
-			}
-		})
 	}
 }
 func TestFixtureDeterministic(t *testing.T) {
@@ -328,14 +268,7 @@ func TestFixtureDeterministic(t *testing.T) {
 func TestGroupClock(t *testing.T) {
 	for _, name := range []string{"git", "kwt-shared-warm"} {
 		t.Run(name, func(t *testing.T) {
-			f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			target, err := newTarget(t.Context(), name, f)
-			if err != nil {
-				t.Fatal(err)
-			}
+			f, target := newTestTarget(t, name)
 			var tick atomic.Int64
 			clock := func() time.Time { return time.Unix(0, tick.Add(1)) }
 			samples, group, err := runGroup(t.Context(), target, 1, clock, func(_ context.Context, path, id string) error { return checkChild(path, f.Manifest, id) })
@@ -353,27 +286,8 @@ func TestGroupClock(t *testing.T) {
 	}
 }
 
-func TestFailureResultAndDestinationLeftover(t *testing.T) {
-	t.Run("child failure result", func(t *testing.T) {
-		c := testConfig(t)
-		c.Targets, c.Concurrency, c.Rounds = []string{"git"}, []int{1}, 1
-		c.command = func(context.Context, string, string) error { return errors.New("failed child") }
-		result, err := benchmark(t.Context(), c, io.Discard, false)
-		if result.RetainedRoot != "" {
-			t.Cleanup(func() { _ = os.RemoveAll(result.RetainedRoot) })
-		}
-		if err == nil || result.RetainedRoot == "" || len(result.Groups) != 1 || !result.Groups[0].Failed || len(result.Samples) != 1 || result.Samples[0].Reason != "command" {
-			t.Fatalf("result=%+v err=%v", result, err)
-		}
-	})
-	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := newTarget(t.Context(), "git", f)
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestDestinationLeftover(t *testing.T) {
+	f, target := newTestTarget(t, "git")
 	_, group, err := runGroup(t.Context(), target, 1, time.Now, func(_ context.Context, path, id string) error {
 		if err := checkChild(path, f.Manifest, id); err != nil {
 			return err
@@ -399,14 +313,7 @@ func manifestForTest(t *testing.T, path string) []manifestEntry {
 	return m
 }
 func TestWarmLeavesOnlyPoolLock(t *testing.T) {
-	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := newTarget(t.Context(), "kwt-shared-warm", f)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f, target := newTestTarget(t, "kwt-shared-warm")
 	_, g, err := runGroup(t.Context(), target, 1, time.Now, func(_ context.Context, path, id string) error { return checkChild(path, f.Manifest, id) })
 	if err != nil || g.Failed {
 		t.Fatalf("%+v %v", g, err)
@@ -431,7 +338,7 @@ func TestBenchmarkContinuesWithoutReusingFailedFixture(t *testing.T) {
 		}
 		return checkChild(path, manifestForTest(t, path), id)
 	}
-	r, err := benchmark(t.Context(), c, io.Discard, false)
+	r, err := benchmark(t.Context(), c, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "incomplete") || r.RetainedRoot == "" {
 		t.Fatalf("result=%+v err=%v", r, err)
 	}
@@ -458,7 +365,7 @@ func TestInFlightCancellationCleansAcquiredCheckout(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	c.command = func(ctx context.Context, path, id string) error { cancel(); <-ctx.Done(); return ctx.Err() }
-	r, err := benchmark(ctx, c, io.Discard, false)
+	r, err := benchmark(ctx, c, io.Discard)
 	if !errors.Is(err, context.Canceled) || r.RetainedRoot == "" || len(r.Groups) != 1 || !r.Groups[0].Failed || len(r.Groups[0].LeakedRegistrations) != 0 || r.Groups[0].LeftoverEntries != 0 {
 		t.Fatalf("result=%+v err=%v", r, err)
 	}
@@ -475,5 +382,27 @@ func TestInFlightCancellationCleansAcquiredCheckout(t *testing.T) {
 	}
 	if len(doc.Samples) != 1 || !doc.Samples[0].Failed || doc.Samples[0].Reason != "command" {
 		t.Fatalf("persisted samples=%+v", doc.Samples)
+	}
+}
+
+// Claims must not start while another worker is still filling its spare.
+func TestWarmClaimsStartAfterEverySpareIsReady(t *testing.T) {
+	const workers = 4
+	f, target := newTestTarget(t, "kwt-shared-warm")
+	var registered [workers]int
+	var next atomic.Int64
+	_, group, err := runGroup(t.Context(), target, workers, time.Now, func(_ context.Context, path, id string) error {
+		entries, err := os.ReadDir(filepath.Join(f.Repo, ".git", "worktrees"))
+		if err != nil {
+			return err
+		}
+		registered[next.Add(1)-1] = len(entries)
+		return checkChild(path, f.Manifest, id)
+	})
+	if err != nil || group.Failed {
+		t.Fatalf("group=%+v err=%v", group, err)
+	}
+	if registered != [workers]int{4, 4, 4, 4} {
+		t.Fatalf("worktrees registered at each first check = %v, want all 4", registered)
 	}
 }

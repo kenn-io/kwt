@@ -32,7 +32,7 @@ func TestBenchmarkIgnoresCallerState(t *testing.T) {
 	t.Setenv("GIT_CONFIG_VALUE_0", "poison")
 	c := testConfig(t)
 	c.Concurrency, c.Rounds = []int{1}, 1
-	r, err := benchmark(t.Context(), c, io.Discard, false)
+	r, err := benchmark(t.Context(), c, io.Discard)
 	if r.RetainedRoot != "" {
 		t.Cleanup(func() { _ = os.RemoveAll(r.RetainedRoot) })
 	}
@@ -57,7 +57,7 @@ func TestBenchmarkIgnoresCallerState(t *testing.T) {
 func TestFirstRoundRotatesAcrossConcurrency(t *testing.T) {
 	c := testConfig(t)
 	c.Targets, c.Concurrency, c.Rounds = []string{"git", "kwt-shared-create"}, []int{1, 2}, 1
-	r, err := benchmark(t.Context(), c, io.Discard, false)
+	r, err := benchmark(t.Context(), c, io.Discard)
 	if r.RetainedRoot != "" {
 		t.Cleanup(func() { _ = os.RemoveAll(r.RetainedRoot) })
 	}

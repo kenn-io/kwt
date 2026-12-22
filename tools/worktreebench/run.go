@@ -22,6 +22,8 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 	samples := make([]sample, n)
 	ledgers := make([]targetLedger, n)
 	var wg sync.WaitGroup
+	var prepared sync.WaitGroup
+	prepared.Add(n)
 	start := clock()
 	for i := range n {
 		ledgers[i] = targetLedger{path: filepath.Join(dest, fmt.Sprintf("checkout-%d", i)), spare: filepath.Join(f.Root, "spares", fmt.Sprintf("spare-%d", i)), marker: fmt.Sprintf("bench-marker-%d", i), pool: "bench-pool.lock"}
@@ -41,9 +43,14 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 				}
 				return true
 			}
-			if t.name == "kwt-shared-warm" && !phase("prepare", func() error { return t.prepare(ctx, l) }) {
+			ok := t.name != "kwt-shared-warm" || phase("prepare", func() error { return t.prepare(ctx, l) })
+			// Preparing queues on the pool lock. Without this wait the claims would
+			// start one by one and hide what simultaneous claims cost.
+			prepared.Done()
+			if !ok {
 				return
 			}
+			prepared.Wait()
 			if !phase("checkout", func() error { return t.checkout(ctx, l) }) {
 				return
 			}

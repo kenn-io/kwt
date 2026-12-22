@@ -114,18 +114,19 @@ repository's file count before comparing checkout times. `-concurrency`,
 `-rounds`, `-targets`, and `-seed` control the rest.
 
 The benchmark writes `samples.json` to the `-out` directory and never overwrites
-an existing file. Times are in nanoseconds. A group is all workers for one
+an existing file. If you stop it with Ctrl-C or SIGTERM, it still saves the
+rounds that finished. Times are in nanoseconds. A group is all workers for one
 target at one concurrency level in one round. Each worker records these phases:
 
-| Phase            | Covers                                                                             |
-| ---------------- | ---------------------------------------------------------------------------------- |
-| `prepare`        | Filling a warm spare. Workers share one pool lock, so `prepare` includes queueing. |
-| `checkout`       | Creating the worktree or claiming the spare.                                       |
-| `setup`          | Copying the ignored `deps` directory.                                              |
-| `command`        | Running a child process that rewrites one file and checks dependency sizes.        |
-| `to_first_check` | Sum of `prepare`, `checkout`, `setup`, and `command`.                              |
-| `inventory`      | Listing worktrees.                                                                 |
-| `cleanup`        | Removing the worktree.                                                             |
+| Phase            | Covers                                                                                                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prepare`        | Filling a warm spare. Workers share one pool lock, so `prepare` includes queueing. All workers finish `prepare` before any worker claims a spare. |
+| `checkout`       | Creating the worktree or claiming the spare.                                                                                                      |
+| `setup`          | Copying the ignored `deps` directory.                                                                                                             |
+| `command`        | Running a child process that rewrites one file and checks dependency sizes.                                                                       |
+| `to_first_check` | Sum of `prepare`, `checkout`, `setup`, and `command`.                                                                                             |
+| `inventory`      | Listing worktrees.                                                                                                                                |
+| `cleanup`        | Removing the worktree.                                                                                                                            |
 
 Because `to_first_check` includes `prepare`, subtract `prepare` to see what a
 caller waits for when a spare is already prepared. `wall` covers a whole group
@@ -138,7 +139,8 @@ When reading results:
   and concurrency level has only one `first` group no matter how many rounds
   you run, so compare the `reuse` rows.
 - Allocated bytes count hardlinks and copy-on-write clones once per path, so
-  they can exceed the space actually used.
+  they can exceed the space actually used. The value is `null` outside Linux and
+  macOS.
 - If a group fails or leaks files, the run exits nonzero, skips that target's
   remaining rounds at that concurrency only, and keeps the fixture. It prints
   the fixture path and saves it as `retained_root`. Delete the fixture when

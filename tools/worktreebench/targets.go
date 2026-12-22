@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
@@ -27,9 +26,6 @@ type target struct {
 }
 
 func newTarget(ctx context.Context, name string, f fixture) (*target, error) {
-	if !targetNames[name] {
-		return nil, fmt.Errorf("unknown target %q", name)
-	}
 	runner := (gitcmd.Runner{Env: fixtureEnv(f, false, ""), DisableSafeDirectoryForward: true}).WithConfig("core.hooksPath", os.DevNull)
 	repo, err := appgit.OpenWorktrees(ctx, worktree.RepositoryOptions{Path: f.Repo, Runner: runner})
 	if err != nil {
@@ -41,10 +37,7 @@ func (t *target) warm(l *targetLedger) worktree.WarmRequest {
 	return worktree.WarmRequest{Path: l.spare, PoolLockName: l.pool, MarkerFile: l.marker, Revision: t.fixture.Commit}
 }
 func (t *target) prepare(ctx context.Context, l *targetLedger) error {
-	if t.name == "kwt-shared-warm" {
-		return t.repo.PrepareWarm(ctx, t.warm(l))
-	}
-	return nil
+	return t.repo.PrepareWarm(ctx, t.warm(l))
 }
 func (t *target) checkout(ctx context.Context, l *targetLedger) error {
 	if t.name == "git" {

@@ -58,7 +58,7 @@ func (c benchConfig) validate() error {
 	}
 	return nil
 }
-func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool) (result benchResult, runErr error) {
+func benchmark(ctx context.Context, c benchConfig, out io.Writer) (result benchResult, runErr error) {
 	result = benchResult{Version: 1, Config: c, Environment: map[string]string{"os": runtime.GOOS, "arch": runtime.GOARCH, "go": runtime.Version(), "page_cache": "not flushed"}, Samples: []sample{}, Groups: []groupMetrics{}}
 	if err := c.validate(); err != nil {
 		return result, err
@@ -130,9 +130,6 @@ func benchmark(ctx context.Context, c benchConfig, out io.Writer, inProcess bool
 				command := func(ctx context.Context, path, id string) error {
 					if c.command != nil {
 						return c.command(ctx, path, id)
-					}
-					if inProcess {
-						return checkChild(path, f.Manifest, id)
 					}
 					exe, e := os.Executable()
 					if e != nil {

@@ -55,8 +55,8 @@ func runGit(ctx context.Context, f fixture, args ...string) (string, error) {
 
 func makeFixtureWithCount(ctx context.Context, root string, seed uint64, files, dependencyBytes, dependencyFiles int) (fixture, error) {
 	f := fixture{Root: root, Repo: filepath.Join(root, "repo")}
-	if files < 0 || dependencyBytes < 0 || dependencyFiles < 0 {
-		return f, fmt.Errorf("negative fixture size")
+	if files < 0 || dependencyBytes < 0 || dependencyFiles < 1 {
+		return f, fmt.Errorf("invalid fixture size")
 	}
 	for _, dir := range []string{f.Repo, filepath.Join(root, "home"), filepath.Join(root, "kwt"), filepath.Join(root, "tmp")} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
@@ -96,9 +96,6 @@ func makeFixtureWithCount(ctx context.Context, root string, seed uint64, files, 
 		}
 	}
 	// Split the configured size across a tree of files to model dependency copying.
-	if dependencyFiles == 0 {
-		dependencyFiles = min(128, max(1, dependencyBytes))
-	}
 	for i := 0; i < dependencyFiles; i++ {
 		size := dependencyBytes / dependencyFiles
 		if i < dependencyBytes%dependencyFiles {

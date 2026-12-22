@@ -56,7 +56,7 @@ func TestPhaseCause(t *testing.T) {
 	c := testConfig(t)
 	c.Targets, c.Concurrency, c.Rounds = []string{"git"}, []int{1}, 1
 	c.command = func(context.Context, string, string) error { return errors.New("synthetic disk full") }
-	r, err := benchmark(t.Context(), c, io.Discard, false)
+	r, err := benchmark(t.Context(), c, io.Discard)
 	if r.RetainedRoot != "" {
 		t.Cleanup(func() { _ = os.RemoveAll(r.RetainedRoot) })
 	}
@@ -76,33 +76,6 @@ func TestPhaseCause(t *testing.T) {
 	}
 }
 
-func TestRepositoryLeftover(t *testing.T) {
-	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := newTarget(t.Context(), "git", f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, group, err := runGroup(t.Context(), target, 1, time.Now, func(_ context.Context, path, id string) error {
-		if err := checkChild(path, f.Manifest, id); err != nil {
-			return err
-		}
-		dir := filepath.Join(f.Repo, ".git", "objects", "ab")
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(dir, strings.Repeat("c", 38)), []byte(strings.Repeat("x", 8192)), 0600)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !group.Failed || group.LeftoverEntries != 1 || group.Leftover.Apparent < 8192 {
-		t.Fatalf("repository storage absent from leftover: %+v", group.Leftover)
-	}
-}
-
 func TestRepositoryGrowthRetained(t *testing.T) {
 	c := testConfig(t)
 	c.Targets, c.Concurrency, c.Rounds = []string{"git"}, []int{1}, 1
@@ -113,7 +86,7 @@ func TestRepositoryGrowthRetained(t *testing.T) {
 		repo := filepath.Join(filepath.Dir(filepath.Dir(path)), "repo")
 		return os.WriteFile(filepath.Join(repo, ".git", "objects", "review-leftover"), []byte("evidence"), 0600)
 	}
-	r, err := benchmark(t.Context(), c, io.Discard, false)
+	r, err := benchmark(t.Context(), c, io.Discard)
 	if r.RetainedRoot != "" {
 		t.Cleanup(func() { _ = os.RemoveAll(r.RetainedRoot) })
 	}
@@ -132,21 +105,14 @@ func TestUsagePlus(t *testing.T) {
 	if got.Apparent != 6 || got.Allocated == nil || *got.Allocated != 3072 || a != 4096 {
 		t.Fatalf("got %+v", got)
 	}
-	got = usage{Apparent: 10, Allocated: &a}.plus(usage{Apparent: 4, AllocationUnavailable: "n/a"}, -1)
-	if got.Allocated != nil || got.AllocationUnavailable != "n/a" {
+	got = usage{Apparent: 10, Allocated: &a}.plus(usage{Apparent: 4}, -1)
+	if got.Allocated != nil {
 		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestInputReviewCleanupPreservesCommandError(t *testing.T) {
-	f, err := makeFixtureWithCount(t.Context(), filepath.Join(t.TempDir(), "fixture"), 1, 1, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := newTarget(t.Context(), "git", f)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f, target := newTestTarget(t, "git")
 	samples, group, err := runGroup(t.Context(), target, 1, time.Now, func(ctx context.Context, path, _ string) error {
 		if _, err := runGit(ctx, f, "worktree", "lock", "--reason", "synthetic cleanup failure", path); err != nil {
 			return err

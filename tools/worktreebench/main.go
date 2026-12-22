@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 func parseFlags(args []string) (benchConfig, error) {
@@ -62,16 +63,22 @@ func main() {
 	if flagsFailed(err) {
 		return
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	result, err := benchmark(ctx, cfg, os.Stdout, false)
-	if result.RetainedRoot != "" {
-		fmt.Fprintf(os.Stderr, "Synthetic benchmark root retained: %s\n", result.RetainedRoot)
-	}
-	if err != nil {
+	if err := run(cfg); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// run cancels the benchmark on an interrupt or a termination request, so
+// finished rounds are still written.
+func run(cfg benchConfig) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	result, err := benchmark(ctx, cfg, os.Stdout)
+	if result.RetainedRoot != "" {
+		fmt.Fprintf(os.Stderr, "Synthetic benchmark root retained: %s\n", result.RetainedRoot)
+	}
+	return err
 }
 
 // flagsFailed prints parse errors and treats the standard help request as success.
