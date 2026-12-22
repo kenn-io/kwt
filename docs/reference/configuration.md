@@ -226,12 +226,14 @@ spaces. `repository` may also be a glob such as `**/acme/widget`; trusted
 repository-local glob selectors remain repository selectors rather than being
 resolved as paths beneath that repository.
 
-`copy_files` writes only inside the new worktree. If a symlink in the checkout
-leads a match outside it, kwt skips that file and prints a warning.
+`copy_files` never copies `.git` and writes only inside the new worktree. If a
+symlink in the new worktree leads a match outside it, kwt skips that file and
+prints a warning.
 
 With `kwt add -b --take`, kwt copies `copy_files` from the primary checkout,
 then applies the selected changes, then runs `setup_commands`. If a copy changes
-or adds a file you selected, kwt reports that file and removes the new worktree.
+or adds a file you selected, kwt names that file, removes the new worktree and
+branch, and skips `setup_commands`.
 Ignored, untracked files are not selected and can still be copied.
 
 Existing local and remote branches and PR imports skip `copy_files` and

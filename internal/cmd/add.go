@@ -59,8 +59,8 @@ then the branch checked out in the primary worktree. Repository setup runs
 automatically when -b creates a new branch.
 
 With -b, use --take :PATH for the staged version or --take .:PATH for
-the version on disk. This starts at the current HEAD and leaves the selected
-changes unstaged before setup. Paths are relative to the repository root.
+the version on disk. The new branch starts at the current HEAD, and the selected
+changes arrive unstaged before setup. Paths are relative to the repository root.
 
 Use --from with a fetched remote ref to create a local tracking branch and its
 worktree. Shorthand such as origin/topic is verified and resolved to its full
@@ -111,7 +111,7 @@ func init() {
 	addCmd.Flags().BoolVar(&addNoLaunch, "no-launch", false,
 		"Create the worktree without launching a workspace")
 	addCmd.Flags().StringArrayVar(&addTakes, "take", nil,
-		"Seed a new branch from :PATH (index) or .:PATH (disk), repeatable")
+		"Bring :PATH (staged) or .:PATH (disk) into a new branch, repeatable")
 	addCmd.Flags().StringVar(&addFrom, "from", "",
 		"Create a local tracking branch from this remote ref")
 	addCmd.Flags().StringVar(
