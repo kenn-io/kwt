@@ -63,13 +63,15 @@ func (s *Service) recordLink(
 		if !s.sameProjectClone(record, project) {
 			return result, NewError(CodeConflict, "pull request is recorded for a different project clone", false, nil)
 		}
-		if _, live := matchingProvenanceWorkspace(paths, record); live {
-			return result, NewError(CodeConflict, "pull request already has a protected import", false, nil)
+		for path, live := range paths {
+			if protectedImportMatches(record.Workspace, path, live.Generation) {
+				return result, NewError(CodeConflict, "pull request already has a protected import", false, nil)
+			}
 		}
 	}
 	path := utils.CanonicalPath(ws.Path)
 	for _, record := range imports {
-		if utils.CanonicalPath(record.Workspace.Path) == path && provenanceWorkspaceMatchesLive(record.Workspace, ws) {
+		if protectedImportMatches(record.Workspace, path, ws.Generation) {
 			return result, NewError(CodeConflict, "workspace already has protected import provenance", false, nil)
 		}
 	}
@@ -103,6 +105,15 @@ func (s *Service) recordLink(
 		result.Status = LinkCreated
 	}
 	return result, nil
+}
+
+// Match kwt open's protection check: a generation survives git worktree move.
+// Only legacy imports without a generation rely on the recorded path.
+func protectedImportMatches(recorded Workspace, canonicalPath, generation string) bool {
+	if recorded.Generation != "" {
+		return recorded.Generation == generation
+	}
+	return utils.CanonicalPath(recorded.Path) == canonicalPath
 }
 
 func workspacePaths(workspaces []Workspace) map[string]Workspace {

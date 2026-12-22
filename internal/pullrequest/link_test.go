@@ -248,6 +248,62 @@ func TestGitBackendLinkVerifiesProjectSSHAuthority(t *testing.T) {
 	}
 }
 
+func TestLinkRejectsMovedProtectedImport(t *testing.T) {
+	repo, backend := newBackendRepo(t)
+	root := t.TempDir()
+	original, moved := filepath.Join(root, "original"), filepath.Join(root, "moved")
+	runGit(t, repo, "worktree", "add", "-b", "review", original)
+	runGit(t, repo, "config", "branch.review.remote", "origin")
+	runGit(t, repo, "config", "branch.review.merge", "refs/heads/feature/widgets")
+	pr := testPR(42, false)
+	imports, links := newMemoryStore(), newMemoryStore()
+	svc := newTestService(&fakeProvider{prs: []PullRequest{pr}}, backend, imports).WithLinkStore(links)
+	inventory, err := backend.ListWorkspaces(t.Context())
+	require.NoError(t, err)
+	ws := workspacePaths(inventory)[utils.CanonicalPath(original)]
+	require.NotEmpty(t, ws.Generation)
+	imports.records[pr.ID] = svc.newProvenance(testProject(), pr, ws)
+
+	runGit(t, repo, "worktree", "move", original, moved)
+	_, err = svc.Link(t.Context(), testProject(), "42", moved)
+	assertErrorCode(t, err, CodeConflict)
+	assert.Empty(t, links.records)
+	assert.Equal(t, ws, imports.records[pr.ID].Workspace)
+}
+
+func TestLinkChecksProtectedGenerationIndependentlyOfPath(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		number       int
+		recorded     Workspace
+		wantConflict bool
+	}{
+		{"other PR moved here", 41, Workspace{Path: "/old", Generation: "current"}, true},
+		{"same PR moved elsewhere", 42, Workspace{Path: "/old", Generation: "other"}, true},
+		{"legacy import changed branch", 41, Workspace{Path: "/current", Branch: "previous"}, true},
+		{"replacement at old path", 42, Workspace{Path: "/current", Generation: "gone"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &linkBackend{fakeWorkspaceBackend: newFakeBackend()}
+			backend.workspaces = []Workspace{
+				{Path: "/current", Branch: "feature", Generation: "current"},
+				{Path: "/other", Branch: "review", Generation: "other"},
+			}
+			imports, links := newMemoryStore(), newMemoryStore()
+			svc := newTestService(&fakeProvider{prs: []PullRequest{testPR(42, false)}}, backend, imports).WithLinkStore(links)
+			imported := testPR(tc.number, false)
+			imports.records[imported.ID] = svc.newProvenance(testProject(), imported, tc.recorded)
+			_, err := svc.Link(t.Context(), testProject(), "42", "/current")
+			if tc.wantConflict {
+				assertErrorCode(t, err, CodeConflict)
+				assert.Empty(t, links.records)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestLinkPersistsAcrossServiceRestartWithoutCreatingImport(t *testing.T) {
 	repo, backend := newBackendRepo(t)
 	path := filepath.Join(t.TempDir(), "existing")
