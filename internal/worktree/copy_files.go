@@ -13,26 +13,7 @@ import (
 // CopyFilesWithGlob copies files from srcRoot to dstRoot, supporting glob patterns and preserving directory structure.
 // Errors are returned for each failed copy, but copying continues for all files.
 func CopyFilesWithGlob(fs filesystem.FileSystemInterface, srcRoot, dstRoot string, patterns []string) []error {
-	var errs []error
-	var matches []string
-	for _, pattern := range patterns {
-		found, err := copyFileMatches(srcRoot, pattern)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("invalid glob pattern %q: %w", pattern, err))
-			continue
-		}
-		matches = append(matches, found...)
-	}
-	return append(errs, copyMatchedFiles(fs, srcRoot, dstRoot, matches)...)
-}
-
-// copyFileMatches returns paths relative to srcRoot.
-func copyFileMatches(srcRoot, pattern string) ([]string, error) {
-	return doublestar.Glob(os.DirFS(srcRoot), pattern)
-}
-
-func copyMatchedFiles(fs filesystem.FileSystemInterface, srcRoot, dstRoot string, matches []string) []error {
-	if len(matches) == 0 {
+	if len(patterns) == 0 {
 		return nil
 	}
 	// A symlink in the checkout must not send a copy outside it.
@@ -43,7 +24,29 @@ func copyMatchedFiles(fs filesystem.FileSystemInterface, srcRoot, dstRoot string
 	defer root.Close()
 
 	var errs []error
+	for _, pattern := range patterns {
+		patternErrs := copyFilesForPattern(fs, srcRoot, root, pattern)
+		errs = append(errs, patternErrs...)
+	}
+	return errs
+}
+
+// copyFilesForPattern processes a single glob pattern and copies matching files.
+func copyFilesForPattern(fs filesystem.FileSystemInterface, srcRoot string, root *os.Root, pattern string) []error {
+	var errs []error
+
+	// matches are relative paths from srcRoot
+	matches, err := doublestar.Glob(os.DirFS(srcRoot), pattern)
+	if err != nil {
+		return []error{fmt.Errorf("invalid glob pattern %q: %w", pattern, err)}
+	}
+
 	for _, relPath := range matches {
+		// A linked worktree's .git is a file; copying it would point the new
+		// checkout at the source's branch and index.
+		if relPath == ".git" {
+			continue
+		}
 		srcPath := filepath.Join(srcRoot, relPath)
 		info, err := fs.Stat(srcPath)
 		if err != nil {

@@ -429,9 +429,10 @@ path is rejected. Git clean and checkout filters and line-ending conversion appl
 
 Use literal paths from the repository root with forward slashes. Omit the
 path (`:` or `.:`) to select the whole checkout. Paths cannot overlap or
-contain `.` or `..` components. An unmerged index, a conflicting `copy_files`
-match, or input changes detected during creation stop the operation before
-setup. Disk selections reject paths marked assume-unchanged or skip-worktree;
+contain `.` or `..` components. kwt captures the selection before it creates the
+worktree, so later edits to the source are not included. An unmerged index or a
+conflicting `copy_files` match stops the operation before setup commands run.
+Disk selections reject paths marked assume-unchanged or skip-worktree;
 submodule commit changes are not supported. You cannot combine `--take` with
 `--from` or `-i`. If checkout identity cannot be established, the worktree is
 preserved; the selected changes and setup have not run.

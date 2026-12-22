@@ -229,11 +229,10 @@ resolved as paths beneath that repository.
 `copy_files` writes only inside the new worktree. If a symlink in the checkout
 leads a match outside it, kwt skips that file and prints a warning.
 
-With `kwt add -b --take`, a `copy_files` match that overlaps a selected path
-and exists in the selected snapshot or HEAD stops creation. Ignored, untracked
-files are not selected and can still be copied. Other files copy from the
-primary checkout before
-`setup_commands` run.
+With `kwt add -b --take`, kwt copies `copy_files` from the primary checkout,
+then applies the selected changes, then runs `setup_commands`. If a copy changes
+or adds a file you selected, kwt reports that file and removes the new worktree.
+Ignored, untracked files are not selected and can still be copied.
 
 Existing local and remote branches and PR imports skip `copy_files` and
 `setup_commands` by default, including when you later open or attach to the

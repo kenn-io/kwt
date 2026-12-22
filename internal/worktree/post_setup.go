@@ -25,14 +25,16 @@ func (m *Manager) runPostWorktreeSetup(branch, worktreePath string) {
 // runPostWorktreeSetupWithExecutor is the test seam for runPostWorktreeSetup.
 // It returns the SetupResult slice so tests can assert on per-command outcomes.
 func (m *Manager) runPostWorktreeSetupWithExecutor(ctx context.Context, executor Executor, branch, worktreePath string) []SetupResult {
-	return m.runPostWorktreeSetupWithExecutorAndCopies(ctx, executor, branch, worktreePath, nil)
+	setting := m.copySetupFiles(worktreePath)
+	if setting == nil {
+		return nil
+	}
+	return m.runSetupCommands(ctx, executor, branch, worktreePath, setting.SetupCommands)
 }
 
-func (m *Manager) runPostWorktreeSetupWithCopies(ctx context.Context, branch, worktreePath string, copies []string) {
-	m.runPostWorktreeSetupWithExecutorAndCopies(ctx, command.NewStandardExecutor(), branch, worktreePath, &copies)
-}
-
-func (m *Manager) runPostWorktreeSetupWithExecutorAndCopies(ctx context.Context, executor Executor, branch, worktreePath string, copies *[]string) []SetupResult {
+// copySetupFiles copies the repository's copy_files matches and returns the
+// matching setting, or nil when none applies.
+func (m *Manager) copySetupFiles(worktreePath string) *models.RepositorySetting {
 	if len(m.config.RepositorySettings) == 0 {
 		return nil
 	}
@@ -48,19 +50,15 @@ func (m *Manager) runPostWorktreeSetupWithExecutorAndCopies(ctx context.Context,
 		return nil
 	}
 
-	fs := filesystem.NewStandardFileSystem()
-	var copyErrors []error
-	if copies == nil {
-		copyErrors = CopyFilesWithGlob(fs, repoRoot, worktreePath, repoSetting.CopyFiles)
-	} else {
-		copyErrors = copyMatchedFiles(fs, repoRoot, worktreePath, *copies)
-	}
-	for _, err := range copyErrors {
+	for _, err := range CopyFilesWithGlob(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, repoSetting.CopyFiles) {
 		fmt.Fprintf(os.Stderr, "[kwt] file copy error: %v\n", err)
 	}
+	return repoSetting
+}
 
+func (m *Manager) runSetupCommands(ctx context.Context, executor Executor, branch, worktreePath string, commands []string) []SetupResult {
 	data := buildSetupTemplateData(m.git, branch, worktreePath)
-	return runRenderedSetup(ctx, executor, worktreePath, repoSetting.SetupCommands, data)
+	return runRenderedSetup(ctx, executor, worktreePath, commands, data)
 }
 
 // buildSetupTemplateData assembles the data for rendering setup commands.

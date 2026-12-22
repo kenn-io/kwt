@@ -43,22 +43,15 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 		}
 		return result, err
 	}
-	var result shared.CreateResult
-	var copies []string
 	if len(opts.Takes) > 0 {
-		result, copies, err = m.createWithTakes(ctx, opts)
-	} else {
-		result, err = m.createGit(ctx, opts)
+		return m.createWithTakes(ctx, opts)
 	}
+	result, err := m.createGit(ctx, opts)
 	if err != nil {
 		return result, err
 	}
 	if !opts.SkipSetup {
-		if len(opts.Takes) > 0 {
-			m.runPostWorktreeSetupWithCopies(ctx, opts.Branch, path, copies)
-		} else {
-			m.runPostWorktreeSetup(opts.Branch, path)
-		}
+		m.runPostWorktreeSetup(opts.Branch, path)
 	}
 	return result, nil
 }
