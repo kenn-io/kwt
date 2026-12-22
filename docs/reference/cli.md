@@ -20,7 +20,8 @@ Git 2.42.0 or newer on macOS and Linux, or Git for Windows 2.53.0.windows.3 or
 newer. `kwt doctor` and the `kwt prune --expired` or `--merged` policies require
 Git 2.31 or newer:
 maintenance inventory relies on `git worktree list --expire`, and structural
-repair uses `git worktree repair`.
+repair uses `git worktree repair`. `kwt land` also requires Git 2.31 or newer
+for registration verification.
 Workspace attachment requires tmux 2.1 or newer. `kwt open --pane`,
 `destroy-unattached` handling, and `kwt session` conversation saving require
 tmux 3.0 or newer. `KWT_TMUX_CLIENT_FEATURES` requires tmux 3.2 or newer (3.4
@@ -37,6 +38,7 @@ underlying tmux error.
 | `kwt open`       | Open a workspace session or split a tmux pane into it.                           |
 | `kwt list`       | List worktrees.                                                                  |
 | `kwt status`     | Show Git status, sync state, and activity.                                       |
+| `kwt land`       | Check a fast-forward between two local worktrees.                                |
 | `kwt changes`    | Inspect changed files in one exact worktree.                                     |
 | `kwt diff`       | Compare a worktree or selected paths with a local commit.                        |
 | `kwt projects`   | List, add, recover, or remove registered project repos.                          |
@@ -666,6 +668,81 @@ and session guard together.
 `kwt open` and dashboard open actions refuse protected pull-request imports
 and direct the user through `kwt pr attach`.
 `created_at` and `generation` are populated in both local and `-g` mode.
+
+## `kwt land`
+
+```sh
+kwt land --check ../feature --into . --json
+```
+
+Before bringing an agent's commits into your branch, check what would
+come across and which local files overlap. Use two distinct worktree roots
+registered with the same Git repository. Both need a commit and the target
+must have a branch checked out. Root symlink aliases are accepted. All three
+flags are required. Registration verification requires Git 2.31 or newer.
+
+For example, the agent may still have an uncommitted note while your
+untracked file `docs` occupies a path that needs to become a directory.
+
+```json
+{
+  "source": {
+    "common_dir": "/work/main/.git",
+    "generation": "",
+    "path": "/work/feature",
+    "head": "db549a71b458d00df9a729dd3f9a25f25a4cb6a1",
+    "branch": "feature"
+  },
+  "target": {
+    "common_dir": "/work/main/.git",
+    "generation": "",
+    "path": "/work/main",
+    "head": "cf6b3ed1613956a2900c96b4e01844350daae55f",
+    "branch": "main"
+  },
+  "ancestry": "fast_forward",
+  "source_changes": [{ "path": "notes.txt", "worktree": "untracked" }],
+  "target_collisions": [
+    { "path": "docs", "worktree": "untracked", "incoming_paths": ["docs/index.md"] }
+  ],
+  "target_unrelated": [{ "path": "scratch.txt", "worktree": "untracked" }],
+  "observed_at": "2026-12-17T10:24:11Z"
+}
+```
+
+- `fast_forward` means the target commit is an ancestor of the source.
+  `equal` means both commits match. With `source_contained`, the target
+  already contains the source. With `diverged`, both sides have new commits
+  and Git cannot fast-forward.
+- `operation_in_progress` is emitted (`"merge"`, `"cherry_pick"`, or `"revert"`)
+  when the target has an unfinished `MERGE_HEAD`, `CHERRY_PICK_HEAD`, or
+  `REVERT_HEAD` that blocks `git merge --ff-only`, even if there are no path
+  collisions.
+- `source_changes` lists edits outside the source commit. The target arrays
+  use the same staged, working tree and untracked states as `kwt changes`.
+  Ignored files are excluded.
+- `target_collisions` lists possible blockers. Incoming paths are changes
+  from the merge base to the source, or between the target and source trees
+  when their histories are unrelated. Matching follows `core.ignorecase` and
+  includes both sides of a rename and file/directory overlaps. Git may accept an
+  overlap if the index already matches the incoming content. Unmerged index
+  entries are listed here even with empty `incoming_paths`, because Git refuses
+  to merge with an unmerged index.
+- `target_unrelated` means no path overlap and no unmerged index entry.
+
+The command reads Git directly without starting the daemon or creating a
+generation marker. An empty `generation` means no marker exists. It rechecks
+both registrations, branches and commits before returning. Changes that
+revert between reads, a replacement with identical registration and HEAD,
+and edits after inspection can escape detection. This is a snapshot. Run
+Git separately to merge.
+
+Exit 0 means inspection completed, including when it found blockers.
+Invalid inputs and missing registrations return `invalid_request` or
+`not_found` (exit 2). A detected change returns retryable
+`registration_changed`. An incomplete check, including one containing
+non-UTF-8 file paths, returns `inspection_failed`.
+Both exit 1 and discard the snapshot.
 
 ## `kwt changes`
 
