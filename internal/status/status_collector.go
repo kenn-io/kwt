@@ -398,8 +398,9 @@ func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed
 		}
 		info, statErr := os.Stat(filepath.Join(path, filepath.FromSlash(relative)))
 		_, _ = fmt.Fprintf(fingerprint, "%q\n", relative)
-		if statErr == nil {
-			_, _ = fmt.Fprintf(fingerprint, "%d %d\n", info.ModTime().UnixNano(), info.Size())
+		// Git tracks a symlink itself, not the file it leads to.
+		if own, err := os.Lstat(filepath.Join(path, filepath.FromSlash(relative))); err == nil {
+			_, _ = fmt.Fprintf(fingerprint, "%d %d\n", own.ModTime().UnixNano(), own.Size())
 		}
 		if statErr == nil && info.ModTime().After(latest) {
 			latest = info.ModTime().UTC()

@@ -2298,12 +2298,22 @@ func (m Model) unfinishedWork() string {
 	}
 	var work []string
 	if len(deleting) > 0 {
-		work = append(work, "deleting "+strings.Join(deleting, ", "))
+		work = append(work, "deleting "+listSome(deleting))
 	}
 	if len(creating) > 0 {
-		work = append(work, "creating "+strings.Join(creating, ", "))
+		work = append(work, "creating "+listSome(creating))
 	}
 	return strings.Join(work, "; ")
+}
+
+// listSome names the first labels and counts the rest, so that a long list
+// leaves room for the question in a short terminal.
+func listSome(labels []string) string {
+	const shown = 3
+	if len(labels) <= shown {
+		return strings.Join(labels, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(labels[:shown], ", "), len(labels)-shown)
 }
 
 func (m Model) confirmText() string {
@@ -2822,8 +2832,8 @@ func (m Model) renderProjectSwitchView() string {
 	b.WriteString(m.theme.header.Render("Project"))
 	b.WriteString("\n\n")
 
-	if m.err != nil {
-		b.WriteString(m.wrap(m.theme.error.Render(m.err.Error())))
+	if errs := m.projectSwitchErrors(); errs != "" {
+		b.WriteString(errs)
 		b.WriteString("\n\n")
 	}
 
@@ -2881,7 +2891,8 @@ func (m Model) renderExistingBranchView() string {
 	options := m.branchOptions()
 	errorLines := 0
 	if m.err != nil {
-		text := m.wrap(m.theme.error.Render(m.err.Error()))
+		// Keep the title, the input, one branch, its position, and the key hints.
+		text := m.renderErrors(m.height - 7 - helpLines(inputHelpRows(inputExistingBranch), m.width))
 		errorLines = lipgloss.Height(text)
 		b.WriteString(text)
 		b.WriteString("\n")
@@ -2961,12 +2972,24 @@ func branchDisplayLabel(branch models.Branch) string {
 	return branch.Name
 }
 
+// projectSwitchErrors keeps the title, the search, one project, its position,
+// and the key hints visible.
+func (m Model) projectSwitchErrors() string {
+	if m.err == nil {
+		return ""
+	}
+	return m.renderErrors(m.height - 7 - helpLines(inputHelpRows(inputProjectSwitch), m.width))
+}
+
 func (m Model) projectSwitchVisibleRows() int {
 	if m.height <= 0 {
 		return len(m.projectSwitchOptions())
 	}
 	footerLines := helpLines(inputHelpRows(inputProjectSwitch), m.width)
 	count := m.height - 5 - footerLines
+	if errs := m.projectSwitchErrors(); errs != "" {
+		count -= lipgloss.Height(errs) + 1
+	}
 	if count < 1 {
 		return 1
 	}

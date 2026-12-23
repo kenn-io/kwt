@@ -2360,6 +2360,31 @@ func TestModelShellAndAttachHandoffsQuitFirst(t *testing.T) {
 	assert.Equal(t, "focus", model.Handoff().LayoutName)
 }
 
+func TestLeavingDuringADeletionAsksFirst(t *testing.T) {
+	oldValidate := validateShellDirectory
+	validateShellDirectory = func(string) error { return nil }
+	t.Cleanup(func() { validateShellDirectory = oldValidate })
+	first, second := testRow("kwt", "one", "/work/one"), testRow("kwt", "two", "/work/two")
+	model := currentModelWithRows(t, &fakeBackend{}, first, second)
+	model, _ = confirmDeleteRow(t, model, 0)
+	model.cursor = 1
+
+	asked, _ := updateModel(t, model, press("c"))
+	require.Equal(t, HandoffNone, asked.Handoff().Kind)
+
+	stayed, _ := updateModel(t, asked, press("n"))
+	assert.Equal(t, HandoffNone, stayed.Handoff().Kind)
+	assert.NotNil(t, stayed.removalActive)
+
+	left, quit := updateModel(t, asked, press("y"))
+	assert.NotNil(t, quit)
+	assert.Equal(t, HandoffShell, left.Handoff().Kind)
+
+	left, quit = updateModel(t, asked, tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl}))
+	assert.NotNil(t, quit)
+	assert.Equal(t, HandoffNone, left.Handoff().Kind)
+}
+
 func TestModelSyncKeyDoesNotOpenShellForLocalRow(t *testing.T) {
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	model := NewModel(&fakeBackend{}, "/worktrees")
