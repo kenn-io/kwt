@@ -115,6 +115,12 @@ func PathKey(path string) string {
 	return platformPathKey(CanonicalPath(path), runtime.GOOS)
 }
 
+// RecordedPathKey applies the platform's comparison rules to path as written.
+// Unlike PathKey, its result does not change when the path is created or removed.
+func RecordedPathKey(path string) string {
+	return platformPathKey(path, runtime.GOOS)
+}
+
 func platformPathKey(path string, goos string) string {
 	if goos == "windows" {
 		return strings.ToLower(strings.ReplaceAll(path, `\`, "/"))

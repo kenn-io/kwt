@@ -491,7 +491,9 @@ func (r *Registry) AcquireCreation(
 			err,
 		)
 	}
-	pathHash := sha256.Sum256([]byte(PathKey(path)))
+	// Creation makes the path exist while the lock is held, so the lock name
+	// must not depend on the spelling that the volume reports afterward.
+	pathHash := sha256.Sum256([]byte(utils.RecordedPathKey(resolveExistingAncestor(path))))
 	lockPath := filepath.Join(
 		filepath.Dir(r.path),
 		fmt.Sprintf("%s%x%s", creationLockPrefix, pathHash, creationLockSuffix),
@@ -917,6 +919,13 @@ func PathKey(path string) string {
 	if path == "" {
 		return ""
 	}
+	return utils.PathKey(resolveExistingAncestor(path))
+}
+
+func resolveExistingAncestor(path string) string {
+	if path == "" {
+		return ""
+	}
 	if absolute, err := filepath.Abs(path); err == nil {
 		path = absolute
 	}
@@ -927,11 +936,11 @@ func PathKey(path string) string {
 			for i := len(missing) - 1; i >= 0; i-- {
 				resolved = filepath.Join(resolved, missing[i])
 			}
-			return utils.PathKey(resolved)
+			return resolved
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
-			return utils.PathKey(path)
+			return filepath.Clean(path)
 		}
 		missing = append(missing, filepath.Base(current))
 		current = parent

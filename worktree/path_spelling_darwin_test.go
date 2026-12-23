@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/worktree"
 )
 
@@ -29,9 +28,4 @@ func TestRepositoryAcceptsOtherSpellingsOfItsPath(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 2)
 	require.True(t, worktree.HasExactWorktreeRoot(entries, filepath.Join(typed, "topic")))
-
-	require.Equal(t,
-		utils.PathKey(filepath.Join(stored, "gone", "e\u0301")),
-		utils.PathKey(filepath.Join(typed, "gone", "\u00e9")),
-	)
 }

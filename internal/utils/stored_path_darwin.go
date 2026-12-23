@@ -10,32 +10,18 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// StoredPath returns an absolute path as the volume spells it. macOS usually
-// opens a directory whatever its letter case or Unicode form, so callers and
-// Git can name one directory differently. The file system decides, because a
-// volume can be case-sensitive. The nearest existing directory is resolved,
-// including symlinks; the components below it keep their letter case.
+// StoredPath returns the path of an existing file or directory with its
+// directories as the volume spells them. macOS usually opens a directory
+// whatever its letter case or Unicode form, so callers and Git can name one
+// directory differently. The file system decides, because a volume can be
+// case-sensitive. A path that does not exist is returned unchanged.
 func StoredPath(path string) string {
-	if !filepath.IsAbs(path) {
+	info, err := os.Stat(path)
+	if err != nil || !filepath.IsAbs(path) {
 		return path
 	}
-	dir, rest := path, ""
-	for {
-		if stored, ok := storedDirectory(dir); ok {
-			return filepath.Join(stored, norm.NFC.String(rest))
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return path
-		}
-		dir, rest = parent, filepath.Join(filepath.Base(dir), rest)
-	}
-}
-
-func storedDirectory(path string) (string, bool) {
-	info, err := os.Stat(path)
-	if err != nil || !info.IsDir() {
-		return "", false
+	if !info.IsDir() {
+		return filepath.Join(StoredPath(filepath.Dir(path)), filepath.Base(path))
 	}
 	stored, ok := fullPath(path)
 	if !ok {
@@ -45,10 +31,10 @@ func storedDirectory(path string) (string, bool) {
 	// volume treats it as the same directory.
 	for _, candidate := range []string{norm.NFC.String(stored), stored} {
 		if other, err := os.Stat(candidate); err == nil && os.SameFile(info, other) {
-			return candidate, true
+			return candidate
 		}
 	}
-	return path, true
+	return path
 }
 
 // fullPath reads the path attribute without opening the directory: opening can
