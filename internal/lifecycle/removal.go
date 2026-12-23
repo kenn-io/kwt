@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
@@ -181,13 +182,24 @@ func (s *removalService) Remove(
 	if err != nil {
 		return result, classifyRemovalError(err, result)
 	}
+	conditions := &shared.RemovalConditions{Generation: request.ExpectedGeneration, Branch: request.ExpectedBranch, Head: request.ExpectedHead}
+	forceBranch := request.ForceDeleteBranch
+	if request.DeleteBranch && !forceBranch {
+		// Git compares a branch with the local default branch, which is often
+		// behind the fetched commit where kwt started it. The conditions refuse
+		// a branch that moves after this check.
+		check, checkErr := repo.InspectRemoval(ctx, shared.RemovalRequest{Path: request.Path, Force: true, Conditions: conditions})
+		if checkErr == nil && isUnusedNewBranch(ctx, newRemovalInventoryGit(ctx, root, protectedNames), check.Entry) {
+			forceBranch = true
+			conditions.Branch, conditions.Head = check.Entry.Branch, check.Entry.Head
+		}
+	}
 	transaction, err := repo.Remove(ctx, shared.RemovalRequest{
 		Path: request.Path, Authority: shared.MatchingIdentity,
 		Identity:             shared.IdentityPolicy{FileName: "kwt-generation", Value: request.ExpectedGeneration},
-		Conditions:           &shared.RemovalConditions{Generation: request.ExpectedGeneration, Branch: request.ExpectedBranch, Head: request.ExpectedHead},
+		Conditions:           conditions,
 		DeferNativePreflight: request.Session == nil,
-		Force:                request.Force, DeleteObservedBranch: request.DeleteBranch, ForceObservedBranch: request.ForceDeleteBranch,
-		MergedRef: git.FetchedDefaultRef,
+		Force:                request.Force, DeleteObservedBranch: request.DeleteBranch, ForceObservedBranch: forceBranch,
 		Claim: func(_ context.Context, preflight func() error, remove func() (shared.RemovalResult, error)) (bool, error) {
 			return reg.RemoveIfMatchAfter(request.Path, record, func() error {
 				cleanupCore, err := PrepareCoreWorkspaceRemoval(ctx, configSnapshot.Config, request.Path, request.ExpectedGeneration)
@@ -437,4 +449,25 @@ func coreWorkspaceInCheckout(t herdrcore.Terminal, path, generation string) bool
 		return true
 	}
 	return utils.IsSameOrChildPath(t.Directory, path) || utils.IsSameOrChildPathLexical(t.Directory, path)
+}
+
+// isUnusedNewBranch reports whether the entry's branch still sits where it was
+// created and that commit is in the default branch kwt last fetched. The
+// fetched ref alone proves nothing: after an upstream force-push it can hold
+// commits that exist nowhere else. Any doubt leaves the decision to Git.
+func isUnusedNewBranch(ctx context.Context, g *git.Git, entry shared.Entry) bool {
+	if entry.Detached || entry.Branch == "" {
+		return false
+	}
+	reflog, err := g.RunWithContext(ctx, "reflog", "show", "--no-show-signature", "--format=%H %gs", "refs/heads/"+entry.Branch, "--")
+	if err != nil {
+		return false
+	}
+	// Old entries expire, so a single entry can also be a later commit.
+	reflog = strings.TrimSpace(reflog)
+	if strings.Contains(reflog, "\n") || !strings.HasPrefix(reflog, entry.Head+" branch: Created from ") {
+		return false
+	}
+	_, err = g.RunWithContext(ctx, "merge-base", "--is-ancestor", entry.Head, git.FetchedDefaultRef)
+	return err == nil
 }
