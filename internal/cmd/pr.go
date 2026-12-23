@@ -885,6 +885,24 @@ func rejectProtectedWorkspaceOpen(
 	workspacePath string,
 	liveGeneration string,
 ) error {
+	imported, err := isImportedPullRequest(ctx, workspacePath, liveGeneration)
+	if err != nil || !imported {
+		return err
+	}
+	return fmt.Errorf(
+		"protected pull-request workspaces must be opened with kwt pr attach %s",
+		workspacePath,
+	)
+}
+
+// isImportedPullRequest reports whether provenance records workspacePath, or
+// the checkout with liveGeneration wherever it is now, as an imported pull
+// request.
+func isImportedPullRequest(
+	ctx context.Context,
+	workspacePath string,
+	liveGeneration string,
+) (bool, error) {
 	var recordedWorkspaces []pullrequest.Workspace
 	err := pullrequest.NewFileStore(prStorePath()).View(
 		ctx,
@@ -896,13 +914,13 @@ func rejectProtectedWorkspaceOpen(
 		},
 	)
 	if err != nil {
-		return fmt.Errorf(
+		return false, fmt.Errorf(
 			"failed to verify pull-request protection for workspace: %w",
 			err,
 		)
 	}
 	if len(recordedWorkspaces) == 0 {
-		return nil
+		return false, nil
 	}
 	pathMatched := false
 	for _, workspace := range recordedWorkspaces {
@@ -914,7 +932,7 @@ func rejectProtectedWorkspaceOpen(
 			workspacePath,
 		)
 		if err != nil {
-			return fmt.Errorf(
+			return false, fmt.Errorf(
 				"failed to verify live generation for pull-request workspace: %w",
 				err,
 			)
@@ -922,7 +940,7 @@ func rejectProtectedWorkspaceOpen(
 	}
 	if liveGeneration != "" {
 		if err := shared.ValidateWorktreeGeneration(liveGeneration); err != nil {
-			return fmt.Errorf(
+			return false, fmt.Errorf(
 				"failed to verify live generation for pull-request workspace: %w",
 				err,
 			)
@@ -936,12 +954,9 @@ func rejectProtectedWorkspaceOpen(
 		if !generationMatch && !legacyPathMatch {
 			continue
 		}
-		return fmt.Errorf(
-			"protected pull-request workspaces must be opened with kwt pr attach %s",
-			workspacePath,
-		)
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
 func defaultInspectPRProjectClone(
