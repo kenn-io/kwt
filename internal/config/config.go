@@ -2,7 +2,6 @@
 package config
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -94,6 +93,29 @@ func getConfigDir() string {
 	return utils.KWTHome()
 }
 
+// LocalConfigDir returns the folder whose .kwt.toml applies in dir: the root of
+// the checkout that contains dir, or dir itself outside a checkout.
+func LocalConfigDir(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return dir
+	}
+	current, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return dir
+	}
+	for {
+		if _, err := os.Lstat(filepath.Join(current, ".git")); err == nil {
+			return current
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return dir
+		}
+		current = parent
+	}
+}
+
 // getLocalConfigPath returns the path to the local config file if it exists.
 // Returns empty string if no local config is found.
 func getLocalConfigPath() string {
@@ -102,7 +124,7 @@ func getLocalConfigPath() string {
 		return ""
 	}
 
-	localConfigPath := filepath.Join(cwd, localConfigName+"."+configType)
+	localConfigPath := filepath.Join(LocalConfigDir(cwd), localConfigName+"."+configType)
 	if _, err := os.Stat(localConfigPath); os.IsNotExist(err) {
 		return ""
 	}
@@ -110,7 +132,7 @@ func getLocalConfigPath() string {
 	return localConfigPath
 }
 
-// mergeLocalConfig reads the local `.kwt.toml` from CWD and merges it into global viper.
+// mergeLocalConfig reads the local `.kwt.toml` that applies in CWD and merges it into global viper.
 // Local config is treated as untrusted: it is only merged after the trust store confirms
 // (absolute path, sha256) match, or the user explicitly grants trust via the prompter.
 //
@@ -216,9 +238,8 @@ func mergeLocalConfig(store *TrustStore, prompter TrustPrompter, interactive boo
 }
 
 // mergeRepositorySettings merges repository_settings from local config into global config.
-// The "repository" field is used as the key for merging:
-// - Same repository: local overrides global
-// - Different repository: both are kept
+// Only the first entry that matches a repository applies, so local entries come
+// first. A global entry with the same "repository" as a local one is dropped.
 func mergeRepositorySettings(localViper *viper.Viper) {
 	mergeRepositorySettingsInto(viper.GetViper(), localViper)
 }
@@ -234,31 +255,14 @@ func mergeRepositorySettingsInto(targetViper, localViper *viper.Viper) {
 		return
 	}
 
-	localMap := make(map[string]models.RepositorySetting, len(localSettings))
-	for _, ls := range localSettings {
-		localMap[repositorySettingMergeKey(ls.Repository)] = ls
-	}
-
-	merged := make([]models.RepositorySetting, 0, len(globalSettings)+len(localSettings))
+	merged := slices.Clone(localSettings)
 	overridden := make(map[string]bool, len(localSettings))
-
-	for _, gs := range globalSettings {
-		key := repositorySettingMergeKey(gs.Repository)
-		if ls, exists := localMap[key]; exists {
-			if !overridden[key] {
-				merged = append(merged, ls)
-				overridden[key] = true
-			}
-		} else {
-			merged = append(merged, gs)
-		}
-	}
-
 	for _, ls := range localSettings {
-		key := repositorySettingMergeKey(ls.Repository)
-		if !overridden[key] {
-			merged = append(merged, ls)
-			overridden[key] = true
+		overridden[repositorySettingMergeKey(ls.Repository)] = true
+	}
+	for _, gs := range globalSettings {
+		if !overridden[repositorySettingMergeKey(gs.Repository)] {
+			merged = append(merged, gs)
 		}
 	}
 
@@ -277,15 +281,21 @@ func repositorySettingMergeKey(repository string) string {
 	return utils.CanonicalPath(expanded)
 }
 
-// Init loads the global configuration. It never writes config.toml: defaults
-// apply in memory, and a missing file reads as the starter config.
+// Init loads the global configuration and warns on stderr about keys that kwt
+// does not know. It never writes config.toml: defaults apply in memory, and a
+// missing file reads as the starter config.
 func Init() error {
 	configDir := getConfigDir()
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
 	applyGlobalDefaults(viper.GetViper())
-	return readGlobalInto(viper.GetViper(), filepath.Join(configDir, configName+"."+configType))
+	path := filepath.Join(configDir, configName+"."+configType)
+	unknown, err := readGlobalInto(viper.GetViper(), path)
+	if len(unknown) > 0 {
+		fmt.Fprintf(os.Stderr, "kwt: ignoring unknown settings in %s: %s\n", path, strings.Join(unknown, ", "))
+	}
+	return err
 }
 
 func defaultConfigTOML() string {
@@ -405,9 +415,8 @@ func LoadRepoLayoutDefault(repoRoot string, interactive bool) (string, error) {
 		}
 	}
 
-	lv := viper.New()
-	lv.SetConfigType(configType)
-	if err := lv.ReadConfig(bytes.NewReader(data)); err != nil {
+	lv, err := newLocalViper(data)
+	if err != nil {
 		return "", fmt.Errorf("parse target config %s: %w", absPath, err)
 	}
 	return lv.GetString("layouts.default"), nil
@@ -562,14 +571,13 @@ func normalizeTargetConfigPath(path string) (string, error) {
 func resolveTargetLocalPaths(local *viper.Viper, repoRoot string) error {
 	repoRoot = utils.CanonicalPath(repoRoot)
 	if local.IsSet("naming.template") {
+		// A template that does not parse never renders. Creating a worktree
+		// reports it, and other commands keep working.
 		hasEnvironmentReference, err :=
 			worktreetemplate.LiteralTextHasEnvironmentReference(
 				local.GetString("naming.template"),
 			)
-		if err != nil {
-			return err
-		}
-		if hasEnvironmentReference {
+		if err == nil && hasEnvironmentReference {
 			return fmt.Errorf(
 				"environment variable references are not allowed in repository-local naming templates",
 			)
@@ -758,7 +766,7 @@ func LoadGlobalSnapshotAtWithExpansion(
 		return nil, err
 	}
 	globalViper := viper.New()
-	if err := loadGlobalSettings(globalViper, data); err != nil {
+	if _, err := loadGlobalSettings(globalViper, data); err != nil {
 		return nil, fmt.Errorf("failed to read config %s: %w", configPath, err)
 	}
 	applyGlobalDefaults(globalViper)
@@ -932,9 +940,20 @@ func expandConfigPathsWith(
 
 	for i := range cfg.RepositorySettings {
 		repo := cfg.RepositorySettings[i].Repository
-		// Skip path expansion for glob patterns — ExpandPath would prepend
-		// the CWD to relative globs like "**/owner/repo", breaking matching.
-		if !strings.ContainsAny(repo, "*?[") {
+		if glob := strings.IndexAny(repo, "*?["); glob >= 0 {
+			// Expand only a leading ~ or variable, up to the last folder before
+			// the pattern. ExpandPath would prepend the CWD to relative globs
+			// like "**/owner/repo", breaking matching.
+			folder := strings.LastIndex(repo[:glob], "/")
+			if folder > 0 && (repo[0] == '~' || repo[0] == '$') {
+				expandedPath, err = expandPath(repo[:folder])
+				if err != nil {
+					return fmt.Errorf("failed to expand repository setting path: %w", err)
+				}
+				expandedPath = strings.TrimSuffix(utils.CanonicalPath(expandedPath), string(filepath.Separator))
+				cfg.RepositorySettings[i].Repository = expandedPath + repo[folder:]
+			}
+		} else {
 			expandedPath, err = expandPath(repo)
 			if err != nil {
 				return fmt.Errorf("failed to expand repository setting path: %w", err)

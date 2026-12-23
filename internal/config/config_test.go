@@ -92,6 +92,11 @@ setup_commands = ["touch bar"]
 }
 
 func TestRepositorySettingsGlobPatternPreserved(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	project := filepath.Join(home, "code", "myapp")
+	require.NoError(t, os.MkdirAll(project, 0o755))
 	viper.Reset()
 	t.Cleanup(func() { viper.Reset() })
 	viper.SetConfigType("toml")
@@ -103,6 +108,9 @@ setup_commands = ["make_vscode"]
 [[repository_settings]]
 repository = "/tmp/exact-path"
 setup_commands = ["echo hi"]
+
+[[repository_settings]]
+repository = "~/code/*"
 `
 	if err := viper.ReadConfig(strings.NewReader(configTOML)); err != nil {
 		t.Fatalf("Failed to read config: %v", err)
@@ -123,6 +131,8 @@ setup_commands = ["echo hi"]
 		t.Errorf("Exact path was changed: got %q, want %q",
 			cfg.RepositorySettings[1].Repository, "/tmp/exact-path")
 	}
+
+	assert.True(t, utils.MatchPath(cfg.RepositorySettings[2].Repository, utils.CanonicalPath(project)))
 }
 
 func TestLoadIgnoresLegacyClaudeSettings(t *testing.T) {
@@ -676,6 +686,13 @@ copy_files = [".env.old"]
 			}
 		}
 
+		// The first match applies, so the project's own entries come first.
+		var order []string
+		for _, rs := range cfg.RepositorySettings {
+			order = append(order, rs.SetupCommands...)
+		}
+		assert.Equal(t, []string{"npm install", "make build", "yarn install"}, order)
+
 		if !found["/global/repo"] {
 			t.Error("/global/repo should be present (from global)")
 		}
@@ -760,6 +777,19 @@ func TestGetLocalConfigPath(t *testing.T) {
 		if path != localConfigPath {
 			t.Errorf("getLocalConfigPath() = %s, want %s", path, localConfigPath)
 		}
+	})
+
+	t.Run("CheckoutSubdirectory", func(t *testing.T) {
+		root := utils.CanonicalPath(t.TempDir())
+		sub := filepath.Join(root, "pkg", "sub")
+		require.NoError(t, os.MkdirAll(sub, 0o755))
+		// A linked worktree has a .git file instead of a folder.
+		for _, path := range []string{".git", ".kwt.toml", "pkg/sub/.kwt.toml"} {
+			require.NoError(t, os.WriteFile(filepath.Join(root, path), nil, 0o600))
+		}
+		changeDir(t, sub)
+
+		assert.Equal(t, filepath.Join(root, ".kwt.toml"), getLocalConfigPath())
 	})
 
 	t.Run("FileNotExists", func(t *testing.T) {

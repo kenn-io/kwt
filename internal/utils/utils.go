@@ -257,7 +257,8 @@ func MatchPath(pattern, path string) bool {
 		return pattern == path
 	}
 
-	matched, err := doublestar.Match(pattern, path)
+	// Git and filepath use different separators on Windows.
+	matched, err := doublestar.Match(filepath.ToSlash(pattern), filepath.ToSlash(path))
 	if err != nil {
 		// Invalid pattern, fall back to exact match
 		return pattern == path
