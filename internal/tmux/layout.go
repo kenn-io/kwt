@@ -47,6 +47,11 @@ func BlankLayout() models.Layout {
 // $BASH_ENV) pre-markers. tmux sets TERM_PROGRAM/TERM_PROGRAM_VERSION
 // itself in every pane, so kwt does not inject them. It performs no I/O.
 //
+// The session starts at detachedWidth x detachedHeight rather than tmux's
+// 80x24, because attaching a client only spreads the size difference evenly
+// over the panes. At 80 columns the main pane of main-vertical takes the whole
+// window and the panes beside it never recover.
+//
 // It is deliberately separate from BuildRemainingPaneSequence so the runner
 // can apply the session bootstrap (default-command + remove-markers) after the
 // first pane exists but before the remaining panes are spawned: the strips
@@ -54,9 +59,18 @@ func BlankLayout() models.Layout {
 // panes inherit a dirty server-global environment table.
 func BuildSessionCreateCommand(session, worktreeDir string) []string {
 	return append([]string{
-		"new-session", "-d", "-P", "-F", "#{pane_id}", "-s", session, "-c", worktreeDir,
+		"new-session", "-d", "-x", detachedWidth, "-y", detachedHeight,
+		"-P", "-F", "#{pane_id}", "-s", session, "-c", worktreeDir,
 	}, FirstPanePlaceholderArgv()...)
 }
+
+// tmux's default main pane is 80 columns or 24 lines. With the border, this
+// size leaves the other half equally large, so the halves stay equal at any
+// terminal size.
+const (
+	detachedWidth  = "161"
+	detachedHeight = "49"
+)
 
 // BuildFirstPaneRespawnCommand returns the respawn-pane invocation that
 // replaces the first pane's inert placeholder with the real login shell after
@@ -97,9 +111,9 @@ func buildFirstPaneCommandRespawnCommand(
 }
 
 // BuildRemainingPaneSequence returns the tmux invocations that create the
-// panes after the first (one split-window per extra pane) and arrange them
-// (select-layout, emitted only for multi-pane layouts). Each split-window
-// prints the new pane's stable ID; select-layout prints nothing. Every pane
+// panes after the first, one split-window per extra pane. Each invocation also
+// arranges the panes, so the next split has room, and prints the new pane's
+// stable ID; select-layout prints nothing. Every pane
 // runs the login-shell bootstrap. The runner issues this sequence only after
 // BuildSessionCreateCommand and the session bootstrap have run, so the panes
 // created here start from an already-stripped session environment. It performs
@@ -108,10 +122,10 @@ func BuildRemainingPaneSequence(session, worktreeDir string, layout models.Layou
 	seq := make([][]string, 0, len(layout.Panes))
 	for i := 1; i < len(layout.Panes); i++ {
 		seq = append(seq,
-			[]string{"split-window", "-P", "-F", "#{pane_id}", "-t", session, "-c", worktreeDir})
-	}
-	if len(layout.Panes) > 1 {
-		seq = append(seq, []string{"select-layout", "-t", session, layout.Arrange})
+			[]string{
+				"split-window", "-P", "-F", "#{pane_id}", "-t", session, "-c", worktreeDir,
+				";", "select-layout", "-t", session, layout.Arrange,
+			})
 	}
 	return seq
 }
