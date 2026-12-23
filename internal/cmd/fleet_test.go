@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net"
+	"net/http"
 	"testing"
 	"time"
 
@@ -264,4 +267,32 @@ func (c *stubFleetClient) State(context.Context, string) (fleet.FleetState, stri
 func (c *stubFleetClient) Forget(_ context.Context, hostID string) error {
 	c.forgottenHosts = append(c.forgottenHosts, hostID)
 	return c.forgetErr
+}
+
+func TestFleetHubClosesStalledConnections(t *testing.T) {
+	oldTimeout := fleetHubHeaderTimeout
+	t.Cleanup(func() { fleetHubHeaderTimeout = oldTimeout })
+	fleetHubHeaderTimeout = time.Millisecond
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server := newFleetHubServer(http.NotFoundHandler())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_ = server.Serve(listener)
+	}()
+	t.Cleanup(func() {
+		_ = server.Close()
+		<-stopped
+	})
+	connection, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", listener.Addr().String())
+	require.NoError(t, err)
+	defer func() { _ = connection.Close() }()
+	_, err = connection.Write([]byte("GET /api/v1/ping HTTP/1.1\r\nHost: hub\r\n"))
+	require.NoError(t, err)
+
+	// The read ends only when the hub closes the unfinished request.
+	_, err = io.ReadAll(connection)
+
+	require.NoError(t, err)
 }
