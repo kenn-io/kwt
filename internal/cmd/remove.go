@@ -322,7 +322,7 @@ func removeLocalWorktree(
 		if conditions.generation.specified {
 			generation = conditions.generation.generation
 		}
-		result, removalErr := removeDaemonWorktree(commandContext, kwt.RemovalRequest{
+		result, removalErr := removeWorktreeForCommand(commandContext, ctx.Config, kwt.RemovalRequest{
 			RepositoryPath: repositoryPath,
 			Path:           wt.Path, ExpectedGeneration: generation,
 			Force: removeForce, DeleteBranch: deleteBranch,
@@ -499,7 +499,7 @@ func removeGlobalWorktree(
 		if conditions.generation.specified {
 			generation = conditions.generation.generation
 		}
-		result, removalErr := removeDaemonWorktree(commandContext, kwt.RemovalRequest{
+		result, removalErr := removeWorktreeForCommand(commandContext, ctx.Config, kwt.RemovalRequest{
 			RepositoryPath: repoPath,
 			Path:           entry.Path, ExpectedGeneration: generation,
 			Force: removeForce, DeleteBranch: deleteBranch,

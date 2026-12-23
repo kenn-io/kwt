@@ -65,6 +65,7 @@ kwt get feature/new-ui
 kwt exec feature/new-ui -- make test
 kwt changes --json
 kwt list --json
+kwt tmux kill feature-new-ui
 kwt remove -b feature/new-ui
 ```
 
@@ -73,9 +74,10 @@ a script needs only the directory. `kwt get` prints the matching path, and
 `kwt exec` runs a command inside it. `kwt list --json` and `kwt changes --json`
 return structured inventory and exact changed files.
 
-`kwt remove -b` deletes the worktree and its local branch. It stops if the
-checkout is dirty, locked by Git, or still used by a running process. Review
-the reported reason before passing `--force`.
+`kwt tmux kill` closes the session that `kwt add` opened. `kwt remove -b`
+deletes the worktree and its local branch. It stops if the checkout is dirty,
+locked by Git, or still used by a running process. Review the reported reason
+before passing `--force`.
 
 Worktrees created from an existing local or remote branch start inert: kwt
 skips repository setup and tmux launch until you inspect the checkout and open

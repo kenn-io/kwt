@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/user"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/shirou/gopsutil/v4/process"
@@ -19,6 +20,7 @@ type worktreeProcess interface {
 	pid() int32
 	CwdWithContext(context.Context) (string, error)
 	StatusWithContext(context.Context) ([]string, error)
+	UidsWithContext(context.Context) ([]uint32, error)
 	UsernameWithContext(context.Context) (string, error)
 }
 
@@ -62,6 +64,17 @@ func processIDStrings(pids []int32) []string {
 	return values
 }
 
+// runsAsUser judges a process by its effective user. A setuid program such as
+// sudo keeps the caller as its real user, but runs as another account.
+func runsAsUser(ctx context.Context, candidate worktreeProcess, account *user.User) bool {
+	// The IDs are real, effective, and saved. Windows reports none.
+	if uids, err := candidate.UidsWithContext(ctx); err == nil && len(uids) > 1 {
+		return strconv.FormatUint(uint64(uids[1]), 10) == account.Uid
+	}
+	username, err := candidate.UsernameWithContext(ctx)
+	return err == nil && username == account.Username
+}
+
 func rejectProcessesUsingWorktree(ctx context.Context, path string) error {
 	processes, err := process.ProcessesWithContext(ctx)
 	if err != nil {
@@ -95,8 +108,7 @@ func rejectProcessCandidatesUsingWorktree(
 			if statusErr == nil && slices.Contains(statuses, process.Zombie) {
 				continue
 			}
-			username, usernameErr := candidate.UsernameWithContext(ctx)
-			if usernameErr == nil && username == currentUser.Username {
+			if runsAsUser(ctx, candidate, currentUser) {
 				uninspectablePIDs = append(uninspectablePIDs, candidate.pid())
 			}
 			continue

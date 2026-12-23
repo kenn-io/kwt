@@ -135,6 +135,15 @@ func (s *Sessions) KillMatching(ctx context.Context, e Endpoint, r Request) erro
 	return b.KillMatching(ctx, e, r)
 }
 
+// PanePIDs returns the process tmux started in each pane of the endpoint. Core
+// runs its terminals itself, so a Core endpoint has none.
+func (s *Sessions) PanePIDs(ctx context.Context, e Endpoint) ([]int32, error) {
+	if e.IsCore() {
+		return nil, nil
+	}
+	return s.tmux.sessions.PanePIDs(ctx, e.Tmux())
+}
+
 // tmuxBackend adapts tmux workspace sessions to runtime-neutral endpoints.
 type tmuxBackend struct{ sessions *tmux.WorkspaceSessions }
 

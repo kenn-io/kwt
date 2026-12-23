@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cenkalti/backoff/v7"
 	managed "go.kenn.io/kit/git/managed"
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
@@ -61,6 +62,7 @@ type tuiBackend struct {
 	prepareResidentAttach     func(context.Context, workspaceRuntime.Endpoint) (*exec.Cmd, error)
 	cleanupEndpoint           func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
 	killProtectedEndpoint     func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
+	panePIDs                  func(context.Context, workspaceRuntime.Endpoint) ([]int32, error)
 	registerProject           func(context.Context, models.Project) error
 	registerWorkspace         func(models.Workspace) (models.Workspace, error)
 	unregisterWorkspace       func(name string) error
@@ -88,6 +90,7 @@ type tuiRemovalOperation struct {
 	liveEndpoints         func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error)
 	cleanupEndpoint       func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
 	killProtectedEndpoint func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
+	panePIDs              func(context.Context, workspaceRuntime.Endpoint) ([]int32, error)
 }
 
 type removedWorktreeCleanupError struct{ err error }
@@ -149,6 +152,7 @@ func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBacken
 	}
 	backend.cleanupEndpoint = sessions.KillMatching
 	backend.killProtectedEndpoint = backend.killProtectedTUIEndpoint
+	backend.panePIDs = backend.endpointPanePIDs
 	backend.loadTargetConfig = func(repoRoot string, interactive bool) (*models.Config, error) {
 		return config.LoadForTargetFrom(backend.cfg, repoRoot, interactive)
 	}
@@ -1726,8 +1730,8 @@ func sameRepositoryIdentity(left string, right string) bool {
 		equalRepositoryIdentity(normalizedLeft, normalizedRight)
 }
 
-func (b *tuiBackend) RemoveWorktree(ctx context.Context, row dashboard.Row, force bool) error {
-	operation, err := b.prepareRemoval(ctx, row, force)
+func (b *tuiBackend) RemoveWorktree(ctx context.Context, row dashboard.Row, discardChanges bool) error {
+	operation, err := b.prepareRemoval(ctx, row, discardChanges)
 	if err != nil {
 		return err
 	}
@@ -1737,7 +1741,7 @@ func (b *tuiBackend) RemoveWorktree(ctx context.Context, row dashboard.Row, forc
 func (b *tuiBackend) prepareRemoval(
 	ctx context.Context,
 	row dashboard.Row,
-	force bool,
+	discardChanges bool,
 ) (tuiRemovalOperation, error) {
 	if row.Entry == nil {
 		return tuiRemovalOperation{}, fmt.Errorf("no worktree selected")
@@ -1751,7 +1755,7 @@ func (b *tuiBackend) prepareRemoval(
 	}
 	branch := strings.TrimSpace(row.Entry.Branch)
 	head := strings.TrimSpace(row.Entry.CommitHash)
-	if force && (branch == "" || head == "") {
+	if discardChanges && (branch == "" || head == "") {
 		return tuiRemovalOperation{}, fmt.Errorf("worktree checkout unavailable; refresh before removing")
 	}
 	b.mu.Lock()
@@ -1764,6 +1768,7 @@ func (b *tuiBackend) prepareRemoval(
 	liveEndpoints := b.liveEndpoints
 	cleanupEndpoint := b.cleanupEndpoint
 	killProtectedEndpoint := b.killProtectedEndpoint
+	panePIDs := b.panePIDs
 	b.mu.Unlock()
 
 	repoRoot, err := resolveRemovalRoot(ctx, row, cfg)
@@ -1774,12 +1779,13 @@ func (b *tuiBackend) prepareRemoval(
 		request: kwt.RemovalRequest{
 			RepositoryPath: repoRoot,
 			Path:           row.Entry.Path, ExpectedGeneration: generation,
-			ExpectedBranch: branch, ExpectedHead: head, Force: force,
+			ExpectedBranch: branch, ExpectedHead: head, DiscardChanges: discardChanges,
 		},
 		row: row, endpointRequest: removalEndpointRequest(row), config: cfg,
 		remove: removeWorktree, liveEndpoints: liveEndpoints,
 		cleanupEndpoint:       cleanupEndpoint,
 		killProtectedEndpoint: killProtectedEndpoint,
+		panePIDs:              panePIDs,
 	}, nil
 }
 
@@ -1806,10 +1812,14 @@ func cloneTUIConfig(value *models.Config) *models.Config {
 
 func (operation tuiRemovalOperation) run(ctx context.Context) error {
 	result, removalErr := operation.remove(ctx, operation.request)
+	if pids := blockingProcessIDs(removalErr); len(pids) > 0 {
+		result, removalErr = operation.stopSessionsAndRemove(ctx, pids, result, removalErr)
+	}
 	if removalErr != nil && !result.WorktreeRemoved {
-		dirtyConflict := strings.Contains(
-			removalErr.Error(), "contains modified or untracked files",
-		) || strings.Contains(removalErr.Error(), "has local changes")
+		condition, conditional := errors.AsType[*shared.ConditionError](removalErr)
+		dirtyConflict := conditional && condition.Reason == shared.ReasonDirty ||
+			strings.Contains(removalErr.Error(), "contains modified or untracked files") ||
+			strings.Contains(removalErr.Error(), "has local changes")
 		refreshRequired := daemonMutationRequiresRefresh(removalErr) ||
 			service.IsCode(removalErr, service.Conflict) || dirtyConflict
 		if refreshRequired {
@@ -1827,6 +1837,73 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 	publishTUIFleetBestEffort(ctx, operation.config)
 
 	endpoints, cleanupErr := removalEndpointsWith(ctx, operation.row, operation.endpointRequest, operation.liveEndpoints)
+	cleanupErr = errors.Join(cleanupErr, operation.stopSessions(ctx, endpoints))
+	joinedErr := errors.Join(removalErr, cleanupErr)
+	if joinedErr != nil && result.WorktreeRemoved {
+		return &removedWorktreeCleanupError{err: joinedErr}
+	}
+	return joinedErr
+}
+
+// sessionExitTimeout bounds the wait for the processes of a stopped session to
+// exit. tmux reports a session closed before its shells are gone.
+const sessionExitTimeout = 5 * time.Second
+
+// stopSessionsAndRemove closes the worktree's own sessions and removes it once
+// their processes exit. It leaves the sessions running when stopping them
+// would not make the removal possible.
+func (operation tuiRemovalOperation) stopSessionsAndRemove(
+	ctx context.Context,
+	pids []int32,
+	result kwt.RemovalResult,
+	refusal error,
+) (kwt.RemovalResult, error) {
+	endpoints, err := removalEndpointsWith(ctx, operation.row, operation.endpointRequest, operation.liveEndpoints)
+	if err != nil {
+		return result, errors.Join(refusal, err)
+	}
+	addresses := make([]workspaceRuntime.Endpoint, len(endpoints))
+	for index, endpoint := range endpoints {
+		addresses[index] = endpoint.Endpoint
+	}
+	blockers := classifyRemovalBlockers(ctx, pids, endpointPanes(ctx, addresses, operation.panePIDs))
+	if len(blockers.sessions) == 0 || len(blockers.caller) > 0 || len(blockers.others) > 0 {
+		return result, blockers.explain(refusal, operation.request.RepositoryPath)
+	}
+	if !operation.request.DiscardChanges {
+		// The dashboard's status can be older than the session's last edit.
+		changes, err := git.NewWithContext(ctx, operation.request.Path).RunCommand("status", "--porcelain")
+		if err != nil {
+			return result, err
+		}
+		if strings.TrimSpace(changes) != "" {
+			return result, &shared.ConditionError{Reason: shared.ReasonDirty, Path: operation.request.Path}
+		}
+	}
+	if err := operation.stopSessions(ctx, endpoints); err != nil {
+		return result, err
+	}
+	interval := backoff.NewExponentialBackOff()
+	interval.InitialInterval = 50 * time.Millisecond
+	interval.MaxInterval = 500 * time.Millisecond
+	result, err = backoff.Retry(ctx, func() (kwt.RemovalResult, error) {
+		result, err := operation.remove(ctx, operation.request)
+		if err != nil && len(blockingProcessIDs(err)) == 0 {
+			return result, backoff.Permanent(err)
+		}
+		return result, err
+	}, backoff.WithBackOff(interval), backoff.WithMaxElapsedTime(sessionExitTimeout))
+	if err != nil {
+		return result, backoff.AsRetryError(err).LastErr
+	}
+	return result, nil
+}
+
+func (operation tuiRemovalOperation) stopSessions(
+	ctx context.Context,
+	endpoints []tuiRemovalEndpoint,
+) error {
+	var stopErr error
 	for _, endpoint := range endpoints {
 		var err error
 		if endpoint.Protected {
@@ -1835,18 +1912,14 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 			err = operation.cleanupEndpoint(ctx, endpoint.Endpoint, operation.endpointRequest)
 		}
 		if err != nil {
-			cleanupErr = errors.Join(cleanupErr, fmt.Errorf(
+			stopErr = errors.Join(stopErr, fmt.Errorf(
 				"stop tmux session %q: %w",
 				endpoint.Endpoint.SessionName,
 				err,
 			))
 		}
 	}
-	joinedErr := errors.Join(removalErr, cleanupErr)
-	if joinedErr != nil && result.WorktreeRemoved {
-		return &removedWorktreeCleanupError{err: joinedErr}
-	}
-	return joinedErr
+	return stopErr
 }
 
 func removalEndpointRequest(row dashboard.Row) workspaceRuntime.Request {
@@ -1890,6 +1963,23 @@ func removalEndpointsWith(
 		})
 	}
 	return removalEndpoints, nil
+}
+
+func (b *tuiBackend) endpointPanePIDs(
+	ctx context.Context,
+	endpoint workspaceRuntime.Endpoint,
+) ([]int32, error) {
+	b.mu.Lock()
+	protectedNames := append([]string(nil), b.protectedNames...)
+	sessions := b.workspaceSessions
+	b.mu.Unlock()
+	if endpoint.IsCore() || endpoint.SocketName == "" ||
+		endpoint.SocketName == tmux.KWTServerSocketName {
+		return sessions.PanePIDs(ctx, endpoint)
+	}
+	return tmux.ProtectedSessionPanePIDs(
+		ctx, endpoint.SocketName, endpoint.SessionName, protectedNames, os.Getenv("TMUX_TMPDIR"),
+	)
 }
 
 func (b *tuiBackend) killProtectedTUIEndpoint(

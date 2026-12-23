@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -31,6 +32,16 @@ func TestAllowedProblemDetailsPreservesLockHolderFields(t *testing.T) {
 			assert.NotContains(t, filtered, "unexpected")
 		})
 	}
+}
+
+func TestProblemNamesProcessesThatBlockRemoval(t *testing.T) {
+	problem := problemFromError(service.NewError(
+		service.Conflict, "worktree is in use", true,
+		map[string]any{"reason": lifecycle.ProcessWorkingDirectoryLive, "process_ids": "42,77"}, nil,
+	))
+
+	assert.Equal(t, "42,77", problem.Details["process_ids"])
+	assert.Equal(t, lifecycle.ProcessWorkingDirectoryLive, problem.Details["reason"])
 }
 
 func TestOperationFailureIncludesLockHolderDetails(t *testing.T) {
