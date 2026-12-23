@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -52,6 +53,7 @@ type Collection struct {
 type porcelainStatus struct {
 	GitStatus models.GitStatus
 	Paths     []string
+	Records   []string // one per path, with the staged mode and object ID
 	Head      string
 	Upstream  string
 }
@@ -203,13 +205,14 @@ func (c *StatusCollector) collectOne(ctx context.Context, worktree *models.Workt
 	status.GitStatus = porcelain.GitStatus
 	status.Status = c.determineWorktreeState(&porcelain.GitStatus)
 
-	lastActivity, err := c.lastActivity(ctx, worktree.Path, porcelain.Paths)
+	lastActivity, fingerprint, err := c.lastActivity(ctx, worktree.Path, porcelain)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
 	} else {
 		status.LastActivity = lastActivity
+		status.ChangeFingerprint = fingerprint
 		if time.Since(lastActivity) > c.staleThreshold {
 			status.Status = models.WorktreeStatusStale
 		}
@@ -350,6 +353,7 @@ func parsePorcelainV2(output string) (porcelainStatus, error) {
 			return porcelainStatus{}, fmt.Errorf("parse porcelain v2 record %q: empty path", record)
 		}
 		result.Paths = append(result.Paths, path)
+		result.Records = append(result.Records, record)
 	}
 	return result, nil
 }
@@ -367,13 +371,13 @@ func (c *StatusCollector) determineWorktreeState(status *models.GitStatus) model
 	return models.WorktreeStatusClean
 }
 
-func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed []string) (time.Time, error) {
+func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed porcelainStatus) (time.Time, uint64, error) {
 	if err := ctx.Err(); err != nil {
-		return time.Time{}, err
+		return time.Time{}, 0, err
 	}
 	root, err := os.Stat(path)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, 0, err
 	}
 	latest := root.ModTime().UTC()
 
@@ -389,11 +393,17 @@ func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed
 			}
 		}
 	}
-	for _, relative := range changed {
+	fingerprint := fnv.New64a()
+	for index, relative := range changed.Paths {
 		if err := ctx.Err(); err != nil {
-			return time.Time{}, err
+			return time.Time{}, 0, err
 		}
 		info, statErr := os.Stat(filepath.Join(path, filepath.FromSlash(relative)))
+		_, _ = fmt.Fprintf(fingerprint, "%q\n", changed.Records[index])
+		// Git tracks a symlink itself, not the file it leads to.
+		if own, err := os.Lstat(filepath.Join(path, filepath.FromSlash(relative))); err == nil {
+			_, _ = fmt.Fprintf(fingerprint, "%d %d\n", own.ModTime().UnixNano(), own.Size())
+		}
 		if statErr == nil && info.ModTime().After(latest) {
 			latest = info.ModTime().UTC()
 		} else if statErr != nil {
@@ -403,7 +413,7 @@ func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed
 			}
 		}
 	}
-	return latest, ctx.Err()
+	return latest, fingerprint.Sum64(), ctx.Err()
 }
 
 func nearestExistingParentTime(root, relative string) time.Time {

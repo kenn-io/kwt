@@ -113,11 +113,25 @@ and fleet I/O. A known or indeterminate removal outcome triggers a current
 refresh of the affected repository. Failure clears the row's removal state and
 does not stop later queued work.
 
-## Footer hints
+The user may press `d` and confirm while the project reloads. Every deletion,
+when its turn comes, runs only if current inventory still shows the checkout,
+session, and uncommitted changes the user saw. Otherwise the TUI refuses it. A
+deletion that waited behind another one first reloads its project. A refusal
+stays on the status line until a key press outside help, questions, and prompts,
+and later results do not replace it.
 
-The footer uses compact key/description cells and wraps to the terminal width.
-The model reserves the rendered footer height so wrapped hints do not push the
-status line off-screen.
+Deletions and creations run inside the dashboard process. Leaving the dashboard
+while any are unfinished, including to attach or open a shell, first lists them
+and asks for confirmation.
+
+When two repositories share a short name, rows and questions add the owner, or
+as many leading identity parts as needed to tell them apart.
+
+## Status line and footer hints
+
+The status line wraps to the terminal width. The footer uses compact
+key/description cells and wraps too. The model reserves the rendered height of
+both so that wrapped text does not push either off-screen.
 
 ## Testing expectations
 
