@@ -1018,15 +1018,9 @@ func expandConfigPathsWith(
 			cfg.RepositorySettings[i].Repository = utils.StoredPath(expandedPath)
 		}
 
-		// BaseDir is a destination path (not compared against git-derived paths),
-		// so symlink resolution is not needed here.
-		if baseDir := cfg.RepositorySettings[i].BaseDir; baseDir != "" {
-			expanded, err := expandPath(baseDir)
-			if err != nil {
-				return fmt.Errorf("failed to expand repository basedir: %w", err)
-			}
-			cfg.RepositorySettings[i].BaseDir = expanded
-		}
+		// BaseDir stays as written. A relative value starts at the main
+		// checkout, which only the worktree manager knows: Repository may be a
+		// glob that matches many repositories.
 	}
 	for i := range cfg.Projects {
 		path := cfg.Projects[i].Path

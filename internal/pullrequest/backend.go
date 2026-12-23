@@ -63,9 +63,7 @@ func (b *GitBackend) AcquireWorkspaceCreation(
 	if err != nil {
 		return nil, fmt.Errorf("open pull-request workspace creation state: %w", err)
 	}
-	path, err := b.manager.PreparePathForRepository(
-		"", branch, b.project.Identity,
-	)
+	path, err := b.preparePath(branch)
 	if err != nil {
 		return nil, fmt.Errorf("prepare pull-request workspace path: %w", err)
 	}
@@ -77,6 +75,16 @@ func (b *GitBackend) AcquireWorkspaceCreation(
 		return nil, fmt.Errorf("pull-request workspace creation is already in progress for %s", path)
 	}
 	return release, nil
+}
+
+func (b *GitBackend) preparePath(branch string) (string, error) {
+	path, err := b.manager.PreparePathForRepository("", branch, b.project.Identity)
+	// The user must change their config, so show the reason. The import command
+	// replaces untyped errors with a general message.
+	if refused, ok := errors.AsType[*worktree.RefusedPathError](err); ok {
+		return "", NewError(CodeWorkspaceCreation, refused.Error(), false, err)
+	}
+	return path, err
 }
 
 // SafeGitEnvironment retains ordinary Git authentication context while
@@ -156,7 +164,7 @@ func (b *GitBackend) openWorktrees(ctx context.Context) (*shared.Repository, git
 // PlanWorkspace chooses the path and generation of the workspace an import of
 // branch would create, so its record can protect the checkout from the start.
 func (b *GitBackend) PlanWorkspace(branch string) (Workspace, error) {
-	path, err := b.manager.PreparePathForRepository("", branch, b.project.Identity)
+	path, err := b.preparePath(branch)
 	if err != nil {
 		return Workspace{}, err
 	}
