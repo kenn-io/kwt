@@ -1607,6 +1607,10 @@ followed by findings that remain after the rescan. JSON exposes the same
 repairs in `fixed` and counts them in `summary.fixed_findings`. Use `--quiet`
 when only the exit status matters; it cannot be combined with `--json`.
 
+If `kwt add` is still creating a worktree, doctor prints `Worktree creation in
+progress` with its path, and JSON has the path in the repository's
+`creating_worktree`. This is not a finding and does not change the exit status.
+
 Doctor reports its current phase on stderr while it loads inventory, inspects
 worktrees, applies fixes, and verifies repairs. A terminal uses one updating
 line; redirected stderr receives bounded milestones. `--json` still writes one
@@ -1619,9 +1623,9 @@ bounded local inventory for the same credential-free repository identity:
   updates the registration to that verified absolute path;
 - one matching main repository that is already registered produces
   `stale_project_registration` and `--fix` removes only the unchanged duplicate;
-- multiple missing registrations that claim the same matching repository
-  produce `ambiguous_project_relocation` and require you to choose which
-  registration should remain;
+- multiple missing registrations that claim the same matching repository, when
+  it is not registered yet, produce `ambiguous_project_relocation` and require
+  you to choose which registration should remain;
 - no match produces `stale_project_registration` and `--fix` removes the
   unchanged registration;
 - multiple matching clones produce `ambiguous_project_relocation` and require
@@ -1646,8 +1650,13 @@ same path is never assigned the inspected worktree's generation.
 `kwt doctor --fix` repairs only uniquely owned backlinks and confirmed-absent
 Git or registry records. It can adopt a generation-less registry record with
 compare-and-swap after clearing inherited expiration metadata, including when
-the registry path is a symlink alias for the live Git worktree. A nonempty
-registry/Git generation mismatch is a possible replacement conflict and stays manual.
+the registry path is a symlink alias for the live Git worktree. When you replace a
+worktree with a new one at the same path, `--fix` replaces the old registry
+record. The old expiration is not kept, and `kwt exec --on` needs a new
+`kwt open` on the host first. If a Git record still has the old worktree, for
+example because you moved it, the mismatch stays manual. It also stays manual
+while doctor cannot check every registered project, for example because a drive is
+disconnected.
 On macOS and Linux, it also removes inactive `.creation-<hash>.lock` files left
 by earlier kwt releases or processes that exited while holding creation
 ownership. It leaves active locks and unrelated files unchanged. Restart kwt

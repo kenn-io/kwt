@@ -79,6 +79,7 @@ type RepositoryReport struct {
 	CommonDir          string         `json:"common_dir,omitempty"`
 	RepositoryIdentity string         `json:"repository_identity,omitempty"`
 	ProjectNames       []string       `json:"project_names,omitempty"`
+	CreatingWorktree   string         `json:"creating_worktree,omitempty"`
 	Worktrees          []shared.Entry `json:"worktrees,omitempty"`
 	Findings           []Finding      `json:"findings"`
 }
@@ -109,4 +110,5 @@ type RepositorySnapshot struct {
 	RepositoryIdentity       string
 	LiveRepositoryIdentities map[string]string
 	Worktrees                []shared.Entry
+	CreatingWorktree         string
 }
