@@ -129,7 +129,7 @@ func recoverProject(
 				"%s is already registered; if it is the project you moved, remove the old entry with kwt projects remove %s",
 				target.Root, utils.QuoteShellPath(path)), false, nil, nil)
 		}
-		if !sameIdentity && !worktreesLinkRepositories(target.Worktrees, expected.Effective.Path) {
+		if !sameIdentity && !repositoryMovedFrom(target, expected.Effective.Path) {
 			return result, service.NewError(service.InvalidRequest, fmt.Sprintf(
 				"kwt cannot confirm that %s is the same repository, because it was registered without a remote; run kwt projects add %s, then kwt projects remove %s",
 				target.Root, utils.QuoteShellPath(target.Root), utils.QuoteShellPath(path)), false, nil, nil)
@@ -209,15 +209,21 @@ func recoverProject(
 		"the project or its destination changed; refresh before locating it", true, nil, nil)
 }
 
-// worktreesLinkRepositories reports whether a repository moved from oldRoot. Its
-// record of a linked worktree moves with it, while that worktree's .git file
-// still names the same record under the old folder.
-func worktreesLinkRepositories(worktrees []shared.Entry, oldRoot string) bool {
-	for _, worktree := range worktrees {
+// repositoryMovedFrom reports whether target moved from oldRoot. Its record of a
+// linked worktree moves with it, while that worktree's .git file still names the
+// same record under the old folder. The Git directory keeps its place relative to
+// the root: .git inside a checkout, the root of a bare repository, or .bare
+// beside the main checkout.
+func repositoryMovedFrom(target maintenance.RepositorySnapshot, oldRoot string) bool {
+	gitDir, err := filepath.Rel(utils.CanonicalPath(target.Root), target.CommonDir)
+	if err != nil {
+		return false
+	}
+	for _, worktree := range target.Worktrees {
 		if worktree.IsMain || worktree.GitDir == "" || worktree.DotGitTarget == "" {
 			continue
 		}
-		oldRecord := filepath.Join(oldRoot, ".git", "worktrees", filepath.Base(worktree.GitDir))
+		oldRecord := filepath.Join(oldRoot, gitDir, "worktrees", filepath.Base(worktree.GitDir))
 		if utils.PathKey(worktree.DotGitTarget) == utils.PathKey(oldRecord) {
 			return true
 		}

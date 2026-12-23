@@ -685,7 +685,11 @@ func UnreadableRepositoryReason(ctx context.Context, path string, gitErr error) 
 	gitDir, err := shared.ReadWorktreeBacklink(ctx, path)
 	if err == nil {
 		if gitDir == "" {
-			return ""
+			// A bare repository keeps its Git files in the folder itself.
+			if info, statErr := os.Stat(filepath.Join(path, "objects")); statErr != nil || !info.IsDir() {
+				return ""
+			}
+			gitDir = path
 		}
 		_, err = os.ReadFile(filepath.Join(gitDir, "HEAD"))
 	}
