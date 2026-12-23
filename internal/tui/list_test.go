@@ -340,7 +340,7 @@ func TestFormatPushPullStatus(t *testing.T) {
 
 	got, ok = formatPushPullStatus(&models.WorktreeStatus{
 		Status:    models.WorktreeStatusModified,
-		GitStatus: models.GitStatus{Ahead: new(2), Behind: new(3)},
+		GitStatus: models.GitStatus{Ahead: 2, Behind: 3},
 	})
 	assert.True(t, ok)
 	assert.Equal(t, "↑2 ↓3", got)
@@ -394,8 +394,8 @@ func TestTruncateWithEllipsis(t *testing.T) {
 func TestRenderRowsAlignsBodyToHeaderColumns(t *testing.T) {
 	row := testRow("kwt", "test/layouts", "/w/kwt/test-layouts")
 	row.SessionLive = true
-	row.Status.GitStatus.Ahead = new(2)
-	row.Status.GitStatus.Behind = new(1)
+	row.Status.GitStatus.Ahead = 2
+	row.Status.GitStatus.Behind = 1
 	model := NewModel(&fakeBackend{}, "/worktrees")
 	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
 

@@ -836,16 +836,17 @@ change counts show what is uncommitted. An unresolved file counts only as a
 conflict, as in `kwt changes`.
 
 `--json` emits a `summary` and a `worktrees` array, which is empty when nothing
-matches. The summary counts each worktree once, by its status. `is_current`
-marks only the innermost checkout that contains the current directory.
+matches. The summary counts each worktree once, by its status; an `unknown`
+worktree counts only in `Total`. `is_current` marks only the innermost checkout
+that contains the current directory.
 
 Ahead and behind counts compare a branch with the last fetched state of its
-upstream; `kwt status` never fetches. `--no-fetch` skips the counts: JSON omits
-`ahead` and `behind`, CSV leaves the cells empty, and the `--verbose` table
-shows `unknown`.
+upstream; `kwt status` never contacts the network. `--no-fetch` is kept for
+existing scripts and changes nothing.
 
 If a worktree folder is missing, `kwt status` warns on stderr, reports that
-worktree as `unknown`, and still prints the others. Reconnect the drive if the
+worktree as `unknown`, and still prints the others. The `--verbose` table also
+shows `unknown` for its ahead and behind counts. Reconnect the drive if the
 folder is on one; otherwise run `kwt doctor`. `--global` finds worktrees by their
 folders, so it does not list a missing one.
 

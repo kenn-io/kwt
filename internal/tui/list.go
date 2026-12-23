@@ -345,14 +345,17 @@ func formatPushPullStatus(status *models.WorktreeStatus) (string, bool) {
 	}
 	ahead := status.GitStatus.Ahead
 	behind := status.GitStatus.Behind
+	if ahead == 0 && behind == 0 {
+		return "", false
+	}
 	parts := make([]string, 0, 2)
-	if ahead != nil && *ahead > 0 {
-		parts = append(parts, fmt.Sprintf("↑%d", *ahead))
+	if ahead > 0 {
+		parts = append(parts, fmt.Sprintf("↑%d", ahead))
 	}
-	if behind != nil && *behind > 0 {
-		parts = append(parts, fmt.Sprintf("↓%d", *behind))
+	if behind > 0 {
+		parts = append(parts, fmt.Sprintf("↓%d", behind))
 	}
-	return strings.Join(parts, " "), len(parts) > 0
+	return strings.Join(parts, " "), true
 }
 
 func formatRowChanges(row Row) string {

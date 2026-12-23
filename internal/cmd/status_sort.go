@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"cmp"
 	"slices"
 	"strings"
 
@@ -53,26 +52,22 @@ func sortStatuses(statuses []*models.WorktreeStatus, sortBy string) {
 		})
 	case "ahead":
 		slices.SortFunc(statuses, func(a, b *models.WorktreeStatus) int {
-			return compareCountsDescending(a.GitStatus.Ahead, b.GitStatus.Ahead)
+			if a.GitStatus.Ahead > b.GitStatus.Ahead {
+				return -1
+			} else if a.GitStatus.Ahead < b.GitStatus.Ahead {
+				return 1
+			}
+			return 0
 		})
 	case "behind":
 		slices.SortFunc(statuses, func(a, b *models.WorktreeStatus) int {
-			return compareCountsDescending(a.GitStatus.Behind, b.GitStatus.Behind)
+			if a.GitStatus.Behind > b.GitStatus.Behind {
+				return -1
+			} else if a.GitStatus.Behind < b.GitStatus.Behind {
+				return 1
+			}
+			return 0
 		})
-	}
-}
-
-// compareCountsDescending orders higher counts first and unknown counts last.
-func compareCountsDescending(a, b *int) int {
-	switch {
-	case a == nil && b == nil:
-		return 0
-	case a == nil:
-		return 1
-	case b == nil:
-		return -1
-	default:
-		return cmp.Compare(*b, *a)
 	}
 }
 
@@ -95,5 +90,5 @@ func getStatusPriority(status models.WorktreeState) int {
 
 // countTotalChanges calculates the total number of changes in a git status.
 func countTotalChanges(gs models.GitStatus) int {
-	return gs.Modified + gs.Added + gs.Deleted + gs.Untracked + gs.Staged
+	return gs.Modified + gs.Added + gs.Deleted + gs.Untracked + gs.Staged + gs.Conflicts
 }

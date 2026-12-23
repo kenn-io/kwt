@@ -229,14 +229,14 @@ const (
 
 // GitStatus contains detailed git status information.
 type GitStatus struct {
-	Modified  int  `json:"modified"`         // Number of modified files
-	Added     int  `json:"added"`            // Number of added files
-	Deleted   int  `json:"deleted"`          // Number of deleted files
-	Untracked int  `json:"untracked"`        // Number of untracked files
-	Staged    int  `json:"staged"`           // Number of staged files
-	Ahead     *int `json:"ahead,omitempty"`  // Commits ahead of the upstream, nil when not counted
-	Behind    *int `json:"behind,omitempty"` // Commits behind the upstream, nil when not counted
-	Conflicts int  `json:"conflicts"`        // Number of files with conflicts
+	Modified  int `json:"modified"`  // Number of modified files
+	Added     int `json:"added"`     // Number of added files
+	Deleted   int `json:"deleted"`   // Number of deleted files
+	Untracked int `json:"untracked"` // Number of untracked files
+	Staged    int `json:"staged"`    // Number of staged files
+	Ahead     int `json:"ahead"`     // Number of commits ahead of remote
+	Behind    int `json:"behind"`    // Number of commits behind remote
+	Conflicts int `json:"conflicts"` // Number of files with conflicts
 }
 
 // Worktree type constants for display purposes.

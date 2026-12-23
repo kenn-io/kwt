@@ -29,7 +29,6 @@ var (
 	statusCSV       bool
 	statusVerbose   bool
 	statusGlobal    bool
-	statusNoFetch   bool
 	statusStaleDays int
 )
 
@@ -68,7 +67,7 @@ func init() {
 	statusCmd.Flags().BoolVar(&statusCSV, "csv", false, "Output as CSV")
 	statusCmd.Flags().BoolVarP(&statusVerbose, "verbose", "v", false, "Show additional information")
 	statusCmd.Flags().BoolVarP(&statusGlobal, "global", "g", false, "Show all worktrees from base directory")
-	statusCmd.Flags().BoolVar(&statusNoFetch, "no-fetch", false, "Skip ahead/behind counts")
+	statusCmd.Flags().Bool("no-fetch", false, "Has no effect; kept for existing scripts")
 	statusCmd.Flags().IntVar(&statusStaleDays, "stale-days", 14, "Days of inactivity before marking as stale")
 }
 
@@ -237,7 +236,7 @@ func collectWorktreeStatuses(ctx context.Context, cfg *models.Config, printer *u
 	}
 
 	collector := status.NewStatusCollectorWithOptions(status.StatusCollectorOptions{
-		FetchRemote:    !statusNoFetch,
+		FetchRemote:    true,
 		StaleThreshold: time.Duration(statusStaleDays) * 24 * time.Hour,
 		BaseDir:        cfg.Worktree.BaseDir,
 		ProtectedNames: credentials.ProtectedNames(cfg),
@@ -355,8 +354,8 @@ func calculateSummary(statuses []*models.WorktreeStatus) statusSummary {
 // statusFilters maps each filter name to its test. Change filters read the
 // counts, because an inactive worktree can still hold uncommitted changes.
 var statusFilters = map[string]func(*models.WorktreeStatus) bool{
-	"changed":    hasUncommittedChanges,
-	"modified":   hasUncommittedChanges,
+	"changed":    func(s *models.WorktreeStatus) bool { return countTotalChanges(s.GitStatus) > 0 },
+	"modified":   func(s *models.WorktreeStatus) bool { return countTotalChanges(s.GitStatus) > 0 },
 	"staged":     func(s *models.WorktreeStatus) bool { return s.GitStatus.Staged > 0 },
 	"conflicted": func(s *models.WorktreeStatus) bool { return s.GitStatus.Conflicts > 0 },
 	"conflict":   func(s *models.WorktreeStatus) bool { return s.GitStatus.Conflicts > 0 },
@@ -367,10 +366,6 @@ var statusFilters = map[string]func(*models.WorktreeStatus) bool{
 }
 
 const statusFilterNames = "changed, staged, conflicted, up to date, inactive"
-
-func hasUncommittedChanges(s *models.WorktreeStatus) bool {
-	return countTotalChanges(s.GitStatus)+s.GitStatus.Conflicts > 0
-}
 
 func validateStatusFilter(filter string) error {
 	if _, ok := statusFilters[filter]; filter != "" && !ok {

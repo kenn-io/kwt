@@ -210,8 +210,8 @@ func (c *StatusCollector) collectOne(ctx context.Context, worktree *models.Workt
 		return nil, err
 	}
 	if !c.fetchRemote {
-		porcelain.GitStatus.Ahead = nil
-		porcelain.GitStatus.Behind = nil
+		porcelain.GitStatus.Ahead = 0
+		porcelain.GitStatus.Behind = 0
 	}
 	status.GitStatus = porcelain.GitStatus
 	status.Status = c.determineWorktreeState(&porcelain.GitStatus)
@@ -267,7 +267,7 @@ func (c *StatusCollector) collectPorcelain(ctx context.Context, g *git.Git) (por
 }
 
 func parsePorcelainV2(output string) (porcelainStatus, error) {
-	result := porcelainStatus{GitStatus: models.GitStatus{Ahead: new(0), Behind: new(0)}}
+	var result porcelainStatus
 	records := strings.Split(strings.TrimSuffix(output, "\x00"), "\x00")
 	for index := 0; index < len(records); index++ {
 		record := records[index]
@@ -299,8 +299,8 @@ func parsePorcelainV2(output string) (porcelainStatus, error) {
 			if err != nil {
 				return porcelainStatus{}, fmt.Errorf("parse porcelain v2 behind count %q: %w", fields[1], err)
 			}
-			result.GitStatus.Ahead = &ahead
-			result.GitStatus.Behind = &behind
+			result.GitStatus.Ahead = ahead
+			result.GitStatus.Behind = behind
 			continue
 		case record[0] == '#':
 			continue
