@@ -33,7 +33,7 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	created := make(chan acquisition, 1)
 	go func() {
 		checkout, err := worktree.CreateTemporary(acquire, git.NewForInventory(acquire, "", protected), args.rev, func() {
-			fmt.Fprintln(os.Stderr, "kwt: waiting for another worktree creation to finish")
+			fmt.Fprintln(os.Stderr, "kwt: waiting for another kwt command to finish in this repository")
 		})
 		created <- acquisition{checkout, err}
 	}()

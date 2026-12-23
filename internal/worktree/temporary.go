@@ -23,13 +23,13 @@ type TemporaryCheckout struct {
 	parent string
 }
 
+// lockAttempt is how long one attempt waits for the repository lock before the
+// caller learns that it has to wait.
+var lockAttempt = time.Second
+
 const (
-	// busyLimit bounds the wait for other commands. A Git hook may itself run
-	// kwt exec --temp, and then the creation it waits for never finishes.
+	// busyLimit bounds the wait for other commands.
 	busyLimit = 10 * time.Minute
-	// lockAttempt is how long one attempt waits for the repository lock before
-	// the caller learns that it has to wait.
-	lockAttempt = time.Second
 	// removalLimit bounds a removal once it holds the repository lock.
 	removalLimit = 30 * time.Second
 )
@@ -67,10 +67,25 @@ func retryWhileBusy(ctx context.Context, onWait func(), attempt func() (busy boo
 	}
 }
 
+// withLockAttempt runs fn under the repository lock. It reports busy if another
+// command keeps that lock or is creating a worktree. The limit on the attempt
+// ends with the wait for the lock, so fn must use its own context.
+func withLockAttempt(ctx context.Context, repo *shared.Repository, fn func(*shared.Scope) error) (busy bool, err error) {
+	attempt, cancel := context.WithTimeout(ctx, lockAttempt)
+	defer cancel()
+	locked := false
+	err = repo.WithLock(attempt, func(s *shared.Scope) error {
+		locked = true
+		return fn(s)
+	})
+	lockBusy := !locked && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+	return lockBusy || errors.Is(err, shared.ErrCreationInProgress), err
+}
+
 func (c *TemporaryCheckout) Path() string { return c.result.Path }
 
 // CreateTemporary acquires a detached checkout without project setup or a session.
-// It waits while another worktree is being created and calls onWait first.
+// It waits while another command uses the repository and calls onWait first.
 func CreateTemporary(ctx context.Context, g *git.Git, revision string, onWait func()) (*TemporaryCheckout, error) {
 	oid, err := g.RunWithContext(ctx, "rev-parse", "--verify", revision+"^{commit}")
 	if err != nil {
@@ -95,13 +110,20 @@ func CreateTemporary(ctx context.Context, g *git.Git, revision string, onWait fu
 	}
 	c := &TemporaryCheckout{repo: repo, oid: strings.TrimSpace(oid), parent: physical}
 	err = retryWhileBusy(ctx, onWait, func() (bool, error) {
-		var err error
-		c.result, err = repo.Create(ctx, shared.CreateRequest{
-			Git: managed.CreateWorktreeOptions{
-				Path: filepath.Join(physical, "checkout"), Mode: managed.CheckoutDetached, BaseRef: c.oid, Checkout: managed.CheckoutIsolated,
-			},
+		busy, err := withLockAttempt(ctx, repo, func(s *shared.Scope) error {
+			var err error
+			c.result, err = s.Create(ctx, shared.CreateRequest{
+				Git: managed.CreateWorktreeOptions{
+					Path: filepath.Join(physical, "checkout"), Mode: managed.CheckoutDetached, BaseRef: c.oid, Checkout: managed.CheckoutIsolated,
+				},
+			})
+			return err
 		})
-		return errors.Is(err, shared.ErrCreationInProgress), err
+		if errors.Is(err, shared.ErrCreationInProgress) && os.Getenv(git.CreatingWorktreeEnv) != "" {
+			// The creation waits for the hook that runs this command.
+			return false, fmt.Errorf("a Git hook cannot run kwt exec --temp while kwt creates a worktree: %w", err)
+		}
+		return busy, err
 	})
 	if err != nil {
 		err = explainIsolatedCheckout(ctx, opts, "kwt exec --temp", err)
@@ -123,18 +145,12 @@ func CreateTemporary(ctx context.Context, g *git.Git, revision string, onWait fu
 // runs before such a wait.
 func (c *TemporaryCheckout) Discard(ctx context.Context, onWait func()) error {
 	err := retryWhileBusy(ctx, onWait, func() (bool, error) {
-		attempt, cancel := context.WithTimeout(ctx, lockAttempt)
-		defer cancel()
-		locked := false
-		err := c.repo.WithLock(attempt, func(s *shared.Scope) error {
-			locked = true
+		return withLockAttempt(ctx, c.repo, func(s *shared.Scope) error {
 			// Stopping halfway would leave a damaged checkout.
 			removal, cancel := context.WithTimeout(context.WithoutCancel(ctx), removalLimit)
 			defer cancel()
 			return c.discard(removal, s)
 		})
-		lockBusy := !locked && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
-		return lockBusy || errors.Is(err, shared.ErrCreationInProgress), err
 	})
 	if err != nil {
 		return fmt.Errorf("left temporary checkout: %s: %w", c.Path(), err)

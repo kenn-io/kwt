@@ -207,12 +207,12 @@ to kwt are not forwarded. A signal that is ignored when kwt starts, as SIGHUP
 is under `nohup`, stays ignored for the command too. kwt waits for the command
 and removes the checkout even if the command fails.
 
-If another worktree is being created in the repository, kwt waits for it before
-it starts the command and again before it removes the checkout, up to 10 minutes
-each time. Press Ctrl+C to stop waiting. If kwt stops waiting before the
-removal, it leaves the checkout and prints its path. A Git hook that runs during
-a worktree creation must not use `kwt exec --temp`, because each would wait for
-the other.
+If another kwt command is using the repository, for example to create a
+worktree, kwt waits for it before it starts the command and again before it
+removes the checkout, up to 10 minutes each time. Press Ctrl+C to stop waiting. If kwt stops waiting before the
+removal, it leaves the checkout and prints its path. A Git hook that runs while
+kwt creates a worktree cannot use `kwt exec --temp`: the creation waits for the
+hook, so the command fails at once.
 
 Background processes are not stopped. Use `--keep`
 to retain the files. kwt also leaves the checkout alone if it
@@ -2107,7 +2107,7 @@ one documented exception so they cannot drift apart:
 
 The full list: exact names `__CFBundleIdentifier`, `EDITOR`,
 `GIT_COMMON_DIR`, `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_NAMESPACE`,
-`GIT_WORK_TREE`,
+`GIT_WORK_TREE`, `KWT_CREATING_WORKTREE`,
 `KWT_FLEET_TOKEN`, `KWT_GITHUB_TOKEN`, `KWT_TMUX_CLIENT_FEATURES`, `OLDPWD`,
 `PROMPT`, `PROMPT_COMMAND`,
 `PWD`, `RPROMPT`, `SHLVL`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `VISUAL`,

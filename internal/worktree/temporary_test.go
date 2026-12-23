@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/require"
@@ -112,4 +113,27 @@ func TestExecTempWaitsForConcurrentCreation(t *testing.T) {
 	require.Equal(t, 2, waits)
 	require.NoDirExists(t, path)
 	require.NoDirExists(t, filepath.Dir(path))
+
+	// Another command holds the repository lock itself.
+	mutation := flock.New(filepath.Join(gitDir, "kwt-worktree.lock"), flock.SetPermissions(0o600))
+	t.Cleanup(func() { _ = mutation.Unlock() })
+	limit := lockAttempt
+	t.Cleanup(func() { lockAttempt = limit })
+	lockAttempt = time.Millisecond
+	require.NoError(t, mutation.Lock())
+	checkout, err = CreateTemporary(t.Context(), git.New(repo.Path), "HEAD", func() {
+		waits++
+		lockAttempt = limit
+		require.NoError(t, mutation.Unlock())
+	})
+	require.NoError(t, err)
+	require.Equal(t, 3, waits)
+	require.NoError(t, checkout.Discard(t.Context(), nil))
+
+	// A hook of the creation would wait for itself.
+	t.Setenv(git.CreatingWorktreeEnv, "1")
+	startCreation()
+	_, err = CreateTemporary(t.Context(), git.New(repo.Path), "HEAD", finishCreation)
+	require.ErrorIs(t, err, shared.ErrCreationInProgress)
+	require.Equal(t, 3, waits)
 }

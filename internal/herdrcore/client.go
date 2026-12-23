@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	hc "go.kenn.io/kwt/herdrcore"
 	"go.kenn.io/kwt/internal/credentials"
+	"go.kenn.io/kwt/internal/git"
 )
 
 const (
@@ -79,10 +81,10 @@ type Client struct {
 
 func NewClient() *Client { return &Client{connect: connectHC, attach: attachHC} }
 
-// strippedEnvironment keeps kwt credentials out of hc, and so out of a Core
-// server that hc starts.
+// strippedEnvironment keeps kwt credentials and the marker of a running Git hook
+// out of hc, and so out of a Core server that hc starts.
 func strippedEnvironment(names []string) []string {
-	return credentials.StripEnvironment(os.Environ(), append(credentials.ProtectedNames(nil), names...))
+	return credentials.StripEnvironment(os.Environ(), slices.Concat(credentials.ProtectedNames(nil), names, []string{git.CreatingWorktreeEnv}))
 }
 
 func connectHC(ctx context.Context, env []string) (*hc.Client, error) {
