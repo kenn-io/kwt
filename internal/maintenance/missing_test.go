@@ -1,6 +1,7 @@
 package maintenance
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -52,6 +53,8 @@ func TestDoctorFixPrunesOnlyDeletedWorktrees(t *testing.T) {
 		Worktree: models.WorktreeConfig{BaseDir: base},
 	}, entries, nil).Inspect(t.Context())
 	require.NoError(t, err)
+	// Git's repair would also relink the moved folder, so no advice may name it.
+	assert.NotContains(t, fmt.Sprint(report), "worktree repair")
 	var unregistered []string
 	require.NoError(t, (&Fixer{
 		RegistryEntries: entries,
@@ -66,7 +69,6 @@ func TestDoctorFixPrunesOnlyDeletedWorktrees(t *testing.T) {
 		assert.Equal(t, test.kept, err == nil, test.name)
 	}
 	assert.Equal(t, []string{at("deleted")}, unregistered)
-	// Git's repair would point the moved folder at the replaced worktree's record.
 	link, err := shared.ReadWorktreeBacklink(t.Context(), at("replaced"))
 	require.NoError(t, err)
 	assert.Equal(t, pathKey(record("moved")), pathKey(link))

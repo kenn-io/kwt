@@ -90,7 +90,9 @@ review, when:
 If the moved folder now occupies a path that Git records for a different
 worktree, the finding is `ambiguous_worktree_backlink` and the advice is to move
 the folder back. Git's repair would relink it to the other record and lose its
-branch and staged changes.
+branch and staged changes. Repairing one path also relinks every other folder in
+the repository, so doctor withholds the repair command until each live
+worktree links to its own record.
 
 A linked worktree whose administrative record is confirmed gone is reported as
 `project_unreachable`, with the repository location its `.git` file names. When

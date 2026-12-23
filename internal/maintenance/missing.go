@@ -28,7 +28,7 @@ func (i *Inspector) unavailableAdvice(path string) string {
 
 // missingWorktreeFinding classifies a Git record whose recorded path is absent.
 // movedTo names the only folder that still uses the record, if there is one.
-func (i *Inspector) missingWorktreeFinding(root string, inspection shared.Entry, movedTo string) Finding {
+func (i *Inspector) missingWorktreeFinding(report *RepositoryReport, inspection shared.Entry, movedTo string) Finding {
 	finding := Finding{
 		Code: MissingWorktreeDirectory, Severity: SeverityWarning, Path: inspection.Path,
 		Message:     "Git records a worktree path that is confirmed absent",
@@ -40,11 +40,14 @@ func (i *Inspector) missingWorktreeFinding(root string, inspection shared.Entry,
 	case movedTo != "":
 		finding.Message = fmt.Sprintf("the worktree folder is now at %s, but Git still records the old path", movedTo)
 		finding.Remediation = fmt.Sprintf("Keep the folder. Run %s, then rerun kwt doctor.",
-			gitCommand(root, "worktree repair", movedTo))
+			gitCommand(report.Root, "worktree repair", movedTo))
+		if other := relinkedByRepair(report.Worktrees); other != "" {
+			finding.Remediation = fmt.Sprintf("Keep the folder. Resolve the finding for %s first, then rerun kwt doctor.", filepath.FromSlash(other))
+		}
 	case inspection.Locked:
 		finding.Message = strings.TrimSuffix("the worktree folder is missing, and Git has the worktree locked: "+inspection.LockedReason, ": ")
 		finding.Remediation = fmt.Sprintf("If the worktree is gone for good, run %s, then run kwt doctor --fix.",
-			gitCommand(root, "worktree unlock", inspection.Path))
+			gitCommand(report.Root, "worktree unlock", inspection.Path))
 	case unavailable != "":
 		finding.Message = "the worktree is unavailable because its parent folder is missing too"
 		finding.Remediation = unavailable
@@ -71,12 +74,25 @@ func (i *Inspector) keptRegistryAdvice(report *RepositoryReport, path string) st
 	return i.unavailableAdvice(path)
 }
 
-// movedWorktreeRecord reports whether target is the administrative directory of
-// a worktree whose recorded path is gone. The folder that links to it is then
-// the moved worktree, and classifyRepository reports it.
-func movedWorktreeRecord(entries []shared.Entry, target string) bool {
+// relinkedByRepair names a live worktree whose .git file does not name its own
+// record. Git's repair rewrites every such link, even when given another path,
+// which detaches a misplaced folder from its branch and staged changes.
+func relinkedByRepair(entries []shared.Entry) string {
 	for _, entry := range entries {
-		if !entry.IsMain && !entry.Exists && !entry.Unreadable && entry.GitDir != "" &&
+		if !entry.IsMain && entry.Exists && entry.DotGitTarget != "" &&
+			pathKey(entry.DotGitTarget) != pathKey(entry.GitDir) {
+			return entry.Path
+		}
+	}
+	return ""
+}
+
+// linksToRecord reports whether target is the administrative directory of a
+// recorded worktree. classifyRepository then reports any folder that links to it
+// from another path.
+func linksToRecord(entries []shared.Entry, target string) bool {
+	for _, entry := range entries {
+		if !entry.IsMain && !entry.Unreadable && entry.GitDir != "" &&
 			pathKey(entry.GitDir) == pathKey(target) {
 			return true
 		}
