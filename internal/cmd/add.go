@@ -142,12 +142,12 @@ func init() {
 }
 
 func runAdd(cmd *cobra.Command, args []string) error {
-	commandContext := cmd.Context()
-	if commandContext == nil {
-		commandContext = context.Background()
-		cmd.SetContext(commandContext)
+	if cmd.Context() == nil {
+		cmd.SetContext(context.Background())
 	}
-	return ExecuteWithArgs(true, func(ctx *CommandContext, cmd *cobra.Command, args []string) error {
+	var attach func(context.Context) error
+	run := ExecuteWithArgs(true, func(ctx *CommandContext, cmd *cobra.Command, args []string) error {
+		commandContext := cmd.Context()
 		hasExpectedRepository := commandFlagChanged(cmd, "expected-repository")
 		hasExpectedRegistration := commandFlagChanged(cmd, "expected-registration")
 		guardedAdd := hasExpectedRepository || hasExpectedRegistration
@@ -328,19 +328,10 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			launchRunner = newAddWorkspaceRunner(ctx.Config, protectedNames)
 		}
 		err = guard.run(commandContext, func() error {
-			var created shared.CreateResult
-			create := func(cmd *cobra.Command, _ []string) (createErr error) {
-				created, createErr = ctx.WorktreeManager.Create(cmd.Context(), worktree.CreateOptions{
-					Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
-					RequireGeneration: addExpires != "" || launch,
-				})
-				return createErr
-			}
-			if len(addTakes) != 0 {
-				// An interrupt must not leave the captured changes in the temporary directory.
-				create = withGracefulSignals(create)
-			}
-			mutationErr := create(cmd, args)
+			created, mutationErr := ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{
+				Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
+				RequireGeneration: addExpires != "" || launch,
+			})
 			worktreePath, worktreeGeneration = created.Path, created.IdentityValue
 			if mutationErr != nil {
 				if remoteSource == "" && errors.Is(mutationErr, managed.ErrBranchNotFound) {
@@ -413,10 +404,19 @@ func runAdd(cmd *cobra.Command, args []string) error {
 				_, _ = fmt.Fprintf(os.Stdout, "Workspace started. To attach from a terminal: kwt open %s\n", shellArgument(worktreePath))
 				return nil
 			}
-			return launchRunner.Attach(commandContext, launchEndpoint)
+			attach = func(ctx context.Context) error { return launchRunner.Attach(ctx, launchEndpoint) }
 		}
 		return nil
-	})(cmd, args)
+	})
+	if len(addTakes) != 0 {
+		// An interrupt must not leave the captured changes in the temporary directory.
+		run = withGracefulSignals(run)
+	}
+	if err := run(cmd, args); err != nil || attach == nil {
+		return err
+	}
+	// Attaching ignores cancellation, so it runs after signal handling ends.
+	return attach(cmd.Context())
 }
 
 func registerWorktreeExpiration(
