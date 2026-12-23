@@ -32,16 +32,18 @@ func canonicalEndpoint(session string) SessionEndpoint {
 // KillCommandHint formats a manual command for the durable endpoint address.
 // It does not infer attachment policy from the socket name.
 func KillCommandHint(endpoint SessionEndpoint) string {
+	// zsh replaces an unquoted word that starts with "=" by a program's path.
+	target := quotePOSIXShellArgument(exactSessionTarget(endpoint.SessionName))
 	if endpoint.SocketName != "" {
 		return fmt.Sprintf(
 			"env -u TMUX_TMPDIR tmux -L %s kill-session -t %s",
 			endpoint.SocketName,
-			exactSessionTarget(endpoint.SessionName),
+			target,
 		)
 	}
 	return fmt.Sprintf(
 		"env -u TMUX -u TMUX_PANE tmux kill-session -t %s",
-		exactSessionTarget(endpoint.SessionName),
+		target,
 	)
 }
 

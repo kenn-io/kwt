@@ -624,15 +624,11 @@ func (r *WorkspaceRunner) create(
 			paneIDs := make([]string, 0, len(layout.Panes))
 			paneIDs = append(paneIDs, firstPane)
 			for _, args := range BuildRemainingPaneSequence(session, worktreeDir, layout) {
-				if args[0] == "split-window" {
-					out, err := r.tmux.RunCommandOutputContext(ctx, args...)
-					if err != nil {
-						return wrapTmuxErr(args, err)
-					}
-					paneIDs = append(paneIDs, strings.TrimSpace(out))
-				} else if err := r.tmux.RunCommandContext(ctx, args...); err != nil {
+				out, err := r.tmux.RunCommandOutputContext(ctx, args...)
+				if err != nil {
 					return wrapTmuxErr(args, err)
 				}
+				paneIDs = append(paneIDs, strings.TrimSpace(out))
 			}
 			for _, args := range BuildPaneCommandSequence(paneIDs, layout.Panes, layout.Agents) {
 				err := r.tmux.RunCommandContext(ctx, args...)
