@@ -2369,19 +2369,23 @@ func TestLeavingDuringADeletionAsksFirst(t *testing.T) {
 	model, _ = confirmDeleteRow(t, model, 0)
 	model.cursor = 1
 
-	asked, _ := updateModel(t, model, press("c"))
+	asked, cmd := updateModel(t, model, press("c"))
+	require.Nil(t, cmd)
 	require.Equal(t, HandoffNone, asked.Handoff().Kind)
 
-	stayed, _ := updateModel(t, asked, press("n"))
+	stayed, cmd := updateModel(t, asked, press("n"))
+	assert.Nil(t, cmd)
 	assert.Equal(t, HandoffNone, stayed.Handoff().Kind)
 	assert.NotNil(t, stayed.removalActive)
 
-	left, quit := updateModel(t, asked, press("y"))
-	assert.NotNil(t, quit)
+	left, cmd := updateModel(t, asked, press("y"))
+	require.NotNil(t, cmd)
+	assert.Equal(t, tea.QuitMsg{}, cmd())
 	assert.Equal(t, HandoffShell, left.Handoff().Kind)
 
-	left, quit = updateModel(t, asked, tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl}))
-	assert.NotNil(t, quit)
+	left, cmd = updateModel(t, asked, tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl}))
+	require.NotNil(t, cmd)
+	assert.Equal(t, tea.QuitMsg{}, cmd())
 	assert.Equal(t, HandoffNone, left.Handoff().Kind)
 }
 

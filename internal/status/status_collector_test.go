@@ -209,7 +209,7 @@ func TestLastActivityBoundsHeadLookup(t *testing.T) {
 		}
 
 		started := time.Now()
-		got, _, err := collector.lastActivity(t.Context(), root, nil)
+		got, _, err := collector.lastActivity(t.Context(), root, porcelainStatus{})
 
 		require.NoError(t, err)
 		assert.Equal(t, rootInfo.ModTime().UTC(), got)

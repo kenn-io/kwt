@@ -2306,14 +2306,19 @@ func (m Model) unfinishedWork() string {
 	return strings.Join(work, "; ")
 }
 
-// listSome names the first labels and counts the rest, so that a long list
-// leaves room for the question in a short terminal.
+// listSome names the first labels and counts the rest, so that long names or a
+// long list leave room for the question in a short terminal.
 func listSome(labels []string) string {
-	const shown = 3
-	if len(labels) <= shown {
-		return strings.Join(labels, ", ")
+	const shown, width = 3, 40
+	var names []string
+	for _, label := range labels[:min(shown, len(labels))] {
+		names = append(names, truncateWithEllipsis(label, width))
 	}
-	return fmt.Sprintf("%s and %d more", strings.Join(labels[:shown], ", "), len(labels)-shown)
+	list := strings.Join(names, ", ")
+	if len(labels) > shown {
+		list += fmt.Sprintf(" and %d more", len(labels)-shown)
+	}
+	return list
 }
 
 func (m Model) confirmText() string {
