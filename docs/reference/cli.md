@@ -1398,8 +1398,9 @@ Known limits:
   server is skipped as `worktree changed`, because kwt opens workspace
   sessions on its own server.
 - A workspace session whose working directory was changed with
-  `tmux attach-session -c` is also skipped as `worktree changed`, and
-  `kwt open` does not restore it.
+  `tmux attach-session -c` is also skipped as `worktree changed`. Opening its
+  workspace with `kwt open` still restores it, unless a session that was not
+  moved is saved for that workspace too.
 - kwt does not replay a `CLAUDE_CONFIG_DIR` or `CODEX_HOME` that was set for
   one launch. A conversation started that way does not resume.
 - A restore that kwt was killed in the middle of leaves a half-built session.

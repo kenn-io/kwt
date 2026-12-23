@@ -153,8 +153,8 @@ func Restore(ctx context.Context, deps RestoreDeps, ids []string, all bool) ([]E
 		var selected []savedSession
 		// Saved sessions can share a name or a worktree, and only one can
 		// be restored for it: the one saved last, which entries list last.
-		// One that has left its workspace cannot be restored, so it does
-		// not stand in for an older one that can.
+		// One that has left its workspace is skipped, so it does not stand
+		// in for an older one. Opening the workspace can bring it back.
 		newest := map[string]string{}
 		newestIn := map[string]string{}
 		err := deps.Store.WithLock(ctx, sock, func(f *Files) error {
@@ -292,11 +292,10 @@ func liveHolds(ctx context.Context, store Store, sock Socket, req kwttmux.Skelet
 // savedFor reports whether s is a saved session of the workspace req
 // describes. A worktree is known by its path and generation; its session name
 // follows the branch, which can change while the session is saved. A
-// directory workspace has no generation, so its name must match too. A
-// session that has left the workspace is not one of its sessions.
+// directory workspace has no generation, so its name must match too.
 func savedFor(s Session, req kwttmux.SkeletonRequest) bool {
 	return s.WorkspaceIdentity == kwttmux.WorkspacePathIdentity(req.WorkspacePath) &&
-		s.WorkspaceGeneration == req.Generation && !s.leftWorkspace() &&
+		s.WorkspaceGeneration == req.Generation &&
 		(req.Generation != "" || s.Name == req.Session)
 }
 
@@ -359,11 +358,18 @@ func restoreWorkspace(ctx context.Context, deps RestoreDeps, sock Socket, req kw
 	err := deps.Store.WithLock(ctx, sock, func(f *Files) error {
 		r.files = f
 		// The session saved last is the one to open; entries list it last.
+		// One that left the workspace is used only when no other is saved.
 		i := -1
 		for j, e := range slices.Backward(f.Restorable.Entries) {
-			if (id == "" || e.ID == id) && savedFor(e.Session, req) {
+			if id != "" && e.ID != id || !savedFor(e.Session, req) {
+				continue
+			}
+			if !e.Session.leftWorkspace() {
 				i = j
 				break
+			}
+			if i < 0 {
+				i = j
 			}
 		}
 		if i < 0 {

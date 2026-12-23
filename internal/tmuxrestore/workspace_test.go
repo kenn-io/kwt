@@ -170,6 +170,14 @@ func TestAWorktreeSavedTwiceRestoresTheNewerSessionAcrossBranches(t *testing.T) 
 	savedIn(1, t.TempDir())
 	require.NoError(t, f.open(t, worktreeGeneration, f.restoreHook(nil)))
 	assert.Equal(t, newer, f.geometry(t))
+
+	// Open still brings back a moved session when it is all there is.
+	f.lose(t)
+	require.Len(t, f.entries(t), 2)
+	savedIn(0, t.TempDir())
+	savedIn(1, t.TempDir())
+	require.NoError(t, f.open(t, worktreeGeneration, f.restoreHook(nil)))
+	assert.Equal(t, newer, f.geometry(t))
 }
 
 func TestOpeningAWorktreeFirstAfterTheServerIsLostRestoresIt(t *testing.T) {
