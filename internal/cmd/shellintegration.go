@@ -27,9 +27,6 @@ change directory in the current shell without launching a new shell.
   # powershell
   kwt completion powershell | Out-String | Invoke-Expression`,
 	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return cmd.Help()
-	},
 }
 
 var completionBashCmd = &cobra.Command{
