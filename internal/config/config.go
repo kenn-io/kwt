@@ -979,8 +979,10 @@ func expandConfigPathsWith(
 					expanded, _ := expandPath("./" + path)
 					return expanded
 				}
-				unset := slices.ContainsFunc(strings.Split(folder, "/"), func(part string) bool {
-					return part != "" && part != "." && below(part) == below("")
+				unset := false
+				os.Expand(folder, func(name string) string {
+					unset = unset || below("${"+name+"}") == below("")
+					return ""
 				})
 				if !unset && expandedPath != below(folder) {
 					expandedPath = strings.TrimSuffix(utils.CanonicalPath(expandedPath), string(filepath.Separator))

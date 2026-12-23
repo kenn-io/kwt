@@ -120,6 +120,9 @@ repository = "~/$KWT_TEST_UNSET/*"
 
 [[repository_settings]]
 repository = "$KWT_TEST_UNSET/code/*"
+
+[[repository_settings]]
+repository = "~/code/${KWT_TEST_UNSET}shared/*"
 `
 	if err := viper.ReadConfig(strings.NewReader(configTOML)); err != nil {
 		t.Fatalf("Failed to read config: %v", err)
@@ -144,7 +147,7 @@ repository = "$KWT_TEST_UNSET/code/*"
 	assert.True(t, utils.MatchPath(cfg.RepositorySettings[2].Repository, utils.CanonicalPath(project)))
 
 	// An unset variable must not select other repositories.
-	for i, asWritten := range []string{"$KWT_TEST_UNSET/**", "~/$KWT_TEST_UNSET/*", "$KWT_TEST_UNSET/code/*"} {
+	for i, asWritten := range []string{"$KWT_TEST_UNSET/**", "~/$KWT_TEST_UNSET/*", "$KWT_TEST_UNSET/code/*", "~/code/${KWT_TEST_UNSET}shared/*"} {
 		assert.Equal(t, asWritten, cfg.RepositorySettings[3+i].Repository)
 	}
 }
