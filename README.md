@@ -21,9 +21,9 @@
 
 kwt gives each coding agent its own Git worktree or plain directory, with a
 terminal session to run in. It ships as a single Go binary with an on-demand
-local daemon that keeps track of worktrees, sessions, and agent status. Use the
-built-in terminal dashboard and JSON CLI directly, or embed its Go packages and
-daemon in front ends and tools.
+local daemon that coordinates worktree inventory, locks, repository trust, and
+SSH connections. Use the built-in terminal dashboard and JSON CLI directly, or
+embed its Go packages and daemon in front ends and tools.
 
 <p align="center">
   <img src="docs/website/assets/dashboard.svg" alt="The kwt dashboard listing six worktrees across two repositories, with columns for repo, branch, changes, heads, activity, and workspace.">
@@ -39,13 +39,14 @@ daemon in front ends and tools.
   [Rex sessions](docs/reference/cli.md#kwt-rex) locally or on another host.
 - **See what each agent is doing.** Hooks for Claude Code, Codex, and
   Antigravity CLI record live [agent status](docs/workflows/agent-workspaces.md#track-agent-status-with-hooks).
-- **Recover after a reboot.** Bring back tmux windows, pane layouts, and agent
-  conversations with [`kwt session`](docs/reference/cli.md#kwt-session).
-- **Review pull requests safely.** Import a PR into an inert checkout and read
-  its changes before running any of its code. See
+- **Recover after a reboot.** Bring back tmux windows, pane layouts, and Claude
+  Code, Codex, and Antigravity CLI conversations with
+  [`kwt session`](docs/reference/cli.md#kwt-session).
+- **Review pull requests safely.** Import a PR into a checkout where setup and
+  agent commands stay off until you choose to run them. See
   [pull-request automation](docs/reference/pull-requests.md).
 - **Work across machines.** Reuse reviewed
-  [OpenSSH connections](docs/reference/cli.md#ssh-route-resolution) and opt in to
+  [OpenSSH connections](docs/reference/cli.md#ssh-connection-leases) and opt in to
   [multi-machine sync](docs/multi-machine-sync.md) to see worktrees on every
   host.
 - **Script it or embed it.** Drive the same lifecycle through JSON commands, or
