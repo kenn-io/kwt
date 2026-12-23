@@ -728,7 +728,7 @@ func TestRemovePreservesReplacedCheckoutInsideWorktree(t *testing.T) {
 
 			err := runRemove(cmd, []string{outer})
 
-			assert.ErrorContains(t, err, "move 'inner' out first; it is another repository's checkout inside ")
+			assert.ErrorContains(t, err, "move 'inner' out first, as kwt doctor advises; it is another repository's checkout inside ")
 			assert.NotContains(t, err.Error(), "remove 'inner'")
 			assert.FileExists(t, work)
 			assert.Contains(t, runTUITestGitOutput(t, repoPath, "worktree", "list"), "[outer]")

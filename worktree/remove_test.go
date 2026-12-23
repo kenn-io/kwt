@@ -678,3 +678,47 @@ func TestNestedRefusalNamesEveryInnerWorktree(t *testing.T) {
 
 	require.EqualError(t, err, "remove 'a, b', 'c' first, or move them with git worktree move; they are other worktrees inside "+path)
 }
+
+// The dashboard cuts long lines, so every folder and its step must come before
+// the outer path. Only a confirmed worktree of this repository may be removed.
+func TestNestedRefusalNeverSuggestsRemovingUnownedCheckout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                     string
+		own, foreign, unverified bool
+		want                     string
+	}{
+		{name: "another repository", foreign: true, want: "move 'foreign' out first, as kwt doctor advises; it is another repository's checkout inside "},
+		{name: "unconfirmed owner", unverified: true, want: "check 'unverified' with kwt doctor first, because its owner is unconfirmed; it is inside "},
+		{
+			name: "every kind", own: true, foreign: true, unverified: true,
+			want: "move 'foreign' out first, as kwt doctor advises; check 'unverified' with kwt doctor first, because its owner is unconfirmed; remove 'own' first, or move it with git worktree move; another repository owns 'foreign'; they are inside ",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, path := fixture(t)
+			other, otherPath := fixture(t)
+			if tc.own {
+				nestWorktree(t, root, filepath.Join(path, "own"))
+			}
+			if tc.foreign {
+				nested := filepath.Join(path, "foreign")
+				nestWorktree(t, root, nested)
+				require.NoError(t, os.RemoveAll(nested))
+				git(t, other, "worktree", "add", "--detach", nested)
+			}
+			if tc.unverified {
+				nested := filepath.Join(path, "unverified")
+				nestWorktree(t, root, nested)
+				// The other repository's registration names a different path.
+				owner := git(t, otherPath, "rev-parse", "--absolute-git-dir")
+				require.NoError(t, os.WriteFile(filepath.Join(nested, ".git"), []byte("gitdir: "+owner+"\n"), 0o600))
+			}
+
+			_, err := open(t, root, kwtPolicy()).InspectRemoval(t.Context(), worktree.RemovalRequest{Path: path, Force: true})
+
+			require.EqualError(t, err, tc.want+path)
+		})
+	}
+}
