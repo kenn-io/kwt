@@ -320,6 +320,7 @@ func runHost(
 
 	runtimePath, err := store.Write(record)
 	if err != nil {
+		logLifecycle(logger, "start_failed", status.Status(opts.Now()), err)
 		shutdownErr := shutdownHTTPServer(
 			httpServer,
 			time.Now().Add(opts.Config.ReplacementGrace),

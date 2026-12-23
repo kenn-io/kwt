@@ -211,8 +211,22 @@ func (e *sshClientExitError) Error() string {
 }
 func (e *sshClientExitError) ExitCode() int { return e.code }
 
+func newSSHTarget(hostname, user string, port int) (kwt.SSHTarget, error) {
+	if strings.Contains(hostname, "@") {
+		return kwt.SSHTarget{}, service.NewError(
+			service.SSHInvalidTarget,
+			"invalid SSH target: use --user instead of user@host",
+			false, nil, nil,
+		)
+	}
+	return kwt.SSHTarget{Hostname: hostname, User: user, Port: port}, nil
+}
+
 func runSSHExec(cmd *cobra.Command, args []string) error {
-	target := kwt.SSHTarget{Hostname: args[0], User: sshExecUser, Port: sshExecPort}
+	target, err := newSSHTarget(args[0], sshExecUser, sshExecPort)
+	if err != nil {
+		return writeSSHClientFailure(cmd, "ssh exec", sshExecJSON, err)
+	}
 	return runLeasedSSHCommand(cmd, target, kwt.SSHHostKeyPolicy(sshExecHostKeyPolicy), sshExecRouteIdentity, sshExecQuiet, sshExecJSON, "ssh exec", args[1:])
 }
 
@@ -259,7 +273,10 @@ func runLeasedSSHCommand(cmd *cobra.Command, target kwt.SSHTarget, policy kwt.SS
 func runSSHCopy(cmd *cobra.Command, args []string) (returnErr error) {
 	ctx := commandContext(cmd)
 	clientStarted := false
-	target := kwt.SSHTarget{Hostname: args[0], User: sshCopyUser, Port: sshCopyPort}
+	target, err := newSSHTarget(args[0], sshCopyUser, sshCopyPort)
+	if err != nil {
+		return writeSSHClientFailure(cmd, "ssh copy", sshCopyJSON, err)
+	}
 	snapshot, result, control, err := acquireShortSSHLease(
 		cmd, target, kwt.SSHHostKeyPolicy(sshCopyHostKeyPolicy), "", sshCopyQuiet,
 	)
@@ -467,9 +484,9 @@ func sftpBatchPath(path string) (string, error) {
 	if strings.ContainsAny(path, "\x00\r\n") {
 		return "", errors.New("path contains a line or null character")
 	}
-	escaped := strings.NewReplacer(
-		`\`, `\\`, `"`, `\"`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`,
-	).Replace(path)
+	// Inside double quotes sftp takes glob characters literally, so escaping
+	// them would put the backslashes in the file name.
+	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(path)
 	return `"` + escaped + `"`, nil
 }
 
@@ -577,11 +594,13 @@ func runSSHResolve(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return writeSSHResolveFailure(cmd, err)
 	}
+	target, err := newSSHTarget(args[0], sshResolveUser, sshResolvePort)
+	if err != nil {
+		return writeSSHResolveFailure(cmd, err)
+	}
 
 	snapshot, err := resolveSSHThroughDaemon(cmd.Context(), kwt.SSHResolveRequest{
-		Target: kwt.SSHTarget{
-			Hostname: args[0], User: sshResolveUser, Port: sshResolvePort,
-		},
+		Target:      target,
 		Compression: compression, ForwardAgent: forwardAgent,
 	})
 	if err != nil {
@@ -629,8 +648,9 @@ func runSSHLease(cmd *cobra.Command, args []string) (returnErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	target := kwt.SSHTarget{
-		Hostname: args[0], User: sshLeaseUser, Port: sshLeasePort,
+	target, err := newSSHTarget(args[0], sshLeaseUser, sshLeasePort)
+	if err != nil {
+		return writeSSHLeaseFailure(cmd, err)
 	}
 	snapshot := kwt.SSHRouteSnapshot{
 		LogicalTarget: target, RouteIdentity: sshLeaseRouteIdentity,

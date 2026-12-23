@@ -200,10 +200,27 @@ kwt agent-hook install
 ```
 
 Without `--agent`, kwt installs hooks for every supported agent whose config
-directory already exists on the machine: Claude Code, Codex, and Antigravity
-CLI (`agy`). Hooks managed by another tool (such as Skillshare or dotfiles) are
-left intact and named unless you pass `--replace`. Pass `--agent <name>` to
-target one agent, `status --json` to inspect installed and foreign hooks, or
+directory already exists on the machine:
+
+| Agent              | `--agent` name |
+| ------------------ | -------------- |
+| Antigravity CLI    | `agy`          |
+| Claude Code        | `claude`       |
+| Codex              | `codex`        |
+| GitHub Copilot CLI | `copilot`      |
+| Cursor             | `cursor`       |
+| Factory Droid      | `droid`        |
+| Gemini CLI         | `gemini`       |
+| Hermes Agent       | `hermes`       |
+| Muse Code          | `muse`         |
+| omp                | `omp`          |
+| OpenCode           | `opencode`     |
+| Pi                 | `pi`           |
+| Qwen Code          | `qwen`         |
+
+Hooks managed by another tool (such as Skillshare or dotfiles) are left intact
+and named unless you pass `--replace`. Pass `--agent <name>` to target one
+agent, `status --json` to inspect installed and foreign hooks, or
 `uninstall --dry-run` to preview removal.
 
 See [`kwt agent-hook`](../reference/cli.md#kwt-agent-hook) for the exact pane

@@ -22,8 +22,8 @@ Existing-branch worktrees start inert: kwt skips repository setup, file copies,
 and workspace launch until you inspect the checkout and open it explicitly:
 
 ```sh
-kwt changes "$(kwt get feature/review)"
-kwt open "$(kwt get feature/review)"
+worktree=$(kwt get feature/review) && kwt changes "$worktree"
+kwt open "$worktree"
 ```
 
 `kwt pr import` creates the same inert checkout for a GitHub pull request, with
@@ -139,6 +139,13 @@ lock reason when recorded and gives you the quoted `git worktree unlock`
 command. Check why the worktree was locked before unlocking it from its
 repository and retrying.
 
+A worktree that contains another registered worktree also stays intact, even
+with `--force`. Coding agents often create these in an ignored folder such as
+`.claude/worktrees`, so the outer worktree can look clean while the inner one
+holds uncommitted work. The error names each inner worktree. Remove those first,
+or move them with `git worktree move`, then retry. `kwt prune` reports the same
+case as `nested_worktree`.
+
 Automation can bind removal to the `generation` and tmux endpoint from
 `kwt list --json`. See [`kwt remove`](../reference/cli.md#kwt-remove) for those
 flags.
@@ -158,8 +165,8 @@ When kwt declines or cannot finish a mutation, it reports a specific outcome:
 - A live-process stop protects a shell, agent, or tool whose working directory
   is inside the checkout. Stop the listed PIDs before retrying. Confirming
   "discard changes" in the dashboard does not skip this check.
-- An `unreadable` worktree means its `.git` file timed out or failed with a
-  permission or I/O error. Read-only commands keep working for healthy siblings,
+- An `unreadable` worktree means its `.git` file or its repository timed out or
+  failed with a permission or I/O error. Read-only commands keep working for healthy siblings,
   and mutating commands (`remove`, `prune`, `doctor --fix`) refuse the
   unreadable worktree by name.
 - A contended `kwt-worktree.lock` timeout or cancellation names the holding

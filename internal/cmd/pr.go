@@ -1202,6 +1202,14 @@ func prepareGuardedPRImportProject(
 		expectedIdentity,
 		prImportExpectedRepository,
 	) {
+		if err == nil && urlutil.IsLocalFallbackIdentity(expected.Persisted.Repository) &&
+			!urlutil.IsLocalFallbackIdentity(expectedIdentity) {
+			return pullrequest.Project{}, service.NewError(
+				service.RegistrationChanged,
+				"the project gained a remote after it was registered; run kwt projects add for its folder again",
+				true, nil, nil,
+			)
+		}
 		return pullrequest.Project{}, changedPRImportRegistration(err)
 	}
 
@@ -1418,12 +1426,21 @@ func resolvePRProject(cfg *models.Config, selector string) (pullrequest.Project,
 		return validatePRProject(pullrequest.Project{Identity: info.FullPath, Name: info.Repository, Path: mainPath})
 	}
 
+	var identityMatches []models.Project
 	for _, candidate := range cfg.Projects {
 		identity := publishableProjectRepository(candidate)
 		if pullrequest.EqualRepositoryIdentity(selector, identity) {
 			candidate.Repository = identity
-			return prProjectFromModel(candidate)
+			identityMatches = append(identityMatches, candidate)
 		}
+	}
+	if len(identityMatches) == 1 {
+		return prProjectFromModel(identityMatches[0])
+	}
+	if len(identityMatches) > 1 {
+		return pullrequest.Project{}, pullrequest.NewError(
+			pullrequest.CodeRepositoryMismatch,
+			fmt.Sprintf("several registered projects match %q; select one by path", selector), false, nil)
 	}
 	var nameMatches []models.Project
 	for _, candidate := range cfg.Projects {

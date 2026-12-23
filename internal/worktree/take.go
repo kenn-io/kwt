@@ -276,7 +276,7 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	}
 	var setting *models.RepositorySetting
 	if !opts.SkipSetup {
-		setting = m.copySetupFiles(result.Path)
+		setting = m.copySetupFiles(ctx, result.Path)
 	}
 	copied := setting != nil && len(setting.CopyFiles) > 0
 	if err := applyTakes(ctx, result.Path, patch, head, takes, copied); err != nil {

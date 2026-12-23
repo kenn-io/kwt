@@ -134,7 +134,11 @@ func runProjects(cmd *cobra.Command, args []string) error {
 
 	t := table.New().SetOutput(cmd.OutOrStdout()).Headers("NAME", "REPOSITORY", "PATH", "LAST TOUCHED")
 	for _, project := range projects {
-		t.Row(project.Name, project.Repository, project.Path, project.LastTouched)
+		path := project.Path
+		if project.PathIssue != "" {
+			path += " (" + project.PathIssue + ")"
+		}
+		t.Row(project.Name, project.Repository, path, project.LastTouched)
 	}
 	return t.Println()
 }

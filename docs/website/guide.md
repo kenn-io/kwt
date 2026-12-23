@@ -57,11 +57,11 @@ and [kwt open](https://kwt.sh/docs/reference/cli/#kwt-open).
 
 ## 5. Track agents and restore sessions
 
-Run `kwt agent-hook install` to wire up hooks for Claude Code, Codex, and
-Antigravity CLI (`agy`) whenever their config directories exist. Hooks report
-`working`, `approval`, `input`, or `done` onto tmux panes, Rex panes, and Herdr
-Core terminals while leaving hooks managed by other tools intact unless you pass
-`--replace`. After a reboot or `tmux kill-server`, run
+Run `kwt agent-hook install` to wire up hooks for Claude Code, Codex,
+Antigravity CLI (`agy`), and ten other agents whenever their config directories
+exist. Hooks report `working`, `approval`, `input`, or `done` onto tmux panes,
+Rex panes, and Herdr Core terminals while leaving hooks managed by other tools
+intact unless you pass `--replace`. After a reboot or `tmux kill-server`, run
 `kwt session restore --all` to rebuild your saved windows, pane layouts, and
 agent conversations. Add `--continue` to ask Codex and Claude Code to resume
 turns cut short by the shutdown (skipping turns waiting for approval or input

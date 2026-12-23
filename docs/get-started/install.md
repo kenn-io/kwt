@@ -10,7 +10,9 @@ build.
 - Git 2.31 or newer for `kwt doctor`, `kwt land`, `kwt prune --expired`, and
   `kwt prune --merged`.
 - Git 2.42.0 or newer on macOS and Linux, or Git for Windows
-  2.53.0.windows.3 or newer, for `kwt pr import`.
+  2.53.0.windows.3 or newer, to check out an existing local or remote branch
+  (`kwt add <branch>`, `kwt add --from`, or `b` in the dashboard), and for
+  `kwt pr import` and `kwt exec --temp`.
 - Herdr Core (`hc`) for the optional
   [Core workspace backend](../workflows/agent-workspaces.md#choose-herdr-core)
   and `kwt herdr` terminal commands.
@@ -118,14 +120,22 @@ kwt generates completions for Bash, Zsh, Fish, and PowerShell:
 === "Zsh"
 
     ```sh
+    autoload -Uz compinit; compinit
     source <(kwt completion zsh)
     ```
+
+    Leave out the first line if your Zsh framework already runs `compinit`.
 
 === "Bash"
 
     ```sh
-    source <(kwt completion bash)
+    eval "$(kwt completion bash)"
     ```
+
+    Completion also needs the `bash-completion` package. On macOS, install it
+    with `brew install bash-completion` for the system Bash 3.2, or
+    `brew install bash-completion@2` for Bash 4.2 or newer, and follow the setup
+    line Homebrew prints.
 
 === "Fish"
 
@@ -139,8 +149,10 @@ kwt generates completions for Bash, Zsh, Fish, and PowerShell:
     kwt completion powershell | Out-String | Invoke-Expression
     ```
 
-When `cd.launch_shell = false`, the same completion script installs the shell
-wrapper that lets `kwt cd` change your current shell's working directory.
+When `cd.launch_shell = false`, the Bash, Zsh, and Fish scripts also install the
+shell wrapper that lets `kwt cd` change your current shell's working directory.
+The PowerShell script contains only completions. After you set
+`cd.launch_shell` back to `true`, run `exec $SHELL` to drop the loaded wrapper.
 
 Continue with the [quickstart](quickstart.md) to create and open your first
 workspace.

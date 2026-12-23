@@ -301,6 +301,96 @@ func (m *Manager) GetWorktreePath(pattern string) (string, error) {
 	return "", fmt.Errorf("no worktree found matching pattern: %s", pattern)
 }
 
+// ExactMatches returns the items that pattern names exactly. An absolute path or
+// a project:branch can only match exactly, so exactOnly tells the caller not to
+// try partial matches: a name saved by a script must not drift to a similar
+// worktree after removal. A name in its exact case wins, then a branch in its
+// exact case, then any case.
+func ExactMatches[T any](
+	items []T,
+	pattern string,
+	identify func(T) (project, branch, path string),
+) (matches []T, exactOnly bool) {
+	if filepath.IsAbs(pattern) {
+		key := utils.PathKey(pattern)
+		for _, item := range items {
+			if _, _, path := identify(item); utils.PathKey(path) == key {
+				matches = append(matches, item)
+			}
+		}
+		return matches, true
+	}
+
+	// Branch names cannot contain a colon, so the last one ends the project.
+	colon := strings.LastIndex(pattern, ":")
+	exactOnly = colon >= 0
+	wantBranch := pattern[colon+1:]
+	var exactBranch, folded []T
+	for _, item := range items {
+		project, branch, _ := identify(item)
+		// Inventory labels a detached worktree HEAD. That names no branch.
+		if branch == "" || branch == "HEAD" {
+			continue
+		}
+		if exactOnly && (project == "" || !strings.EqualFold(project, pattern[:colon])) {
+			continue
+		}
+		switch {
+		case branch == wantBranch && (!exactOnly || project == pattern[:colon]):
+			matches = append(matches, item)
+		case branch == wantBranch:
+			exactBranch = append(exactBranch, item)
+		case strings.EqualFold(branch, wantBranch):
+			folded = append(folded, item)
+		}
+	}
+	if len(matches) == 0 {
+		matches = exactBranch
+	}
+	if len(matches) == 0 {
+		matches = folded
+	}
+	return matches, exactOnly
+}
+
+// FindWorktrees resolves a name given to a command that acts on a worktree:
+// first by ExactMatches, then by the partial rules of GetMatchingWorktrees.
+func (m *Manager) FindWorktrees(ctx context.Context, pattern string) ([]models.Worktree, error) {
+	worktrees, err := m.ListContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	project := ""
+	if strings.Contains(pattern, ":") {
+		info, err := RepositoryInfoWithProjects(m.git, m.config.Projects)
+		if err != nil {
+			return nil, err
+		}
+		project = info.Repository
+	}
+	matches, exactOnly := ExactMatches(worktrees, pattern, func(wt models.Worktree) (string, string, string) {
+		return project, wt.Branch, wt.Path
+	})
+	if exactOnly || len(matches) > 0 {
+		return matches, nil
+	}
+	if strings.EqualFold(pattern, "HEAD") {
+		// GetMatchingWorktrees would let detached worktrees hide branches.
+		for _, wt := range worktrees {
+			if strings.Contains(strings.ToLower(wt.Branch), "head") {
+				matches = append(matches, wt)
+			}
+		}
+		if len(matches) > 0 {
+			return matches, nil
+		}
+	}
+	// Reuse this listing: GetMatchingWorktrees takes no context.
+	listed := *m
+	listed.listGit = func(context.Context) ([]models.Worktree, error) { return worktrees, nil }
+	return listed.GetMatchingWorktrees(pattern)
+}
+
 // GetMatchingWorktrees returns all worktrees matching the given pattern.
 func (m *Manager) GetMatchingWorktrees(pattern string) ([]models.Worktree, error) {
 	worktrees, err := m.List()

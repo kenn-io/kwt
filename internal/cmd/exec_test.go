@@ -45,6 +45,23 @@ func TestExecuteInWorktreeStopsWhenCommandContextIsCanceled(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+func TestSelectExecWorktreeSearchesAllProjectsOnlyOutsideRepository(t *testing.T) {
+	base := newShortTUITestRoot(t)
+	initCommandTestConfig(t, base)
+	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: base}}
+	runTUITestGit(t, newTUITestRepo(t), "worktree", "add", "-b", "outer", filepath.Join(base, "outer"))
+	t.Chdir(t.TempDir())
+
+	selected, err := selectExecWorktree(t.Context(), cfg, "outer", false)
+	require.NoError(t, err)
+	require.Equal(t, "outer", selected.Branch)
+
+	// A repository Git cannot read must not send the command to another project.
+	require.NoError(t, os.WriteFile(".git", []byte("gitdir: /missing\n"), 0600))
+	_, err = selectExecWorktree(t.Context(), cfg, "outer", false)
+	require.Error(t, err)
+}
+
 // Git sets GIT_DIR for an alias such as "!kwt" run in a linked worktree.
 func TestExecUsesTargetRepositoryFromGitAlias(t *testing.T) {
 	if runtime.GOOS == "windows" {
