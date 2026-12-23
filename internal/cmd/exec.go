@@ -409,7 +409,7 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 	}
 	cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 	cmd.Dir = dir
-	cmd.Env = os.Environ()
+	cmd.Env = git.WithoutRepositoryBindings(os.Environ())
 	if args.relative {
 		cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
 	}
