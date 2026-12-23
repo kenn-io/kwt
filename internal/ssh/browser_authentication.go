@@ -38,7 +38,8 @@ func (w *browserAuthenticationWriter) Write(value []byte) (int, error) {
 		}
 		parsed, err := url.Parse(link)
 		if err != nil || parsed.Scheme != "https" || parsed.Host != "login.tailscale.com" ||
-			parsed.User != nil || !strings.HasPrefix(parsed.Path, "/a/") || len(parsed.Path) <= len("/a/") || path.Clean(parsed.Path) != parsed.Path {
+			parsed.User != nil || !strings.HasPrefix(parsed.Path, "/a/") || len(parsed.Path) <= len("/a/") || path.Clean(parsed.Path) != parsed.Path ||
+			strings.Contains(parsed.Path, `\`) { // Browsers read a backslash as a slash.
 			continue
 		}
 		w.notified = true

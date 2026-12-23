@@ -27,6 +27,7 @@ func TestBrowserAuthenticationStream(t *testing.T) {
 		"# To authenticate, visit: https://example.test/a/example\n",
 		"# To authenticate, visit: https://login.tailscale.com/a/../admin\n",
 		"# To authenticate, visit: https://login.tailscale.com/a/%2e%2e/admin\n",
+		`# To authenticate, visit: https://login.tailscale.com/a/..\admin` + "\n",
 		"# To authenticate, vi", "sit: https://login.tailscale.com/a/example\r", "\n",
 		"# To authenticate, visit: https://login.tailscale.com/a/example\n",
 	} {
