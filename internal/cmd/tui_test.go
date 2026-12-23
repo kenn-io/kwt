@@ -4873,7 +4873,7 @@ func TestCachedLiveAttachRejectsStaleGeneration(t *testing.T) {
 	runTUITestGit(t, repo, "worktree", "remove", "--force", checkout)
 	runTUITestGit(t, repo, "worktree", "add", "-b", "replacement", checkout)
 	tuiTestWorktreeGeneration(t, repo, checkout)
-	_, err := resolveExistingWorkspaceEndpoint(t.Context(), row, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
+	_, err := resolveExistingWorkspaceEndpoint(t.Context(), row, nil, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
 		return endpoint, nil
 	})
 	require.Error(t, err)

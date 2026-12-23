@@ -222,6 +222,9 @@ func (b *GitBackend) ImportPullRequest(ctx context.Context, pr PullRequest, plan
 			return err
 		}}
 		if createErr == nil {
+			createErr = gitadapter.RefuseUnfilteredChanges(ctx, runner, created.Path)
+		}
+		if createErr == nil {
 			if checkErr := ensurePullRequestPushSafety(ctx, runner, created.Path, planned.Branch, pr.Source.Repository.Identity, pr.Source.Name); checkErr != nil {
 				createErr = NewError(CodeWorkspaceCreation, "failed to validate pull-request push routing", false, checkErr)
 			}

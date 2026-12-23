@@ -15,6 +15,19 @@ import (
 
 var newRemoteSourceRegistry = registry.New
 
+// openReviewedWorktree turns the repository's hooks and filters on before the
+// workspace starts, since opening a checkout is the user's review, and records
+// that review afterward. Callers hold the worktree identity guard.
+func openReviewedWorktree(ctx context.Context, path, generation string, protectedNames []string, establish func() error) error {
+	if err := git.RestoreReviewedCheckout(ctx, path, protectedNames); err != nil {
+		return fmt.Errorf("the worktree is not open yet; retry to open it: %w", err)
+	}
+	if err := establish(); err != nil {
+		return err
+	}
+	return recordOpenedWorktree(ctx, path, generation)
+}
+
 // recordOpenedWorktree runs only while the caller holds the worktree identity guard.
 func recordOpenedWorktree(ctx context.Context, path, generation string) error {
 	if generation == "" {

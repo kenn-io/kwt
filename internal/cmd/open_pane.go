@@ -53,7 +53,7 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 	names := credentials.ProtectedNames(command.Config)
 	runner := tmuxrestore.Tmux{Socket: socket, StripNames: names}
 	return runGuardedWorktreeOperation(ctx, entry.Path, func(mainPath string, _ []models.Project) error {
-		return withCurrentWorktreeIdentity(ctx, mainPath, entry.Path, entry.Generation, func() error {
+		openPane := func() error {
 			shell, err := paneShell(ctx, runner, pane, agentCommand, agentSet)
 			if err != nil {
 				return err
@@ -80,7 +80,10 @@ func runOpenPane(ctx context.Context, command *CommandContext, args []string, ag
 					return fmt.Errorf("record agent for restore on tmux pane %s: %w", newPane, err)
 				}
 			}
-			return recordOpenedWorktree(ctx, entry.Path, entry.Generation)
+			return nil
+		}
+		return withCurrentWorktreeIdentity(ctx, mainPath, entry.Path, entry.Generation, func() error {
+			return openReviewedWorktree(ctx, entry.Path, entry.Generation, names, openPane)
 		})
 	})
 }

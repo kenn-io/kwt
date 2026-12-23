@@ -574,6 +574,16 @@ kwt builds the destination path. Submodules are not recursively updated during
 creation; inspect the superproject first, then update submodules explicitly
 after acknowledgement.
 
+Hooks and filters stay off in the checkout until you open it with `kwt open`,
+`kwt open --pane`, or the dashboard. Opening turns them on and converts the
+unchanged files that skipped a filter, which can download Git LFS files. Until
+then, Git refuses to store a changed or new file that needs a filter with a
+`clean` command, so an encrypted file cannot be committed as plain text.
+`git diff` and sometimes `git status` report the same error for such a file.
+Filters with a `process` command, such as Git LFS, do not get this protection:
+open the worktree before you commit their files. A worktree that an earlier kwt
+version created gets its hooks and filters back the next time you open it.
+
 These checkouts use worktree-scoped Git configuration, which Git cannot enable
 while the shared config sets `core.bare=true` or `core.worktree`.
 `kwt add` for an existing branch, `kwt pr import`, and `kwt exec --temp` stop

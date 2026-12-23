@@ -345,6 +345,14 @@ commands therefore do not run during PR import: environment scrubbing alone
 cannot prevent same-user processes from reading kwt configuration or token
 files from disk.
 
+Hooks and filters stay off in the imported worktree. Git refuses to store a
+changed or new file there when it needs a filter with a `clean` command, so an
+encrypted file cannot be committed as plain text. After you review the import,
+turn one filter on with
+`git config --worktree --remove-section filter.<name>`, then check its files out
+again. Filters with a `process` command, such as Git LFS, do not get this
+protection.
+
 Imported worktrees disable merge drivers unless their exact names are listed
 in the global [trusted merge driver configuration](configuration.md#pull-request-merge-drivers).
 

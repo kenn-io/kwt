@@ -107,6 +107,9 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 		}
 		var createErr error
 		result, createErr = scope.Create(ctx, req)
+		if createErr == nil {
+			createErr = git.RefuseUnfilteredChanges(ctx, execution.Runner, result.Path)
+		}
 		if createErr == nil || errors.Is(createErr, shared.ErrIdentityUnavailable) || (result.Path == "" && result.OwnedBranch == "") {
 			return createErr
 		}
