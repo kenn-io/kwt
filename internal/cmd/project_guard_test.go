@@ -212,7 +212,7 @@ func TestRegisterProjectIdentityMatchesPublishedCanonicalIdentity(t *testing.T) 
 	)
 }
 
-func TestProjectGuardAcceptsListedAndLiveIdentityAfterRemoteIsAdded(t *testing.T) {
+func TestProjectGuardRequiresLiveIdentityAfterRemoteIsAdded(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("KWT_HOME", home)
 	path := newTUITestRepo(t)
@@ -231,11 +231,9 @@ func TestProjectGuardAcceptsListedAndLiveIdentityAfterRemoteIsAdded(t *testing.T
 	listed := inventory.Snapshot.Projects[0].Repository
 	assert.Equal(t, project.Repository, listed)
 
-	for _, expected := range []string{listed, "github.com/acme/widget"} {
-		_, err := observeRequiredGuardedProjectOperation(t.Context(), home, project.Path, expansion, expected)
-		assert.NoError(t, err, expected)
-	}
-	_, err = observeRequiredGuardedProjectOperation(t.Context(), home, project.Path, expansion, "github.com/acme/other")
+	_, err = observeRequiredGuardedProjectOperation(t.Context(), home, project.Path, expansion, "github.com/acme/widget")
+	require.NoError(t, err)
+	_, err = observeRequiredGuardedProjectOperation(t.Context(), home, project.Path, expansion, listed)
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 }
 

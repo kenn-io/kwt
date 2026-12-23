@@ -17,7 +17,7 @@ import (
 // publishedProjectIdentity returns the identity project inventory reports. A
 // stored local identity needs no Git, so one unresponsive repository cannot hold
 // up every listing. A remote added since registration shows up once the project
-// is registered again; operations on one project use resolveProjectIdentity.
+// is registered again. Only listings may use it; actions need the live identity.
 func publishedProjectIdentity(
 	ctx context.Context,
 	registration config.ProjectRegistration,
@@ -27,6 +27,21 @@ func publishedProjectIdentity(
 		return stableProjectIdentity(registration)
 	}
 	return resolveProjectIdentity(ctx, registration, protectedNames...)
+}
+
+// removalProjectIdentities returns the live identity and, for a project stored
+// with a local one, the identity listings report.
+func removalProjectIdentities(
+	ctx context.Context,
+	registration config.ProjectRegistration,
+	protectedNames ...string,
+) ([]string, error) {
+	live, err := resolveProjectIdentity(ctx, registration, protectedNames...)
+	if err != nil || !repositoryurl.IsLocalFallbackIdentity(registration.Persisted.Repository) {
+		return []string{live}, err
+	}
+	listed, err := stableProjectIdentity(registration)
+	return []string{live, listed}, err
 }
 
 func resolveProjectIdentity(
@@ -60,13 +75,13 @@ func resolveProjectIdentity(
 }
 
 // ResolveProjectRegistrationIdentity applies the same credential-free
-// identity contract used by project inventory and guarded removal.
+// identity contract used by lifecycle claims and guarded removal.
 func ResolveProjectRegistrationIdentity(
 	ctx context.Context,
 	registration config.ProjectRegistration,
 	protectedNames ...string,
 ) (string, error) {
-	return publishedProjectIdentity(ctx, registration, protectedNames...)
+	return resolveProjectIdentity(ctx, registration, protectedNames...)
 }
 
 // ResolveProspectiveProjectIdentity returns the same canonical identity that
@@ -96,7 +111,7 @@ func ResolveProspectiveProjectIdentity(
 		return "", err
 	}
 	registration.Effective.Path = effectivePath
-	return publishedProjectIdentity(
+	return resolveProjectIdentity(
 		ctx,
 		registration,
 		credentials.ProtectedNames(snapshot.Config)...,

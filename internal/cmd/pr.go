@@ -1198,27 +1198,23 @@ func prepareGuardedPRImportProject(
 		*expected,
 		credentials.ProtectedNames(snapshot.Config)...,
 	)
-	if err != nil {
+	if err != nil || !lifecycle.EqualProjectIdentity(
+		expectedIdentity,
+		prImportExpectedRepository,
+	) {
+		if err == nil && urlutil.IsLocalFallbackIdentity(prImportExpectedRepository) {
+			return pullrequest.Project{}, service.NewError(
+				service.RegistrationChanged,
+				"the project gained a remote after it was registered; run kwt projects add for its folder again",
+				true, nil, nil,
+			)
+		}
 		return pullrequest.Project{}, changedPRImportRegistration(err)
-	}
-	expectationMatches := lifecycle.EqualProjectIdentity(expectedIdentity, prImportExpectedRepository)
-	upgradable := urlutil.IsLocalFallbackIdentity(expectedIdentity)
-	if !expectationMatches && !upgradable {
-		return pullrequest.Project{}, changedPRImportRegistration(nil)
 	}
 
 	selected, err := resolvePRProject(snapshot.Config, prProject)
 	if err != nil {
 		return pullrequest.Project{}, err
-	}
-	// The checkout may have gained a remote since it was registered. Importing
-	// needs that live identity, and callers may have observed either one.
-	if upgradable {
-		expectedIdentity = selected.Identity
-		if !expectationMatches &&
-			!lifecycle.EqualProjectIdentity(expectedIdentity, prImportExpectedRepository) {
-			return pullrequest.Project{}, changedPRImportRegistration(nil)
-		}
 	}
 	if !samePRPath(selected.Path, expected.Effective.Path) ||
 		!lifecycle.EqualProjectIdentity(selected.Identity, expectedIdentity) {
@@ -1429,12 +1425,21 @@ func resolvePRProject(cfg *models.Config, selector string) (pullrequest.Project,
 		return validatePRProject(pullrequest.Project{Identity: info.FullPath, Name: info.Repository, Path: mainPath})
 	}
 
+	var identityMatches []models.Project
 	for _, candidate := range cfg.Projects {
 		identity := publishableProjectRepository(candidate)
 		if pullrequest.EqualRepositoryIdentity(selector, identity) {
 			candidate.Repository = identity
-			return prProjectFromModel(candidate)
+			identityMatches = append(identityMatches, candidate)
 		}
+	}
+	if len(identityMatches) == 1 {
+		return prProjectFromModel(identityMatches[0])
+	}
+	if len(identityMatches) > 1 {
+		return pullrequest.Project{}, pullrequest.NewError(
+			pullrequest.CodeRepositoryMismatch,
+			fmt.Sprintf("several registered projects match %q; select one by path", selector), false, nil)
 	}
 	var nameMatches []models.Project
 	for _, candidate := range cfg.Projects {

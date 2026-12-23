@@ -14,7 +14,6 @@ import (
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 	worktreetemplate "go.kenn.io/kwt/internal/template"
-	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
@@ -1172,10 +1171,9 @@ func normalizeProjectPath(path string) (string, error) {
 	return expanded, nil
 }
 
-// registrationToUpdate returns the index of the entry that registering next
-// replaces, or -1 to add one. The entry at next's own path always wins. An entry
-// for the same repository at another path is a separate checkout, so it is reused
-// only when that folder is gone or another entry still records it.
+// registrationToUpdate returns the index of the entry at next's path, or -1 to
+// add one. An entry at another path is never reused, even when it names the same
+// repository or its folder is missing: that folder may be on an unmounted drive.
 func registrationToUpdate(existing []models.Project, next models.Project) (int, error) {
 	match := -1
 	for i := range existing {
@@ -1184,48 +1182,13 @@ func registrationToUpdate(existing []models.Project, next models.Project) (int, 
 		}
 		if match >= 0 {
 			return -1, fmt.Errorf(
-				"projects %q and %q are both registered at %s; if one of them belongs to another folder, run kwt projects add for that folder, otherwise delete one of the entries from the kwt config file",
+				"projects %q and %q are both registered at %s; correct or delete one of the entries in the kwt config file",
 				existing[match].Name, existing[i].Name, next.Path,
 			)
 		}
 		match = i
 	}
-	if match >= 0 {
-		return match, nil
-	}
-	for i := range existing {
-		if !sameProjectRepository(existing[i], next) {
-			continue
-		}
-		if path, err := normalizeProjectPath(existing[i].Path); err == nil {
-			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-				return i, nil
-			}
-		}
-		for j := range existing {
-			if j != i && sameProjectPath(existing[i].Path, existing[j].Path) {
-				return i, nil
-			}
-		}
-	}
-	return -1, nil
-}
-
-func sameProjectRepository(existing, next models.Project) bool {
-	if existing.Repository != "" && next.Repository != "" {
-		existingIdentity, existingOK := repositoryurl.CanonicalRepositoryIdentity(
-			existing.Repository,
-		)
-		nextIdentity, nextOK := repositoryurl.CanonicalRepositoryIdentity(
-			next.Repository,
-		)
-		if existingOK && nextOK {
-			return repositoryurl.FoldRepositoryIdentity(existingIdentity) ==
-				repositoryurl.FoldRepositoryIdentity(nextIdentity)
-		}
-		return existing.Repository == next.Repository
-	}
-	return false
+	return match, nil
 }
 
 func sameProjectPath(existingPath, nextPath string) bool {

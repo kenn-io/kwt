@@ -1679,15 +1679,17 @@ to authorize metadata removal without inspecting the checkout. Pathless
 entries are omitted. An absent folder has `path_issue: "missing"`; a path that
 cannot be inspected or is not a directory has `path_issue: "unavailable"`.
 Accessible directories omit `path_issue`; worktree inventory still verifies
-their Git contents. Listing does not relocate projects. Once the old folder is
-gone, running kwt in the checkout's new location, or using
-`kwt projects add <new-path>`, updates the existing record by repository
-identity. While the old folder exists, another checkout of the same repository
-gets its own entry.
+their Git contents. Listing does not relocate projects. Running kwt in a
+checkout, or using `kwt projects add <path>`, updates only the entry at that
+path. Any other checkout of the same repository gets its own entry, even when an
+existing entry's folder is missing, because that folder may be on an unmounted
+drive. After you move a project, use `kwt projects recover` to keep its entry.
 
 A project registered without a remote keeps its `local/<path>` identity in this
 list, and listing does not run Git for it. If you add a remote later, run
-`kwt projects add <path>` again to update the identity.
+`kwt projects add <path>` again to update the identity. Until then, commands
+other than `kwt projects remove` refuse the listed identity in
+`--expected-repository`.
 
 A project whose root has a `.kwt.toml` carries `config_trust`: `trusted`,
 `untrusted`, or `unsafe`. Projects without the file omit it. See

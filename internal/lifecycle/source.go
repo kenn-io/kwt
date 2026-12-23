@@ -24,7 +24,12 @@ import (
 	shared "go.kenn.io/kwt/worktree"
 )
 
-const maxDashboardRepositoryScans = 8
+const (
+	maxDashboardRepositoryScans = 8
+	// Longer than one checkout probe, so a single unresponsive linked worktree
+	// does not hide the rest of its repository.
+	repositoryScanTimeout = 2 * shared.DefaultBacklinkProbeTimeout
+)
 
 type repositoryScanResult struct {
 	entries []Entry
@@ -477,7 +482,7 @@ func (s *currentSource) loadDashboard(
 			protectedNames,
 		)
 		if loadErr != nil {
-			if errors.Is(loadErr, context.Canceled) || errors.Is(loadErr, context.DeadlineExceeded) {
+			if ctx.Err() != nil {
 				return nil, nil, loadErr
 			}
 			if shared.IsIncompleteInventory(loadErr) {
@@ -569,23 +574,26 @@ func entriesForRepository(
 	path string,
 	projects []models.Project,
 	protectedNames []string,
-) ([]Entry, error) {
+) (entries []Entry, err error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil
 	}
-	g := git.NewForInventory(ctx, path, protectedNames)
-	// Opening takes no lock, so a long wait means the storage does not respond.
-	openCtx, cancel := context.WithTimeout(ctx, shared.DefaultBacklinkProbeTimeout)
+	callerCtx := ctx
+	ctx, cancel := context.WithTimeout(callerCtx, repositoryScanTimeout)
 	defer cancel()
-	repo, err := g.WorktreeRepository(openCtx, nil)
-	if err != nil {
-		if ctx.Err() == nil && openCtx.Err() != nil {
-			return nil, &shared.BacklinkUnreadableError{
-				Path:   path,
-				Reason: fmt.Sprintf("Git did not respond within %s", shared.DefaultBacklinkProbeTimeout),
-				Err:    err,
-			}
+	defer func() {
+		if err == nil || ctx.Err() == nil || callerCtx.Err() != nil {
+			return
 		}
+		// Drop the cause: only this repository timed out, not the inventory.
+		waitErr, _ := lockWaitDetails(err, nil)
+		err = &shared.BacklinkUnreadableError{Path: path, Reason: formatLockWaitMessage(
+			fmt.Sprintf("repository did not respond within %s", repositoryScanTimeout), waitErr,
+		)}
+	}()
+	g := git.NewForInventory(ctx, path, protectedNames)
+	repo, err := g.WorktreeRepository(ctx, nil)
+	if err != nil {
 		return nil, err
 	}
 	listed, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
@@ -598,7 +606,7 @@ func entriesForRepository(
 		return nil, err
 	}
 	repositoryURL, _ := g.GetRepositoryURL()
-	entries := make([]Entry, 0, len(worktrees))
+	entries = make([]Entry, 0, len(worktrees))
 	for _, worktree := range worktrees {
 		entries = append(entries, modelEntry(worktree, repositoryURL, info))
 	}

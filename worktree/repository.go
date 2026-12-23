@@ -137,7 +137,7 @@ func resolveGitPath(dir, path string) string {
 	if filepath.IsAbs(path) {
 		return path
 	}
-	if strings.HasPrefix(path, "..") {
+	if path == ".." || strings.HasPrefix(filepath.ToSlash(path), "../") {
 		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 			dir = resolved
 		}

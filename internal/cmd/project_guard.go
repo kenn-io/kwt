@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"github.com/spf13/cobra"
 	kwt "go.kenn.io/kwt"
@@ -14,7 +13,6 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
-	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
@@ -314,16 +312,8 @@ func projectClaimHasExpectedIdentity(
 	if claim == nil || len(expected) == 0 {
 		return false
 	}
-	accepted := []string{claim.Identity}
-	// Project listings report the stored path identity even after the checkout
-	// gains a remote, so callers may expect either one.
-	if url.IsLocalFallbackIdentity(claim.Registration.Persisted.Repository) {
-		accepted = claim.Identities
-	}
 	for _, identity := range expected {
-		if slices.ContainsFunc(accepted, func(known string) bool {
-			return lifecycle.EqualProjectIdentity(known, identity)
-		}) {
+		if lifecycle.EqualProjectIdentity(claim.Identity, identity) {
 			return true
 		}
 	}
