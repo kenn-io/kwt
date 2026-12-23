@@ -272,6 +272,15 @@ spaces. `repository` may also be a glob such as `**/acme/widget`; trusted
 repository-local glob selectors remain repository selectors rather than being
 resolved as paths beneath that repository.
 
+kwt prints each setup command when it starts and streams its output to stderr. A
+failing command is a warning, and the remaining commands still run. kwt goes on
+as soon as the command itself exits, so a server started with `&` keeps running
+and does not hold up `kwt add`. If a script captures kwt's stderr through a pipe,
+redirect that server's output, or the pipe stays open until the server stops.
+The dashboard hides setup output and shows only what failed or was skipped. When
+a command fails, the message names a private log in `$KWT_HOME/cache` with the
+output of that setup run. kwt keeps the log until you delete it.
+
 `copy_files` takes paths and glob patterns from the root of the primary checkout.
 A matching folder is copied with everything in it, so `*` and `.*` also bring
 whole folders such as `node_modules` or `.venv`. Copied files keep their

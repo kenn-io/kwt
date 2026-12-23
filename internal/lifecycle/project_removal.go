@@ -114,19 +114,14 @@ func (s *projectRemovalService) RemoveProject(
 			err,
 		)
 	}
-	releaseTransition, err := acquireProjectTransitionFence(ctx, s.home)
+	transition, err := acquireProjectTransitionFence(ctx, s.home)
 	if err != nil {
 		return result, classifyProjectRemovalFailure(err)
 	}
-	transitionHeld := true
+	// Unlocking again after the early release below does nothing.
 	defer func() {
-		if transitionHeld {
-			if releaseErr := releaseTransition(); releaseErr != nil {
-				resultErr = errors.Join(
-					resultErr,
-					projectRemovalInternal(releaseErr),
-				)
-			}
+		if releaseErr := transition.Unlock(); releaseErr != nil {
+			resultErr = errors.Join(resultErr, projectRemovalInternal(releaseErr))
 		}
 	}()
 
@@ -185,12 +180,14 @@ func (s *projectRemovalService) RemoveProject(
 			true, nil, err,
 		)
 	}
-	release, err := acquireProjectFence(ctx, s.home, identity)
+	projects, err := acquireProjectIdentitySet(
+		ctx, s.home, transition, registration.Effective.Path, []string{identity},
+	)
 	if err != nil {
 		return result, classifyProjectRemovalFailure(err)
 	}
 	defer func() {
-		if releaseErr := release(); releaseErr != nil {
+		if releaseErr := releaseProjectIdentitySet(projects); releaseErr != nil {
 			resultErr = errors.Join(resultErr, projectRemovalInternal(releaseErr))
 		}
 	}()
@@ -228,10 +225,9 @@ func (s *projectRemovalService) RemoveProject(
 	protectedNames := credentials.ProtectedNames(current.Config)
 	legacyTmuxTempDir := request.Expansion.Environment[normalizedEnvironmentName("TMUX_TMPDIR")]
 	registration = currentRegistration
-	if releaseErr := releaseTransition(); releaseErr != nil {
+	if releaseErr := transition.Unlock(); releaseErr != nil {
 		return result, projectRemovalInternal(releaseErr)
 	}
-	transitionHeld = false
 	endpoints, err := s.loadProtectedEndpoints(ctx, registration, currentIdentities)
 	if err != nil {
 		return result, err

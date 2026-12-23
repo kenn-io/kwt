@@ -1901,7 +1901,7 @@ func (m Model) createWorktreeCmd(
 			source,
 		)
 		if err != nil {
-			return actionDoneMsg{err: err, pendingPath: pendingPath}
+			return actionDoneMsg{err: err, refresh: actionRefreshRequired(err), pendingPath: pendingPath}
 		}
 		message := fmt.Sprintf("created %s", display)
 		if source != "" {

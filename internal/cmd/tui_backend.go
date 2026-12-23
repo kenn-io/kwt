@@ -106,6 +106,20 @@ func (*tuiRemovalRefreshRequiredError) RefreshRequired() bool {
 	return true
 }
 
+type createdWithSetupProblemsError struct {
+	branch   string
+	problems []string
+}
+
+func (e *createdWithSetupProblemsError) Error() string {
+	// The dashboard shows errors on one line; setup commands can span several.
+	return fmt.Sprintf(
+		"created %s, but its setup had problems: %s",
+		e.branch, strings.Join(strings.Fields(strings.Join(e.problems, "; ")), " "),
+	)
+}
+func (*createdWithSetupProblemsError) RefreshRequired() bool { return true }
+
 func newTUIBackend(cfg *models.Config) *tuiBackend {
 	launchDir, _ := os.Getwd()
 	return newTUIBackendWithLaunchDir(cfg, launchDir)
@@ -1415,6 +1429,8 @@ func (b *tuiBackend) CreateWorktree(
 	if err != nil {
 		return "", err
 	}
+	var setupProblems []string
+	manager.QuietSetup(func(message string) { setupProblems = append(setupProblems, message) })
 	var path string
 	err = b.runProjectOperation(ctx, row.Entry.Path, false, nil, func() error {
 		opts := worktree.CreateOptions{Branch: branch, NewBranch: source == ""}
@@ -1429,6 +1445,9 @@ func (b *tuiBackend) CreateWorktree(
 		return "", err
 	}
 	publishTUIFleetBestEffort(ctx, b.cfg)
+	if len(setupProblems) > 0 {
+		return path, &createdWithSetupProblemsError{branch: branch, problems: setupProblems}
+	}
 	return path, nil
 }
 
