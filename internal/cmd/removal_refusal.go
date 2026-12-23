@@ -9,6 +9,7 @@ import (
 
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/lifecycle"
+	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/utils"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
@@ -36,7 +37,7 @@ func explainRemovalRefusal(
 	// Without the sessions, the refusal still lists every process ID.
 	endpoints, _ := liveEndpoints(ctx, request)
 	for _, endpoint := range endpoints {
-		causes = append(causes, "its kwt session is open; close it with: kwt tmux kill "+endpoint.SessionName)
+		causes = append(causes, "its kwt session is open; close it with: "+tmux.KWTKillCommand(endpoint.SessionName))
 	}
 	if len(causes) == 0 {
 		return err
