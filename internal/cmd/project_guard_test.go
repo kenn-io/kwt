@@ -212,6 +212,31 @@ func TestRegisterProjectIdentityMatchesPublishedCanonicalIdentity(t *testing.T) 
 	)
 }
 
+func TestProjectGuardRequiresLiveIdentityAfterRemoteIsAdded(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("KWT_HOME", home)
+	path := newTUITestRepo(t)
+	project, err := resolveProjectForRegistration(path)
+	require.NoError(t, err)
+	_, err = registerProjectIdentityWithLifecycle(t.Context(), project)
+	require.NoError(t, err)
+	runTUITestGit(t, path, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	expansion, err := kwt.CaptureExpansionContext()
+	require.NoError(t, err)
+	inventory, err := kwt.NewSource(kwt.SourceOptions{Home: home}).Load(t.Context(), kwt.Request{
+		View: kwt.ViewProjects, Expansion: expansion, UntrustedConfig: kwt.IgnoreUntrustedConfig,
+	})
+	require.NoError(t, err)
+	require.Len(t, inventory.Snapshot.Projects, 1)
+	listed := inventory.Snapshot.Projects[0].Repository
+	assert.Equal(t, project.Repository, listed)
+
+	_, err = observeRequiredGuardedProjectOperation(t.Context(), home, project.Path, expansion, "github.com/acme/widget")
+	require.NoError(t, err)
+	_, err = observeRequiredGuardedProjectOperation(t.Context(), home, project.Path, expansion, listed)
+	assert.True(t, service.IsCode(err, service.RegistrationChanged))
+}
+
 func TestDirectorySessionEstablishmentHoldsCheckoutGuard(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
 	repoPath, checkout := directoryGuardLinkedCheckout(t)

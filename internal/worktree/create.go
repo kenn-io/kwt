@@ -55,7 +55,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 		return result, err
 	}
 	if !opts.SkipSetup {
-		m.runPostWorktreeSetup(opts.Branch, path)
+		m.runPostWorktreeSetup(ctx, opts.Branch, path)
 	}
 	return result, nil
 }
@@ -141,7 +141,19 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 		result = shared.CreateResult{}
 		return createErr
 	})
-	return result, err
+	return result, explainIsolatedCheckout(ctx, execution, "kwt add for an existing or remote branch", err)
+}
+
+// explainIsolatedCheckout names the command that needs a newer Git and says
+// what to do about a shared setting that blocks the checkout.
+func explainIsolatedCheckout(ctx context.Context, execution shared.RepositoryOptions, command string, err error) error {
+	if changeRequest, ok := errors.AsType[*managed.ChangeRequestError](err); ok && changeRequest.Kind == managed.ChangeRequestUnsupportedGit {
+		return fmt.Errorf("%s: %w", command, err)
+	}
+	if hint := git.WorktreeConfigHint(ctx, execution, err); hint != "" {
+		return fmt.Errorf("%w\n%s", err, hint)
+	}
+	return err
 }
 
 // defaultFetchTimeout bounds the wait for an origin that accepts the

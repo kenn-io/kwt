@@ -20,7 +20,8 @@ configuration, and design notes. For shorter introductions, start with the
 
 - macOS 13 or newer, Linux, or Windows.
 - Git 2.20 or newer. `kwt doctor`, `kwt land`, and `kwt prune` require Git 2.31 or newer.
-  `kwt pr import` requires Git 2.42.0 or newer on macOS and Linux, or Git for
+  Checking out an existing branch with `kwt add`, `kwt pr import`, and
+  `kwt exec --temp` require Git 2.42.0 or newer on macOS and Linux, or Git for
   Windows 2.53.0.windows.3 or newer.
 - Herdr Core (`hc`) for the optional
   [Core workspace backend](workflows/agent-workspaces.md#choose-herdr-core) and

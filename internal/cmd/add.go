@@ -194,7 +194,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 
 			selectedBranch, err := ctx.GetFinder().SelectBranch(branches)
 			if err != nil {
-				return fmt.Errorf("branch selection cancelled")
+				return pickerError("branch", err, "Run 'kwt branches' and pass a branch name instead of -i.")
 			}
 
 			branch = selectedBranch.Name

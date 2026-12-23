@@ -941,6 +941,7 @@ func TestRemovalServicePreservesConfirmedSessionWhenDirtyWorktreeCannotBeRemoved
 
 func TestRemovalServicePreservesNativeDirtyErrorWithoutSessionGuard(t *testing.T) {
 	repositoryPath, worktreePath := removalRepository(t, "direct-dirty")
+	runRemovalGit(t, repositoryPath, "config", "status.showUntrackedFiles", "no")
 	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(
@@ -960,6 +961,7 @@ func TestRemovalServicePreservesNativeDirtyErrorWithoutSessionGuard(t *testing.T
 
 	require.Error(t, err)
 	assert.True(t, service.IsCode(err, service.RemovalFailed))
+	assert.ErrorContains(t, err, `Run "git status -u" in the worktree`)
 	assert.True(t, processChecked, "native dirty refusal follows the process check")
 	assert.False(t, result.WorktreeRemoved)
 	assert.DirExists(t, worktreePath)

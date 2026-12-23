@@ -39,9 +39,6 @@ Agent hooks save as agents work, and "kwt session snapshot" saves on demand.`,
 	// Front ends call these commands often, and a restored pane runs
 	// "session exec", so they skip the root config check.
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		return cmd.Help()
-	},
 }
 
 var sessionSnapshotCmd = &cobra.Command{
