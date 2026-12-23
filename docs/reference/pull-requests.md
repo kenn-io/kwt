@@ -341,8 +341,8 @@ operations.
 ## Listing contract
 
 The list leaves out pull requests whose head repository is gone, such as a
-deleted fork, because they cannot be imported. When it does, kwt prints their
-number on stderr.
+deleted fork, because they cannot be imported. When it does, kwt prints how many
+it left out on stderr.
 
 ```json
 {

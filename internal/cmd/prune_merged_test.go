@@ -1952,6 +1952,7 @@ func resetPruneMergedCommand(t *testing.T) {
 		func(pruneMergedCandidate) error { return nil },
 	)
 	inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return false, nil }
+	validatePruneMergedDirtyWorktree = func(context.Context, pruneMergedCandidate) error { return nil }
 	runPruneMergedProtectedOperation = func(
 		_ context.Context,
 		_ *models.Config,

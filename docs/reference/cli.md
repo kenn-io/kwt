@@ -1566,7 +1566,8 @@ extends or clears the expiration after inspection, the worktree is preserved
 with `expiration_policy_changed`.
 
 Both policies keep a worktree with an initialized submodule and report
-`initialized_submodule`. `--expired --force` removes it.
+`initialized_submodule`. `--expired --force` removes it, and so does confirming
+the removal of a merged worktree with local files.
 
 `--merged` inventories linked worktrees from configured projects, the global
 worktree directory, and finalized registry entries, then confirms GitHub
@@ -1636,8 +1637,12 @@ process IDs. If kwt cannot inspect a process of the current user, the worktree
 reports `process_working_directory_indeterminate`. Neither `--force` nor
 confirming the prompt skips this check. `kwt remove --force` does.
 
-On Linux, the systemd user manager and `sshd` always hide their working
-directory. Neither command counts them.
+For a merged worktree with local files, kwt checks before it asks for
+confirmation and again before removal, so interactive, JSON, and dry runs report
+the same reason.
+
+On Linux, the systemd user manager, the system's SSH server, and `ssh-agent`
+always hide their working directory. Neither command counts them.
 
 ### Merged worktree confirmation
 

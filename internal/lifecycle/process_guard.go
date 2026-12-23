@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/user"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -19,6 +20,8 @@ type worktreeProcessInspectionError struct{ pids []int32 }
 
 type worktreeProcess interface {
 	pid() int32
+	NameWithContext(context.Context) (string, error)
+	PpidWithContext(context.Context) (int32, error)
 	CwdWithContext(context.Context) (string, error)
 	StatusWithContext(context.Context) ([]string, error)
 	UsernameWithContext(context.Context) (string, error)
@@ -76,24 +79,39 @@ func rejectProcessesUsingWorktree(ctx context.Context, path string) error {
 	for index, candidate := range processes {
 		candidates[index] = systemWorktreeProcess{Process: candidate}
 	}
-	err = rejectProcessCandidatesUsingWorktree(ctx, path, candidates)
-	var uninspectable *worktreeProcessInspectionError
-	if !errors.As(err, &uninspectable) {
-		return err
-	}
-	pids := slices.DeleteFunc(uninspectable.pids, func(pid int32) bool { return isLoginProcess(ctx, pid) })
-	if len(pids) == 0 {
-		return nil
-	}
-	return &worktreeProcessInspectionError{pids: pids}
+	return rejectProcessCandidatesUsingWorktree(ctx, path, candidates)
 }
 
-// isLoginProcess recognizes the processes that keep a Linux login open. They
-// run as the user for the whole login and always hide their working directory,
-// so counting them would refuse every removal. None of them works in a checkout.
-func isLoginProcess(ctx context.Context, pid int32) bool {
-	name, err := (&process.Process{Pid: pid}).NameWithContext(ctx)
-	return err == nil && slices.Contains([]string{"systemd", "(sd-pam)", "sshd", "sshd-session"}, name)
+// isLoginProcess recognizes the processes that serve a Linux login. They run as
+// the user for the whole login and always hide their working directory, so
+// counting them would refuse every removal. A coding agent can hide its
+// directory the same way, so every process not listed here must still count.
+func isLoginProcess(ctx context.Context, candidate worktreeProcess, processes []worktreeProcess) bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	name, err := candidate.NameWithContext(ctx)
+	if err != nil {
+		return false
+	}
+	switch name {
+	case "systemd", "(sd-pam)", "ssh-agent":
+		return true
+	case "sshd", "sshd-session":
+		// The system's SSH server keeps a root parent for each login. One that a
+		// user started, such as a test server, may run in a worktree.
+		parentPID, err := candidate.PpidWithContext(ctx)
+		if err != nil {
+			return false
+		}
+		for _, parent := range processes {
+			if parent.pid() == parentPID {
+				username, err := parent.UsernameWithContext(ctx)
+				return err == nil && username == "root"
+			}
+		}
+	}
+	return false
 }
 
 func rejectProcessCandidatesUsingWorktree(
@@ -113,6 +131,9 @@ func rejectProcessCandidatesUsingWorktree(
 		}
 		workingDirectory, err := candidate.CwdWithContext(ctx)
 		if err != nil || workingDirectory == "" {
+			if isLoginProcess(ctx, candidate, processes) {
+				continue
+			}
 			statuses, statusErr := candidate.StatusWithContext(ctx)
 			if statusErr == nil && slices.Contains(statuses, process.Zombie) {
 				continue

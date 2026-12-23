@@ -579,7 +579,7 @@ func TestPruneKeepsWorktreeInUse(t *testing.T) {
 		assert.Contains(t, stdout.String(), string(prunepolicy.ProcessLive))
 		assert.DirExists(t, worktreePath)
 	})
-	t.Run("merged with confirmation", func(t *testing.T) {
+	t.Run("merged and in use since the prompt", func(t *testing.T) {
 		resetPruneMergedCommand(t)
 		oldTerminal := stdinIsTerminal
 		stdinIsTerminal = func() bool { return true }
@@ -588,12 +588,14 @@ func TestPruneKeepsWorktreeInUse(t *testing.T) {
 		setPruneMergedInventory(candidate)
 		setPruneMergedProvider(providerForCommandCandidates(candidate))
 		inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return true, nil }
-		confirmPruneMergedDirty = func(*cobra.Command, pruneMergedCandidate) (bool, error) { return true, nil }
+		confirmPruneMergedDirty = func(*cobra.Command, pruneMergedCandidate) (bool, error) {
+			checkPruneProcesses = inUse
+			return true, nil
+		}
 		removePruneMergedWorktree = fakePruneMergedRemoval(func(pruneMergedCandidate) error {
 			t.Error("removed a worktree in use")
 			return nil
 		})
-		checkPruneProcesses = inUse
 		cmd, stdout, _ := fleetTestCommand()
 
 		assertExitCode(t, runPrune(cmd, nil), 1)
