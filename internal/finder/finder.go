@@ -140,7 +140,8 @@ func (f *Finder) SelectMultipleWorktrees(worktrees []models.Worktree) ([]models.
 
 // SelectMultipleWorktreesWithPrompt is SelectMultipleWorktrees with its own
 // prompt and a header line above it. The preview covers the right half of the
-// prompt line, so keep the prompt under 40 columns. Pass an empty header for
+// prompt line, so keep the prompt short enough to type a filter after it on an
+// 80-column terminal. Pass an empty header for
 // lists that can exceed the screen, because the highlighted row can scroll out
 // of view above a header.
 func (f *Finder) SelectMultipleWorktreesWithPrompt(

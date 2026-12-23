@@ -848,7 +848,7 @@ func TestRemovePickerForSeveralMatchesFitsTerminal(t *testing.T) {
 			require.Len(t, prompts, 1)
 			assert.Contains(t, prompts[0], "Tab marks")
 			assert.Equal(t, !dryRun, strings.Contains(prompts[0], "Enter deletes"))
-			assert.Less(t, len(prompts[0]), 40, "the preview covers an 80-column terminal from column 40")
+			assert.LessOrEqual(t, len(prompts[0]), 28, "the preview starts at column 40 of 80; leave room to type a filter")
 			assert.Equal(t, []string{""}, headers, "a header lets the highlighted row scroll off screen")
 		})
 	}

@@ -582,16 +582,16 @@ func chooseRemovalWorktrees(
 			reason, accepted, list.String(),
 		)
 	}
-	action, marks, header := "Enter deletes", "", reason
+	action, hint, header := "Enter deletes", "Esc cancels", reason
 	if removeDryRun {
 		action = "Dry run"
 	}
 	if len(candidates) > 1 {
 		// go-fuzzyfinder lets the highlighted row scroll off screen when a long
 		// list has a header.
-		marks, header = " Tab marks,", ""
+		hint, header = "Tab marks", ""
 	}
-	prompt := action + "," + marks + " Esc cancels> "
+	prompt := action + ", " + hint + "> "
 	selected, err := selectRemovalWorktrees(f, candidates, prompt, header)
 	if err != nil {
 		return nil, fmt.Errorf("worktree selection cancelled")
