@@ -1736,7 +1736,7 @@ func (m Model) startNewBranch() (Model, tea.Cmd) {
 	}
 	m.inputMode = inputNewBranch
 	m.branchRow = row
-	m.input.Prompt = fmt.Sprintf("new branch in %s: ", rowRepoName(row))
+	m.input.Prompt = fmt.Sprintf("new branch in %s: ", utils.Printable(rowRepoName(row)))
 	m.input.SetValue("")
 	return m, m.input.Focus()
 }
@@ -1856,7 +1856,7 @@ func (m Model) startDelete() (Model, tea.Cmd) {
 	if row.Entry.IsMain {
 		m.message = fmt.Sprintf(
 			"cannot delete the primary checkout: %s",
-			utils.Printable(abbreviateHome(row.Entry.Path)),
+			abbreviateHome(row.Entry.Path),
 		)
 		return m, nil
 	}
@@ -2584,7 +2584,7 @@ func (m Model) renderSelectionDetails() string {
 	if row.Entry == nil && row.Fleet != nil {
 		location := "remote"
 		if row.Fleet.MaterializeHost != "" {
-			location = "remote on " + row.Fleet.MaterializeHost
+			location = "remote on " + utils.Printable(row.Fleet.MaterializeHost)
 		}
 		detail := location
 		if row.Fleet.RemotePath != "" {
@@ -2594,7 +2594,7 @@ func (m Model) renderSelectionDetails() string {
 			detail += "\npress s to sync (branch must be pushed/fetched here)"
 		}
 		if row.Fleet.RemoteAhead > 0 {
-			upstream := strings.TrimSpace(row.Fleet.RemoteUpstream)
+			upstream := utils.Printable(strings.TrimSpace(row.Fleet.RemoteUpstream))
 			if upstream == "" {
 				upstream = "upstream"
 			}
@@ -2734,10 +2734,10 @@ func (m Model) projectPerspectiveLabel() string {
 	}
 	for _, option := range m.projectSwitchOptionsForQuery("") {
 		if option.key == m.projectPerspective {
-			return option.display
+			return utils.Printable(option.display)
 		}
 	}
-	return m.projectPerspective
+	return utils.Printable(m.projectPerspective)
 }
 
 func (m Model) projectSwitchOptionRows() []projectSwitchOption {
@@ -2886,7 +2886,7 @@ func (m Model) renderProjectSwitchView() string {
 func (m Model) renderExistingBranchView() string {
 	var b strings.Builder
 	b.WriteString("Add existing branch")
-	if name := rowRepoName(m.branchRow); name != "" {
+	if name := utils.Printable(rowRepoName(m.branchRow)); name != "" {
 		b.WriteString(" in ")
 		b.WriteString(name)
 	}
@@ -3021,7 +3021,7 @@ func projectSwitchDisplayName(option projectSwitchOption) string {
 	if option.key == "" {
 		return "All"
 	}
-	return option.display
+	return utils.Printable(option.display)
 }
 
 func indexProjectSwitchOption(options []projectSwitchOption, targetKey string) int {

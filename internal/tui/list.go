@@ -1019,7 +1019,10 @@ func truncateWithEllipsis(s string, width int) string {
 	return b.String() + "..."
 }
 
-func abbreviateHome(path string) string {
+// abbreviateHome prepares a path for the screen.
+func abbreviateHome(path string) string { return utils.Printable(homeRelative(path)) }
+
+func homeRelative(path string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return path
