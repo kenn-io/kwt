@@ -2,16 +2,21 @@ package lifecycle
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
+	"time"
 
+	"github.com/gofrs/flock"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
+	"go.kenn.io/kwt/service"
 )
 
 func TransitionProjectRegistration(
@@ -53,7 +58,7 @@ func transitionProjectRegistration[T any](
 		if err := ctx.Err(); err != nil {
 			return zero, err
 		}
-		releaseTransition, err := acquireProjectTransitionFence(ctx, home)
+		transition, err := acquireProjectTransitionFence(ctx, home)
 		if err != nil {
 			return zero, err
 		}
@@ -61,12 +66,12 @@ func transitionProjectRegistration[T any](
 			ctx, home, expansion, project,
 		)
 		if err != nil {
-			_ = releaseTransition()
+			_ = transition.Unlock()
 			return zero, err
 		}
-		releases, err := acquireProjectIdentitySet(ctx, home, identities)
+		projects, err := acquireProjectIdentitySet(ctx, home, transition, project.Path, identities)
 		if err != nil {
-			_ = releaseTransition()
+			_ = transition.Unlock()
 			return zero, err
 		}
 		current, err := projectRegistrationTransitionIdentities(
@@ -76,13 +81,13 @@ func transitionProjectRegistration[T any](
 			registered, mutationErr := mutation()
 			return registered, errors.Join(
 				mutationErr,
-				releaseProjectIdentitySet(releases),
-				releaseTransition(),
+				releaseProjectIdentitySet(projects),
+				transition.Unlock(),
 			)
 		}
 		releaseErr := errors.Join(
-			releaseProjectIdentitySet(releases),
-			releaseTransition(),
+			releaseProjectIdentitySet(projects),
+			transition.Unlock(),
 		)
 		if err != nil || releaseErr != nil {
 			return zero, errors.Join(err, releaseErr)
@@ -177,26 +182,74 @@ func projectRegistrationUpdateMatches(
 		current.Persisted.Repository == next.Persisted.Repository
 }
 
+// acquireProjectIdentitySet takes the lock of every identity. The caller holds
+// transition and still holds it on success.
+//
+// While another command holds one of the locks, this waits with every lock
+// released, transition included, so a busy project never blocks the others. A
+// registration can change during that wait: callers check it again afterwards.
+// Project locks are only ever tried, and only under transition, so a failed
+// attempt means a real operation holds the lock and waiters cannot deadlock.
 func acquireProjectIdentitySet(
 	ctx context.Context,
 	home string,
+	transition *flock.Flock,
+	projectPath string,
 	identities []string,
-) ([]func() error, error) {
-	releases := make([]func() error, 0, len(identities))
+) ([]*flock.Flock, error) {
+	projects := make([]*flock.Flock, 0, len(identities))
 	for _, identity := range identities {
-		release, err := acquireProjectFence(ctx, home, identity)
+		folded, err := foldProjectIdentity(identity)
 		if err != nil {
-			return nil, errors.Join(err, releaseProjectIdentitySet(releases))
+			return nil, service.NewError(service.InvalidRequest, err.Error(), false, nil, err)
 		}
-		releases = append(releases, release)
+		digest := sha256.Sum256([]byte(folded))
+		lock, err := openProjectLock(home, hex.EncodeToString(digest[:])+".lock")
+		if err != nil {
+			return nil, err
+		}
+		projects = append(projects, lock)
 	}
-	return releases, nil
+	for waiting := false; ; waiting = true {
+		locked, err := tryProjectIdentitySet(projects)
+		if err != nil {
+			return nil, err
+		}
+		if locked {
+			return projects, nil
+		}
+		if err := transition.Unlock(); err != nil {
+			return nil, err
+		}
+		if !waiting {
+			noticeWait(ctx, "another kwt command to finish in "+projectPath)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(projectLockRetryDelay):
+		}
+		if _, err := transition.TryLockContext(ctx, projectLockRetryDelay); err != nil {
+			return nil, err
+		}
+	}
 }
 
-func releaseProjectIdentitySet(releases []func() error) error {
+// tryProjectIdentitySet takes every lock without waiting, or none of them.
+func tryProjectIdentitySet(projects []*flock.Flock) (bool, error) {
+	for index, project := range projects {
+		locked, err := project.TryLock()
+		if err != nil || !locked {
+			return false, errors.Join(err, releaseProjectIdentitySet(projects[:index]))
+		}
+	}
+	return true, nil
+}
+
+func releaseProjectIdentitySet(projects []*flock.Flock) error {
 	var result error
-	for index := len(releases) - 1; index >= 0; index-- {
-		result = errors.Join(result, releases[index]())
+	for _, project := range slices.Backward(projects) {
+		result = errors.Join(result, project.Unlock())
 	}
 	return result
 }

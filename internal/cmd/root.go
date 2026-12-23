@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/lifecycle"
 	internalssh "go.kenn.io/kwt/internal/ssh"
 	"golang.org/x/term"
 )
@@ -86,7 +87,12 @@ func Execute() {
 		(cmd == agentHookRunCmd || cmd == workspaceBrowseCmd || cmd == landCmd || sessionSkipsConfig(cmd) || isHerdrRunHelper(cmd)) {
 		skipConfigInit = true
 	}
-	err := rootCmd.Execute()
+	// Dashboard actions run under their own contexts, so this never writes over
+	// its screen.
+	ctx := lifecycle.WithWaitNotice(context.Background(), func(waitingFor string) {
+		fmt.Fprintf(os.Stderr, "kwt: waiting for %s\n", waitingFor)
+	})
+	err := rootCmd.ExecuteContext(ctx)
 	exitCode := 0
 	if err != nil {
 		exitCode = 1

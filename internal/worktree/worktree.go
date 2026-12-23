@@ -45,6 +45,7 @@ type Manager struct {
 	readIdentity          func(context.Context, string) (string, error)
 	createGit             func(context.Context, CreateOptions) (shared.CreateResult, error)
 	openRemoteSourceState func() (remoteSourceState, error)
+	setupProblem          func(message string)
 }
 
 type remoteSourceState interface {
