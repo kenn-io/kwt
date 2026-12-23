@@ -970,15 +970,19 @@ func expandConfigPathsWith(
 				if err != nil {
 					return fmt.Errorf("failed to expand repository setting path: %w", err)
 				}
-				// "./" keeps an absolute path below the working directory, so the
-				// results are equal only when the folder is empty or relative, as
-				// with an unset variable. The pattern would then select whatever
-				// repository kwt runs in, so leave it to match nothing.
-				relative, err := expandPath("./" + folder)
-				if err != nil {
-					return fmt.Errorf("failed to expand repository setting path: %w", err)
+				// An unset variable would make the pattern select other
+				// repositories, such as the one kwt runs in or "/code/*" for
+				// "$ROOT/code/*". Leave such a pattern to match nothing. "./" keeps
+				// an absolute path below the working directory, so the results are
+				// equal only when the folder is relative.
+				below := func(path string) string {
+					expanded, _ := expandPath("./" + path)
+					return expanded
 				}
-				if expandedPath != relative {
+				unset := slices.ContainsFunc(strings.Split(folder, "/"), func(part string) bool {
+					return part != "" && part != "." && below(part) == below("")
+				})
+				if !unset && expandedPath != below(folder) {
 					expandedPath = strings.TrimSuffix(utils.CanonicalPath(expandedPath), string(filepath.Separator))
 					cfg.RepositorySettings[i].Repository = expandedPath + repo[slash:]
 				}

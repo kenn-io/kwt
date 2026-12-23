@@ -114,6 +114,12 @@ repository = "~/code/*"
 
 [[repository_settings]]
 repository = "$KWT_TEST_UNSET/**"
+
+[[repository_settings]]
+repository = "~/$KWT_TEST_UNSET/*"
+
+[[repository_settings]]
+repository = "$KWT_TEST_UNSET/code/*"
 `
 	if err := viper.ReadConfig(strings.NewReader(configTOML)); err != nil {
 		t.Fatalf("Failed to read config: %v", err)
@@ -137,8 +143,10 @@ repository = "$KWT_TEST_UNSET/**"
 
 	assert.True(t, utils.MatchPath(cfg.RepositorySettings[2].Repository, utils.CanonicalPath(project)))
 
-	// An unset variable must not select the repository kwt runs in.
-	assert.Equal(t, "$KWT_TEST_UNSET/**", cfg.RepositorySettings[3].Repository)
+	// An unset variable must not select other repositories.
+	for i, asWritten := range []string{"$KWT_TEST_UNSET/**", "~/$KWT_TEST_UNSET/*", "$KWT_TEST_UNSET/code/*"} {
+		assert.Equal(t, asWritten, cfg.RepositorySettings[3+i].Repository)
+	}
 }
 
 func TestLoadIgnoresLegacyClaudeSettings(t *testing.T) {
