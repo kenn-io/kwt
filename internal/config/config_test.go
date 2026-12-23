@@ -1955,6 +1955,32 @@ func TestLoadForTargetResolvesRelativePathsAgainstSelectedRepository(t *testing.
 	assert.Equal(t, filepath.Join(resolvedTarget, "repo-worktrees"), cfg.RepositorySettings[0].BaseDir)
 }
 
+func TestLoadKeepsGlobalRepositoryBaseDirRelative(t *testing.T) {
+	kwtHome := t.TempDir()
+	t.Setenv("KWT_HOME", kwtHome)
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	require.NoError(t, os.WriteFile(
+		filepath.Join(kwtHome, "config.toml"),
+		[]byte("[[repository_settings]]\nrepository = '**'\nbasedir = './worktrees'\n"),
+		0o600,
+	))
+	require.NoError(t, Init())
+	changeDir(t, t.TempDir())
+
+	loaded, err := Load()
+	require.NoError(t, err)
+	snapshot, err := LoadGlobalSnapshot()
+	require.NoError(t, err)
+	target, err := LoadForTargetFrom(snapshot.Config, t.TempDir(), false)
+	require.NoError(t, err)
+
+	for _, cfg := range []*models.Config{loaded, snapshot.Config, target} {
+		require.Len(t, cfg.RepositorySettings, 1)
+		assert.Equal(t, "./worktrees", cfg.RepositorySettings[0].BaseDir)
+	}
+}
+
 func TestLoadForTargetRejectsEmptyRepositoryLocalBaseDir(t *testing.T) {
 	kwtHome := t.TempDir()
 	t.Setenv("KWT_HOME", kwtHome)

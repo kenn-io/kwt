@@ -26,6 +26,7 @@ type mockGit struct {
 	repoName          string
 	repoPath          string
 	bareContainerPath string
+	commonDir         string
 	repoURL           string
 	repoURLError      error
 	addError          error
@@ -228,6 +229,14 @@ func (m *mockGit) GetMainRepositoryPath() (string, error) {
 		return "/mock/repo/path", nil
 	}
 	return m.repoPath, nil
+}
+
+func (m *mockGit) GetCommonDir() (string, error) {
+	if m.commonDir != "" {
+		return m.commonDir, nil
+	}
+	root, err := m.GetMainRepositoryPath()
+	return filepath.Join(root, ".git"), err
 }
 
 func (m *mockGit) GetBareContainerPath() (string, error) {
@@ -1380,6 +1389,77 @@ func TestGenerateWorktreePathRejectsPathOutsideBaseDir(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPreparePathResolvesRepositoryBaseDir(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("KWT_TEST_RELATIVE", "from-env")
+	t.Setenv("KWT_TEST_ABSOLUTE", filepath.Join(root, "absolute"))
+	t.Setenv("KWT_TEST_EMPTY", "")
+	// A checkout folder may contain a literal dollar sign.
+	repo := filepath.Join(root, "$KWT_TEST_RELATIVE")
+	for baseDir, want := range map[string]string{
+		"./worktrees":            filepath.Join(repo, "worktrees", "topic"),
+		"../siblings":            filepath.Join(root, "siblings", "topic"),
+		"$KWT_TEST_RELATIVE/wt":  filepath.Join(repo, "from-env", "wt", "topic"),
+		"$KWT_TEST_EMPTY":        filepath.Join(repo, "topic"),
+		"$KWT_TEST_ABSOLUTE":     filepath.Join(root, "absolute", "topic"),
+		"~/worktrees":            filepath.Join(home, "worktrees", "topic"),
+		filepath.Join(root, "x"): filepath.Join(root, "x", "topic"),
+	} {
+		t.Run(baseDir, func(t *testing.T) {
+			manager := newMockManager(&mockGit{repoPath: repo}, &models.Config{
+				Worktree:           models.WorktreeConfig{BaseDir: filepath.Join(root, "global")},
+				Naming:             models.NamingConfig{Template: "{{.Branch}}"},
+				RepositorySettings: []models.RepositorySetting{{Repository: "**", BaseDir: baseDir}},
+			})
+
+			got, err := manager.PreparePath("", "topic")
+
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+// Git deletes unknown folders in a Git directory's worktrees folder when it
+// prunes, and a bare repository's root is its Git directory.
+func TestPreparePathRejectsRelativeRepositoryBaseDirInsideGitDirectory(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	bare := filepath.Join(root, "bare.git")
+	for _, tc := range []struct {
+		name, baseDir string
+		git           *mockGit
+	}{
+		{"bare repository", "./worktrees", &mockGit{repoPath: bare, commonDir: bare}},
+		{"bare repository root", ".", &mockGit{repoPath: bare, commonDir: bare}},
+		{"Git directory of a checkout", ".git/worktrees", &mockGit{repoPath: repo}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := newMockManager(tc.git, &models.Config{
+				Worktree:           models.WorktreeConfig{BaseDir: filepath.Join(root, "global"), AutoMkdir: true},
+				Naming:             models.NamingConfig{Template: "{{.Branch}}"},
+				RepositorySettings: []models.RepositorySetting{{Repository: "**", BaseDir: tc.baseDir}},
+			})
+
+			_, err := manager.PreparePath("", "topic")
+
+			require.ErrorContains(t, err, "inside the Git directory")
+			assert.NoDirExists(t, bare)
+			assert.NoDirExists(t, repo)
+		})
+	}
+
+	manager := newMockManager(&mockGit{repoPath: bare, commonDir: bare}, &models.Config{
+		Naming:             models.NamingConfig{Template: "{{.Branch}}"},
+		RepositorySettings: []models.RepositorySetting{{Repository: "**", BaseDir: "../siblings"}},
+	})
+	got, err := manager.PreparePath("", "topic")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(root, "siblings", "topic"), got)
 }
 
 func TestPreparePathDoesNotExpandRepositoryLocalTemplateOutput(t *testing.T) {

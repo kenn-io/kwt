@@ -30,6 +30,7 @@ type GitInterface interface {
 	GetRecentCommits(path string, limit int) ([]models.CommitInfo, error)
 	GetRepositoryURL() (string, error)
 	GetMainRepositoryPath() (string, error)
+	GetCommonDir() (string, error)
 	GetRepositoryPath() (string, error)
 }
 
@@ -472,22 +473,23 @@ func (m *Manager) generateWorktreePathForRepository(
 	}
 
 	// Determine effective base directory: per-repo setting overrides global
-	baseDir := m.config.Worktree.BaseDir
+	baseDir, err := utils.ExpandPath(m.config.Worktree.BaseDir)
+	if err != nil {
+		return "", fmt.Errorf("failed to expand worktree base: %w", err)
+	}
 	if len(m.config.RepositorySettings) > 0 {
 		repoRoot, err := m.git.GetMainRepositoryPath()
 		if err != nil {
 			return "", fmt.Errorf("failed to get repository path: %w", err)
 		}
 		if setting := findRepoSetting(m.config.RepositorySettings, repoRoot); setting != nil && setting.BaseDir != "" {
-			baseDir = setting.BaseDir
+			baseDir, err = m.resolveRepositoryBaseDir(repoRoot, setting.BaseDir)
+			if err != nil {
+				return "", err
+			}
 		}
 	}
 	namingTemplate := m.config.Naming.Template
-	expandedBaseDir, err := utils.ExpandPath(baseDir)
-	if err != nil {
-		return "", fmt.Errorf("failed to expand worktree base: %w", err)
-	}
-	baseDir = expandedBaseDir
 
 	// Use template if configured, otherwise fall back to default URL hierarchy
 	if namingTemplate != "" {
@@ -521,6 +523,38 @@ func (m *Manager) generateWorktreePathForRepository(
 	// Fall back to default URL hierarchy
 	path := url.GenerateWorktreePath(baseDir, repoInfo, branch)
 	return path, ensurePathWithinBase(baseDir, path)
+}
+
+// resolveRepositoryBaseDir starts a relative repository setting at repoRoot, so
+// the folder kwt runs in does not change where worktrees go. It rejects a
+// relative path inside the Git directory: a bare repository's root is its Git
+// directory, and there `git worktree prune` deletes a worktrees folder's
+// contents that it does not recognize.
+func (m *Manager) resolveRepositoryBaseDir(repoRoot, configured string) (string, error) {
+	baseDir, err := utils.ExpandPathReferences(configured)
+	if err != nil {
+		return "", fmt.Errorf("failed to expand repository basedir: %w", err)
+	}
+	if filepath.IsAbs(baseDir) {
+		return baseDir, nil
+	}
+	baseDir = filepath.Join(repoRoot, baseDir)
+
+	commonDir, err := m.git.GetCommonDir()
+	if err != nil {
+		return "", fmt.Errorf("failed to check repository basedir: %w", err)
+	}
+	resolved, err := resolveExistingPathPrefix(baseDir)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve repository basedir: %w", err)
+	}
+	if utils.IsSameOrChildPath(resolved, commonDir) {
+		return "", fmt.Errorf(
+			"repository basedir %q resolves to %s, inside the Git directory %s, where Git can delete worktrees; set an absolute basedir or one outside the Git directory",
+			configured, baseDir, commonDir,
+		)
+	}
+	return baseDir, nil
 }
 
 func encodeBranchForWorktreePath(branch string) string {
