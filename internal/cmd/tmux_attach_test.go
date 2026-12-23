@@ -81,6 +81,7 @@ func TestRunTmuxAttachPassesConfiguredProtectedNames(t *testing.T) {
 
 func TestFindMatchingSessionsPrefersExactMatch(t *testing.T) {
 	sessions := []*tmux.Session{
+		{SessionName: "kwt-run-run-auth-20260101120000", Context: "run", Identifier: "run-auth"},
 		{SessionName: "kwt-run-auth-impl-20260101120000", Context: "run", Identifier: "auth-impl"},
 		{SessionName: "kwt-run-auth-20260101120000", Context: "run", Identifier: "auth"},
 		{SessionName: "kwt-run-v1-2-20260101120000", Context: "run", Identifier: "v1-2"},
@@ -89,10 +90,10 @@ func TestFindMatchingSessionsPrefersExactMatch(t *testing.T) {
 		pattern string
 		want    []*tmux.Session
 	}{
-		{"auth", sessions[1:2]},
-		{"run/auth", sessions[1:2]},
-		{"v1.2", sessions[2:]},
-		{"AUTH", sessions[:2]},
+		{"auth", sessions[2:3]},
+		{"run/auth", sessions[2:3]},
+		{"v1.2", sessions[3:]},
+		{"AUTH", sessions[:3]},
 	} {
 		assert.Equal(t, tc.want, findMatchingSessions(sessions, tc.pattern), tc.pattern)
 	}

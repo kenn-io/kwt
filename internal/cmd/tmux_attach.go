@@ -103,21 +103,24 @@ func runTmuxAttach(cmd *cobra.Command, args []string) error {
 	return sessionManager.AttachSessionDirect(sessionToAttach)
 }
 
-// findMatchingSessions returns the sessions whose identifier, name, or
-// context/identifier label equals pattern, or every partial match when there
-// are none. Names and identifiers are normalized because a session name does
-// not keep every character of its original identifier.
+// findMatchingSessions returns the sessions whose context/identifier label
+// equals pattern, else those whose name or identifier does, else every partial
+// match. Names and identifiers are normalized because a session name does not
+// keep every character of its original identifier. Labels are not, because
+// "run/auth" would then also equal the identifier "run-auth".
 func findMatchingSessions(sessions []*tmux.Session, pattern string) []*tmux.Session {
 	label := pattern
 	pattern = tmux.NormalizeIdentifier(pattern)
 	lowerPattern := strings.ToLower(pattern)
-	var exact, partial []*tmux.Session
+	var labeled, exact, partial []*tmux.Session
 
 	for _, session := range sessions {
 		name := tmux.NormalizeIdentifier(session.SessionName)
 		identifier := tmux.NormalizeIdentifier(session.Identifier)
-		if name == pattern || identifier == pattern ||
-			session.Context+"/"+session.Identifier == label {
+		if session.Context+"/"+session.Identifier == label {
+			labeled = append(labeled, session)
+		}
+		if name == pattern || identifier == pattern {
 			exact = append(exact, session)
 		}
 		if strings.Contains(strings.ToLower(name), lowerPattern) ||
@@ -127,6 +130,9 @@ func findMatchingSessions(sessions []*tmux.Session, pattern string) []*tmux.Sess
 		}
 	}
 
+	if len(labeled) > 0 {
+		return labeled
+	}
 	if len(exact) > 0 {
 		return exact
 	}
