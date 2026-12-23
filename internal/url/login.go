@@ -15,7 +15,7 @@ func WithoutLogin(remote string) string {
 	}
 	scheme, rest, explicit := strings.Cut(remote, "://")
 	if !explicit {
-		rest = remote
+		return withoutShortFormLogin(remote)
 	}
 	authority, path, hasPath := strings.Cut(rest, "/")
 	at := strings.LastIndexByte(authority, '@')
@@ -26,7 +26,7 @@ func WithoutLogin(remote string) string {
 	host := authority[at+1:]
 	lowered := strings.ToLower(scheme)
 	switch {
-	case explicit && (lowered == "http" || lowered == "https"):
+	case lowered == "http" || lowered == "https":
 		authority = host
 	case hasPassword:
 		authority = user + ":" + hiddenLogin + "@" + host
@@ -37,8 +37,21 @@ func WithoutLogin(remote string) string {
 	if hasPath {
 		result += "/" + path
 	}
-	if explicit {
-		result = scheme + "://" + result
+	return scheme + "://" + result
+}
+
+// withoutShortFormLogin hides the secret in user:secret@host/path. Git reads
+// the first colon as the end of the host, so what follows is a path, and a
+// folder name that starts with @ is an ordinary one.
+func withoutShortFormLogin(remote string) string {
+	host, path, found := strings.Cut(remote, ":")
+	if !found || strings.Contains(host, "/") {
+		return remote
 	}
-	return result
+	first, _, _ := strings.Cut(path, "/")
+	at := strings.LastIndexByte(first, '@')
+	if at <= 0 {
+		return remote
+	}
+	return host + ":" + hiddenLogin + path[at:]
 }

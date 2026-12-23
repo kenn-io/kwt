@@ -17,6 +17,8 @@ func TestWithoutLogin(t *testing.T) {
 		{"ftp://user:secret@host/repo", "ftp://user:xxxxx@host/repo"},
 		{"git@github.com:org/repo.git", "git@github.com:org/repo.git"},
 		{"user:secret@github.com:org/repo.git", "user:xxxxx@github.com:org/repo.git"},
+		{"user@name:secret@host/org/repo.git", "user@name:xxxxx@host/org/repo.git"},
+		{"git@host:@scope/repo.git", "git@host:@scope/repo.git"},
 		{"ext::sshpass -p secret ssh host", "ext::xxxxx"},
 		{"/srv/git/a:b@c/repo", "/srv/git/a:b@c/repo"},
 		{"https://github.com/org/re@po", "https://github.com/org/re@po"},
