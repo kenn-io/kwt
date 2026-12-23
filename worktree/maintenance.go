@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"slices"
 )
 
 // StructuralCondition captures the reviewed state before repository-wide repair.
@@ -24,7 +23,7 @@ func (r *Repository) Maintain(ctx context.Context, req MaintenanceRequest) (inve
 
 // Maintain repairs backlinks before pruning. Repair refuses to run when it would
 // affect a registration outside the caller's reviewed snapshot, and pruning
-// removes only the reviewed registrations whose checkouts are missing.
+// removes only the reviewed registrations that Git reports as prunable.
 func (s *Scope) Maintain(ctx context.Context, req MaintenanceRequest) (Inventory, error) {
 	if err := s.check(ctx); err != nil {
 		return Inventory{}, err
@@ -61,14 +60,17 @@ func (s *Scope) Maintain(ctx context.Context, req MaintenanceRequest) (Inventory
 		}
 	}
 	if req.Prune {
-		missing := slices.DeleteFunc(slices.Clone(req.Expected), func(c StructuralCondition) bool { return c.Exists })
-		if err := validateStructuralConditions(current.Entries, missing); err != nil {
-			return current, err
+		reviewed := make(map[string]bool, len(req.Expected))
+		for _, condition := range req.Expected {
+			reviewed[comparableWorktreePath(condition.Path)] = !condition.Exists
 		}
 		// Native pruning would remove every missing record, reviewed or not.
-		for _, condition := range missing {
-			if _, err := s.PruneRegistration(ctx, condition.Path); err != nil {
-				return current, fmt.Errorf("prune missing worktree %s: %w", condition.Path, err)
+		for _, entry := range current.Entries {
+			if !entry.Prunable || !reviewed[comparableWorktreePath(entry.Path)] {
+				continue
+			}
+			if _, err := s.PruneRegistration(ctx, entry.Path); err != nil {
+				return current, fmt.Errorf("prune missing worktree %s: %w", entry.Path, err)
 			}
 		}
 	}

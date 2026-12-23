@@ -228,7 +228,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		}
 		recordSnapshotUnreadable(snapshot)
 		if !shared.HasExactWorktreeRoot(snapshot.Worktrees, path) &&
-			!movedWorktreeRecord(snapshot, target) {
+			!movedWorktreeRecord(snapshot.Worktrees, target) {
 			inventoryComplete = false
 			report := reportForKey(reports, "unreachable:"+pathKey(path))
 			report.Root = path
@@ -323,7 +323,10 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			Remediation: "Restore access to the worktree metadata and rerun kwt doctor.",
 		})
 	}
-	movedProjects := i.classifyOrphanedWorktrees(ctx, reports, orphans, missingProjects, knownUnreadable)
+	movedProjects, err := i.classifyOrphanedWorktrees(ctx, reports, orphans, missingProjects, knownUnreadable)
+	if err != nil {
+		return Report{}, err
+	}
 	i.classifyMissingProjects(reports, missingProjects, inventoryComplete, movedProjects)
 
 	for _, report := range reports {
@@ -707,7 +710,7 @@ func (i *Inspector) classifyRepository(
 			addFinding(report, Finding{
 				Code: AmbiguousWorktreeBacklink, Severity: SeverityError, Path: inspection.Path,
 				Message:     fmt.Sprintf("the worktree folder is now at %s, where Git records a different worktree", movedTo),
-				Remediation: fmt.Sprintf("Keep the folder. Move it back to %s, then rerun kwt doctor.", quoteArgument(filepath.FromSlash(inspection.Path))),
+				Remediation: fmt.Sprintf("Keep the folder. Move it back to %s, then rerun kwt doctor.", utils.QuoteShellPath(filepath.FromSlash(inspection.Path))),
 				Evidence:    map[string]string{"claimants": movedTo},
 			})
 		} else if ambiguous {
@@ -719,11 +722,18 @@ func (i *Inspector) classifyRepository(
 			})
 		} else if !inspection.IsMain && exists && inspection.GitDir != "" &&
 			(inspection.DotGitTarget == "" || pathKey(inspection.DotGitTarget) != pathKey(inspection.GitDir)) {
+			remediation := "Run kwt doctor --fix to repair the verified backlink."
+			// The folder is another recorded worktree that was moved here. Repair
+			// would replace the link to its own record.
+			overwritten := movedWorktreeRecord(report.Worktrees, inspection.DotGitTarget)
+			if overwritten {
+				remediation = "Move the folder at this path back to its recorded path first, then rerun kwt doctor."
+			}
 			addFinding(report, Finding{
 				Code: BrokenWorktreeBacklink, Severity: SeverityWarning, Path: inspection.Path,
 				Message:     "linked worktree points to an outdated Git administrative directory",
-				Remediation: "Run kwt doctor --fix to repair the verified backlink.",
-				Fixable:     true,
+				Remediation: remediation,
+				Fixable:     !overwritten,
 				Evidence: map[string]string{
 					"current_target":  inspection.DotGitTarget,
 					"expected_target": inspection.GitDir,
@@ -732,7 +742,7 @@ func (i *Inspector) classifyRepository(
 		}
 		if !exists {
 			if !ambiguous {
-				addFinding(report, i.missingWorktreeFinding(report, inspection, movedTo))
+				addFinding(report, i.missingWorktreeFinding(report.Root, inspection, movedTo))
 			}
 			continue
 		}
@@ -881,6 +891,7 @@ func (i *Inspector) classifyRegistry(
 			message = "multiple registry paths resolve to the same confirmed-absent worktree but their policy metadata differs"
 			remediation = "Review the conflicting stale registry records and remove only the policies that are no longer needed."
 			if kept := i.keptRegistryAdvice(byPath[key], retained.Path); kept != "" {
+				message = "multiple registry paths resolve to the same absent worktree"
 				remediation = kept
 			} else if equivalent {
 				severity = SeverityWarning

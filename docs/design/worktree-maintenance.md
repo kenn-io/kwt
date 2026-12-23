@@ -66,9 +66,9 @@ common directory it:
    existence facts;
 4. repairs uniquely owned backlinks only when every backlink Git could change
    is included in the validated fix scope;
-5. inventories again and verifies that every reviewed missing record is
-   unchanged;
-6. removes only those administrative records, one at a time. Native
+5. inventories again after a repair;
+6. removes only the reviewed administrative records that Git still reports as
+   prunable, one at a time. Native
    `git worktree prune` is not used because it would also remove missing records
    that doctor decided to keep.
 
@@ -81,8 +81,8 @@ A missing worktree is pruned only when its absence looks deliberate. Doctor
 keeps the Git record and the matching registry record, and reports them for
 review, when:
 
-- the worktree's parent folder or the configured base directory is missing too,
-  because the worktree may be on a disconnected drive;
+- the worktree's parent folder is missing too, because the worktree may be on a
+  disconnected drive;
 - Git has the worktree locked; or
 - one known folder still links to the record, which means the worktree was
   moved. Doctor names `git worktree repair` instead of running it.

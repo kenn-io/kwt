@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	managed "go.kenn.io/kit/git/managed"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 type RemovalAuthority uint8
@@ -479,19 +480,12 @@ func lockedRemovalError(path, reason string) *ConditionError {
 	if reason != "" {
 		detail = "Git reported: " + reason + "."
 	}
-	quotedPath := "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
 	shell := ""
 	if runtime.GOOS == "windows" {
-		quotedPath = quotePowerShellPath(path)
 		shell = " in PowerShell"
 	}
 	return &ConditionError{
 		Reason: ReasonLocked, Path: path,
-		message: fmt.Sprintf("worktree %s is locked by Git. %s Run git worktree unlock %s from its repository%s, then retry deletion.", path, detail, quotedPath, shell),
+		message: fmt.Sprintf("worktree %s is locked by Git. %s Run git worktree unlock %s from its repository%s, then retry deletion.", path, detail, utils.QuoteShellPath(path), shell),
 	}
-}
-
-func quotePowerShellPath(path string) string {
-	// PowerShell also recognizes typographic single quotes as delimiters.
-	return "'" + strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛").Replace(path) + "'"
 }

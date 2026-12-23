@@ -1519,8 +1519,8 @@ repository's mutation lock, and rescans before reporting the final state.
 A missing worktree stays under **Needs review**, together with its registry
 record, when:
 
-- its parent folder or `worktree.basedir` is missing too, for example because the
-  drive is disconnected. If the worktree is gone for good, create the folder that
+- its parent folder is missing too, for example because the drive is
+  disconnected. If the worktree is gone for good, create the folder that
   doctor names and run `kwt doctor --fix`;
 - it is locked. Doctor names the `git worktree unlock` command; or
 - another folder still uses its Git record because you moved the worktree. Doctor

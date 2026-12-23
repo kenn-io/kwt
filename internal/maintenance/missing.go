@@ -4,69 +4,50 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/utils"
 	shared "go.kenn.io/kwt/worktree"
 )
 
-// missingContainer names the folder whose absence makes a missing worktree
-// unavailable rather than deleted, such as a base directory on an unplugged
-// drive. It returns "" when both the worktree's parent folder and the base
-// directory are present. A folder that cannot be checked counts as missing.
-func (i *Inspector) missingContainer(path string) string {
-	for _, folder := range []string{filepath.Dir(path), i.Config.Worktree.BaseDir} {
-		if strings.TrimSpace(folder) == "" {
-			continue
-		}
-		if exists, err := i.PathExists(folder); err != nil || !exists {
-			return filepath.FromSlash(folder)
-		}
+// unavailableAdvice returns the next step when the worktree's parent folder is
+// missing too, or "" when it is present. The worktree may then be on a
+// disconnected drive rather than deleted. A folder that cannot be checked counts
+// as missing.
+func (i *Inspector) unavailableAdvice(path string) string {
+	parent := filepath.FromSlash(filepath.Dir(path))
+	if exists, err := i.PathExists(parent); err == nil && exists {
+		return ""
 	}
-	return ""
+	return fmt.Sprintf(
+		"If the worktree is on a disconnected drive, reconnect the drive. If it is gone for good, create the folder %s, then run kwt doctor --fix.",
+		utils.QuoteShellPath(parent),
+	)
 }
 
 // missingWorktreeFinding classifies a Git record whose recorded path is absent.
 // movedTo names the only folder that still uses the record, if there is one.
-func (i *Inspector) missingWorktreeFinding(
-	report *RepositoryReport,
-	inspection shared.Entry,
-	movedTo string,
-) Finding {
+func (i *Inspector) missingWorktreeFinding(root string, inspection shared.Entry, movedTo string) Finding {
 	finding := Finding{
 		Code: MissingWorktreeDirectory, Severity: SeverityWarning, Path: inspection.Path,
 		Message:     "Git records a worktree path that is confirmed absent",
 		Remediation: "Run kwt doctor --fix to prune the stale Git administrative record.",
 		Evidence:    map[string]string{"git_dir": inspection.GitDir},
 	}
-	container := i.missingContainer(inspection.Path)
+	unavailable := i.unavailableAdvice(inspection.Path)
 	switch {
 	case movedTo != "":
 		finding.Message = fmt.Sprintf("the worktree folder is now at %s, but Git still records the old path", movedTo)
 		finding.Remediation = fmt.Sprintf("Keep the folder. Run %s, then rerun kwt doctor.",
-			gitCommand(report.Root, "worktree repair", movedTo))
-		finding.Evidence["moved_to"] = movedTo
-	case container != "" || inspection.Locked:
-		var steps []string
-		var restore string
-		finding.Message = "the worktree folder is missing"
-		if container != "" {
-			finding.Message = fmt.Sprintf("the worktree is unavailable because %s is missing too", container)
-			restore = "If it is on a disconnected drive, reconnect the drive. "
-			steps = append(steps, "create the folder "+quoteArgument(container))
-		}
-		if inspection.Locked {
-			finding.Message += ", and Git has the worktree locked"
-			if inspection.LockedReason != "" {
-				finding.Message += ": " + inspection.LockedReason
-			}
-			steps = append(steps, "run "+gitCommand(report.Root, "worktree unlock", inspection.Path))
-		}
-		finding.Remediation = fmt.Sprintf(
-			"%sIf the worktree is gone for good, %s, then run kwt doctor --fix to prune its record.",
-			restore, strings.Join(steps, ", "),
-		)
+			gitCommand(root, "worktree repair", movedTo))
+	case inspection.Locked:
+		finding.Message = strings.TrimSuffix("the worktree folder is missing, and Git has the worktree locked: "+inspection.LockedReason, ": ")
+		finding.Remediation = fmt.Sprintf("If the worktree is gone for good, run %s, then run kwt doctor --fix.",
+			gitCommand(root, "worktree unlock", inspection.Path))
+	case unavailable != "":
+		finding.Message = "the worktree is unavailable because its parent folder is missing too"
+		finding.Remediation = unavailable
 	case !inspection.Prunable || inspection.GitDir == "":
 		finding.Remediation = "Rerun kwt doctor. Git does not report this record as safe to prune."
 	default:
@@ -77,7 +58,7 @@ func (i *Inspector) missingWorktreeFinding(
 
 // keptRegistryAdvice says why the registry record for an absent path must stay,
 // or returns "" when it is stale. The record holds policy that Git does not, so
-// it lives as long as the Git record or the unavailable folder might return.
+// it stays while the worktree might return.
 func (i *Inspector) keptRegistryAdvice(report *RepositoryReport, path string) string {
 	if report != nil {
 		for _, finding := range report.Findings {
@@ -87,20 +68,14 @@ func (i *Inspector) keptRegistryAdvice(report *RepositoryReport, path string) st
 			}
 		}
 	}
-	if container := i.missingContainer(path); container != "" {
-		return fmt.Sprintf(
-			"If the worktree is on a disconnected drive, reconnect the drive. If it is gone for good, create the folder %s, then run kwt doctor --fix.",
-			quoteArgument(container),
-		)
-	}
-	return ""
+	return i.unavailableAdvice(path)
 }
 
 // movedWorktreeRecord reports whether target is the administrative directory of
 // a worktree whose recorded path is gone. The folder that links to it is then
 // the moved worktree, and classifyRepository reports it.
-func movedWorktreeRecord(snapshot RepositorySnapshot, target string) bool {
-	for _, entry := range snapshot.Worktrees {
+func movedWorktreeRecord(entries []shared.Entry, target string) bool {
+	for _, entry := range entries {
 		if !entry.IsMain && !entry.Exists && !entry.Unreadable && entry.GitDir != "" &&
 			pathKey(entry.GitDir) == pathKey(target) {
 			return true
@@ -143,15 +118,15 @@ func (i *Inspector) classifyOrphanedWorktrees(
 	orphans []orphanedWorktree,
 	missingProjects []config.ProjectRegistration,
 	resolved map[string]string,
-) map[string]string {
+) (map[string]string, error) {
 	advice := make(map[string]string)
-	if len(orphans) == 0 {
-		return advice
-	}
 	var current RepositorySnapshot
-	if i.CurrentPath != "" {
-		// An error means doctor was not started inside a usable repository.
+	if len(orphans) != 0 && i.CurrentPath != "" {
+		// Any other error means doctor was not started inside a usable repository.
 		current, _ = i.InspectRepositoryContext(ctx, i.CurrentPath)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
 	for _, orphan := range orphans {
 		covered := false
@@ -170,7 +145,7 @@ func (i *Inspector) classifyOrphanedWorktrees(
 		if orphan.repositoryExists {
 			message = fmt.Sprintf("the repository at %s has no record of this worktree", orphan.commonDir)
 		}
-		project, projectKey := orphanProject(orphan, missingProjects)
+		project := orphanProject(orphan, missingProjects)
 		recovery := recoverCommand(project, current.RepositoryIdentity, newRoot)
 		var remediation string
 		if newRoot == "" && recovery == "" {
@@ -196,11 +171,11 @@ func (i *Inspector) classifyOrphanedWorktrees(
 			Evidence: map[string]string{"repository_common_dir": orphan.commonDir},
 		})
 		resolved[pathKey(orphan.path)] = message
-		if project != nil && (advice[projectKey] == "" || newRoot != "") {
-			advice[projectKey] = remediation
+		if project != nil {
+			advice[pathKey(project.Effective.Path)] = remediation
 		}
 	}
-	return advice
+	return advice, nil
 }
 
 func recordsWorktree(entries []shared.Entry, path string) bool {
@@ -216,14 +191,14 @@ func recordsWorktree(entries []shared.Entry, path string) bool {
 func orphanProject(
 	orphan orphanedWorktree,
 	missingProjects []config.ProjectRegistration,
-) (*config.ProjectRegistration, string) {
+) *config.ProjectRegistration {
 	for index := range missingProjects {
 		key := pathKey(missingProjects[index].Effective.Path)
 		if key == pathKey(orphan.commonDir) || key == pathKey(filepath.Dir(orphan.commonDir)) {
-			return &missingProjects[index], key
+			return &missingProjects[index]
 		}
 	}
-	return nil, ""
+	return nil
 }
 
 // recoverCommand returns the kwt projects recover step for a missing project, or
@@ -242,25 +217,16 @@ func recoverCommand(project *config.ProjectRegistration, identity, newRoot strin
 		if !repositoryIdentityMatchesAny(expected, identity) {
 			return ""
 		}
-		destination = quoteArgument(filepath.FromSlash(newRoot))
+		destination = utils.QuoteShellPath(filepath.FromSlash(newRoot))
 	}
 	// Recovery looks up the registered path exactly as it is stored.
-	return fmt.Sprintf("kwt projects recover %s --to %s", quoteArgument(project.Persisted.Path), destination)
+	return fmt.Sprintf("kwt projects recover %s --to %s", utils.QuoteShellPath(project.Persisted.Path), destination)
 }
 
 func gitCommand(root, command string, paths ...string) string {
-	parts := []string{"git -C", quoteArgument(filepath.FromSlash(root)), command}
+	parts := []string{"git -C", utils.QuoteShellPath(filepath.FromSlash(root)), command}
 	for _, path := range paths {
-		parts = append(parts, quoteArgument(filepath.FromSlash(path)))
+		parts = append(parts, utils.QuoteShellPath(filepath.FromSlash(path)))
 	}
 	return strings.Join(parts, " ")
-}
-
-func quoteArgument(value string) string {
-	if runtime.GOOS == "windows" {
-		// Windows paths cannot contain a double quote, and both cmd and
-		// PowerShell accept this form.
-		return `"` + value + `"`
-	}
-	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
