@@ -1429,7 +1429,7 @@ func resolvePRProject(cfg *models.Config, selector string) (pullrequest.Project,
 	}
 	// GitHub's SSH addresses match too, so prefer the address that was asked for.
 	if exact := slices.DeleteFunc(slices.Clone(identityMatches), func(candidate models.Project) bool {
-		return !lifecycle.EqualProjectIdentity(selector, candidate.Repository)
+		return !strings.EqualFold(selector, candidate.Repository)
 	}); len(exact) == 1 {
 		identityMatches = exact
 	}
