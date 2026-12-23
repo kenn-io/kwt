@@ -403,7 +403,7 @@ func TestHerdrKillConfirmationAndAmbiguity(t *testing.T) {
 	}{
 		{"cancel", []string{"kill", "t1"}, "n\n", false, 0},
 		{"confirm", []string{"kill", "t1"}, "yes\n", false, 1},
-		{"ambiguous", []string{"kill", "auth", "--force"}, "", true, 0},
+		{"ambiguous", []string{"kill", "aut", "--force"}, "", true, 0},
 		{"all", []string{"kill", "--all", "--force"}, "", false, 2},
 		{"all with pattern", []string{"kill", "--all", "--pattern", "--force"}, "", true, 0},
 		{"missing", []string{"kill", "--force"}, "", true, 0},

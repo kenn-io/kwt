@@ -407,7 +407,7 @@ func TestResolveExactAddressWinsAndAmbiguityFails(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	for _, patternOnly := range []bool{false, true} {
-		if _, err := Resolve(terminals, "auth", patternOnly); err == nil || !strings.HasPrefix(err.Error(), "multiple Core terminals match") {
+		if _, err := Resolve(terminals, "aut", patternOnly); err == nil || !strings.HasPrefix(err.Error(), "multiple Core terminals match") {
 			t.Errorf("ambiguous pattern (patternOnly=%t): %v", patternOnly, err)
 		}
 	}
@@ -421,6 +421,8 @@ func TestResolveExactAddressWinsAndAmbiguityFails(t *testing.T) {
 		{"two live", []Terminal{live, finished, live}, ""},
 		{"pending may still start", []Terminal{live, pending}, ""},
 		{"none live", []Terminal{finished, finished}, ""},
+		{"exact finished over partial live", []Terminal{finished, {Name: "dev-server", State: "live"}}, "t1"},
+		{"exact name over shared context", []Terminal{finished, {Name: "web", State: "live", Labels: map[string]string{labelContext: "dev"}}}, "t1"},
 	} {
 		for i := range tc.matches {
 			tc.matches[i].Address = fmt.Sprintf("t%d", i+1)

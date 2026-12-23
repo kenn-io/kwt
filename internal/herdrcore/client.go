@@ -304,7 +304,8 @@ func missingAddressError(address string) error {
 
 // Resolve never falls back from a stale Core address to a label match.
 // With patternOnly, even an address searches just identifiers, contexts and names.
-// When a pattern matches several terminals, the only live one wins.
+// An exact match wins over a partial one, even when only the partial one is live.
+// Among equally good matches, the only live one wins.
 func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal, error) {
 	if pattern == "" {
 		return nil, fmt.Errorf("a terminal address or pattern is required")
@@ -320,14 +321,19 @@ func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal,
 		}
 	}
 	var matches, live []*Terminal
-	pattern = strings.ToLower(pattern)
+	best := 1
 	for i := range terminals {
 		terminal := &terminals[i]
-		if strings.Contains(strings.ToLower(terminal.Identifier()), pattern) || strings.Contains(strings.ToLower(terminal.Context()), pattern) || strings.Contains(strings.ToLower(terminal.Name), pattern) {
-			matches = append(matches, terminal)
-			if !terminal.Finished() {
-				live = append(live, terminal)
-			}
+		rank := terminal.matchRank(pattern)
+		if rank < best {
+			continue
+		}
+		if rank > best {
+			matches, live, best = nil, nil, rank
+		}
+		matches = append(matches, terminal)
+		if !terminal.Finished() {
+			live = append(live, terminal)
 		}
 	}
 	switch {
@@ -347,6 +353,22 @@ func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal,
 		fmt.Fprintf(&list, "\n  %s %q (%s)", terminal.Address, terminal.Identifier(), state)
 	}
 	return nil, fmt.Errorf("multiple Core terminals match %q:%s\nnarrow the pattern or use an exact address from 'kwt herdr list --all' without --pattern", pattern, list.String())
+}
+
+// matchRank orders case-insensitive matches; zero means none. Many terminals
+// share a context, so an exact context ranks below an exact identifier or name.
+func (t Terminal) matchRank(pattern string) int {
+	pattern = strings.ToLower(pattern)
+	identifier, sessionContext, name := strings.ToLower(t.Identifier()), strings.ToLower(t.Context()), strings.ToLower(t.Name)
+	switch {
+	case identifier == pattern || name == pattern:
+		return 3
+	case sessionContext == pattern:
+		return 2
+	case strings.Contains(identifier, pattern) || strings.Contains(sessionContext, pattern) || strings.Contains(name, pattern):
+		return 1
+	}
+	return 0
 }
 
 // CheckAttach rejects direct attachment to a protected workspace.
