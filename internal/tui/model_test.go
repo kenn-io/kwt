@@ -619,6 +619,65 @@ func TestModelQueuesRemovalFIFOAndKeepsNavigationResponsive(t *testing.T) {
 	assert.Empty(t, model.removalQueue)
 }
 
+func TestQueuedDeletionRunsOnlyWhileRowIsUnchanged(t *testing.T) {
+	tests := []struct {
+		name    string
+		dirty   bool
+		change  func(*Row)
+		deleted bool
+	}{
+		{name: "unchanged", change: func(*Row) {}, deleted: true},
+		{name: "unchanged discard", dirty: true, change: func(*Row) {}, deleted: true},
+		{name: "new commit", change: func(row *Row) { row.Entry.CommitHash = "bbbbbbbb" }},
+		{name: "session started", change: func(row *Row) { row.SessionLive = true }},
+		{name: "file edited", change: func(row *Row) { row.Status.GitStatus.Modified = 1 }},
+		{name: "discarded file edited again", dirty: true, change: func(row *Row) {
+			row.Status.LastActivity = row.Status.LastActivity.Add(time.Second)
+		}},
+	}
+	for _, tt := range tests {
+		for _, confirmedDuringReload := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/during reload %t", tt.name, confirmedDuringReload), func(t *testing.T) {
+				first := testRow("widget", "one", "/work/one")
+				second := testRow("widget", "two", "/work/two")
+				if tt.dirty {
+					second.Status.GitStatus.Modified = 1
+				}
+				entry, status := *second.Entry, *second.Status
+				changed := Row{Entry: &entry, Status: &status}
+				tt.change(&changed)
+				backend := &fakeBackend{rows: []Row{first, changed}}
+				model := currentModelWithRows(t, backend, first, second)
+				reload := func(seq int) tea.Msg {
+					return model.fetchInventoryCmd(model.repositoryRequest("widget"), seq)()
+				}
+
+				model, removeFirst := confirmDeleteRow(t, model, 0)
+				if confirmedDuringReload {
+					model, _ = updateModel(t, model, removeFirst())
+					model, _ = confirmDeleteRow(t, model, 0)
+					require.Equal(t, []string{"/work/one"}, backend.removeCalls)
+				} else {
+					model, _ = confirmDeleteRow(t, model, 1)
+				}
+				model, cmd := updateModel(t, model, reload(model.inventorySeq))
+				if !confirmedDuringReload {
+					model, cmd = updateModel(t, model, removeFirst())
+				}
+				if tt.deleted {
+					require.NotNil(t, model.removalActive)
+					assert.Equal(t, "/work/two", rowPath(model.removalActive.row))
+					assert.NotNil(t, cmd)
+				} else {
+					assert.Nil(t, model.removalActive)
+					assert.Contains(t, viewContent(model), "two was not deleted")
+				}
+				assert.Empty(t, model.removalQueue)
+			})
+		}
+	}
+}
+
 func TestRemovalCompletionRefreshesOnlyAffectedProject(t *testing.T) {
 	backend := &fakeBackend{}
 	row := testRow("widget", "topic", "/work/widget/topic")

@@ -107,17 +107,17 @@ inventory for the selected scope.
 
 Confirmed worktree deletions enter one first-in, first-out queue. The TUI marks
 active and queued rows as `removing…`, keeps other rows usable, and processes
-one deletion at a time. The user may press `d` and confirm while the project
-reloads. That deletion keeps its place in the queue and runs only after a
-successful reload shows the same checkout, session, and uncommitted changes the
-user saw. Otherwise the TUI refuses it and says why.
+one deletion at a time. The backend captures the removal authority while it
+holds its configuration lock, then releases that lock before daemon, Git, tmux,
+and fleet I/O. A known or indeterminate removal outcome triggers a current
+refresh of the affected repository. Failure clears the row's removal state and
+does not stop later queued work.
 
-The backend captures the removal authority while it holds its configuration
-lock, then releases that lock before daemon, Git, tmux, and fleet I/O. A known
-or indeterminate removal outcome triggers a current refresh of the affected
-repository. Failure clears the row's removal state and does not stop later
-queued work. Its reason stays on the status line until a key press, and later
-results do not replace it. A key that answers an open question does not count.
+The user may press `d` and confirm while the project reloads. Every deletion,
+when its turn comes, runs only if current inventory still shows the checkout,
+session, and uncommitted changes the user saw. Otherwise the TUI refuses it. A
+refusal stays on the status line until a key press outside help, questions, and
+prompts, and later results do not replace it.
 
 Deletions and creations run inside the dashboard process. Leaving the dashboard
 while any are unfinished, including to attach or open a shell, first lists them

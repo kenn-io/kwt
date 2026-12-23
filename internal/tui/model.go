@@ -101,13 +101,11 @@ type actionDoneMsg struct {
 }
 
 type removalJob struct {
+	// row is what the user saw. It must still match when the deletion starts.
 	row Row
 	// label names the row as the user confirmed it. Removing the other of two
 	// same-named repositories must not change what the outcome is called.
-	label string
-	// revalidate marks a deletion confirmed while its project was reloading.
-	// row then holds what the user saw, and must still match after the reload.
-	revalidate       bool
+	label            string
 	force            bool
 	key              string
 	projectIdentity  string
@@ -472,9 +470,9 @@ func (m Model) applyInventoryAndResumeRemovals(msg inventoryMsg) (Model, tea.Cmd
 		// Another reload would end the same way, so stop waiting.
 		switch {
 		case msg.err != nil:
-			m = m.refuseWaitingRemovals(msg.request.ProjectIdentity, projectRefreshErrorMessage(msg.err))
+			m = m.refuseQueuedRemovals(msg.request.ProjectIdentity, projectRefreshErrorMessage(msg.err))
 		case !msg.result.Current:
-			m = m.refuseWaitingRemovals(msg.request.ProjectIdentity, "the reloaded project inventory is not current")
+			m = m.refuseQueuedRemovals(msg.request.ProjectIdentity, "the reloaded project inventory is not current")
 		}
 	}
 	m, removalCmd := m.startNextRemoval()
@@ -966,7 +964,17 @@ func (m Model) applyActionDone(msg actionDoneMsg) (Model, tea.Cmd) {
 	return m, nil
 }
 
-// keepError shows err until a key is pressed, below any error already kept.
+// dismissError clears the error once the user acts on the plain dashboard. Help
+// hides the error, and a key pressed in a question or prompt belongs to that.
+func (m Model) dismissError() Model {
+	if !m.showHelp && m.confirm.kind == confirmNone && m.inputMode == inputNone {
+		m.err = nil
+		m.stickyError = false
+	}
+	return m
+}
+
+// keepError shows err until dismissError, below any error already kept.
 func (m Model) keepError(err error) Model {
 	if m.stickyError {
 		err = errors.Join(m.err, err)
@@ -1134,11 +1142,7 @@ func (m Model) cancelFleetMerge() Model {
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
-	// A key that answers a question is not a reply to an error shown with it.
-	if m.err != nil && m.confirm.kind == confirmNone {
-		m.err = nil
-		m.stickyError = false
-	}
+	m = m.dismissError()
 
 	if m.showHelp {
 		m.showHelp = false
@@ -1391,10 +1395,7 @@ func (m Model) startCreateWorktree(
 }
 
 func (m Model) handlePaste(msg tea.PasteMsg) (Model, tea.Cmd) {
-	if m.err != nil && m.confirm.kind == confirmNone {
-		m.err = nil
-		m.stickyError = false
-	}
+	m = m.dismissError()
 	if m.showHelp || m.confirm.kind != confirmNone || m.inputMode == inputNone {
 		return m, nil
 	}
@@ -1553,7 +1554,8 @@ func (m Model) handleConfirmKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		m.message = "cancelled"
 		return m, nil
 	}
-	if !key.Matches(msg, m.keys.Yes) {
+	quitAgain := m.confirm.kind == confirmQuit && msg.String() == "ctrl+c"
+	if !key.Matches(msg, m.keys.Yes) && !quitAgain {
 		return m, nil
 	}
 
@@ -1567,7 +1569,7 @@ func (m Model) handleConfirmKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		m.handoff = handoff
 		return m, quitCmd()
 	case confirmDelete:
-		return m.confirmRemoval(row, force)
+		return m.enqueueRemoval(row, force)
 	}
 	current, ok := m.currentConfirmationRow(row)
 	if !ok {
@@ -1586,21 +1588,12 @@ func (m Model) handleConfirmKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 }
 
 func (m Model) currentConfirmationRow(confirmed Row) (Row, bool) {
-	row, ok := m.unchangedConfirmationRow(confirmed)
-	if !ok || !m.rowScopeCurrent(row) {
-		return Row{}, false
-	}
-	return row, true
-}
-
-// unchangedConfirmationRow finds the confirmed row in the rows on screen, which
-// may be older than the disk.
-func (m Model) unchangedConfirmationRow(confirmed Row) (Row, bool) {
 	for _, row := range m.rows {
 		if !sameConfirmationTarget(confirmed, row) {
 			continue
 		}
-		if !sameCheckout(confirmed, row) ||
+		if !m.rowScopeCurrent(row) ||
+			!sameCheckout(confirmed, row) ||
 			row.SessionName != confirmed.SessionName ||
 			row.Endpoint != confirmed.Endpoint ||
 			row.SessionLive != confirmed.SessionLive {
@@ -2005,17 +1998,6 @@ func (m Model) removalCanWait(row Row) bool {
 
 const removalRowChanged = "it changed since you were asked; review the current row and try again"
 
-func (m Model) confirmRemoval(confirmed Row, force bool) (Model, tea.Cmd) {
-	if row, ok := m.unchangedConfirmationRow(confirmed); ok && !m.rowScopeCurrent(row) {
-		return m.enqueueRemoval(confirmed, force, true)
-	}
-	row, ok := m.currentRemovalRow(confirmed, force)
-	if !ok {
-		return m.refuseRemoval(m.rowLabel(confirmed), removalRowChanged), nil
-	}
-	return m.enqueueRemoval(row, force, false)
-}
-
 // currentRemovalRow returns the current row only if deleting it loses exactly
 // what the user agreed to lose.
 func (m Model) currentRemovalRow(confirmed Row, force bool) (Row, bool) {
@@ -2035,10 +2017,10 @@ func (m Model) refuseRemoval(label, reason string) Model {
 	return m.keepError(fmt.Errorf("%s was not deleted: %s", label, reason))
 }
 
-func (m Model) refuseWaitingRemovals(project, reason string) Model {
+func (m Model) refuseQueuedRemovals(project, reason string) Model {
 	kept := make([]removalJob, 0, len(m.removalQueue))
 	for _, job := range m.removalQueue {
-		if job.revalidate && equalProjectKey(job.projectIdentity, project) {
+		if equalProjectKey(job.projectIdentity, project) {
 			m = m.refuseRemoval(job.label, reason)
 			continue
 		}
@@ -2049,7 +2031,7 @@ func (m Model) refuseWaitingRemovals(project, reason string) Model {
 	return m
 }
 
-func (m Model) enqueueRemoval(row Row, force, revalidate bool) (Model, tea.Cmd) {
+func (m Model) enqueueRemoval(row Row, force bool) (Model, tea.Cmd) {
 	key := removalKey(row)
 	if key == "" || m.removalQueued(key) {
 		m.message = "worktree removal is already queued"
@@ -2057,8 +2039,8 @@ func (m Model) enqueueRemoval(row Row, force, revalidate bool) (Model, tea.Cmd) 
 	}
 	project := rowProjectKey(row)
 	job := removalJob{
-		row: row, label: m.rowLabel(row), revalidate: revalidate,
-		force: force, key: key, projectIdentity: project,
+		row: row, label: m.rowLabel(row), force: force,
+		key: key, projectIdentity: project,
 		workingDirectory: m.removalRefreshAnchor(project, rowPath(row)),
 	}
 	for index := range m.rows {
@@ -2099,12 +2081,13 @@ func (m Model) removalRefreshAnchor(project, fallback string) string {
 	return fallback
 }
 
-// startNextRemoval starts the oldest queued deletion. A deletion that waits for
-// its project to reload keeps its place, and starts that reload if none runs.
+// startNextRemoval starts the oldest queued deletion if its row is still what the
+// user saw. When the project is not current, the deletion keeps its place until
+// a reload ends, and starts that reload if none runs.
 func (m Model) startNextRemoval() (Model, tea.Cmd) {
 	for m.removalActive == nil && len(m.removalQueue) > 0 {
 		job := m.removalQueue[0]
-		if job.revalidate && !m.rowScopeCurrent(job.row) {
+		if !m.rowScopeCurrent(job.row) {
 			if m.fetching {
 				return m, nil
 			}
@@ -2117,15 +2100,13 @@ func (m Model) startNextRemoval() (Model, tea.Cmd) {
 			return m.startNextRemovalRefresh()
 		}
 		m.removalQueue = m.removalQueue[1:]
-		if job.revalidate {
-			row, ok := m.currentRemovalRow(job.row, job.force)
-			if !ok {
-				m = m.refuseRemoval(job.label, removalRowChanged)
-				m.rows = m.applyRemovalState(m.rows)
-				continue
-			}
-			job.row = row
+		row, ok := m.currentRemovalRow(job.row, job.force)
+		if !ok {
+			m = m.refuseRemoval(job.label, removalRowChanged)
+			m.rows = m.applyRemovalState(m.rows)
+			continue
 		}
+		job.row = row
 		m.removalActive = &job
 		return m, m.removeWorktreeCmd(job)
 	}
@@ -2425,11 +2406,21 @@ func (m Model) renderWarnings() string {
 }
 
 func (m Model) renderStatusLine() string {
-	if m.err == nil && m.confirm.kind == confirmNone && m.inputMode != inputNone {
-		if m.inputMode == inputProjectSwitch {
-			return ""
+	prompt := ""
+	if m.confirm.kind != confirmNone {
+		prompt = m.wrap(m.confirmText())
+	} else if m.inputMode != inputNone {
+		prompt = m.input.View()
+	}
+	if m.err != nil {
+		text := m.wrap(m.theme.error.Render(m.err.Error()))
+		if prompt != "" {
+			text += "\n" + prompt
 		}
-		return m.input.View()
+		return text
+	}
+	if prompt != "" {
+		return prompt
 	}
 	return m.wrap(m.statusText())
 }
@@ -2438,7 +2429,7 @@ func (m Model) wrap(text string) string {
 	if m.width <= 0 {
 		return text
 	}
-	return lipgloss.Wrap(text, m.width, "/")
+	return lipgloss.Wrap(text, m.width, `/\`)
 }
 
 func (m Model) rowLabel(row Row) string {
@@ -2452,14 +2443,6 @@ func (m Model) statusText() string {
 	}
 	projectDiagnostic := m.projectFresh[projectFreshnessKey(project)].Diagnostic
 	switch {
-	case m.err != nil:
-		text := m.theme.error.Render(m.err.Error())
-		if m.confirm.kind != confirmNone {
-			text += "\n" + m.confirmText()
-		}
-		return text
-	case m.confirm.kind != confirmNone:
-		return m.confirmText()
 	case projectDiagnostic != nil:
 		return m.theme.warning.Render(projectRefreshErrorMessage(projectDiagnostic))
 	case m.globalFresh.Diagnostic != nil:
@@ -2808,13 +2791,18 @@ func (m Model) renderExistingBranchView() string {
 	b.WriteString("\n\n")
 
 	options := m.branchOptions()
-	switch {
-	case m.err != nil:
-		b.WriteString(m.wrap(m.theme.error.Render(m.err.Error())))
+	errorLines := 0
+	if m.err != nil {
+		text := m.wrap(m.theme.error.Render(m.err.Error()))
+		errorLines = lipgloss.Height(text)
+		b.WriteString(text)
 		b.WriteString("\n")
+	}
+	switch {
 	case m.branchesLoading:
 		b.WriteString(m.theme.dim.Render("  Loading available branches…"))
 		b.WriteString("\n")
+	case len(options) == 0 && m.err != nil:
 	case len(options) == 0:
 		b.WriteString(m.theme.dim.Render("  No matching available branches"))
 		b.WriteString("\n")
@@ -2823,7 +2811,7 @@ func (m Model) renderExistingBranchView() string {
 		visibleRows := len(options)
 		if m.height > 0 {
 			footerLines := helpLines(inputHelpRows(inputExistingBranch), m.width)
-			visibleRows = m.height - 6 - footerLines
+			visibleRows = m.height - 6 - errorLines - footerLines
 			if visibleRows < 1 {
 				visibleRows = 1
 			}
