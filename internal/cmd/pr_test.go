@@ -3418,20 +3418,26 @@ func TestResolvePRProjectSupportsStableIdentityNameAndPath(t *testing.T) {
 	}
 }
 
-func TestResolvePRProjectRejectsAmbiguousProjectName(t *testing.T) {
+func TestResolvePRProjectRejectsAmbiguousProject(t *testing.T) {
 	acmePath, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	octocatPath, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
+	clonePath, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	cfg := &models.Config{Projects: []models.Project{
 		{Repository: "github.com/acme/widget", Name: "widget", Path: acmePath},
 		{Repository: "github.com/octocat/widget", Name: "Widget", Path: octocatPath},
+		{Repository: "github.com/acme/widget", Name: "clone", Path: clonePath},
 	}}
 
-	_, err = resolvePRProject(cfg, "widget")
-
-	assertPRCode(t, err, pullrequest.CodeRepositoryMismatch)
-	assert.Contains(t, err.Error(), "ambiguous")
+	for _, selector := range []string{"widget", "github.com/acme/widget"} {
+		_, err = resolvePRProject(cfg, selector)
+		assertPRCode(t, err, pullrequest.CodeRepositoryMismatch)
+	}
+	clone, err := resolvePRProject(cfg, clonePath)
+	require.NoError(t, err)
+	assert.Equal(t, clonePath, clone.Path)
 
 	for _, selector := range []string{"github.com/octocat/widget", octocatPath} {
 		project, selectErr := resolvePRProject(cfg, selector)

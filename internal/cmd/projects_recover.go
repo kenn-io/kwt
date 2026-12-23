@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
+	"slices"
 
 	"github.com/spf13/cobra"
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/maintenance"
+	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
@@ -110,10 +113,26 @@ func recoverProject(
 	var finding maintenance.Finding
 	if destination != "" {
 		target, inspectErr := inspector.InspectRepositoryContext(ctx, destination)
-		if inspectErr != nil || !lifecycle.EqualProjectIdentity(target.RepositoryIdentity, project.Repository) ||
-			utils.PathKey(target.Root) != utils.PathKey(destination) {
+		if inspectErr != nil || utils.PathKey(target.Root) != utils.PathKey(destination) {
 			return result, service.NewError(service.InvalidRequest,
 				"choose the main checkout of the same repository", false, nil, inspectErr)
+		}
+		sameIdentity := lifecycle.EqualProjectIdentity(target.RepositoryIdentity, project.Repository)
+		if !sameIdentity && !url.IsLocalFallbackIdentity(project.Repository) {
+			return result, service.NewError(service.InvalidRequest,
+				"choose the main checkout of the same repository", false, nil, nil)
+		}
+		if slices.ContainsFunc(snapshot.Projects, func(other config.ProjectRegistration) bool {
+			return utils.PathKey(other.Effective.Path) == utils.PathKey(target.Root)
+		}) {
+			return result, service.NewError(service.InvalidRequest, fmt.Sprintf(
+				"%s is already registered; if it is the project you moved, remove the old entry with kwt projects remove %s",
+				target.Root, utils.QuoteShellPath(path)), false, nil, nil)
+		}
+		if !sameIdentity && !repositoryMovedFrom(target, expected.Effective.Path) {
+			return result, service.NewError(service.InvalidRequest, fmt.Sprintf(
+				"kwt cannot confirm that %s is the same repository, because it was registered without a remote; run kwt projects add %s, then kwt projects remove %s",
+				target.Root, utils.QuoteShellPath(target.Root), utils.QuoteShellPath(path)), false, nil, nil)
 		}
 		finding = maintenance.Finding{
 			Code: maintenance.ProjectPathMoved, Path: expected.Effective.Path, Fixable: true,
@@ -181,13 +200,35 @@ func recoverProject(
 				return result, recordErr
 			}
 			if updated.PathIssue == "" && updated.RegistrationFingerprint == replacementFingerprint &&
-				lifecycle.EqualProjectIdentity(updated.Repository, project.Repository) {
+				lifecycle.EqualProjectIdentity(updated.Repository, finding.ProjectRepair.TargetRepository) {
 				return projectRecoveryResult{Status: "recovered", Project: updated}, nil
 			}
 		}
 	}
 	return result, service.NewError(service.RegistrationChanged,
 		"the project or its destination changed; refresh before locating it", true, nil, nil)
+}
+
+// repositoryMovedFrom reports whether target moved from oldRoot. Its record of a
+// linked worktree moves with it, while that worktree's .git file still names the
+// same record under the old folder. The Git directory keeps its place relative to
+// the root: .git inside a checkout, the root of a bare repository, or .bare
+// beside the main checkout.
+func repositoryMovedFrom(target maintenance.RepositorySnapshot, oldRoot string) bool {
+	gitDir, err := filepath.Rel(utils.CanonicalPath(target.Root), target.CommonDir)
+	if err != nil {
+		return false
+	}
+	for _, worktree := range target.Worktrees {
+		if worktree.IsMain || worktree.GitDir == "" || worktree.DotGitTarget == "" {
+			continue
+		}
+		oldRecord := filepath.Join(oldRoot, gitDir, "worktrees", filepath.Base(worktree.GitDir))
+		if utils.PathKey(worktree.DotGitTarget) == utils.PathKey(oldRecord) {
+			return true
+		}
+	}
+	return false
 }
 
 // Automatic recovery needs a complete inventory before relocating anything.

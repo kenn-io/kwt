@@ -54,6 +54,7 @@ for managing multiple AI coding agents working in parallel across different work
   
   # Global status from anywhere
   kwt status --global`,
+	Args: rejectArguments,
 	RunE: withGracefulSignals(runStatus),
 }
 
