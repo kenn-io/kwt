@@ -1001,24 +1001,14 @@ func (b *tuiBackend) upsertProject(project models.Project) {
 		return
 	}
 	for i := range b.cfg.Projects {
-		if sameRegisteredProject(b.cfg.Projects[i], project) {
+		// A project row represents one local checkout. Matching paths share a
+		// registry slot so path-fallback identities can be upgraded to remotes.
+		if existing := b.cfg.Projects[i].Path; existing != "" && samePath(existing, project.Path) {
 			b.cfg.Projects[i] = project
 			return
 		}
 	}
 	b.cfg.Projects = append(b.cfg.Projects, project)
-}
-
-func sameRegisteredProject(a, b models.Project) bool {
-	// A project row represents one local checkout. Matching paths should share
-	// a registry slot so path-fallback identities can be upgraded to remotes.
-	if a.Path != "" && b.Path != "" && samePath(a.Path, b.Path) {
-		return true
-	}
-	if a.Repository != "" && b.Repository != "" {
-		return equalRepositoryIdentity(a.Repository, b.Repository)
-	}
-	return false
 }
 
 func reusableExistingProject(existing, discovered models.Project) (models.Project, bool) {
@@ -1824,8 +1814,6 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 		return removalErr
 	}
 
-	publishTUIFleetBestEffort(ctx, operation.config)
-
 	endpoints, cleanupErr := removalEndpointsWith(ctx, operation.row, operation.endpointRequest, operation.liveEndpoints)
 	for _, endpoint := range endpoints {
 		var err error
@@ -1842,6 +1830,7 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 			))
 		}
 	}
+	publishTUIFleetBestEffort(ctx, operation.config)
 	joinedErr := errors.Join(removalErr, cleanupErr)
 	if joinedErr != nil && result.WorktreeRemoved {
 		return &removedWorktreeCleanupError{err: joinedErr}

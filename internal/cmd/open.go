@@ -94,7 +94,7 @@ Add --pane inside tmux to split the current pane and open a shell in the worktre
 		return openFailure(cmd, requireConfigInitialization())
 	},
 	Args: func(cmd *cobra.Command, args []string) error {
-		return openInvalidRequest(cmd, cobra.MaximumNArgs(1)(cmd, args))
+		return openInvalidRequest(cmd, maximumOneSelector(cmd, args))
 	},
 	// Cobra checks flag groups after this and prints no JSON.
 	PreRunE: func(cmd *cobra.Command, args []string) error {
@@ -461,25 +461,19 @@ func resolveOpenWorktree(
 		case 1:
 			entry = matches[0]
 		default:
-			selected, selectErr := finder.SelectWorktree(
-				discovery.ConvertToWorktreeModels(matches, true),
+			selected, selectErr := chooseWorktree(
+				finder, requestedPath, discovery.ConvertToWorktreeModels(matches, true),
 			)
 			if selectErr != nil {
-				return nil, requestedPath, fmt.Errorf(
-					"selection cancelled: %w",
-					selectErr,
-				)
+				return nil, requestedPath, selectErr
 			}
 			entry = findEntryByPath(matches, selected.Path)
 		}
 	} else {
 		worktrees := discovery.ConvertToWorktreeModels(entries, false)
-		selected, selectErr := finder.SelectWorktree(worktrees)
+		selected, selectErr := chooseWorktree(finder, "", worktrees)
 		if selectErr != nil {
-			return nil, requestedPath, fmt.Errorf(
-				"selection cancelled: %w",
-				selectErr,
-			)
+			return nil, requestedPath, selectErr
 		}
 		requestedPath = selected.Path
 		entry = findEntryByPath(entries, requestedPath)

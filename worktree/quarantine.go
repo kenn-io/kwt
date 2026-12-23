@@ -43,7 +43,7 @@ func Quarantine(ctx context.Context, opts QuarantineOptions) (bool, error) {
 		}
 	}
 	if info != nil && info.IsDir() {
-		r := &Repository{runner: opts.Runner, runGit: opts.RunGit}
+		r := (&Repository{runner: opts.Runner, runGit: opts.RunGit}).withEnglishErrors()
 
 		inside, err := r.run(ctx, opts.Path, "rev-parse", "--is-inside-work-tree")
 		if err != nil && !IsCheckoutAbsent(err) {
@@ -75,6 +75,7 @@ func Quarantine(ctx context.Context, opts QuarantineOptions) (bool, error) {
 }
 
 // IsCheckoutAbsent recognizes Git's missing or interrupted-checkout errors.
+// It reads Git's English messages, so run the command with LC_ALL=C.
 // Other failures remain errors; callers must not treat them as missing paths.
 func IsCheckoutAbsent(err error) bool {
 	if err == nil {

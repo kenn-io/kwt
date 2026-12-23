@@ -143,6 +143,26 @@ func TestRepositoryScopeDoesNotReacquireForIdentityOrList(t *testing.T) {
 	require.False(t, called)
 }
 
+func TestRepositoryOpenedThroughSubdirectorySymlinkLocksTheRepository(t *testing.T) {
+	t.Parallel()
+	root, _ := fixture(t)
+	target := filepath.Join(root, "services", "api")
+	require.NoError(t, os.MkdirAll(target, 0o755))
+	links := resolvedTempDir(t)
+	link := filepath.Join(links, "nested", "api")
+	require.NoError(t, os.Mkdir(filepath.Dir(link), 0o755))
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	require.NoError(t, open(t, link, kwtPolicy()).WithLock(t.Context(), func(scope *worktree.Scope) error {
+		_, err := scope.RunGit(t.Context(), "", "rev-parse", "--git-dir")
+		return err
+	}))
+	require.FileExists(t, filepath.Join(root, ".git", "kwt-worktree.lock"))
+	require.NoDirExists(t, filepath.Join(links, ".git"))
+}
+
 func TestInventoryAndExplicitIdentityPreserveRegistration(t *testing.T) {
 	t.Parallel()
 	root, path := fixture(t)

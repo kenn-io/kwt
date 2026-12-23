@@ -27,6 +27,8 @@ type Manifest struct {
 type HostInfo struct {
 	Hostname string `json:"hostname"`
 	Platform string `json:"platform"`
+	// MachineID stays the same when the hostname changes. Older clients omit it.
+	MachineID string `json:"machine_id,omitempty"`
 }
 
 // ProjectManifest describes one logical project observed on a host.
