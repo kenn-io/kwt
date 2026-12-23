@@ -75,6 +75,12 @@ func NewWithContext(ctx context.Context, workDir string) *Git {
 	return &Git{workDir: workDir, ctx: ctx}
 }
 
+// NewWithoutCredentials creates a Git instance with kwt's environment except
+// protectedNames. Hooks and filters that Git starts then cannot read them.
+func NewWithoutCredentials(ctx context.Context, workDir string, protectedNames []string) *Git {
+	return &Git{workDir: workDir, ctx: ctx, environment: credentials.StripEnvironment(os.Environ(), protectedNames)}
+}
+
 // NewForInventory creates a Git instance isolated from repository-routing
 // variables and credentials inherited by a long-lived daemon.
 func NewForInventory(

@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/utils"
@@ -275,7 +276,7 @@ func runExec(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return executeInWorktree(commandContext(cmd), target, parsedArgs)
+	return executeInWorktree(commandContext(cmd), target, parsedArgs, credentials.ProtectedNames(cfg))
 }
 
 func selectExecWorktree(ctx context.Context, cfg *models.Config, pattern string, global bool) (*models.Worktree, error) {
@@ -399,14 +400,14 @@ func execSubdir(root, dir string) (string, string, error) {
 	return dir, rel, nil
 }
 
-func executeInWorktree(ctx context.Context, target *models.Worktree, args *execArgs) error {
+func executeInWorktree(ctx context.Context, target *models.Worktree, args *execArgs, protectedNames []string) error {
 	dir, err := execDirectory(ctx, target, args.relative)
 	if err != nil {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 	cmd.Dir = dir
-	cmd.Env = git.WithoutRepositoryBindings(os.Environ())
+	cmd.Env = checkoutEnvironment(protectedNames)
 	if args.relative {
 		cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
 	}
@@ -422,7 +423,7 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 		if dirErr != nil {
 			return errors.Join(err, dirErr)
 		}
-		shell := shellCommand(ctx, dir)
+		shell := shellCommand(ctx, dir, protectedNames)
 		if args.relative {
 			shell.Env = updateEnvVar(shell.Env, "PWD", dir)
 		}

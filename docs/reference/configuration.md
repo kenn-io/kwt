@@ -272,6 +272,10 @@ spaces. `repository` may also be a glob such as `**/acme/widget`; trusted
 repository-local glob selectors remain repository selectors rather than being
 resolved as paths beneath that repository.
 
+Setup commands run without `KWT_GITHUB_TOKEN`, `KWT_FLEET_TOKEN`, and the
+configured fleet token variable, because tools such as package installers run
+programs you did not write.
+
 kwt prints each setup command when it starts and streams its output to stderr. A
 failing command is a warning, and the remaining commands still run. kwt goes on
 as soon as the command itself exits, so a server started with `&` keeps running
