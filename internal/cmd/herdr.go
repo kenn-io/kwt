@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -269,12 +270,15 @@ func newHerdrAttachCommand(client herdrClient) *cobra.Command {
 			if !patternOnly && herdrcore.ValidAddress(args[0]) {
 				return client.Attach(commandContext(cmd), args[0])
 			}
-			// Finished and pending records take part in the choice, so that a
+			// A finished record counts only under its exact name, so that a
 			// partial match never stands in for the terminal that was named.
 			terminals, err := client.List(commandContext(cmd), true, false)
 			if err != nil {
 				return err
 			}
+			terminals = slices.DeleteFunc(terminals, func(t herdrcore.Terminal) bool {
+				return t.Finished() && !t.Named(args[0])
+			})
 			terminal, err := herdrcore.Resolve(terminals, args[0], patternOnly)
 			if err != nil {
 				return err

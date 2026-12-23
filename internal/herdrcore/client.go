@@ -41,6 +41,11 @@ type RPCError = hc.RPCError
 func (t Terminal) Identifier() string { return t.Labels[labelIdentifier] }
 func (t Terminal) Context() string    { return t.Labels[labelContext] }
 
+// Named reports whether name is the terminal's identifier or Core name.
+func (t Terminal) Named(name string) bool {
+	return strings.EqualFold(t.Identifier(), name) || strings.EqualFold(t.Name, name)
+}
+
 // Finished reports a final exit. A spawn that timed out may still start, so it
 // counts as live.
 func (t Terminal) Finished() bool { return t.State == "finished" && t.Reason != "spawn_pending" }
@@ -325,14 +330,13 @@ func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal,
 	pattern = strings.ToLower(pattern)
 	for i := range terminals {
 		terminal := &terminals[i]
-		identifier, name := strings.ToLower(terminal.Identifier()), strings.ToLower(terminal.Name)
-		if identifier == pattern || name == pattern {
+		if terminal.Named(pattern) {
 			exact = append(exact, terminal)
 			if !terminal.Finished() {
 				live = append(live, terminal)
 			}
 		}
-		if strings.Contains(identifier, pattern) || strings.Contains(strings.ToLower(terminal.Context()), pattern) || strings.Contains(name, pattern) {
+		if strings.Contains(strings.ToLower(terminal.Identifier()), pattern) || strings.Contains(strings.ToLower(terminal.Context()), pattern) || strings.Contains(strings.ToLower(terminal.Name), pattern) {
 			matches = append(matches, terminal)
 		}
 	}
