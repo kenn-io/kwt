@@ -136,6 +136,11 @@ The command and the `--stay` shell run without `GIT_DIR`, `GIT_WORK_TREE`,
 worktree even when kwt runs from a Git alias or hook. `kwt cd` and the
 dashboard start their shells the same way.
 
+The command's `PWD` names the directory it starts in. Ctrl+C goes to the
+command, and kwt waits until the command ends. kwt then exits with the
+command's status and prints no error of its own. If the command dies from a
+signal, the status is 128 plus the signal number.
+
 `kwt exec --on HOST project:branch -- command [args...]` runs at the root
 of one existing checkout on the SSH host. Both names must match exactly.
 The host needs kwt on its non-interactive shell's PATH. Supply an SSH host
@@ -198,8 +203,18 @@ checkout remain shared.
 
 Writes in the checkout are disposable. kwt forwards SIGTERM. Terminal SIGINT
 and SIGHUP reach the foreground command directly. SIGINT and SIGHUP sent only
-to kwt are not forwarded. kwt waits for the command and removes the checkout
-even if the command fails. Background processes are not stopped. Use `--keep`
+to kwt are not forwarded. A signal that is ignored when kwt starts, as SIGHUP
+is under `nohup`, stays ignored for the command too. kwt waits for the command
+and removes the checkout even if the command fails.
+
+If another kwt command is using the repository, for example to create a
+worktree, kwt waits for it before it starts the command and again before it
+removes the checkout, up to 10 minutes each time. Press Ctrl+C to stop waiting. If kwt stops waiting before the
+removal, it leaves the checkout and prints its path. A Git hook that runs while
+kwt creates a worktree cannot use `kwt exec --temp`: the creation waits for the
+hook, so the command fails at once.
+
+Background processes are not stopped. Use `--keep`
 to retain the files. kwt also leaves the checkout alone if it
 cannot verify ownership, the directory changed, the worktree is locked,
 or HEAD moved or attached to a branch. It prints the retained path to
@@ -2152,7 +2167,7 @@ one documented exception so they cannot drift apart:
 
 The full list: exact names `__CFBundleIdentifier`, `EDITOR`,
 `GIT_COMMON_DIR`, `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_NAMESPACE`,
-`GIT_WORK_TREE`,
+`GIT_WORK_TREE`, `KWT_CREATING_WORKTREE`,
 `KWT_FLEET_TOKEN`, `KWT_GITHUB_TOKEN`, `KWT_TMUX_CLIENT_FEATURES`, `OLDPWD`,
 `PROMPT`, `PROMPT_COMMAND`,
 `PWD`, `RPROMPT`, `SHLVL`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `VISUAL`,
