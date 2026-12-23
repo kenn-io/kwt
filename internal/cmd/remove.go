@@ -35,6 +35,8 @@ var (
 	forceDeleteBranch              bool
 )
 
+var selectRemovalWorktrees = (*finder.Finder).SelectMultipleWorktrees
+
 type removalGenerationCondition struct {
 	generation string
 	specified  bool
@@ -53,7 +55,10 @@ var removeCmd = &cobra.Command{
 	Long: `Delete a worktree from the repository.
 
 If no pattern is provided, shows a fuzzy finder to select the worktree.
-The pattern can match against branch name or path.
+An exact branch name or absolute path is deleted without asking. Any other
+match on part of a branch name or path opens the fuzzy finder, or fails and
+lists the candidates when there is no terminal. With -g, an exact branch name
+also asks when other worktrees match it.
 
 By default, only the worktree directory is removed and the branch is preserved.
 Use -b flag to also delete the branch after removing the worktree.
@@ -64,7 +69,7 @@ Use -g flag to always show all worktrees from the base directory.`,
 	Example: `  # Select and delete using fuzzy finder
   kwt remove
 
-  # Delete by pattern matching
+  # Delete by exact branch name
   kwt remove feature/old
 
   # Force delete even if dirty or in use by a process
@@ -277,13 +282,13 @@ func removeLocalWorktree(
 
 		if len(nonMainMatches) == 0 {
 			return 0, fmt.Errorf("no worktree found matching pattern: %s", args[0])
-		} else if len(nonMainMatches) == 1 {
+		} else if len(nonMainMatches) == 1 &&
+			isExactRemovalTarget(args[0], nonMainMatches[0].Path, nonMainMatches[0].Branch, "") {
 			toRemove = nonMainMatches
 		} else {
-			// Multiple matches - use fuzzy finder
-			selected, err := ctx.GetFinder().SelectMultipleWorktrees(nonMainMatches)
+			selected, err := chooseRemovalWorktrees(ctx.GetFinder(), args[0], nonMainMatches)
 			if err != nil {
-				return 0, fmt.Errorf("worktree selection cancelled")
+				return 0, err
 			}
 			toRemove = selected
 		}
@@ -392,10 +397,9 @@ func removeGlobalWorktree(
 
 		if len(matches) == 0 {
 			return 0, fmt.Errorf("no worktree matches pattern: %s", args[0])
-		} else if len(matches) == 1 {
+		} else if len(matches) == 1 && isExactGlobalRemovalTarget(args[0], matches[0]) {
 			toRemove = matches
 		} else {
-			// Multiple matches - use fuzzy finder
 			worktrees := discovery.ConvertToWorktreeModels(matches, true)
 
 			// Create a temporary git instance for finder
@@ -405,9 +409,9 @@ func removeGlobalWorktree(
 			}
 
 			f := finder.NewWithUI(g, &ctx.Config.Finder, &ctx.Config.UI)
-			selected, err := f.SelectMultipleWorktrees(worktrees)
+			selected, err := chooseRemovalWorktrees(f, args[0], worktrees)
 			if err != nil {
-				return 0, fmt.Errorf("worktree selection cancelled")
+				return 0, err
 			}
 
 			// Map selected worktrees back to entries
@@ -523,6 +527,53 @@ func removeGlobalWorktree(
 	}
 
 	return removed, failures.result()
+}
+
+// isExactRemovalTarget reports whether pattern names the worktree itself.
+// Branch case must match: on a case-sensitive filesystem, names differing only
+// in case are different branches.
+func isExactRemovalTarget(pattern, path, branch, repository string) bool {
+	if filepath.IsAbs(pattern) && utils.PathKey(pattern) == utils.PathKey(path) {
+		return true
+	}
+	// Inventory labels every detached worktree HEAD, so it identifies none.
+	if branch == "" || branch == "HEAD" {
+		return false
+	}
+	return pattern == branch ||
+		(repository != "" && pattern == repository+":"+branch)
+}
+
+func isExactGlobalRemovalTarget(pattern string, entry *discovery.GlobalWorktreeEntry) bool {
+	repository := ""
+	if entry.RepositoryInfo != nil {
+		repository = entry.RepositoryInfo.Repository
+	}
+	return isExactRemovalTarget(pattern, entry.Path, entry.Branch, repository)
+}
+
+// chooseRemovalWorktrees asks which candidates to delete. Without a terminal
+// it fails, so a repeated command cannot fall through to a similar name.
+func chooseRemovalWorktrees(
+	f *finder.Finder,
+	pattern string,
+	candidates []models.Worktree,
+) ([]models.Worktree, error) {
+	if !stdinIsTerminal() {
+		var list strings.Builder
+		for _, candidate := range candidates {
+			fmt.Fprintf(&list, "\n  %s (%s)", candidate.Branch, candidate.Path)
+		}
+		return nil, fmt.Errorf(
+			"cannot choose a worktree matching %q without a terminal; candidates:%s",
+			pattern, list.String(),
+		)
+	}
+	selected, err := selectRemovalWorktrees(f, candidates)
+	if err != nil {
+		return nil, fmt.Errorf("worktree selection cancelled")
+	}
+	return selected, nil
 }
 
 func matchGlobalRemovalEntries(

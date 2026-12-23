@@ -113,7 +113,7 @@ structural metadata cleanup.
 
 ## Remove one worktree directly
 
-Preview pattern matching before deleting anything:
+Preview the target before deleting anything:
 
 ```sh
 kwt remove --dry-run feature/old
@@ -125,6 +125,9 @@ Remove the worktree alone, or remove its local branch too:
 kwt remove feature/old
 kwt remove -b feature/old
 ```
+
+Part of a branch name or path opens the picker. Without a terminal, kwt lists
+the candidates and deletes nothing.
 
 Direct removal refuses dirty worktrees and checkouts used as the working
 directory of a live process, listing the blocking PIDs. `--force` overrides
