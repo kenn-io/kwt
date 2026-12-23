@@ -1102,6 +1102,7 @@ func TestRunPRAttachUsesPersistedWorkspaceIdentity(t *testing.T) {
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-32"] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Project:   project,
 				Workspace: workspace,
 			}
@@ -1138,6 +1139,20 @@ func TestRunPRAttachUsesPersistedWorkspaceIdentity(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.True(t, attached)
+
+	// An import that never finished has no source, and its push route is unchecked.
+	attached = false
+	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+		t.Context(),
+		func(records map[string]pullrequest.Provenance) error {
+			unfinished := records["pr-32"]
+			unfinished.SourceRepo, unfinished.SourceBranch = "", ""
+			records["pr-32"] = unfinished
+			return nil
+		},
+	))
+	assertPRCode(t, runPRAttach(cmd, []string{workspace.Path}), pullrequest.CodeConflict)
+	assert.False(t, attached)
 }
 
 func TestRunPRAttachPreservesLegacyGenerationForUnguardedSession(t *testing.T) {
@@ -1158,6 +1173,7 @@ func TestRunPRAttachPreservesLegacyGenerationForUnguardedSession(t *testing.T) {
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records[recorded.Branch] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Project: project, Workspace: recorded,
 			}
 			return nil
@@ -1224,6 +1240,7 @@ func TestRunPRAttachGuardUsesVerifiedLiveWorkspaceIdentity(t *testing.T) {
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-verified"] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Project: project, Workspace: recorded,
 			}
 			return nil
@@ -1305,6 +1322,7 @@ func TestRunPRAttachRejectsStaleGuardBeforeEnsuringSession(t *testing.T) {
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-guarded"] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Project: project, Workspace: workspace,
 			}
 			return nil
@@ -1377,6 +1395,7 @@ func TestRunPRAttachRejectsRemovedRegistrationBeforeEnsuringSession(t *testing.T
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-removed"] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Project: project, Workspace: workspace,
 			}
 			return nil
@@ -1442,7 +1461,7 @@ func TestRunPRAttachRejectsProvenanceReplacementWhileWaitingForProjectFence(t *t
 		Repository:  projectA.Identity,
 		SessionName: "kwt-workspace-pr-41",
 	}
-	recordA := pullrequest.Provenance{Project: projectA, Workspace: workspace}
+	recordA := pullrequest.Provenance{Project: projectA, Workspace: workspace, SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test"}
 	recordB := recordA
 	recordB.Project = projectB
 	recordB.Workspace.Repository = projectB.Identity
@@ -1528,6 +1547,7 @@ func TestRunPRAttachClassifiesDisappearanceWhileWaitingAsRegistrationChanged(t *
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-disappeared"] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Project: project, Workspace: workspace,
 			}
 			return nil
@@ -1628,6 +1648,7 @@ func TestRunPRAttachClassifiesDeletedWorkspaceAsRegistrationChanged(t *testing.T
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records[branch] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Project: project, Workspace: workspace,
 			}
 			return nil
@@ -1704,6 +1725,7 @@ func TestRunPRAttachClassifiesDeletedProjectCheckoutAsChanged(t *testing.T) {
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records[branch] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Project: project, Workspace: workspace,
 			}
 			return nil
@@ -1780,6 +1802,7 @@ func TestRunPRAttachClassifiesReplacedProjectRegistrationAsChanged(t *testing.T)
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records[branch] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Project: project, Workspace: workspace,
 			}
 			return nil
@@ -1864,6 +1887,7 @@ func TestRunPRAttachHoldsWorktreeGenerationThroughSessionEstablishment(t *testin
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records[branch] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Project: project, Workspace: workspace,
 			}
 			return nil
@@ -1953,6 +1977,7 @@ func TestImportedWorkspaceProvenanceEvaluatesEachCandidateProject(t *testing.T) 
 	currentGeneration := "0123456789abcdef0123456789abcdef"
 	staleGeneration := "fedcba9876543210fedcba9876543210"
 	current := pullrequest.Provenance{
+		SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 		Project: pullrequest.Project{
 			Identity: "github.com/acme/current",
 			Path:     "/repos/current",
@@ -1963,6 +1988,7 @@ func TestImportedWorkspaceProvenanceEvaluatesEachCandidateProject(t *testing.T) 
 		},
 	}
 	stale := pullrequest.Provenance{
+		SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 		Project: pullrequest.Project{
 			Identity: "github.com/acme/stale",
 			Path:     "/repos/stale",
@@ -2049,6 +2075,7 @@ func TestImportedWorkspaceProvenanceInitializesOwnedLegacyGeneration(
 	info, ok := urlutil.CanonicalRepositoryInfo(repository)
 	require.True(t, ok)
 	record := pullrequest.Provenance{
+		SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 		Repository: repository,
 		Project: pullrequest.Project{
 			Identity: repository,
@@ -2129,6 +2156,7 @@ func testImportedWorkspaceProvenanceDiscardsAnotherRepositoryOwner(
 		staleRecordGeneration = ""
 	}
 	stale := pullrequest.Provenance{
+		SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 		Project: pullrequest.Project{
 			Identity: "github.com/acme/stale", Path: staleRepo,
 		},
@@ -2139,6 +2167,7 @@ func testImportedWorkspaceProvenanceDiscardsAnotherRepositoryOwner(
 		},
 	}
 	current := pullrequest.Provenance{
+		SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 		Project: pullrequest.Project{
 			Identity: "github.com/acme/current", Path: currentRepo,
 		},
@@ -2200,6 +2229,7 @@ func TestProtectedAttachReleasesFenceBeforeBlockingClient(t *testing.T) {
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-34"] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Project: project, Workspace: workspace,
 			}
 			return nil
@@ -2285,6 +2315,7 @@ func TestProtectedAttachEstablishesSessionBeforeRemovalProbes(t *testing.T) {
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-guarded"] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Repository: project.Identity,
 				Project:    project, Workspace: workspace,
 			}
@@ -2384,6 +2415,7 @@ func TestRunPRAttachUsesTransferredProvenanceAliasHistory(t *testing.T) {
 	registeredInfo, ok := urlutil.CanonicalRepositoryInfo(registeredIdentity)
 	require.True(t, ok)
 	record := pullrequest.Provenance{
+		SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 		PullRequestID: "github:github.com/current/widget#33",
 		Repository:    resolvedIdentity,
 		RepositoryAliases: []string{
@@ -2474,6 +2506,7 @@ func TestRunPRAttachRejectsStaleProvenanceAgainstLiveInventory(t *testing.T) {
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-32"] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Project: project, Workspace: recorded,
 			}
 			return nil
@@ -2565,6 +2598,7 @@ func TestRunPRAttachSucceedsAfterBranchSwitchWithMatchingGeneration(t *testing.T
 				t.Context(),
 				func(records map[string]pullrequest.Provenance) error {
 					records["github:github.com/acme/widget#32"] = pullrequest.Provenance{
+						SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 						PullRequestID: "github:github.com/acme/widget#32",
 						Provider:      "github",
 						Repository:    project.Identity,
@@ -2665,6 +2699,7 @@ func TestRunPRAttachRejectsBranchSwitchWhenRecordedSessionIsUnrecognized(t *test
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-32"] = pullrequest.Provenance{
+				SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Repository: project.Identity,
 				Project:    project,
 				Workspace:  recorded,
@@ -2711,7 +2746,7 @@ func TestRunPRAttachIgnoresStaleGenerationBeforeCounting(t *testing.T) {
 	project := pullrequest.Project{Identity: live.Repository, Path: "/repos/widget"}
 	stale := live
 	stale.Generation = "fedcba9876543210fedcba9876543210"
-	record := pullrequest.Provenance{Project: project, Workspace: live}
+	record := pullrequest.Provenance{Project: project, Workspace: live, SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test"}
 	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
