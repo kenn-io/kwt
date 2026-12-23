@@ -902,29 +902,34 @@ func TestRemovalServicePreservesConfirmedSessionWhenDirtyWorktreeCannotBeRemoved
 }
 
 func TestRemovalServicePreservesNativeDirtyErrorWithoutSessionGuard(t *testing.T) {
-	repositoryPath, worktreePath := removalRepository(t, "direct-dirty")
-	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(
-		filepath.Join(worktreePath, "untracked.txt"),
-		[]byte("keep me\n"),
-		0o644,
-	))
+	for _, showUntrackedFiles := range []string{"normal", "no"} {
+		t.Run(showUntrackedFiles, func(t *testing.T) {
+			repositoryPath, worktreePath := removalRepository(t, "direct-dirty")
+			runRemovalGit(t, repositoryPath, "config", "status.showUntrackedFiles", showUntrackedFiles)
+			generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(
+				filepath.Join(worktreePath, "untracked.txt"),
+				[]byte("keep me\n"),
+				0o644,
+			))
 
-	processChecked := false
-	result, err := newFixtureRemovalService(RemovalServiceOptions{Home: t.TempDir(), ProcessGuard: func(context.Context, string) error { processChecked = true; return nil }}).Remove(
-		t.Context(),
-		RemovalRequest{
-			RepositoryPath: repositoryPath,
-			Path:           worktreePath, ExpectedGeneration: generation,
-		},
-	)
+			processChecked := false
+			result, err := newFixtureRemovalService(RemovalServiceOptions{Home: t.TempDir(), ProcessGuard: func(context.Context, string) error { processChecked = true; return nil }}).Remove(
+				t.Context(),
+				RemovalRequest{
+					RepositoryPath: repositoryPath,
+					Path:           worktreePath, ExpectedGeneration: generation,
+				},
+			)
 
-	require.Error(t, err)
-	assert.True(t, service.IsCode(err, service.RemovalFailed))
-	assert.True(t, processChecked, "native dirty refusal follows the process check")
-	assert.False(t, result.WorktreeRemoved)
-	assert.DirExists(t, worktreePath)
+			require.Error(t, err)
+			assert.True(t, service.IsCode(err, service.RemovalFailed))
+			assert.True(t, processChecked, "native dirty refusal follows the process check")
+			assert.False(t, result.WorktreeRemoved)
+			assert.DirExists(t, worktreePath)
+		})
+	}
 }
 
 func TestRemovalServiceUsesClientExpansionForProjectFence(t *testing.T) {

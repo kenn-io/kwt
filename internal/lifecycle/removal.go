@@ -369,8 +369,15 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		)
 	}
 	var commandError *gitcmd.GitError
-	isRemovalCommand := errors.As(err, &commandError) && len(commandError.Args) >= 2 &&
-		(commandError.Args[0] == "worktree" && commandError.Args[1] == "remove" || commandError.Args[0] == "branch" && (commandError.Args[1] == "-d" || commandError.Args[1] == "-D"))
+	isRemovalCommand := false
+	if errors.As(err, &commandError) {
+		args := commandError.Args
+		if len(args) > 2 && args[0] == "-c" {
+			args = args[2:]
+		}
+		isRemovalCommand = len(args) >= 2 &&
+			(args[0] == "worktree" && args[1] == "remove" || args[0] == "branch" && (args[1] == "-d" || args[1] == "-D"))
+	}
 	if isRemovalCommand || errors.Is(err, managed.ErrWorktreeCleanupIncomplete) {
 		return service.NewError(service.RemovalFailed, boundedDiagnostic(err), false, details, err)
 	}
