@@ -29,8 +29,8 @@ primary checkout and linked worktrees. Your other registered projects refresh
 in the background. Press `Escape` to view all projects together.
 
 Press `n`, type a branch name such as `feature/new-ui`, and confirm. kwt
-creates the isolated checkout and launches its tmux workspace. Press `enter` on
-any row to attach again later.
+creates the isolated checkout and selects it. Press `enter` to start its tmux
+workspace and attach, and again on any row to attach later.
 
 Essential keys:
 

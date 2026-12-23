@@ -496,10 +496,13 @@ func forgetSession(ctx context.Context, store tmuxrestore.Store, socket tmuxrest
 }
 
 // killAndForgetSession runs kill, which ends the session inspect identifies on
-// the server socketName, then drops the session from kwt's saved state. Killing a server's last session
-// stops the server, which a later save cannot tell from a reboot, so without
-// this the closed session would be offered for restore. The session is gone
-// once kill succeeds, so a failure to forget it is only reported to warn.
+// the server socketName, and drops the session from kwt's saved state. Killing
+// a server's last session stops the server, which a later save cannot tell from
+// a reboot, so without this the closed session would be offered for restore.
+//
+// The state is dropped first, because kwt can run inside the session and end
+// with it, and comes back if kill fails. A problem with the saved state never
+// stops the kill and is only reported to warn.
 func killAndForgetSession(
 	ctx context.Context,
 	socketName string,
@@ -507,25 +510,55 @@ func killAndForgetSession(
 	kill func() error,
 	warn func(error),
 ) error {
-	session, inspectErr := inspect()
-	if err := kill(); err != nil {
-		return err
-	}
-	if inspectErr != nil {
+	session, err := inspect()
+	if err != nil {
 		// tmux names no such session when it had already ended.
-		return nil
+		return kill()
 	}
-	store, err := sessionStore()
-	if err == nil {
-		var socket tmuxrestore.Socket
-		if socket, err = namedSessionSocket(cmp.Or(socketName, "default")); err == nil {
-			err = forgetSession(ctx, store, socket, session)
+	var killErr error
+	killed := false
+	err = updateSessionFiles(ctx, socketName, func(f *tmuxrestore.Files) error {
+		saved := *f
+		if f.Live != nil {
+			live := *f.Live
+			live.Sessions = slices.Clone(live.Sessions)
+			saved.Live = &live
 		}
+		saved.Restorable.Entries = slices.Clone(f.Restorable.Entries)
+		saved.Restorable.Windows = maps.Clone(f.Restorable.Windows)
+
+		f.Forget(tmuxrestore.ServerID{PID: session.ServerPID}, session.SessionID, session.Created)
+		commitErr := f.Commit()
+		killErr = kill()
+		killed = true
+		if killErr != nil {
+			f.Live, f.Restorable = saved.Live, saved.Restorable
+			return nil
+		}
+		return commitErr
+	})
+	if !killed {
+		killErr = kill()
+	}
+	if killErr != nil {
+		return killErr
 	}
 	if err != nil {
 		warn(fmt.Errorf("the session was closed but kwt may still offer to restore it: %w", err))
 	}
 	return nil
+}
+
+func updateSessionFiles(ctx context.Context, socketName string, update func(*tmuxrestore.Files) error) error {
+	store, err := sessionStore()
+	if err != nil {
+		return err
+	}
+	socket, err := namedSessionSocket(cmp.Or(socketName, "default"))
+	if err != nil {
+		return err
+	}
+	return store.WithLock(ctx, socket, update)
 }
 
 // sessionExecLockWait bounds how long a restored pane waits for the restore

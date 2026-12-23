@@ -534,6 +534,9 @@ func formatRowSync(row Row) string {
 	if pushPull, ok := formatPushPullStatus(row.Status); ok {
 		return pushPull
 	}
+	if row.HubUnavailable {
+		return "unknown"
+	}
 	return "local only"
 }
 

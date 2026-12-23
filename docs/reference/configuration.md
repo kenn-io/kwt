@@ -233,7 +233,8 @@ and `--start-session` opens never ask; they skip an untrusted file.
 path is the repository or workspace directory, or the `.kwt.toml` itself. It
 defaults to the root of the current checkout, or to the current directory outside
 a checkout. `--yes` records trust without showing the
-file. Without a terminal, the command requires `--yes`.
+file. Without a terminal, the command requires `--yes`. The dashboard never asks:
+its warning line names an untrusted file that it skipped.
 
 `kwt projects --json` and `kwt workspace list --json` report each entry's
 `config_trust`:
