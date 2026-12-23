@@ -215,8 +215,12 @@ and `--start-session` opens never ask; they skip an untrusted file.
 
 `kwt config trust [path]` shows the file and records trust if you agree. The
 path is the repository or workspace directory, or the `.kwt.toml` itself, and
-defaults to the current directory. `--yes` records trust without showing the
-file. Without a terminal, the command requires `--yes`.
+defaults to the current directory. Without a terminal, the command requires
+`--yes`, which records trust without showing the file.
+
+The prompt numbers the lines, folds long runs of blank lines, and shows invisible
+characters as codes such as `\u202e`. It cannot show a whole file over 4 KiB, so it
+does not offer to trust one. Read such a file yourself, then use `--yes`.
 
 `kwt projects --json` and `kwt workspace list --json` report each entry's
 `config_trust`:
