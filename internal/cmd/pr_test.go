@@ -2542,17 +2542,19 @@ func TestRunPRAttachRejectsStaleProvenanceAgainstLiveInventory(t *testing.T) {
 	assert.False(t, attached)
 }
 
-func TestRunPRAttachSucceedsAfterBranchSwitchWithMatchingGeneration(t *testing.T) {
+func TestRunPRAttachFollowsMatchingGeneration(t *testing.T) {
 	info, ok := urlutil.CanonicalRepositoryInfo("github.com/acme/widget")
 	require.True(t, ok)
 	for _, tc := range []struct {
 		name    string
 		guarded bool
 		detach  bool
+		move    bool
 	}{
 		{name: "unguarded branch switch", guarded: false, detach: false},
 		{name: "guarded branch switch", guarded: true, detach: false},
 		{name: "guarded detached HEAD", guarded: true, detach: true},
+		{name: "branch switch and worktree move", move: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -2609,6 +2611,13 @@ func TestRunPRAttachSucceedsAfterBranchSwitchWithMatchingGeneration(t *testing.T
 					return nil
 				},
 			))
+			if tc.move {
+				movedPath := workspacePath + "-moved"
+				runPRInspectionGit(t, repo, "worktree", "move", workspacePath, movedPath)
+				workspacePath = movedPath
+				recordedSession = tmux.WorkspaceSessionName(info, recordedBranch, workspacePath)
+				expectedSocket = tmux.ProtectedWorkspaceSocketName(recordedSession, workspacePath)
+			}
 			cfg := &models.Config{Projects: []models.Project{{
 				Repository: project.Identity,
 				Name:       project.Name,
@@ -2655,6 +2664,16 @@ func TestRunPRAttachSucceedsAfterBranchSwitchWithMatchingGeneration(t *testing.T
 				_ *models.Config,
 			) (string, error) {
 				ensuredWorkspace = got
+				// Protection of the session relies on the stored paths.
+				require.NoError(t, pullrequest.NewFileStore(prStorePath()).View(
+					t.Context(),
+					func(records map[string]pullrequest.Provenance) error {
+						stored := records["github:github.com/acme/widget#32"].Workspace
+						assert.True(t, samePRPath(workspacePath, stored.Path), stored.Path)
+						assert.Equal(t, recordedSession, stored.SessionName)
+						return nil
+					},
+				))
 				return expectedSocket, nil
 			}
 			attached := false
