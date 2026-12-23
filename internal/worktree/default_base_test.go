@@ -51,7 +51,7 @@ func TestDefaultWorktreeBaseUsesPrimaryBranch(t *testing.T) {
 			repository, err := gitadapter.OpenWorktrees(t.Context(), execution)
 			require.NoError(t, err)
 
-			base, err := defaultWorktreeBase(t.Context(), repository, execution, func(string) {})
+			base, _, err := defaultWorktreeBase(t.Context(), repository, execution, func(string) {})
 
 			require.NoError(t, err)
 			require.Equal(t, "refs/heads/trunk", base)
@@ -98,7 +98,9 @@ exec "$REAL_GIT" "$@"
 
 			require.NoError(t, createForTest(t, gitadapter.New(repo.Path), CreateOptions{Path: path, Branch: "topic", NewBranch: true}))
 
-			assert.Equal(t, gitOutput(t, origin, "rev-parse", "HEAD"), gitOutput(t, path, "rev-parse", "HEAD"))
+			want := gitOutput(t, origin, "rev-parse", "HEAD")
+			assert.Equal(t, want, gitOutput(t, path, "rev-parse", "HEAD"))
+			assert.Equal(t, want, gitOutput(t, repo.Path, "config", "branch.topic.kwtbase"), "removal relies on this record")
 			assert.Equal(t, reviewed, gitOutput(t, repo.Path, "rev-parse", "FETCH_HEAD"))
 			assert.Empty(t, gitOutput(t, repo.Path, "tag", "--list"))
 		})

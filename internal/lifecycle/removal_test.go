@@ -121,29 +121,25 @@ func TestRemovalServiceRemovesWorktreeAndRegistryRecord(t *testing.T) {
 	assert.False(t, registered)
 }
 
-// Local main is behind the fetched default branch in every case.
+// Local main is behind the fetched commit where kwt started the branch.
 func TestRemovalServiceDeletesOnlyUnusedNewBranches(t *testing.T) {
-	commit := []string{"commit", "--allow-empty", "-m", "mine"}
-	fetched := []string{"update-ref", "refs/kwt/origin/default", "HEAD"}
 	for _, tt := range []struct {
 		name    string
 		steps   [][]string
 		deleted bool
 	}{
-		{name: "never committed to", steps: [][]string{fetched}, deleted: true},
-		{name: "own commit", steps: [][]string{fetched, commit}},
-		// The fetched ref can outlive an upstream force-push, so it may be the
-		// only other place that has the commit.
-		{name: "own commit in stale default", steps: [][]string{commit, fetched}},
-		{name: "own commit after its creation record expired", steps: [][]string{
-			commit, fetched, {"reflog", "delete", "refs/heads/idea@{1}"},
-		}},
+		{name: "never committed to", deleted: true},
+		{name: "own commit", steps: [][]string{{"commit", "--allow-empty", "-m", "mine"}}},
+		{name: "made by the user to keep a commit", steps: [][]string{{"checkout", "-b", "keep"}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			repositoryPath, _ := removalRepository(t, "other")
 			runRemovalGit(t, repositoryPath, "commit", "--allow-empty", "-m", "teammate")
 			worktreePath := filepath.Join(t.TempDir(), "idea")
 			runRemovalGit(t, repositoryPath, "worktree", "add", "-b", "idea", worktreePath, "HEAD")
+			start, err := git.New(repositoryPath).RunCommand("rev-parse", "HEAD")
+			require.NoError(t, err)
+			runRemovalGit(t, repositoryPath, "config", "branch.idea.kwtbase", strings.TrimSpace(start))
 			runRemovalGit(t, repositoryPath, "reset", "--hard", "HEAD~1")
 			for _, step := range tt.steps {
 				runRemovalGit(t, worktreePath, step...)

@@ -1425,10 +1425,11 @@ process owned by the current user, removal also fails closed with that PID.
 `--force` bypasses both process checks and Git's dirty-worktree refusal.
 The CLI and TUI retain selection, output, fleet publication, and tmux-session
 cleanup; stale inventory alone never authorizes deletion.
-`-b` deletes the branch when Git considers it merged. It also deletes a new
-branch that nobody committed to, even if your local default branch is behind the
-`origin` commit where `kwt add -b` started it. This needs the branch's reflog;
-without one, Git decides. `--force-delete-branch` skips these checks.
+`-b` deletes the branch when Git considers it merged. It also deletes a branch
+that is still at the fetched `origin` commit where `kwt add -b` started it, even
+if your local default branch is behind. kwt records that commit in
+`branch.<name>.kwtbase` in the repository's Git configuration.
+`--force-delete-branch` skips these checks.
 When several worktrees are selected, kwt attempts each one and prints each
 failure as it happens. It exits `1` if any selected worktree was refused or not
 fully removed, including a removed worktree whose `-b` branch deletion failed

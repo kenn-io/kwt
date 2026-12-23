@@ -63,6 +63,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts CreateOptions) (result shared.CreateResult, err error) {
 	isolated := opts.Source != "" || !opts.NewBranch
 	var protected []string
+	var fetched string
 	var config []gitcmd.Config
 	if isolated {
 		protected = credentials.ProtectedNames(cfg)
@@ -96,7 +97,7 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 			if notice == nil {
 				notice = func(string) {}
 			}
-			req.Git.BaseRef, err = defaultWorktreeBase(ctx, repo, execution, notice)
+			req.Git.BaseRef, fetched, err = defaultWorktreeBase(ctx, repo, execution, notice)
 			if err != nil {
 				return result, err
 			}
@@ -104,7 +105,12 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 		req.Serialization = shared.CreateHookReentrant
 		result, err = repo.Create(ctx, req)
 		if errors.Is(err, shared.ErrIdentityUnavailable) && !opts.RequireGeneration && ctx.Err() == nil {
-			return result, nil
+			err = nil
+		}
+		if err == nil && fetched != "" {
+			// Removal can then delete an unused branch even when the local default
+			// branch is behind. Without the record, Git's merge check decides.
+			_, _ = execution.Runner.Output(ctx, execution.Path, "config", "--local", git.StartCommitKey(opts.Branch), fetched)
 		}
 		return result, err
 	}
@@ -145,34 +151,37 @@ const defaultFetchTimeout = 2 * time.Minute
 
 type gitRun func(ctx context.Context, args ...string) ([]byte, error)
 
-func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions, notice func(string)) (string, error) {
+// defaultWorktreeBase returns the base for a new branch. fetched is the same
+// commit when it came from origin, and empty for a local base, which can hold
+// commits that exist nowhere else.
+func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions, notice func(string)) (base, fetched string, err error) {
 	run := func(ctx context.Context, args ...string) ([]byte, error) {
 		return execution.Runner.Output(ctx, execution.Path, args...)
 	}
 	fetched, remoteErr := fetchDefaultBranch(ctx, run, notice)
 	if fetched != "" {
-		return fetched, nil
+		return fetched, fetched, nil
 	}
 	if ctx.Err() != nil {
-		return "", ctx.Err()
+		return "", "", ctx.Err()
 	}
 	local, localErr := localDefaultBranch(ctx, repo, run)
 	if ctx.Err() != nil {
-		return "", ctx.Err()
+		return "", "", ctx.Err()
 	}
 	if localErr != nil {
 		if commit, err := run(ctx, "rev-list", "--all", "--max-count=1"); err == nil && len(commit) == 0 {
-			return "", errors.New("this repository has no commits yet; make a first commit, then run kwt add again")
+			return "", "", errors.New("this repository has no commits yet; make a first commit, then run kwt add again")
 		}
 		if remoteErr == nil {
 			remoteErr = errors.New("origin is not configured")
 		}
-		return "", fmt.Errorf("could not resolve default worktree base: remote default unavailable (%w); no local main, master, or primary worktree branch (%w)", remoteErr, localErr)
+		return "", "", fmt.Errorf("could not resolve default worktree base: remote default unavailable (%w); no local main, master, or primary worktree branch (%w)", remoteErr, localErr)
 	}
 	if remoteErr != nil {
 		notice(fmt.Sprintf("warning: could not fetch origin's default branch (%s); starting from local %s", fetchFailure(remoteErr), strings.TrimPrefix(local, "refs/heads/")))
 	}
-	return local, nil
+	return local, "", nil
 }
 
 // fetchDefaultBranch returns the commit that origin's default branch names, or
@@ -211,11 +220,7 @@ func fetchDefaultBranch(ctx context.Context, run gitRun, notice func(string)) (s
 	if err != nil {
 		return "", err
 	}
-	commit := strings.TrimSpace(string(output))
-	// Branch removal compares against this ref. The new branch does not depend
-	// on it, so losing a race to another call here is harmless.
-	_, _ = run(ctx, "update-ref", git.FetchedDefaultRef, commit)
-	return commit, nil
+	return strings.TrimSpace(string(output)), nil
 }
 
 // fetchDefaultCommitBeforeGit229 serves Git versions without
