@@ -914,6 +914,28 @@ func TestPruneMergedMapsRemovalPreconditionChanges(t *testing.T) {
 	}
 }
 
+func TestPruneMergedDirtyRefusalNeverSuggestsForce(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dry run=%t", dryRun), func(t *testing.T) {
+			resetPruneMergedCommand(t)
+			pruneJSON, pruneDryRun = true, dryRun
+			candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
+			setPruneMergedInventory(candidate)
+			setPruneMergedProvider(providerForCommandCandidates(candidate))
+			dirty := &shared.ConditionError{Reason: shared.ReasonDirty, Path: candidate.Policy.Path}
+			validatePruneMergedWorktree = func(context.Context, pruneMergedCandidate) error { return dirty }
+			removePruneMergedWorktree = fakePruneMergedRemoval(func(pruneMergedCandidate) error { return dirty })
+			cmd, stdout, _ := fleetTestCommand()
+
+			assertExitCode(t, runPrune(cmd, nil), 1)
+			var report prunepolicy.Report
+			require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
+			require.Len(t, report.Outcomes, 1)
+			assert.Equal(t, "Commit or discard the changes, then retry; merged pruning has no force mode.", report.Outcomes[0].Remediation)
+		})
+	}
+}
+
 func TestPruneMergedRemovalConditionsIncludeBranchAndUpstream(t *testing.T) {
 	candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
 	candidate.ExpectedGitDir = "/projects/widget/.git/worktrees/topic"
