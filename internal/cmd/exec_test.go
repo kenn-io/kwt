@@ -45,7 +45,7 @@ func TestExecuteInWorktreeStopsWhenCommandContextIsCanceled(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-// Git sets these for an alias such as "!kwt" run in a linked worktree.
+// Git sets GIT_DIR for an alias such as "!kwt" run in a linked worktree.
 func TestExecUsesTargetRepositoryFromGitAlias(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX shell as the stay shell")
@@ -61,7 +61,6 @@ func TestExecUsesTargetRepositoryFromGitAlias(t *testing.T) {
 	t.Setenv("KWT_EXEC_LOG", log)
 	t.Setenv("SHELL", probe)
 	t.Setenv("GIT_DIR", filepath.Join(source, ".git"))
-	t.Setenv("GIT_INDEX_FILE", filepath.Join(source, ".git", "index"))
 
 	require.NoError(t, executeInWorktree(t.Context(), &models.Worktree{Path: target}, &execArgs{
 		stay: true, commandArgs: []string{probe},
