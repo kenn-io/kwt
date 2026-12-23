@@ -547,25 +547,50 @@ func (m *Manager) generateWorktreePathForRepository(
 const maxSymlinks = 255
 
 // checkGeneratedPath refuses two kinds of configured path. A symlink committed
-// to the repository would let its contents choose where kwt writes. In the
-// folder where Git keeps its worktree records, `git worktree prune` deletes
-// anything that Git does not recognize, including uncommitted files.
+// to the repository would let its contents choose where kwt writes. The Git
+// directory is for Git's own files: in its worktrees folder, `git worktree
+// prune` deletes anything that Git does not recognize, including uncommitted
+// files.
 func (m *Manager) checkGeneratedPath(path string) error {
 	commonDir, err := m.git.GetCommonDir()
 	if err != nil {
 		return fmt.Errorf("failed to check worktree path: %w", err)
 	}
+	mainPath, err := m.git.GetMainRepositoryPath()
+	if err != nil {
+		return fmt.Errorf("failed to check worktree path: %w", err)
+	}
+	// Stop at a loop of links here: checking each link starts Git processes.
+	if _, err := resolveExistingPathPrefix(path); err != nil {
+		return fmt.Errorf("failed to resolve worktree path: %w", err)
+	}
+	// Continue with the path that the links lead to. A link to a folder that
+	// does not exist yet would otherwise look like an ordinary missing name.
+	path, err = m.refuseCommittedSymlinks(path)
+	if err != nil {
+		return err
+	}
 	resolved, err := resolveExistingPathPrefix(path)
 	if err != nil {
 		return fmt.Errorf("failed to resolve worktree path: %w", err)
 	}
-	if err := m.refuseCommittedSymlinks(path); err != nil {
-		return err
+	// A bare repository's own folder is its Git directory, so only the records
+	// folder is refused there.
+	records := filepath.Join(commonDir, "worktrees")
+	folder := commonDir
+	if utils.PathKey(mainPath) == utils.PathKey(commonDir) {
+		folder = records
 	}
-	folder := filepath.Join(commonDir, "worktrees")
-	if utils.IsSameOrChildPath(resolved, folder) {
+	// Git creates the records folder with the first linked worktree. Until then
+	// the file system cannot tell whether another letter case names it.
+	name := ""
+	if below, err := filepath.Rel(commonDir, resolved); err == nil {
+		name, _, _ = strings.Cut(filepath.ToSlash(below), "/")
+	}
+	if utils.IsSameOrChildPath(resolved, folder) ||
+		utils.IsSameOrChildPath(resolved, records) || strings.EqualFold(name, "worktrees") {
 		return &RefusedPathError{message: fmt.Sprintf(
-			"basedir leads to a folder where Git can delete worktrees: %s (change it in [worktree] or [[repository_settings]])",
+			"basedir leads to a folder that Git keeps for its own files: %s (change it in [worktree] or [[repository_settings]])",
 			folder,
 		)}
 	}
@@ -574,11 +599,11 @@ func (m *Manager) checkGeneratedPath(path string) error {
 
 // refuseCommittedSymlinks follows path one name at a time, as the operating
 // system does. A user's own link can lead to a committed one, so checking only
-// the names in path would miss it.
-func (m *Manager) refuseCommittedSymlinks(path string) error {
+// the names in path would miss it. It returns path without symlinks.
+func (m *Manager) refuseCommittedSymlinks(path string) (string, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
-		return fmt.Errorf("failed to check worktree path: %w", err)
+		return "", fmt.Errorf("failed to check worktree path: %w", err)
 	}
 	separator := string(filepath.Separator)
 	split := func(path string) []string { return strings.Split(filepath.ToSlash(path), "/") }
@@ -594,28 +619,28 @@ func (m *Manager) refuseCommittedSymlinks(path string) error {
 		next := filepath.Join(current, name)
 		info, err := os.Lstat(next)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("failed to check worktree path: %w", err)
+			return "", fmt.Errorf("failed to check worktree path: %w", err)
 		}
 		if err != nil || info.Mode()&os.ModeSymlink == 0 {
 			current = next
 			continue
 		}
 		if links++; links > maxSymlinks {
-			return fmt.Errorf("failed to check worktree path: too many symlinks in %s", path)
+			return "", fmt.Errorf("failed to check worktree path: too many symlinks in %s", path)
 		}
 		committed, err := m.git.IsCommittedSymlink(next)
 		if err != nil {
-			return fmt.Errorf("failed to check worktree path: %w", err)
+			return "", fmt.Errorf("failed to check worktree path: %w", err)
 		}
 		if committed {
-			return &RefusedPathError{message: fmt.Sprintf(
+			return "", &RefusedPathError{message: fmt.Sprintf(
 				"basedir goes through a symlink that the repository commits: %s (change it in [worktree] or [[repository_settings]])",
 				next,
 			)}
 		}
 		target, err := os.Readlink(next)
 		if err != nil {
-			return fmt.Errorf("failed to check worktree path: %w", err)
+			return "", fmt.Errorf("failed to check worktree path: %w", err)
 		}
 		targetVolume := filepath.VolumeName(target)
 		if targetVolume != "" || os.IsPathSeparator(target[0]) {
@@ -623,7 +648,7 @@ func (m *Manager) refuseCommittedSymlinks(path string) error {
 		}
 		names = append(split(target[len(targetVolume):]), names...)
 	}
-	return nil
+	return current, nil
 }
 
 func encodeBranchForWorktreePath(branch string) string {
@@ -881,6 +906,8 @@ func ensurePathWithinBase(baseDir, path string) error {
 	return fmt.Errorf("generated worktree path %s is outside worktree base %s", path, baseDir)
 }
 
+// resolveExistingPathPrefix resolves symlinks in the part of rawPath that
+// exists, and spells that part as the volume stores it.
 func resolveExistingPathPrefix(rawPath string) (string, error) {
 	absPath, err := filepath.Abs(rawPath)
 	if err != nil {
@@ -888,7 +915,7 @@ func resolveExistingPathPrefix(rawPath string) (string, error) {
 	}
 
 	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
-		return resolved, nil
+		return utils.StoredPath(resolved), nil
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
@@ -905,6 +932,7 @@ func resolveExistingPathPrefix(rawPath string) (string, error) {
 
 		resolved, err := filepath.EvalSymlinks(current)
 		if err == nil {
+			resolved = utils.StoredPath(resolved)
 			for i := len(missingParts) - 1; i >= 0; i-- {
 				resolved = filepath.Join(resolved, missingParts[i])
 			}

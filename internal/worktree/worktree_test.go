@@ -1433,31 +1433,42 @@ func TestPreparePathResolvesRepositoryBaseDir(t *testing.T) {
 }
 
 // Git deletes unknown folders in a Git directory's worktrees folder when it
-// prunes, and a bare repository's root is its Git directory.
+// prunes. A bare repository's root is its Git directory, so other folders there
+// are allowed.
 func TestPreparePathRejectsFolderGitPrunes(t *testing.T) {
 	// The common directory from Git has no symlinks or Windows short names.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	repo := filepath.Join(root, "repo")
 	bare := filepath.Join(root, "bare.git")
-	link := filepath.Join(root, "link")
 	require.NoError(t, os.MkdirAll(filepath.Join(bare, "worktrees"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".git"), 0o755))
+	_, err = os.Stat(filepath.Join(root, "BARE.GIT"))
+	ignoresCase := err == nil
 	checkoutGit := &mockGit{repoPath: repo}
 	bareGit := &mockGit{repoPath: bare, commonDir: bare}
 	for _, tc := range []struct {
 		name, global, repository, template, want string
 		git                                      *mockGit
+		needsIgnoredCase                         bool
 	}{
 		{name: "relative", repository: "./worktrees", git: bareGit},
 		{name: "absolute", repository: filepath.Join(bare, "worktrees"), git: bareGit},
 		{name: "global basedir", global: filepath.Join(bare, "worktrees"), git: bareGit},
 		{name: "naming template", repository: ".", template: "worktrees/{{.Branch}}", git: bareGit},
 		{name: "Git directory of a checkout", repository: ".git/worktrees", git: checkoutGit},
+		{name: "other folder in the Git directory of a checkout", repository: ".git/refs/tags", git: checkoutGit},
+		{name: "letter case", repository: "./WORKTREES", git: bareGit},
+		{name: "letter case of a bare root", repository: filepath.Join(root, "BARE.GIT", "worktrees"), git: bareGit, needsIgnoredCase: true},
+		{name: "letter case of a Git directory", repository: ".GIT/refs/tags", git: checkoutGit, needsIgnoredCase: true},
 		{name: "bare root", repository: ".", want: filepath.Join(bare, "topic"), git: bareGit},
 		{name: "beside bare root", repository: "../wt", want: filepath.Join(root, "wt", "topic"), git: bareGit},
 		{name: "similar name", repository: "./worktrees-mine", want: filepath.Join(bare, "worktrees-mine", "topic"), git: bareGit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.needsIgnoredCase && !ignoresCase {
+				t.Skip("needs a file system that ignores letter case")
+			}
 			manager := newMockManager(tc.git, &models.Config{
 				Worktree: models.WorktreeConfig{
 					BaseDir: cmp.Or(tc.global, filepath.Join(root, "global")), AutoMkdir: true,
@@ -1475,22 +1486,35 @@ func TestPreparePathRejectsFolderGitPrunes(t *testing.T) {
 			}
 			_, refused := errors.AsType[*RefusedPathError](err)
 			require.True(t, refused, "got %v", err)
-			assert.NoDirExists(t, repo)
+			entries, err := os.ReadDir(filepath.Join(repo, ".git"))
+			require.NoError(t, err)
+			assert.Empty(t, entries)
 		})
 	}
 
-	t.Run("symlink", func(t *testing.T) {
-		if err := os.Symlink(bare, link); err != nil {
-			t.Skipf("symlinks: %v", err)
-		}
-		manager := newMockManager(bareGit, &models.Config{
-			Worktree: models.WorktreeConfig{BaseDir: filepath.Join(link, "worktrees")},
-			Naming:   models.NamingConfig{Template: "{{.Branch}}"},
+	for name, tc := range map[string]struct {
+		target, below string
+		git           *mockGit
+	}{
+		"symlink": {target: bare, below: "worktrees", git: bareGit},
+		"symlink to a folder that Git has not created": {
+			target: filepath.Join(repo, ".git", "worktrees"), git: checkoutGit,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(tc.target, link); err != nil {
+				t.Skipf("symlinks: %v", err)
+			}
+			manager := newMockManager(tc.git, &models.Config{
+				Worktree: models.WorktreeConfig{BaseDir: filepath.Join(link, tc.below)},
+				Naming:   models.NamingConfig{Template: "{{.Branch}}"},
+			})
+			_, err := manager.PreparePath("", "topic")
+			_, refused := errors.AsType[*RefusedPathError](err)
+			assert.True(t, refused, "got %v", err)
 		})
-		_, err := manager.PreparePath("", "topic")
-		_, refused := errors.AsType[*RefusedPathError](err)
-		assert.True(t, refused, "got %v", err)
-	})
+	}
 }
 
 func TestPreparePathRefusesCommittedSymlink(t *testing.T) {
@@ -1508,14 +1532,19 @@ func TestPreparePathRefusesCommittedSymlink(t *testing.T) {
 		{name: "outside from a linked worktree", basedir: "./worktrees", link: "worktrees", target: outside, fromLinkedWorktree: true, refused: true},
 		{name: "into Git refs", basedir: "./worktrees", link: "worktrees", target: ".git/refs/tags", refused: true},
 		{name: "parent folder", basedir: "./parent/worktrees", link: "parent", target: outside, refused: true},
-		{name: "naming folder", basedir: ".", link: "named", target: ".git/refs/tags", refused: true},
+		{name: "naming folder", basedir: ".", link: "named", target: ".", refused: true},
 		{name: "path with pattern characters", basedir: "./w[o]*", link: "w[o]*", target: outside, refused: true},
 		{name: "absolute basedir", basedir: "{repo}/worktrees", link: "worktrees", target: outside, refused: true},
+		{name: "checkout in another letter case", basedir: "{REPO}/worktrees", link: "worktrees", target: outside, refused: true},
 		{name: "own untracked link", basedir: "./worktrees", link: "worktrees", target: outside, untracked: true},
 		{name: "unrelated committed link", basedir: "./elsewhere", link: "worktrees", target: outside},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := NewTestRepository(t).Path
+			otherCase := strings.ToUpper(repo)
+			if _, err := os.Stat(otherCase); err != nil && strings.Contains(tc.basedir, "{REPO}") {
+				t.Skip("needs a file system that ignores letter case")
+			}
 			directory := repo
 			// This checkout does not have the link.
 			if tc.fromLinkedWorktree {
@@ -1531,7 +1560,7 @@ func TestPreparePathRefusesCommittedSymlink(t *testing.T) {
 				Worktree: models.WorktreeConfig{BaseDir: t.TempDir(), AutoMkdir: true},
 				Naming:   models.NamingConfig{Template: "named/{{.Branch}}"},
 				RepositorySettings: []models.RepositorySetting{{
-					Repository: "**", BaseDir: strings.ReplaceAll(tc.basedir, "{repo}", repo),
+					Repository: "**", BaseDir: strings.NewReplacer("{repo}", repo, "{REPO}", otherCase).Replace(tc.basedir),
 				}},
 			})
 
@@ -1600,7 +1629,7 @@ func TestPreparePathChecksRelativePath(t *testing.T) {
 		t.Skip("symlinks need POSIX")
 	}
 	repo := NewTestRepository(t).Path
-	require.NoError(t, os.Symlink(".git/refs/tags", filepath.Join(repo, "named")))
+	require.NoError(t, os.Symlink(".", filepath.Join(repo, "named")))
 	gitOutput(t, repo, "add", "named")
 	t.Chdir(repo)
 	manager := New(git.New(repo), &models.Config{
@@ -1612,7 +1641,7 @@ func TestPreparePathChecksRelativePath(t *testing.T) {
 
 	_, refused := errors.AsType[*RefusedPathError](err)
 	assert.True(t, refused, "got %v", err)
-	assert.NoDirExists(t, filepath.Join(repo, ".git/refs/tags/folder"))
+	assert.NoDirExists(t, filepath.Join(repo, "folder"))
 }
 
 func TestPreparePathStopsAtSymlinkLoop(t *testing.T) {

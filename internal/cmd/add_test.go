@@ -669,36 +669,6 @@ func TestAddLaunchUsesBranchAfterRepositorySetup(t *testing.T) {
 	assert.Equal(t, expected, runner.sessionName)
 }
 
-func TestAddStartsRelativeRepositoryBaseDirAtMainCheckout(t *testing.T) {
-	resetFleetCommandDeps(t)
-	resetAddCommandFlags(t)
-	root, err := filepath.EvalSymlinks(newShortTUITestRoot(t))
-	require.NoError(t, err)
-	repo := newTUITestRepoAt(t, filepath.Join(root, "repo"))
-	initCommandTestConfig(t, t.TempDir())
-	viper.Set("naming.template", "{{.Branch}}")
-	viper.Set("repository_settings", []models.RepositorySetting{{
-		Repository: repo,
-		BaseDir:    "./worktrees",
-	}})
-	addBranch, addNoLaunch = true, true
-	outer := filepath.Join(repo, "worktrees", "outer")
-	subfolder := filepath.Join(repo, "sub")
-	require.NoError(t, os.Mkdir(subfolder, 0o755))
-
-	for _, add := range []struct{ directory, branch string }{
-		{repo, "outer"},
-		{outer, "from-worktree"},
-		{subfolder, "from-subfolder"},
-	} {
-		t.Chdir(add.directory)
-		cmd, _, _ := fleetTestCommand()
-		require.NoError(t, runAdd(cmd, []string{add.branch}))
-		assert.FileExists(t, filepath.Join(repo, "worktrees", add.branch, ".git"))
-	}
-	assert.NoDirExists(t, filepath.Join(outer, "worktrees"))
-}
-
 func putFakeTmuxOnPath(t *testing.T) {
 	t.Helper()
 

@@ -226,11 +226,14 @@ setup_commands = [
 another worktree. If `basedir` is inside the checkout, tell Git to ignore it. For
 the example above, add `worktrees/` to `.gitignore`.
 
+kwt refuses to create a worktree inside the repository's Git directory, such as
+`.git` or `.bare`, when any `basedir` leads there, relative or absolute. Git
+keeps its own files there and can delete worktrees placed among them.
+
 In a bare repository without a main checkout, a relative `basedir` starts at the
-repository's own folder. `./worktrees` is then the folder where Git keeps its own
-records, and Git can delete worktrees placed there. kwt refuses to create a
-worktree in that folder when any `basedir` leads to it, relative or absolute. Use
-a folder outside it, such as `../worktrees`.
+repository's own folder, which is also its Git directory. There kwt refuses only
+the `worktrees` folder, in any letter case, so `./worktrees` does not work. Use
+another folder, such as `../worktrees`.
 
 kwt also refuses a `basedir` that goes through a symlink committed to the
 repository, because the repository's contents would then choose where kwt writes.
