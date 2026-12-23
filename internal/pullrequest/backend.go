@@ -334,7 +334,8 @@ func validatePushDestination(
 		) {
 		return errors.New("pull-request push remote targets a different repository")
 	}
-	if strings.EqualFold(pushInfo.Host, sourceInfo.Host) {
+	if strings.EqualFold(pushInfo.Host, sourceInfo.Host) ||
+		EqualRepositoryIdentity(pushInfo.FullPath, sourceInfo.FullPath) {
 		return nil
 	}
 

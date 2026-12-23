@@ -131,6 +131,7 @@ func TestCanonicalRepositoryIdentityFromRemote(t *testing.T) {
 		{name: "scp alias remote without suffix", raw: "workgit:org/repo", wantOK: true, want: "workgit/org/repo"},
 		{name: "scp remote with user", raw: "git@github.com:org/repo.git", wantOK: true, want: "github.com/org/repo"},
 		{name: "https remote", raw: "https://github.com/org/repo.git", wantOK: true, want: "github.com/org/repo"},
+		{name: "GitHub SSH address keeps its own identity", raw: "ssh://git@ssh.github.com:443/org/repo.git", wantOK: true, want: "ssh.github.com:443/org/repo"},
 		{name: "ssh scheme dotless host", raw: "ssh://localhost/user/repo", wantOK: true, want: "localhost/user/repo"},
 		{name: "dotted slug without scheme is a relative path", raw: "github.com/org/repo", wantOK: false},
 		{

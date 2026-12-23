@@ -500,7 +500,8 @@ control-path quoting or the SSH/SFTP `-p` versus `-P` distinction.
 
 When `kwt add -b` creates a branch, it fetches `origin` and starts from its
 default branch. If that remote base is unavailable, it falls back to local
-`main`, then `master`, then the branch checked out in the primary worktree.
+`main`, then `master`, then the branch checked out in the primary worktree. Kwt
+does not fetch a remote with another name in place of `origin`.
 
 To start at the current checkout's `HEAD` and bring selected changes along,
 pass `--take` with `-b` (repeatable):
@@ -1724,7 +1725,8 @@ directory itself; Kwt registers its checked-out `main/` worktree and excludes
 the `.bare/` control directory from worktree inventory. Repeating the command
 updates the existing entry rather than adding a duplicate. Registration changes
 serialize with protected project operations across both the old and new
-repository identities.
+repository identities. If the repository has remotes but none called `origin`,
+registration succeeds and prints a warning on stderr that kwt needs one.
 
 Machine callers use `kwt projects remove <exact-registered-path>
 --expected-repository <identity> --expected-registration <fingerprint> --json`
@@ -1835,8 +1837,8 @@ path, branch, and repository identity.
 
 ### Repository identity fallback
 
-A repository's `repository` slug is derived from its origin remote
-(`host/owner/name`). A repository with no usable remote instead gets a
+A repository's `repository` slug is derived from its remote called `origin`
+(`host/owner/name`). A repository without a usable `origin` instead gets a
 deterministic path-based fallback of the form `local/<absolute-path>` (path
 separators normalized to `/`). Every surface that reports repository identity,
 including `kwt list --json`, `kwt list -g --json` discovery, and

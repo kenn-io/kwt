@@ -1210,7 +1210,7 @@ func prepareGuardedPRImportProject(
 		return pullrequest.Project{}, err
 	}
 	if !samePRPath(selected.Path, expected.Effective.Path) ||
-		!lifecycle.EqualProjectIdentity(selected.Identity, expectedIdentity) {
+		!pullrequest.EqualRepositoryIdentity(selected.Identity, expectedIdentity) {
 		return pullrequest.Project{}, changedPRImportRegistration(nil)
 	}
 	selected.Identity = expectedIdentity
@@ -1418,12 +1418,18 @@ func resolvePRProject(cfg *models.Config, selector string) (pullrequest.Project,
 		return validatePRProject(pullrequest.Project{Identity: info.FullPath, Name: info.Repository, Path: mainPath})
 	}
 
+	var sameRepository *models.Project
 	for _, candidate := range cfg.Projects {
-		identity := publishableProjectRepository(candidate)
-		if pullrequest.EqualRepositoryIdentity(selector, identity) {
-			candidate.Repository = identity
+		candidate.Repository = publishableProjectRepository(candidate)
+		if lifecycle.EqualProjectIdentity(selector, candidate.Repository) {
 			return prProjectFromModel(candidate)
 		}
+		if sameRepository == nil && pullrequest.EqualRepositoryIdentity(selector, candidate.Repository) {
+			sameRepository = &candidate
+		}
+	}
+	if sameRepository != nil {
+		return prProjectFromModel(*sameRepository)
 	}
 	var nameMatches []models.Project
 	for _, candidate := range cfg.Projects {
@@ -1480,11 +1486,18 @@ func prProjectFromModel(project models.Project) (pullrequest.Project, error) {
 }
 
 func validatePRProject(project pullrequest.Project) (pullrequest.Project, error) {
-	info, ok := urlutil.CanonicalRepositoryInfo(project.Identity)
+	info, ok := urlutil.CanonicalRepositoryInfo(urlutil.NormalizeGitHubAuthority(project.Identity))
 	if !ok || !strings.EqualFold(info.Host, "github.com") {
+		message := fmt.Sprintf("project %q is not a supported github.com repository", project.Identity)
+		if hint := pullrequest.SSHAliasHint(project.Identity); hint != "" {
+			message += ". " + hint
+		} else if project.Path != "" {
+			if missing := missingOriginMessage(gitadapter.New(project.Path)); missing != "" {
+				message = missing
+			}
+		}
 		return pullrequest.Project{}, pullrequest.NewError(
-			pullrequest.CodeUnsupportedProvider,
-			fmt.Sprintf("project %q is not a supported github.com repository", project.Identity), false, nil)
+			pullrequest.CodeUnsupportedProvider, message, false, nil)
 	}
 	project.Identity = pullrequest.NormalizeRepositoryIdentity(info.FullPath)
 	if strings.TrimSpace(project.Path) == "" {

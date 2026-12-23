@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -163,9 +164,9 @@ func OpaqueID(repository string, number int) string {
 
 // NormalizeRepositoryIdentity returns the stable provider identity used for
 // comparisons and persistence. GitHub owner and repository names are
-// case-insensitive.
+// case-insensitive, and its SSH addresses name the same repositories.
 func NormalizeRepositoryIdentity(identity string) string {
-	identity = strings.TrimSpace(identity)
+	identity = repositoryurl.NormalizeGitHubAuthority(strings.TrimSpace(identity))
 	if strings.HasPrefix(strings.ToLower(identity), "github.com/") {
 		return strings.ToLower(identity)
 	}
@@ -174,4 +175,16 @@ func NormalizeRepositoryIdentity(identity string) string {
 
 func EqualRepositoryIdentity(left, right string) bool {
 	return NormalizeRepositoryIdentity(left) == NormalizeRepositoryIdentity(right)
+}
+
+// SSHAliasHint names the setting that lets kwt treat a clone made through an
+// SSH host alias as a GitHub repository. It is empty when identity has no host.
+func SSHAliasHint(identity string) string {
+	host, path, ok := strings.Cut(identity, "/")
+	if !ok || repositoryurl.IsPathFallbackIdentity(identity) {
+		return ""
+	}
+	return fmt.Sprintf(
+		"If %s is an SSH alias for GitHub, set repository = %q for this project under [[projects]] in the kwt configuration.",
+		host, "github.com/"+path)
 }
