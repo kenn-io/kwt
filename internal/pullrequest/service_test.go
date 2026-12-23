@@ -1476,3 +1476,31 @@ func itoa(value int) string {
 	}
 	return string(buf[i:])
 }
+
+// Git keeps a checkout's generation when it moves. Forgetting the import would
+// let its contributor files open as an ordinary worktree.
+func TestImportRecognizesAMovedCheckout(t *testing.T) {
+	provider := &fakeProvider{prs: []PullRequest{testPR(44, false)}}
+	backend := newFakeBackend()
+	store := newMemoryStore()
+	service := newTestService(provider, backend, store)
+	first, err := service.Import(t.Context(), testProject(), "44")
+	require.NoError(t, err)
+	require.NotEmpty(t, first.Workspace.Generation)
+	require.Len(t, backend.workspaces, 1)
+	backend.workspaces[0].Path = "/worktrees/moved"
+
+	listed, err := service.List(t.Context(), testProject(), "open")
+	require.NoError(t, err)
+	require.True(t, listed[0].Imported)
+	assert.Equal(t, "/worktrees/moved", listed[0].Workspace.Path)
+	again, err := service.Import(t.Context(), testProject(), "44")
+
+	require.NoError(t, err)
+	assert.Equal(t, ImportExisting, again.Status)
+	assert.Equal(t, 1, backend.createCalls)
+	assert.Equal(t, models.TmuxAttachProtected, again.Workspace.TmuxAttachMode)
+	record := store.records[testPR(44, false).ID].Workspace
+	assert.Equal(t, "/worktrees/moved", record.Path)
+	assert.Equal(t, first.Workspace.Generation, record.Generation)
+}

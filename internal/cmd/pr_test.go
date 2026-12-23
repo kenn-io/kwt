@@ -2920,6 +2920,27 @@ func TestProtectedWorkspaceOpenUsesPlatformPathIdentity(t *testing.T) {
 	assert.Contains(t, err.Error(), "protected pull-request workspace")
 }
 
+func TestProtectedWorkspaceOpenCoversFoldersInsideAnImport(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	repo := newTUITestRepo(t)
+	imported := filepath.Join(t.TempDir(), "pr-1")
+	runTUITestGit(t, repo, "worktree", "add", "-b", "pr-1", imported)
+	generation := ensureTestGeneration(t, repo, imported)
+	inside := filepath.Join(imported, "docs", "guide")
+	require.NoError(t, os.MkdirAll(inside, 0o755))
+	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
+		records["record"] = pullrequest.Provenance{Number: 1, Workspace: pullrequest.Workspace{Path: imported, Generation: generation}}
+		return nil
+	}))
+
+	require.ErrorContains(t, rejectProtectedWorkspaceOpen(t.Context(), inside, ""), "kwt pr attach "+imported)
+	require.NoError(t, rejectProtectedWorkspaceOpen(t.Context(), repo, ""), "another checkout stays ordinary")
+
+	moved := filepath.Join(t.TempDir(), "moved")
+	runTUITestGit(t, repo, "worktree", "move", imported, moved)
+	require.ErrorContains(t, rejectProtectedWorkspaceOpen(t.Context(), filepath.Join(moved, "docs"), ""), "kwt pr import 1")
+}
+
 func TestProtectedWorkspaceOpenRecognizesMovedWorkspaceByGeneration(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
 	originalPath := "/worktrees/original"

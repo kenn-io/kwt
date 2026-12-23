@@ -891,12 +891,12 @@ func rejectProtectedWorkspaceOpen(
 	workspacePath string,
 	liveGeneration string,
 ) error {
-	var recordedWorkspaces []pullrequest.Workspace
+	var recorded []pullrequest.Provenance
 	err := pullrequest.NewFileStore(prStorePath()).View(
 		ctx,
 		func(records map[string]pullrequest.Provenance) error {
 			for _, record := range records {
-				recordedWorkspaces = append(recordedWorkspaces, record.Workspace)
+				recorded = append(recorded, record)
 			}
 			return nil
 		},
@@ -907,12 +907,12 @@ func rejectProtectedWorkspaceOpen(
 			err,
 		)
 	}
-	if len(recordedWorkspaces) == 0 {
+	if len(recorded) == 0 {
 		return nil
 	}
 	pathMatched := false
-	for _, workspace := range recordedWorkspaces {
-		pathMatched = pathMatched || samePRPath(workspace.Path, workspacePath)
+	for _, record := range recorded {
+		pathMatched = pathMatched || samePRPath(record.Workspace.Path, workspacePath)
 	}
 	if pathMatched {
 		liveGeneration, err = readPRWorkspaceGeneration(
@@ -934,7 +934,8 @@ func rejectProtectedWorkspaceOpen(
 			)
 		}
 	}
-	for _, workspace := range recordedWorkspaces {
+	for _, record := range recorded {
+		workspace := record.Workspace
 		generationMatch := workspace.Generation != "" &&
 			workspace.Generation == liveGeneration
 		legacyPathMatch := workspace.Generation == "" &&
@@ -942,12 +943,45 @@ func rejectProtectedWorkspaceOpen(
 		if !generationMatch && !legacyPathMatch {
 			continue
 		}
+		return protectedWorkspaceOpenError(record, workspacePath)
+	}
+	return rejectProtectedAncestor(workspacePath, recorded)
+}
+
+// rejectProtectedAncestor covers a folder inside an import, such as a directory
+// workspace. Every checkout above the folder counts, since one can contain
+// another.
+func rejectProtectedAncestor(workspacePath string, recorded []pullrequest.Provenance) error {
+	for folder := utils.CanonicalPath(workspacePath); ; folder = filepath.Dir(folder) {
+		if _, err := os.Lstat(filepath.Join(folder, ".git")); err == nil {
+			generation, err := readPRWorkspaceGeneration(folder, folder)
+			for _, record := range recorded {
+				workspace := record.Workspace
+				atPath := samePRPath(workspace.Path, folder)
+				if err != nil && atPath && (workspace.Generation != "" || !errors.Is(err, shared.ErrWorktreeGenerationNotFound)) {
+					return fmt.Errorf("failed to verify live generation for pull-request workspace: %w", err)
+				}
+				if workspace.Generation != "" && workspace.Generation == generation || workspace.Generation == "" && atPath {
+					return protectedWorkspaceOpenError(record, folder)
+				}
+			}
+		}
+		if folder == filepath.Dir(folder) {
+			return nil
+		}
+	}
+}
+
+// protectedWorkspaceOpenError names the command that opens the import. A moved
+// one needs its record updated first.
+func protectedWorkspaceOpenError(record pullrequest.Provenance, path string) error {
+	if record.Number > 0 && !samePRPath(record.Workspace.Path, path) {
 		return fmt.Errorf(
-			"protected pull-request workspaces must be opened with kwt pr attach %s",
-			workspacePath,
+			"protected pull-request workspace moved from %s to %s; run kwt pr import %d to record that, then kwt pr attach %s",
+			record.Workspace.Path, path, record.Number, path,
 		)
 	}
-	return nil
+	return fmt.Errorf("protected pull-request workspaces must be opened with kwt pr attach %s", path)
 }
 
 func defaultInspectPRProjectClone(

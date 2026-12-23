@@ -1213,7 +1213,10 @@ func attachMergedProvenance(
 	pathMatches := 0
 	for _, key := range keys {
 		record := records[key]
-		if !samePRPath(record.Workspace.Path, candidate.Policy.Path) {
+		// A moved import keeps its generation. The policy then refuses to prune
+		// it, because its recorded path is wrong.
+		moved := record.Workspace.Generation != "" && record.Workspace.Generation == candidate.Policy.Generation
+		if !moved && !samePRPath(record.Workspace.Path, candidate.Policy.Path) {
 			continue
 		}
 		if !provenanceGenerationMatches(

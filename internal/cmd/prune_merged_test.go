@@ -1089,6 +1089,18 @@ func TestAttachMergedProvenanceIgnoresMismatchedGeneration(t *testing.T) {
 	assert.Nil(t, candidate.InitialOutcome)
 }
 
+func TestAttachMergedProvenanceFindsAMovedCheckout(t *testing.T) {
+	candidate := commandMergedCandidate("/worktrees/moved", "head-sha")
+	candidate.Policy.Generation = "fedcba9876543210fedcba9876543210"
+	record := commandMergedProvenance(candidate)
+	record.Workspace.Path = "/worktrees/original"
+	record.Workspace.Generation = candidate.Policy.Generation
+
+	attachMergedProvenance(&candidate, map[string]pullrequest.Provenance{"moved": record})
+
+	require.NotNil(t, candidate.Policy.Provenance, "it must not pass as an ordinary worktree")
+}
+
 func TestAttachMergedProvenanceAcceptsLegacyGeneration(t *testing.T) {
 	candidate := commandMergedCandidate("/worktrees/legacy", "head-sha")
 	record := commandMergedProvenance(candidate)

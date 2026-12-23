@@ -471,7 +471,9 @@ delegates remote selection, fetch, no-checkout worktree creation,
 materialization, and push routing to Kit. If the recorded worktree was removed
 but its branch was preserved, another import creates a disambiguated branch
 and updates the PR's provenance to the new worktree. The preserved branch is
-left untouched. When the source branch is reachable, plain `git push` updates
+left untouched. If you moved the worktree, import it again to record its new
+path. Until then, kwt still treats it as an import and does not open it, or a
+folder inside it, as an ordinary workspace. When the source branch is reachable, plain `git push` updates
 exactly the PR's original head branch. If Kit cannot establish that exact fork
 tracking, or KWT cannot validate it, import fails and rolls back the worktree
 instead of leaving a checkout whose plain push could fall back to the base
