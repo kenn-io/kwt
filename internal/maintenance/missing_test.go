@@ -41,6 +41,11 @@ func TestDoctorFixPrunesOnlyDeletedWorktrees(t *testing.T) {
 					return os.RemoveAll(path)
 				}},
 				{name: "staged", kept: true, lose: func(path string) error { stage(path); return os.RemoveAll(path) }},
+				{name: "detached", kept: true, lose: func(path string) error {
+					runMaintenanceGit(t, path, "checkout", "--detach")
+					runMaintenanceGit(t, path, "commit", "--allow-empty", "-m", "work")
+					return os.RemoveAll(path)
+				}},
 				{name: "renamed", kept: true, lose: func(path string) error { stage(path); return os.Rename(path, path+"-better") }},
 				{name: "replaced", kept: true, lose: os.RemoveAll},
 				{name: "moved", kept: true, lose: func(path string) error { return os.Rename(path, at("replaced")) }},

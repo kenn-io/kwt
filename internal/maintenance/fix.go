@@ -128,7 +128,8 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 			if condition.Retained == nil {
 				confirmedAbsent := true
 				for _, entry := range condition.Expected {
-					if entry == nil {
+					// These records also stay with a Git record that was kept.
+					if entry == nil || blocked[pathKey(entry.Path)] {
 						confirmedAbsent = false
 						break
 					}
