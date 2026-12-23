@@ -271,9 +271,11 @@ safety-critical endpoint and attachment policy.
 registered project name, or its absolute canonical main-repository path.
 Identity and unique-name matching take precedence over path matching; relative
 and symlinked path selectors are rejected. `--project` may be omitted when the
-command runs inside the desired repository. If an identity or name matches
+command runs inside the desired repository. If a display name identifies
 multiple projects, kwt returns `repository_mismatch`; callers must use the
-path. `--state` accepts `open`, `closed`, or `all` and defaults to `open`.
+repository identity or path. `--state` accepts `open`, `closed`, or `all` and
+defaults to `open`. When several registered clones share an identity, select one
+by path.
 
 Before listing or importing pull requests, kwt resolves the selected repository
 through GitHub and uses the current canonical identity for the provider request,
