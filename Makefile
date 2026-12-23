@@ -117,6 +117,12 @@ clean:
 	@rm -rf $(BUILD_DIR)
 	@rm -f coverage.out coverage.html
 
+.PHONY: clean-worktree
+## clean-worktree: Clean build files and worktree-local dependencies
+clean-worktree: clean
+	@rm -f custom-gcl
+	@rm -rf docs/.venv docs/site
+
 ## test: Run tests
 test:
 	@echo "Running tests..."
