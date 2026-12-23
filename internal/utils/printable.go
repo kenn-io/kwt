@@ -2,6 +2,7 @@ package utils
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -42,3 +43,19 @@ func escapeInvisible(text string, keepLayout bool) string {
 	}
 	return b.String()
 }
+
+// PrintableFrame is PrintableText for a rendered screen: it also keeps the
+// color and style sequences. No other terminal sequence belongs in one.
+func PrintableFrame(frame string) string {
+	var b strings.Builder
+	last := 0
+	for _, style := range styleSequence.FindAllStringIndex(frame, -1) {
+		b.WriteString(PrintableText(frame[last:style[0]]))
+		b.WriteString(frame[style[0]:style[1]])
+		last = style[1]
+	}
+	b.WriteString(PrintableText(frame[last:]))
+	return b.String()
+}
+
+var styleSequence = regexp.MustCompile("\x1b\\[[0-9;:]*m")

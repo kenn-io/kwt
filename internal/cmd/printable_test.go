@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/kwt/internal/maintenance"
 	"go.kenn.io/kwt/internal/ui"
 	"go.kenn.io/kwt/pkg/models"
+	"go.kenn.io/kwt/service"
 )
 
 // Git accepts these characters in a branch name: a C1 control that starts a
@@ -32,6 +33,30 @@ func TestCommandErrorsAreSafeToPrint(t *testing.T) {
 	var coded interface{ ExitCode() int }
 	require.ErrorAs(t, err, &coded, "the exit status survives")
 	assert.Equal(t, 7, coded.ExitCode())
+}
+
+func TestErrorsBeforeACommandRunsAreSafeToPrint(t *testing.T) {
+	fail := func(*cobra.Command, []string) error { return errors.New("cannot read " + deceptiveName) }
+	for name, command := range map[string]*cobra.Command{
+		"hook":        {Use: "open", RunE: func(*cobra.Command, []string) error { return nil }, PreRunE: fail},
+		"parent hook": {Use: "open", RunE: func(*cobra.Command, []string) error { return nil }, PersistentPreRunE: fail},
+		"arguments":   {Use: "open", RunE: func(*cobra.Command, []string) error { return nil }, Args: fail},
+		"printed directly": {Use: "open", RunE: func(cmd *cobra.Command, _ []string) error {
+			return writeCommandFailure(cmd, service.Descriptor{Code: service.Internal, Message: deceptiveName}, 1, false, "open")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := &cobra.Command{Use: "kwt", SilenceUsage: true}
+			root.AddCommand(command)
+			printErrorsSafely(root)
+			var output bytes.Buffer
+			root.SetErr(&output)
+			root.SetArgs([]string{"open"})
+			require.Error(t, root.Execute())
+			assert.Contains(t, output.String(), `topic\x9b2J\u202egnp`)
+			assert.NotContains(t, output.String(), "\u202e")
+		})
+	}
 }
 
 func TestNamesAreSafeToPrint(t *testing.T) {

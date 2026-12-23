@@ -198,7 +198,7 @@ func newRepositoryNames(rows []Row) repositoryNames {
 			continue
 		}
 		for folded, key := range keys {
-			names[folded] = shortestDistinctName(key, keys)
+			names[folded] = utils.Printable(shortestDistinctName(key, keys))
 		}
 	}
 	return names
@@ -229,7 +229,7 @@ func (names repositoryNames) of(row Row) string {
 			return name
 		}
 	}
-	return rowRepoName(row)
+	return utils.Printable(rowRepoName(row))
 }
 
 func (names repositoryNames) width() int {

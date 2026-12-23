@@ -3184,3 +3184,11 @@ func TestCoreWorkspaceSelectionShowsAddress(t *testing.T) {
 	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
 	assert.Contains(t, stripANSI(viewContent(model)), "Core t91")
 }
+
+// The picker lists fetched branches before anyone has checked them out.
+func TestDashboardFrameShowsInvisibleCharacters(t *testing.T) {
+	model := Model{width: 120, height: 40, inputMode: inputExistingBranch, branches: []models.Branch{{Name: "topic\u202egnp"}}}
+	content := model.View().Content
+	assert.Contains(t, content, `topic\u202egnp`)
+	assert.NotContains(t, content, "\u202e")
+}

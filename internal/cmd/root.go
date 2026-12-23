@@ -127,14 +127,21 @@ func hidesConfigWarnings(args []string) bool {
 // printErrorsSafely escapes what a command's error prints. Errors quote branch
 // names, paths, and text from Git and servers.
 func printErrorsSafely(command *cobra.Command) {
-	if run := command.RunE; run != nil {
-		command.RunE = func(cmd *cobra.Command, args []string) error {
+	wrap := func(run func(*cobra.Command, []string) error) func(*cobra.Command, []string) error {
+		if run == nil {
+			return nil
+		}
+		return func(cmd *cobra.Command, args []string) error {
 			if err := run(cmd, args); err != nil {
 				return &printableError{err}
 			}
 			return nil
 		}
 	}
+	command.Args = wrap(command.Args)
+	command.PersistentPreRunE = wrap(command.PersistentPreRunE)
+	command.PreRunE = wrap(command.PreRunE)
+	command.RunE = wrap(command.RunE)
 	for _, child := range command.Commands() {
 		printErrorsSafely(child)
 	}

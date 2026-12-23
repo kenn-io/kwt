@@ -19,3 +19,8 @@ func TestPrintable(t *testing.T) {
 		assert.Equal(t, tt.text, PrintableText(tt.in))
 	}
 }
+
+func TestPrintableFrameKeepsOnlyStyles(t *testing.T) {
+	in := "\x1b[1;38;5;10mok\x1b[0m\n\x1b[2Jcleared \x1b]0;title\x07 \u202egnp \x1b"
+	assert.Equal(t, "\x1b[1;38;5;10mok\x1b[0m\n"+`\x1b[2Jcleared \x1b]0;title\x07 \u202egnp \x1b`, PrintableFrame(in))
+}

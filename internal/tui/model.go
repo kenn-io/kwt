@@ -309,7 +309,7 @@ func (m Model) View() tea.View {
 		b.WriteString(m.renderFooter())
 	}
 
-	view := tea.NewView(b.String())
+	view := tea.NewView(utils.PrintableFrame(b.String()))
 	view.AltScreen = true
 	return view
 }
@@ -2938,7 +2938,7 @@ func (m Model) renderExistingBranchView() string {
 			if index == selected {
 				cursor = "▸"
 			}
-			label := branchDisplayLabel(branch)
+			label := utils.Printable(branchDisplayLabel(branch))
 			location := "local"
 			if branch.IsRemote {
 				location = "remote"

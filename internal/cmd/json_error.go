@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/service"
 )
 
@@ -43,7 +44,7 @@ func writeCommandFailure(
 		"kwt %s: %s: %s\n",
 		prefix,
 		descriptor.Code,
-		descriptor.Message,
+		utils.PrintableText(descriptor.Message),
 	)
 	return &commandFailure{descriptor: descriptor, exitCode: exitCode}
 }
