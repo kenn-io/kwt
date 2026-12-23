@@ -79,6 +79,25 @@ func TestCollectWorktreeStatusesReturnsPerWorktreeFailure(t *testing.T) {
 	assert.Nil(t, statuses)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), filepath.Base(linked))
+
+	// A deleted folder is only a warning, so the other worktrees stay visible.
+	require.NoError(t, os.RemoveAll(linked))
+	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	origStderr := os.Stderr
+	os.Stderr = stderr
+	statuses, err = collectWorktreeStatuses(t.Context(), &models.Config{}, ui.New(&models.UIConfig{}))
+	os.Stderr = origStderr
+	require.NoError(t, stderr.Close())
+	require.NoError(t, err)
+	require.Len(t, statuses, 2)
+	assert.Equal(t, "main", statuses[0].Branch)
+	assert.Equal(t, models.WorktreeStatusClean, statuses[0].Status)
+	assert.Equal(t, "topic", statuses[1].Branch)
+	assert.Equal(t, models.WorktreeStatusUnknown, statuses[1].Status)
+	warning, err := os.ReadFile(stderr.Name())
+	require.NoError(t, err)
+	assert.Contains(t, string(warning), statuses[1].Path)
 }
 
 func TestImportedWorktreeReceivesAutomaticStatusAndFleetInspection(t *testing.T) {
