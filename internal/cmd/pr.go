@@ -1557,7 +1557,7 @@ func defaultValidatePRProjectRoot(project pullrequest.Project) (pullrequest.Proj
 		return pullrequest.Project{}, pullrequest.NewError(
 			pullrequest.CodeRepositoryMismatch, "selected project main repository is unavailable", false, err)
 	}
-	if filepath.Clean(canonicalPath) != filepath.Clean(canonicalMain) {
+	if utils.CanonicalPath(canonicalPath) != utils.CanonicalPath(canonicalMain) {
 		return pullrequest.Project{}, pullrequest.NewError(
 			pullrequest.CodeRepositoryMismatch,
 			"selected project path is not the main repository root", false, nil)

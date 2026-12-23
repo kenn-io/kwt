@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"go.kenn.io/kit/fslink"
+
+	"go.kenn.io/kwt/internal/utils"
 )
 
 type adminRegistration struct {
@@ -247,17 +248,7 @@ func readWorktreeAdminBacklink(adminDir string) (string, bool, error) {
 // pathKey preserves the existing inventory identity comparison; lock recipes
 // deliberately resolve paths separately.
 func pathKey(path string) string {
-	if absolute, err := filepath.Abs(path); err == nil {
-		path = absolute
-	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
-	path = filepath.Clean(path)
-	if runtime.GOOS == "windows" {
-		return strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
-	}
-	return path
+	return utils.PathKey(path)
 }
 
 func comparableWorktreePath(path string) string {
