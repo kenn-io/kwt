@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -906,7 +907,10 @@ func defaultInspectPruneMergedCandidates(
 		if err == nil {
 			inventory, err = repo.Inspect(ctx)
 		}
-		inspections := inventory.Entries
+		// The repository that owns a replaced checkout decides about it.
+		inspections := slices.DeleteFunc(inventory.Entries, func(entry shared.Entry) bool {
+			return entry.StaleGitDir != ""
+		})
 		if err != nil {
 			if root.configured {
 				configuredInventoryIncomplete = true

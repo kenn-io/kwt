@@ -736,3 +736,19 @@ func TestRemovalFindsNestedFolderRestoredInsideClaim(t *testing.T) {
 	requireNestedRefusal(t, err, path, "'nested'")
 	require.FileExists(t, work)
 }
+
+// The record of a replaced checkout is the only thing that lets removal find it.
+func TestRemovalKeepsNestedCheckoutOfAnotherRepository(t *testing.T) {
+	t.Parallel()
+	root, path := fixture(t)
+	other, _ := fixture(t)
+	nested := filepath.Join(path, "nested")
+	nestWorktree(t, root, nested)
+	require.NoError(t, os.RemoveAll(nested))
+	work := nestWorktree(t, other, nested)
+
+	_, err := open(t, root, kwtPolicy()).Remove(t.Context(), worktree.RemovalRequest{Path: path, Force: true})
+
+	requireNestedRefusal(t, err, path, "'nested'")
+	require.FileExists(t, work)
+}

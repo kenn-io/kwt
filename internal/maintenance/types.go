@@ -13,19 +13,20 @@ const SchemaVersion = 1
 type FindingCode string
 
 const (
-	BrokenWorktreeBacklink     FindingCode = "broken_worktree_backlink"
-	AmbiguousWorktreeBacklink  FindingCode = "ambiguous_worktree_backlink"
-	MissingWorktreeDirectory   FindingCode = "missing_worktree_directory"
-	StaleRegistryEntry         FindingCode = "stale_registry_entry"
-	UnverifiedRegistryEntry    FindingCode = "unverified_registry_entry"
-	MissingGeneration          FindingCode = "missing_generation"
-	RegistryGenerationMismatch FindingCode = "registry_generation_mismatch"
-	DuplicateRegistryEntry     FindingCode = "duplicate_registry_entry"
-	ProjectUnreachable         FindingCode = "project_unreachable"
-	RepositoryIdentityMismatch FindingCode = "repository_identity_mismatch"
-	ProjectPathMoved           FindingCode = "project_path_moved"
-	StaleProjectRegistration   FindingCode = "stale_project_registration"
-	AmbiguousProjectRelocation FindingCode = "ambiguous_project_relocation"
+	BrokenWorktreeBacklink       FindingCode = "broken_worktree_backlink"
+	AmbiguousWorktreeBacklink    FindingCode = "ambiguous_worktree_backlink"
+	MissingWorktreeDirectory     FindingCode = "missing_worktree_directory"
+	ReplacedWorktreeRegistration FindingCode = "replaced_worktree_registration"
+	StaleRegistryEntry           FindingCode = "stale_registry_entry"
+	UnverifiedRegistryEntry      FindingCode = "unverified_registry_entry"
+	MissingGeneration            FindingCode = "missing_generation"
+	RegistryGenerationMismatch   FindingCode = "registry_generation_mismatch"
+	DuplicateRegistryEntry       FindingCode = "duplicate_registry_entry"
+	ProjectUnreachable           FindingCode = "project_unreachable"
+	RepositoryIdentityMismatch   FindingCode = "repository_identity_mismatch"
+	ProjectPathMoved             FindingCode = "project_path_moved"
+	StaleProjectRegistration     FindingCode = "stale_project_registration"
+	AmbiguousProjectRelocation   FindingCode = "ambiguous_project_relocation"
 )
 
 type ProjectRepairAction string

@@ -143,8 +143,9 @@ A worktree that contains another registered worktree also stays intact, even
 with `--force`. Coding agents often create these in an ignored folder such as
 `.claude/worktrees`, so the outer worktree can look clean while the inner one
 holds uncommitted work. The error names each inner worktree. Remove those first,
-or move them with `git worktree move`, then retry. `kwt prune` reports the same
-case as `nested_worktree`.
+or move them with `git worktree move`, then retry. If the error says that another
+repository may own a folder, do not delete it. Run `kwt doctor` and follow its
+advice. `kwt prune` reports the same case as `nested_worktree`.
 
 Automation can bind removal to the `generation` and tmux endpoint from
 `kwt list --json`. See [`kwt remove`](../reference/cli.md#kwt-remove) for those
@@ -169,6 +170,11 @@ When kwt declines or cannot finish a mutation, it reports a specific outcome:
   failed with a permission or I/O error. Read-only commands keep working for healthy siblings,
   and mutating commands (`remove`, `prune`, `doctor --fix`) refuse the
   unreadable worktree by name.
+- A worktree missing from `kwt list` can mean another clone's checkout now uses
+  its path. Run `kwt doctor` to confirm it, then `kwt doctor --fix` to remove the
+  stale record. The files at the path are kept. If doctor asks for review
+  instead, follow its advice first, such as moving a checkout out of the worktree
+  that contains it.
 - A contended `kwt-worktree.lock` timeout or cancellation names the holding
   process's PID and command so you can find what is holding the repository lock.
 - `inventory_timeout` means a stalled daemon inventory refresh hit its time

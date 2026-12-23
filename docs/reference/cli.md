@@ -745,6 +745,15 @@ warns on stderr while keeping healthy sibling output valid on stdout,
 worktrees by name while still handling healthy siblings, and
 `kwt prune --merged` fails closed when an unreadable directory under `BaseDir`
 could hold a competing backlink.
+
+When another repository's checkout has taken over the path of a registered
+worktree, such as a second clone that shares the same worktree directory, the
+listing leaves that entry out and keeps the healthy worktrees. Commands in the
+first repository cannot select the checkout by name. `kwt doctor` reports the
+stale record as `replaced_worktree_registration`. When the `.git` file names
+another repository that does not record this path, the file can simply be damaged.
+The listing then fails, and `kwt doctor` keeps the record for manual review.
+
 Core entries additionally report `workspace_runtime: "herdr-core"`,
 `workspace_address`, and `workspace_created_ms`; they omit `tmux_socket_name`
 and report `tmux_attach_mode: "none"`, or `"protected"` for an imported pull
@@ -1480,8 +1489,10 @@ Git then refuses a dirty worktree. Untracked files count as dirty even when
 `--force` bypasses both process checks and Git's dirty-worktree refusal.
 Removal also refuses, even with `--force`, when another registered worktree of
 the same repository lies inside the one being removed, and names it. Remove the
-nested worktree first, or move it with `git worktree move`. A nested
-registration whose folder is already gone does not block removal.
+nested worktree first, or move it with `git worktree move`. If another repository
+owns the inner folder, or kwt cannot confirm its owner, the refusal points to
+`kwt doctor`. Do not remove that folder. A nested registration whose folder is
+already gone does not block removal.
 The CLI and TUI retain selection, output, fleet publication, and tmux-session
 cleanup; stale inventory alone never authorizes deletion.
 When several worktrees are selected, kwt removes nested ones before the
@@ -1589,6 +1600,19 @@ when a full scan of the repository's worktree metadata finds exactly one
 reverse backlink to that path. Registry entries are not reported or changed
 while their creator still holds the path lock. Tokens abandoned after a creator
 exits are inspected and cleaned only after doctor acquires that same lock.
+When another repository's checkout is at a recorded worktree path, `--fix`
+removes only this repository's administrative record for that path. The files at
+the path, the other repository, and the branch are kept. The record needs manual
+review when the worktree is locked, the path is a symbolic link, or a known
+checkout elsewhere still uses the record. It also stays when the path is inside
+another worktree of this repository, because `kwt remove` needs the record to
+refuse deleting the files inside. Move that checkout out first, then rerun
+doctor. A record with staged changes, or with a detached commit that no branch,
+tag, or remote ref contains, stays too, because the original worktree may have
+been moved where kwt cannot find it. So does every record in a repository that
+uses the reftable format, which kwt cannot lock against Git. While any such
+record remains, doctor also reports the repository's outdated backlinks as
+needing review.
 Doctor groups registry paths by canonical filesystem identity. Equivalent
 aliases for one live worktree appear under **Duplicate registry paths**, and `--fix`
 atomically collapses the unchanged group to the path spelling recorded by Git.

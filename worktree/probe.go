@@ -83,6 +83,7 @@ type checkoutProbe struct {
 	dotGitTargetIsDir     bool
 	dotGitTargetKey       string
 	dotGitTargetParentKey string
+	owner                 os.FileInfo // from checkoutOwner
 	unreadable            bool
 	unreadableReason      string
 	unreadableErr         error
@@ -628,6 +629,7 @@ func doProbeCheckout(path string) checkoutProbe {
 		result.dotGitTarget = filepath.Clean(dotGit)
 		result.dotGitTargetIsDir = true
 		result.dotGitTargetKey = pathKey(result.dotGitTarget)
+		result.owner = checkoutOwner(result)
 		return result
 	}
 
@@ -653,6 +655,7 @@ func doProbeCheckout(path string) checkoutProbe {
 			result.dotGitTargetIsDir = true
 			result.dotGitTargetKey = pathKey(target)
 			result.dotGitTargetParentKey = pathKey(filepath.Dir(target))
+			result.owner = checkoutOwner(result)
 		}
 	}
 	return result
