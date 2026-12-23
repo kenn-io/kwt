@@ -107,13 +107,10 @@ func NormalizeIdentifier(identifier string) string {
 }
 
 func (sm *SessionManager) CreateSession(ctx context.Context, opts SessionOptions) (*Session, error) {
-	sessionName := sanitizeTmuxName(fmt.Sprintf(
-		"kwt-%s-%s-%s",
-		opts.Context,
-		opts.Identifier,
-		time.Now().Format("20060102150405"),
+	namePrefix := sanitizeTmuxName(fmt.Sprintf(
+		"kwt-%s-%s-", opts.Context, opts.Identifier,
 	))
-	if isKWTSessionName(sessionName) {
+	if isKWTSessionName(namePrefix) {
 		return nil, fmt.Errorf(
 			"tmux context %q is reserved for workspace sessions",
 			opts.Context,
@@ -128,15 +125,26 @@ func (sm *SessionManager) CreateSession(ctx context.Context, opts SessionOptions
 	}
 
 	stripNames, err := deriveSessionStripNames(
-		ctx, sm.kwtServer, sessionName, false, sm.stripNames,
+		ctx, sm.kwtServer, "", false, sm.stripNames,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("cannot inspect tmux bootstrap environment: %w", err)
 	}
 
 	workingDir := LiteralDirectory(opts.WorkingDir)
-	createCmd := BuildSessionCreateCommand(sessionName, workingDir)
-	firstPaneOut, err := sm.kwtServer.RunCommandOutputContext(ctx, createCmd...)
+	var sessionName, firstPaneOut string
+	var createCmd []string
+	// The timestamp only has to make the name unique, so when another session
+	// holds a name, try the next second. Letting tmux detect that keeps
+	// concurrent creations from claiming the same name.
+	for nameTime := time.Now(); ; nameTime = nameTime.Add(time.Second) {
+		sessionName = namePrefix + nameTime.Format("20060102150405")
+		createCmd = BuildSessionCreateCommand(sessionName, workingDir)
+		firstPaneOut, err = sm.kwtServer.RunCommandOutputContext(ctx, createCmd...)
+		if err == nil || !strings.Contains(err.Error(), "duplicate session: ") {
+			break
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to create tmux session: %w", wrapTmuxErr(createCmd, err))
 	}

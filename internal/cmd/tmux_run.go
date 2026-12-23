@@ -137,7 +137,8 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Printf("\nSession created and running in background.\n")
-	fmt.Printf("Use 'kwt tmux attach %s' to attach to this session.\n", tmux.NormalizeIdentifier(identifier))
+	quotedName := "'" + strings.ReplaceAll(session.SessionName, "'", `'\''`) + "'"
+	fmt.Printf("Attach with: kwt tmux attach %s\n", quotedName)
 	fmt.Printf("Use 'kwt tmux list' to see all sessions.\n")
 
 	return nil
