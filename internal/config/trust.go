@@ -320,6 +320,9 @@ func PromptTrustRequirement(requirement TrustRequiredError) (bool, error) {
 // C1 controls (U+0080–U+009F) are also escaped because modern terminals still
 // honor them when they arrive via UTF-8 (`0xC2 0x80`..`0xC2 0x9F`).
 func sanitizeForTerminal(s string) string {
+	// Escaped, the "\r" of a Windows line ending would make a blank line look
+	// like text, and long runs of them would not be folded.
+	s = strings.ReplaceAll(s, "\r\n", "\n")
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {

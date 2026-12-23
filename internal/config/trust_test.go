@@ -585,6 +585,7 @@ func TestSanitizeForTerminal(t *testing.T) {
 		{"tab and newline kept", "a\tb\nc", "a\tb\nc"},
 		{"ansi escape", "pre\x1b[31mred\x1b[0mpost", `pre\x1b[31mred\x1b[0mpost`},
 		{"carriage return", "a\rb", `a\x0db`},
+		{"Windows line endings", "a\r\n\r\nb\r", "a\n\nb\\x0d"},
 		{"BEL and DEL", "x\x07y\x7fz", `x\x07y\x7fz`},
 		{"unicode preserved", "日本語", "日本語"},
 		{"C1 control via utf8", "a\u009bb", `a\x9bb`},
