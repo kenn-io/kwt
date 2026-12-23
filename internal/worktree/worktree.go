@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -296,6 +297,38 @@ func (m *Manager) GetWorktreePath(pattern string) (string, error) {
 	}
 
 	return "", fmt.Errorf("no worktree found matching pattern: %s", pattern)
+}
+
+// FindWorktrees resolves a name given to a command that acts on a worktree. An
+// absolute path or this repository's project:branch must match exactly, so a
+// name saved by a script cannot drift to a similar worktree after removal.
+// Other patterns follow GetMatchingWorktrees.
+func (m *Manager) FindWorktrees(pattern string) ([]models.Worktree, error) {
+	if filepath.IsAbs(pattern) {
+		worktrees, err := m.List()
+		if err != nil {
+			return nil, err
+		}
+		key := utils.PathKey(pattern)
+		var matches []models.Worktree
+		for _, wt := range worktrees {
+			if utils.PathKey(wt.Path) == key {
+				matches = append(matches, wt)
+			}
+		}
+		return matches, nil
+	}
+	// Branch names cannot contain a colon.
+	if project, branch, ok := strings.Cut(pattern, ":"); ok {
+		info, err := RepositoryInfoWithProjects(m.git, m.config.Projects)
+		if err == nil && strings.EqualFold(info.Repository, project) {
+			matches, err := m.GetMatchingWorktrees(branch)
+			return slices.DeleteFunc(matches, func(wt models.Worktree) bool {
+				return !strings.EqualFold(wt.Branch, branch)
+			}), err
+		}
+	}
+	return m.GetMatchingWorktrees(pattern)
 }
 
 // GetMatchingWorktrees returns all worktrees matching the given pattern.

@@ -997,11 +997,41 @@ func ConvertToWorktreeModels(entries []*GlobalWorktreeEntry, showRepoName bool) 
 	return worktrees
 }
 
-// FilterGlobalWorktrees filters worktrees by pattern matching.
+// FilterGlobalWorktrees returns the worktrees a pattern names. An absolute path
+// matches only that path. An exact branch or project:branch wins over partial
+// matches, and its exact case wins over other cases.
 func FilterGlobalWorktrees(entries []*GlobalWorktreeEntry, pattern string) []*GlobalWorktreeEntry {
-	pattern = strings.ToLower(pattern)
 	var matches []*GlobalWorktreeEntry
+	if filepath.IsAbs(pattern) {
+		key := utils.PathKey(pattern)
+		for _, entry := range entries {
+			if utils.PathKey(entry.Path) == key {
+				matches = append(matches, entry)
+			}
+		}
+		return matches
+	}
 
+	var folded []*GlobalWorktreeEntry
+	for _, entry := range entries {
+		name := entry.Branch
+		if entry.RepositoryInfo != nil && strings.Contains(pattern, ":") {
+			name = entry.RepositoryInfo.Repository + ":" + entry.Branch
+		}
+		if name == pattern {
+			matches = append(matches, entry)
+		} else if strings.EqualFold(name, pattern) {
+			folded = append(folded, entry)
+		}
+	}
+	if len(matches) > 0 {
+		return matches
+	}
+	if len(folded) > 0 {
+		return folded
+	}
+
+	pattern = strings.ToLower(pattern)
 	for _, entry := range entries {
 		branchLower := strings.ToLower(entry.Branch)
 		var repoName string

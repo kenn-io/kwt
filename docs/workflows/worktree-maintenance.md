@@ -22,8 +22,8 @@ Existing-branch worktrees start inert: kwt skips repository setup, file copies,
 and workspace launch until you inspect the checkout and open it explicitly:
 
 ```sh
-kwt changes "$(kwt get feature/review)"
-kwt open "$(kwt get feature/review)"
+worktree=$(kwt get feature/review) && kwt changes "$worktree"
+kwt open "$worktree"
 ```
 
 `kwt pr import` creates the same inert checkout for a GitHub pull request, with

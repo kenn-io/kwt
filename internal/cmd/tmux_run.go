@@ -169,7 +169,7 @@ func resolveWorktreePath(worktreePattern string, cfg *models.Config) (string, er
 	if err == nil {
 		// Try to find matching worktree in current repository
 		wm := worktree.New(g, cfg)
-		matches, err := wm.GetMatchingWorktrees(worktreePattern)
+		matches, err := wm.FindWorktrees(worktreePattern)
 		if err == nil && len(matches) > 0 {
 			if len(matches) == 1 {
 				return matches[0].Path, nil
