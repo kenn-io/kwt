@@ -380,7 +380,7 @@ func clientOnResolvedServer(
 	targetPID, err := parseCanonicalPID(strings.TrimSpace(targetRaw))
 	if err != nil {
 		return false, fmt.Errorf(
-			"resolved tmux server did not return a numeric PID; tmux 2.1 or newer is required: %w",
+			"resolved tmux server did not return a numeric PID; tmux 2.6 or newer is required: %w",
 			err,
 		)
 	}

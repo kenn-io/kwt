@@ -16,7 +16,7 @@ build.
 - Herdr Core (`hc`) for the optional
   [Core workspace backend](../workflows/agent-workspaces.md#choose-herdr-core)
   and `kwt herdr` terminal commands.
-- tmux 2.1 or newer for the default workspace backend and `kwt tmux`.
+- tmux 2.6 or newer for the default workspace backend and `kwt tmux`.
 - tmux 3.0 or newer for `kwt open --pane`, `destroy-unattached` handling, and
   `kwt session` conversation saving.
 - tmux 3.2 or newer for `KWT_TMUX_CLIENT_FEATURES` (3.4 or newer for hyperlink
