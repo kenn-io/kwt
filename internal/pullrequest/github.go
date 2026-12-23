@@ -16,6 +16,9 @@ import (
 	"github.com/google/go-github/v93/github"
 )
 
+// githubRequestTimeout bounds one API request, including reading its response.
+const githubRequestTimeout = 30 * time.Second
+
 type commandOutput func(context.Context, string, ...string) ([]byte, error)
 
 func ResolveGitHubToken(ctx context.Context, getenv func(string) string, run commandOutput) (string, error) {
@@ -48,7 +51,7 @@ func NewAuthenticatedGitHubProvider(ctx context.Context) (*GitHubProvider, error
 	if err != nil {
 		return nil, err
 	}
-	client, err := github.NewClient(github.WithAuthToken(token))
+	client, err := github.NewClient(github.WithAuthToken(token), github.WithTimeout(githubRequestTimeout))
 	if err != nil {
 		return nil, NewError(CodeAuthentication, "failed to configure GitHub authentication", false, err)
 	}

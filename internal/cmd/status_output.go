@@ -82,6 +82,9 @@ func outputTable(statuses []*models.WorktreeStatus, printer *ui.Printer, verbose
 
 		if verbose {
 			aheadBehind := formatAheadBehind(s.GitStatus.Ahead, s.GitStatus.Behind)
+			if s.Status == models.WorktreeStatusUnknown {
+				aheadBehind = "unknown"
+			}
 			t.Row(branchWithMarker, status, changes, aheadBehind, activity)
 		} else {
 			t.Row(branchWithMarker, status, changes, activity)
@@ -109,11 +112,13 @@ func formatStatusNoColor(status models.WorktreeState) string {
 }
 
 func formatChanges(gs models.GitStatus) string {
-	if gs.Modified == 0 && gs.Added == 0 && gs.Deleted == 0 && gs.Untracked == 0 {
-		return "-"
-	}
-
 	parts := []string{}
+	if gs.Conflicts > 0 {
+		parts = append(parts, fmt.Sprintf("%d conflicted", gs.Conflicts))
+	}
+	if gs.Staged > 0 {
+		parts = append(parts, fmt.Sprintf("%d staged", gs.Staged))
+	}
 	if gs.Added > 0 {
 		parts = append(parts, fmt.Sprintf("%d added", gs.Added))
 	}
@@ -125,6 +130,9 @@ func formatChanges(gs models.GitStatus) string {
 	}
 	if gs.Untracked > 0 {
 		parts = append(parts, fmt.Sprintf("%d untracked", gs.Untracked))
+	}
+	if len(parts) == 0 {
+		return "-"
 	}
 
 	return strings.Join(parts, ", ")

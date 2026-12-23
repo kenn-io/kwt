@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"go.kenn.io/kwt/internal/utils"
 )
 
@@ -384,7 +385,7 @@ func TestTrustStore_Add_SymlinkRejected(t *testing.T) {
 	}
 }
 
-func TestNormalizeConfigPath(t *testing.T) {
+func TestNormalizeTargetConfigPath(t *testing.T) {
 	dir := t.TempDir()
 	realDir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -407,7 +408,7 @@ func TestNormalizeConfigPath(t *testing.T) {
 	}
 
 	t.Run("regular file", func(t *testing.T) {
-		got, err := normalizeConfigPath(regularFile)
+		got, err := normalizeTargetConfigPath(regularFile)
 		if err != nil {
 			t.Fatalf("err: %v", err)
 		}
@@ -417,19 +418,13 @@ func TestNormalizeConfigPath(t *testing.T) {
 		}
 	})
 
-	t.Run("symlink to regular file", func(t *testing.T) {
-		got, err := normalizeConfigPath(symlinkFile)
-		if err != nil {
-			t.Fatalf("err: %v", err)
-		}
-		want := filepath.Join(realDir, "regular.toml")
-		if got != want {
-			t.Errorf("got %s, want %s", got, want)
-		}
+	t.Run("symlink rejected", func(t *testing.T) {
+		_, err := normalizeTargetConfigPath(symlinkFile)
+		assert.ErrorIs(t, err, errUnsafeRepositoryConfig)
 	})
 
 	t.Run("directory rejected", func(t *testing.T) {
-		_, err := normalizeConfigPath(subdir)
+		_, err := normalizeTargetConfigPath(subdir)
 		if err == nil {
 			t.Fatal("expected error for directory")
 		}
@@ -439,7 +434,7 @@ func TestNormalizeConfigPath(t *testing.T) {
 	})
 
 	t.Run("nonexistent path", func(t *testing.T) {
-		_, err := normalizeConfigPath(filepath.Join(dir, "does-not-exist"))
+		_, err := normalizeTargetConfigPath(filepath.Join(dir, "does-not-exist"))
 		if err == nil {
 			t.Fatal("expected error for nonexistent path")
 		}
@@ -450,7 +445,7 @@ func TestNormalizeConfigPath(t *testing.T) {
 		if err := makeTrustTestFIFO(fifoPath); err != nil {
 			t.Skipf("Mkfifo unavailable: %v", err)
 		}
-		_, err := normalizeConfigPath(fifoPath)
+		_, err := normalizeTargetConfigPath(fifoPath)
 		if err == nil {
 			t.Fatal("expected FIFO to be rejected")
 		}

@@ -113,24 +113,20 @@ func TestExecRelativePortable(t *testing.T) {
 	run := func(relative bool) error {
 		return executeInWorktree(t.Context(), target, &execArgs{relative: relative, commandArgs: args})
 	}
-	check := func(dir string, relative bool) {
+	check := func(dir string) {
 		t.Helper()
 		physical, err := filepath.EvalSymlinks(dir)
 		require.NoError(t, err)
 		got, err := os.ReadFile(marker)
 		require.NoError(t, err)
-		pwd := physical
-		if !relative {
-			pwd = os.Getenv("PWD")
-		}
-		require.Equal(t, physical+"\n--relative\n"+pwd, string(got))
+		require.Equal(t, physical+"\n--relative\n"+physical, string(got))
 		require.NoError(t, os.Remove(marker))
 	}
 	require.NoError(t, run(true))
-	check(targetPath, true)
+	check(targetPath)
 	t.Chdir(filepath.Join(source, sub))
 	require.NoError(t, run(false))
-	check(targetPath, false)
+	check(targetPath)
 	require.Error(t, run(true))
 	require.NoFileExists(t, marker)
 	dest := filepath.Join(targetPath, sub)
@@ -141,11 +137,11 @@ func TestExecRelativePortable(t *testing.T) {
 	require.NoError(t, os.Remove(dest))
 	require.NoError(t, os.Mkdir(dest, 0755))
 	require.NoError(t, run(true))
-	check(dest, true)
+	check(dest)
 	global, err := selectExecWorktree(t.Context(), &models.Config{Worktree: models.WorktreeConfig{BaseDir: base}}, "feature", true)
 	require.NoError(t, err)
 	require.NoError(t, executeInWorktree(t.Context(), global, &execArgs{relative: true, commandArgs: args}))
-	check(dest, true)
+	check(dest)
 	target.Generation = "00000000000000000000000000000000"
 	require.ErrorContains(t, run(true), "generation")
 	require.NoFileExists(t, marker)

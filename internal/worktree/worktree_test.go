@@ -1693,13 +1693,12 @@ func TestPreparePathStopsAtSymlinkLoop(t *testing.T) {
 	mock := &mockGit{repoPath: repo}
 	manager := newMockManager(mock, &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(repo, "loop")},
-		// kwt does not check the base folder when the template is invalid.
-		Naming: models.NamingConfig{Template: "{{"},
+		Naming:   models.NamingConfig{Template: "{{.Branch}}"},
 	})
 
 	_, err := manager.PreparePath("", "topic")
 
-	require.Error(t, err)
+	require.ErrorContains(t, err, "too many links")
 	assert.LessOrEqual(t, mock.symlinkChecks, 1, "each check starts Git processes")
 }
 

@@ -41,8 +41,8 @@ Configuration keys follow a dot notation format (e.g., worktree.basedir).`,
   # Set naming template
   kwt config set naming.template "{{.Repository}}-{{.Branch}}"
 
-  # Enable/disable colored output
-  kwt config set ui.color true`,
+  # Hide icons
+  kwt config set ui.icons false`,
 	Args: cobra.ExactArgs(2),
 	// The command reads the file it edits itself, so it can repair one that
 	// other commands refuse to load.
@@ -79,8 +79,8 @@ var configTrustCmd = &cobra.Command{
 current contents.
 
 kwt ignores a .kwt.toml until you trust it, and again after the file changes.
-The path is the directory or the .kwt.toml file. It defaults to the current
-directory.`,
+The path is the directory or the .kwt.toml file. It defaults to the root of the
+current checkout, or to the current directory outside a checkout.`,
 	Example: `  # Review and trust the current repository's .kwt.toml
   kwt config trust
 
@@ -153,7 +153,7 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Printf("Set %s = %s (%s)\n", key, value, target)
 	if configSetLocal &&
-		config.TargetConfigTrust(config.DefaultTrustStorePath(), ".") == config.ConfigUntrusted {
+		config.TargetConfigTrust(config.DefaultTrustStorePath(), config.LocalConfigDir(".")) == config.ConfigUntrusted {
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Run 'kwt config trust' for this to take effect.")
 	}
 
@@ -191,7 +191,7 @@ func runConfigGet(cmd *cobra.Command, args []string) error {
 }
 
 func runConfigTrust(cmd *cobra.Command, args []string) error {
-	path := "."
+	path := config.LocalConfigDir(".")
 	if len(args) == 1 {
 		path = args[0]
 	}

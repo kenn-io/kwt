@@ -2,6 +2,8 @@ package pullrequest
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -155,11 +157,34 @@ func (b *GitBackend) openWorktrees(ctx context.Context) (*shared.Repository, git
 	runner.NullGlobalConfig = false
 	runner.NoSystemConfig = false
 	runner.DisableSafeDirectoryForward = true
-	repo, err := gitadapter.OpenWorktrees(ctx, shared.RepositoryOptions{Path: root, Runner: runner})
+	repo, err := gitadapter.OpenWorktrees(ctx, shared.RepositoryOptions{Path: root, Runner: runner, RunGit: runImportGit})
 	return repo, runner, err
 }
 
-func (b *GitBackend) ImportPullRequest(ctx context.Context, pr PullRequest, branch string) (workspace Workspace, err error) {
+// PlanWorkspace chooses the path and generation of the workspace an import of
+// branch would create, so its record can protect the checkout from the start.
+func (b *GitBackend) PlanWorkspace(branch string) (Workspace, error) {
+	path, err := b.preparePath(branch)
+	if err != nil {
+		return Workspace{}, err
+	}
+	info, ok := urlutil.CanonicalRepositoryInfo(b.project.Identity)
+	if !ok {
+		return Workspace{}, fmt.Errorf("invalid project repository identity %q", b.project.Identity)
+	}
+	var generation [16]byte
+	if _, err := rand.Read(generation[:]); err != nil {
+		return Workspace{}, err
+	}
+	return Workspace{
+		ID: b.project.Identity + ":" + branch + ":" + template.ShortHash(path), Repository: b.project.Identity,
+		Branch: branch, Path: path, Generation: hex.EncodeToString(generation[:]), State: "ready",
+		SessionName: tmux.WorkspaceSessionName(info, branch, path),
+	}, nil
+}
+
+// ImportPullRequest creates the planned workspace.
+func (b *GitBackend) ImportPullRequest(ctx context.Context, pr PullRequest, planned Workspace) (workspace Workspace, err error) {
 	if err := ctx.Err(); err != nil {
 		return workspace, err
 	}
@@ -170,14 +195,6 @@ func (b *GitBackend) ImportPullRequest(ctx context.Context, pr PullRequest, bran
 			return workspace, NewError(CodeWorkspaceCreation, fmt.Sprintf("load trusted merge drivers: %v", err), false, err)
 		}
 	}
-	path, err := b.preparePath(branch)
-	if err != nil {
-		return workspace, err
-	}
-	info, ok := urlutil.CanonicalRepositoryInfo(b.project.Identity)
-	if !ok {
-		return workspace, fmt.Errorf("invalid project repository identity %q", b.project.Identity)
-	}
 	repo, runner, err := b.openWorktrees(ctx)
 	if err != nil {
 		return workspace, err
@@ -185,11 +202,11 @@ func (b *GitBackend) ImportPullRequest(ctx context.Context, pr PullRequest, bran
 	err = repo.WithLock(ctx, func(scope *shared.Scope) error {
 		created, createErr := scope.Import(ctx, shared.ImportRequest{
 			Git: managedworktree.MergeRequestWorktreeOptions{
-				Path: path, Branch: branch, HookEnvironmentPrefix: "KWT", Number: pr.Number, HeadBranch: pr.Source.Name,
+				Path: planned.Path, Branch: planned.Branch, HookEnvironmentPrefix: "KWT", Number: pr.Number, HeadBranch: pr.Source.Name,
 				HeadRepoCloneURL: pr.Source.Repository.CloneURL, ExpectedHeadSHA: pr.HeadSHA, Platform: pr.Provider,
 				ProjectRepoIdentity: b.project.Identity,
 				TrustedMergeDrivers: trustedMergeDrivers,
-			}, Identity: shared.IdentityPolicy{FileName: "kwt-generation", Generate: true},
+			}, Identity: shared.IdentityPolicy{FileName: "kwt-generation", Value: planned.Generation},
 		})
 		execution := shared.RepositoryOptions{Path: b.project.Path, Runner: runner}
 		if hint := gitadapter.WorktreeConfigHint(ctx, execution, createErr); hint != "" {
@@ -198,17 +215,14 @@ func (b *GitBackend) ImportPullRequest(ctx context.Context, pr PullRequest, bran
 		if created.Path == "" && created.OwnedBranch == "" {
 			return mapSharedChangeRequestError(createErr)
 		}
-		workspace = Workspace{
-			ID: b.project.Identity + ":" + branch + ":" + template.ShortHash(created.Path), Repository: b.project.Identity,
-			Branch: created.Branch, Path: created.Path, Generation: created.IdentityValue, State: "ready",
-			SessionName: tmux.WorkspaceSessionName(info, branch, created.Path),
-		}
+		workspace = planned
+		workspace.Branch, workspace.Path, workspace.Generation = created.Branch, created.Path, created.IdentityValue
 		workspace.partialCleanup = &workspacePartialCleanup{run: func(cleanupCtx context.Context) error {
 			_, err := created.Rollback(cleanupCtx, managedworktree.RollbackUnchanged)
 			return err
 		}}
 		if createErr == nil {
-			if checkErr := ensurePullRequestPushSafety(ctx, runner, created.Path, branch, pr.Source.Repository.Identity, pr.Source.Name); checkErr != nil {
+			if checkErr := ensurePullRequestPushSafety(ctx, runner, created.Path, planned.Branch, pr.Source.Repository.Identity, pr.Source.Name); checkErr != nil {
 				createErr = NewError(CodeWorkspaceCreation, "failed to validate pull-request push routing", false, checkErr)
 			}
 		}
@@ -475,6 +489,11 @@ func mapSharedChangeRequestError(err error) error {
 			"the generated pull-request branch or workspace path is already in use",
 			false, err,
 		)
+	}
+	// Kit wraps the typed errors that runImportGit returns.
+	var typed *Error
+	if errors.As(err, &typed) {
+		return typed
 	}
 	var shared *managedworktree.ChangeRequestError
 	if !errors.As(err, &shared) {

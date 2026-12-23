@@ -237,6 +237,9 @@ func runPRImport(cmd *cobra.Command, args []string) error {
 		}
 	} else {
 		project, err = preparePRProject()
+		if err == nil {
+			err = requireRegisteredPRProject(project)
+		}
 	}
 	if err != nil {
 		return writePRError(cmd, err)
@@ -866,6 +869,9 @@ func importedWorkspaceProvenance(
 			errImportedPRWorkspaceChanged,
 		)
 	}
+	if !pullrequest.ProvenanceComplete(record) {
+		return verifiedPRProvenance{}, pullrequest.UnfinishedImportError(verifiedWorkspace.Path)
+	}
 	return verifiedPRProvenance{
 		record:         record,
 		liveGeneration: verifiedWorkspace.Generation,
@@ -1158,6 +1164,25 @@ func preparePRProject() (pullrequest.Project, error) {
 		return pullrequest.Project{}, err
 	}
 	return project, nil
+}
+
+// requireRegisteredPRProject names the missing registration before import
+// contacts GitHub. A project unregistered later still fails its guard.
+func requireRegisteredPRProject(project pullrequest.Project) error {
+	cfg, err := loadPRConfig()
+	if err != nil {
+		return pullrequest.NewError(
+			pullrequest.CodeWorkspaceCreation, "failed to load kwt configuration", false, err)
+	}
+	for _, candidate := range cfg.Projects {
+		if samePRPath(candidate.Path, project.Path) {
+			return nil
+		}
+	}
+	return pullrequest.NewError(
+		pullrequest.CodeRepositoryMismatch,
+		fmt.Sprintf("this repository is not registered with kwt; register it with kwt projects add %s, then import again", project.Path),
+		false, nil)
 }
 
 func prepareGuardedPRImportProject(
