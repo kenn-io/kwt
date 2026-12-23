@@ -30,6 +30,9 @@ func StoredPath(path string) string {
 	// Prefer the composed form, which Git reports on macOS, but only where the
 	// volume treats it as the same directory.
 	for _, candidate := range []string{norm.NFC.String(stored), stored} {
+		if candidate == path {
+			return path
+		}
 		if other, err := os.Stat(candidate); err == nil && os.SameFile(info, other) {
 			return candidate
 		}
