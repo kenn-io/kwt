@@ -70,7 +70,11 @@ func (r *Repository) preProbeForRemoval(ctx context.Context, reqPath string) (ma
 		return nil, err
 	}
 	paths := append(snap.probePaths(), reqPath)
-	return r.probeCheckouts(ctx, paths)
+	probes, err := r.probeCheckouts(ctx, paths)
+	if err != nil || probes[lexicalProbeKey(reqPath)].unreadable {
+		return probes, err
+	}
+	return probes, r.locateTimedOutCheckouts(ctx, probes)
 }
 
 func (r *Repository) InspectRemoval(ctx context.Context, req RemovalRequest) (check RemovalCheck, err error) {
@@ -131,14 +135,15 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 	}
 	// Copy or build the probe map; re-probe the removal target fresh when it was
 	// readable, while reusing pre-collected probes for sibling entries so stalled
-	// siblings are never re-probed under the repository lock.
+	// siblings are never re-probed under the repository lock. A sibling that was
+	// missing is probed again, because its folder can be back by now.
 	activeProbes := make(map[string]checkoutProbe, len(probes)+1)
 	for k, v := range probes {
 		activeProbes[k] = v
 	}
 	var missingPaths []string
 	for _, p := range snap.probePaths() {
-		if _, ok := activeProbes[lexicalProbeKey(p)]; !ok {
+		if probe := activeProbes[lexicalProbeKey(p)]; !probe.exists && !probe.unreadable {
 			missingPaths = append(missingPaths, p)
 		}
 	}
@@ -147,16 +152,19 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 	if err != nil {
 		return check, err
 	}
-	for k, v := range freshProbes {
-		activeProbes[k] = v
-	}
-	targetProbe := activeProbes[reqKey]
+	targetProbe := freshProbes[reqKey]
 	if targetProbe.unreadable {
 		return check, &BacklinkUnreadableError{
 			Path:   req.Path,
 			Reason: targetProbe.unreadableReason,
 			Err:    targetProbe.unreadableErr,
 		}
+	}
+	if err := s.repo.locateTimedOutCheckouts(ctx, freshProbes); err != nil {
+		return check, err
+	}
+	for k, v := range freshProbes {
+		activeProbes[k] = v
 	}
 	inventory, err := assembleInventory(ctx, s.repo, snap, activeProbes)
 	if err != nil {
@@ -242,8 +250,8 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 			return check, &ConditionError{Reason: ReasonBacklinkChanged, Path: req.Path}
 		}
 		if check.Disposition == CleanupWorktree {
-			if nested := nestedWorktrees(inventory, activeProbes, req.Path, entry); len(nested) > 0 {
-				return check, nestedRemovalError(req.Path, entry, nested)
+			if err := rejectNestedWorktrees(inventory, activeProbes, req.Path, entry, targetComparableKey); err != nil {
+				return check, err
 			}
 		}
 		if !req.Force || req.Conditions != nil && req.Conditions.RequireClean {
@@ -261,52 +269,37 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 	return check, nil
 }
 
-// nestedWorktrees returns the other registered worktrees that deleting target's
-// folder would delete. Git ignores them there, so target can look clean. Force
-// does not skip this check: it accepts losing target's own changes, and callers
-// also set it without the user naming, or knowing about, the nested worktree.
-func nestedWorktrees(inventory Inventory, probes map[string]checkoutProbe, path string, target Entry) []string {
-	targetKey := probeKeyFor(target.Path, probes)
-	// Recorded paths can go through symlinks, so compare both spellings.
-	roots := []string{targetKey, lexicalProbeKey(target.Path), lexicalProbeKey(path)}
+// rejectNestedWorktrees refuses a removal that would delete another registered
+// worktree inside target's folder. Git ignores them there, so target can look
+// clean. Force does not skip this check: it accepts losing target's own changes,
+// and callers also set it without the user naming, or knowing about, the nested
+// worktree. A worktree whose location cannot be determined also refuses.
+func rejectNestedWorktrees(inventory Inventory, probes map[string]checkoutProbe, path string, target Entry, targetKey string) error {
 	var nested []string
+	var unlocated error
 	for _, entry := range inventory.Entries {
-		key := probeKeyFor(entry.Path, probes)
-		if key == targetKey || !slices.ContainsFunc(roots, func(root string) bool {
-			return keyInside(key, root) || keyInside(lexicalProbeKey(entry.Path), root)
-		}) {
+		if !entry.Exists && !entry.Unreadable {
 			continue
 		}
-		if !entry.Exists && !entry.Unreadable {
-			// The probe can predate the repository lock, so confirm the absence.
-			if _, err := os.Lstat(entry.Path); errors.Is(err, os.ErrNotExist) {
-				continue
+		if keyInside(probeKeyFor(entry.Path, probes), targetKey) {
+			nested = append(nested, filepath.FromSlash(entry.Path))
+		} else if probe := probes[lexicalProbeKey(entry.Path)]; probe.unlocated {
+			unlocated = &BacklinkUnreadableError{
+				Path:   entry.Path,
+				Reason: fmt.Sprintf("%s, so kwt cannot tell whether it is inside %s", probe.unreadableReason, path),
+				Err:    probe.unreadableErr,
 			}
 		}
-		nested = append(nested, filepath.FromSlash(entry.Path))
 	}
-	return nested
+	if len(nested) > 0 {
+		return nestedRemovalError(path, target, nested)
+	}
+	return unlocated
 }
 
 // keyInside reports whether the path key names something below root.
 func keyInside(key, root string) bool {
-	root = strings.TrimSuffix(root, "/")
-	if strings.HasPrefix(key, root+"/") {
-		return true
-	}
-	// macOS volumes usually ignore letter case, but path keys preserve it.
-	depth := strings.Count(root, "/") + 1
-	parts := strings.Split(key, "/")
-	if len(parts) <= depth {
-		return false
-	}
-	ancestor := strings.Join(parts[:depth], "/")
-	if !strings.EqualFold(ancestor, root) {
-		return false
-	}
-	ancestorInfo, ancestorErr := os.Stat(ancestor)
-	rootInfo, rootErr := os.Stat(root)
-	return ancestorErr == nil && rootErr == nil && os.SameFile(ancestorInfo, rootInfo)
+	return strings.HasPrefix(key, strings.TrimSuffix(root, "/")+"/")
 }
 
 // nestedRemovalError puts the short inner paths first because the dashboard cuts
@@ -484,7 +477,7 @@ func (s *Scope) removeWithProbes(ctx context.Context, req RemovalRequest, probes
 func (s *Scope) rootOutside(ctx context.Context, target string) (string, error) {
 	within := func(path string) bool {
 		key, targetKey := pathKey(path), pathKey(target)
-		return key == targetKey || strings.HasPrefix(key, strings.TrimSuffix(targetKey, "/")+"/")
+		return key == targetKey || keyInside(key, targetKey)
 	}
 	if !within(s.repo.path) {
 		return s.repo.path, nil

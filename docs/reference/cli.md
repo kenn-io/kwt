@@ -1429,7 +1429,9 @@ process owned by the current user, removal also fails closed with that PID.
 Removal also refuses, even with `--force`, when another registered worktree of
 the same repository lies inside the one being removed, and names it. Remove the
 nested worktree first, or move it with `git worktree move`. A nested
-registration whose folder is already gone does not block removal.
+registration whose folder is already gone does not block removal. If resolving
+another worktree's path times out, so that kwt cannot tell where it lies,
+removal refuses and names that worktree.
 The CLI and TUI retain selection, output, fleet publication, and tmux-session
 cleanup; stale inventory alone never authorizes deletion.
 When several worktrees are selected, kwt removes nested ones before the
