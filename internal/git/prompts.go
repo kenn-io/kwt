@@ -41,6 +41,7 @@ func sshCommandWithoutPrompts(workDir string, environment []string) string {
 	if command == "" {
 		command = "ssh"
 	}
+	command = strings.TrimSpace(command)
 	end := firstShellWord(command)
 	program := strings.NewReplacer(`"`, "", "'", "", `\ `, " ").Replace(command[:end])
 	name := strings.ToLower(filepath.Base(filepath.FromSlash(program)))

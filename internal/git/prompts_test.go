@@ -17,6 +17,7 @@ func TestNewWithoutPromptsAsksSSHNotToPrompt(t *testing.T) {
 		{name: "escaped space", environment: `/opt/my\ tools/ssh -4`, want: `/opt/my\ tools/ssh -o BatchMode=yes -4`},
 		{name: "prompts allowed", environment: "ssh -o BatchMode=no", want: "ssh -o BatchMode=yes -o BatchMode=no"},
 		{name: "OpenSSH in GIT_SSH", program: "/opt/my tools/ssh", want: `'/opt/my tools/ssh' -o BatchMode=yes`},
+		{name: "leading space", environment: " ssh -4", want: "ssh -o BatchMode=yes -4"},
 		{name: "blank", environment: "  ", want: "  "},
 		{name: "other program", config: "plink -i key"},
 		{name: "other program in GIT_SSH", program: "plink"},
