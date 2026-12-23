@@ -576,8 +576,8 @@ as `kwt add --expires`. `never` keeps the worktree until you remove it.
 Name the worktree by its exact branch in the current repository or by its
 absolute path. Partial matches are refused, as is a branch checked out in
 several worktrees or one whose folder is missing or unreadable. The main
-worktree cannot expire. `kwt list --json` reports
-the current expiration as `expires_at`.
+worktree cannot expire. `kwt list --json` reports the current expiration as
+`expires_at`.
 
 Changing an expiration does not count as reviewing the checkout for
 `kwt exec --on`.
@@ -1590,17 +1590,18 @@ kwt prune --merged
 is already absent reports `doctor_required` and points to `kwt doctor --fix`;
 expiration pruning no longer silently unregisters it. `--force` is available
 only for expiration policy and never bypasses the generation requirement.
+
+Each outcome names the branch checked out now, or `detached_commit` when there
+is none. A detached worktree is kept and reports `unreachable_commit`, even with
+`--force`, when its commit is not in any branch, remote-tracking branch, tag, or
+the latest stash, because removal could lose that work. Create a branch to keep
+the commit, or discard the worktree with `kwt remove`.
+
 Ignored build artifacts do not count as dirty for expiration policy and are
 removed with the worktree; use `--dry-run` to preview the decision. Kwt
 rechecks the complete expiration record before removal. If another command
 extends or clears the expiration after inspection, the worktree is preserved
 with `expiration_policy_changed`.
-
-Each outcome names the branch checked out now, or `detached_commit` when there
-is none. A detached worktree is kept and reports `unreachable_commit`, even with
-`--force`, when its commit is not in any branch, remote-tracking branch, tag, or
-the latest stash, because removal could lose that work. Create a branch to keep the commit, or discard the
-worktree with `kwt remove`.
 
 `--merged` inventories linked worktrees from configured projects, the global
 worktree directory, and finalized registry entries, then confirms GitHub

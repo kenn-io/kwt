@@ -555,6 +555,21 @@ func TestPruneExpiredRefusesUnreachableConfiguredCore(t *testing.T) {
 	}
 }
 
+func TestPruneExpiredNoopDoesNotPublish(t *testing.T) {
+	resetFleetCommandDeps(t)
+	resetPruneCommandFlags(t)
+	initCommandTestConfig(t, t.TempDir())
+	pruneExpired = true
+	var publications int
+	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { publications++ }
+	cmd, _, _ := fleetTestCommand()
+
+	err := runPrune(cmd, nil)
+
+	require.NoError(t, err)
+	assert.Zero(t, publications)
+}
+
 func TestPruneExpiredKeepsDetachedCommitNoRefContains(t *testing.T) {
 	resetFleetCommandDeps(t)
 	resetPruneCommandFlags(t)
@@ -582,21 +597,6 @@ func TestPruneExpiredKeepsDetachedCommitNoRefContains(t *testing.T) {
 	cmd, _, _ = fleetTestCommand()
 	require.NoError(t, runPrune(cmd, nil))
 	assert.NoDirExists(t, worktreePath)
-}
-
-func TestPruneExpiredNoopDoesNotPublish(t *testing.T) {
-	resetFleetCommandDeps(t)
-	resetPruneCommandFlags(t)
-	initCommandTestConfig(t, t.TempDir())
-	pruneExpired = true
-	var publications int
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { publications++ }
-	cmd, _, _ := fleetTestCommand()
-
-	err := runPrune(cmd, nil)
-
-	require.NoError(t, err)
-	assert.Zero(t, publications)
 }
 
 func TestPruneExpiredReportsBoundedPhases(t *testing.T) {
