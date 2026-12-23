@@ -191,9 +191,13 @@ func pruneMergedOutcomeForError(
 		outcome.Remediation = "Refresh project inventory and retry."
 		return outcome
 	default:
-		return pruneOutcomeForError(
+		outcome = pruneOutcomeForError(
 			candidate.Policy.Path, candidate.Policy.Branch, err,
 		)
+		if outcome.Reason == prunepolicy.DirtyWorktree {
+			outcome.Remediation = "Commit or discard the changes, then retry; merged pruning has no force mode."
+		}
+		return outcome
 	}
 }
 
@@ -393,9 +397,6 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 				providerEvidence := outcome.Evidence
 				outcome = pruneMergedOutcomeForError(candidate, err)
 				mergePruneEvidence(&outcome, providerEvidence)
-				if outcome.Reason == prunepolicy.DirtyWorktree {
-					outcome.Remediation = "Commit or discard the changes, then retry; merged pruning has no force mode."
-				}
 				outcomes[index] = outcome
 				continue
 			}
@@ -460,9 +461,6 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 			providerEvidence := outcome.Evidence
 			outcome = pruneMergedOutcomeForError(candidate, removeErr)
 			mergePruneEvidence(&outcome, providerEvidence)
-			if outcome.Reason == prunepolicy.DirtyWorktree {
-				outcome.Remediation = "Commit or discard the changes, then retry; merged pruning has no force mode."
-			}
 			outcomes[index] = outcome
 			continue
 		}
