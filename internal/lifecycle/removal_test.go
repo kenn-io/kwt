@@ -940,7 +940,7 @@ func TestRemovalServiceRefusesNestedWorktreeBeforeStoppingSession(t *testing.T) 
 
 			require.Error(t, err)
 			assert.True(t, service.IsCode(err, service.Conflict))
-			assert.Contains(t, err.Error(), filepath.Join("outer", ".claude", "worktrees", "agent"))
+			assert.Contains(t, err.Error(), "'"+filepath.Join(".claude", "worktrees", "agent")+"'")
 			assert.False(t, result.WorktreeRemoved)
 			assert.False(t, guard.quiesced)
 			assert.FileExists(t, work)

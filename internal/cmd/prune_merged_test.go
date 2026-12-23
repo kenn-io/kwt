@@ -320,6 +320,58 @@ func TestPruneMergedDirtyNonInteractiveRequiresConfirmation(t *testing.T) {
 	assert.Equal(t, prunepolicy.ConfirmationRequired, report.Outcomes[0].Reason)
 }
 
+func TestPruneMergedDirtyReportsNestedWorktreeWithoutAsking(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		terminal, json, dryRun bool
+	}{
+		{name: "interactive", terminal: true},
+		{name: "no terminal"},
+		{name: "JSON", terminal: true, json: true},
+		{name: "dry run", terminal: true, dryRun: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetPruneMergedCommand(t)
+			validatePruneMergedDirtyWorktree = defaultValidatePruneMergedDirtyWorktree
+			inspectPruneMergedDirty = defaultInspectPruneMergedDirty
+			oldTerminal := stdinIsTerminal
+			stdinIsTerminal = func() bool { return tc.terminal }
+			t.Cleanup(func() { stdinIsTerminal = oldTerminal })
+			pruneJSON, pruneDryRun = tc.json, tc.dryRun
+			repoPath := newTUITestRepo(t)
+			outer := filepath.Join(t.TempDir(), "outer")
+			runTUITestGit(t, repoPath, "worktree", "add", "-b", "topic-local", outer)
+			runTUITestGit(t, repoPath, "remote", "add", "origin", "https://"+commandBaseRepo+".git")
+			runTUITestGit(t, repoPath, "remote", "add", "fork", "https://"+commandSourceRepo+".git")
+			runTUITestGit(t, repoPath, "config", "branch.topic-local.remote", "fork")
+			runTUITestGit(t, repoPath, "config", "branch.topic-local.merge", "refs/heads/topic")
+			g := git.New(repoPath)
+			generation, err := openSharedWorktrees(t, g).EnsureIdentity(t.Context(), outer, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
+			head, err := g.RunCommand("rev-parse", "topic-local")
+			require.NoError(t, err)
+			nested := filepath.Join(outer, "agents", "inner")
+			runTUITestGit(t, repoPath, "worktree", "add", "-b", "inner", nested)
+			candidate := commandMergedCandidate(outer, strings.TrimSpace(head))
+			candidate.RepositoryRoot, candidate.Policy.Generation = repoPath, generation
+			setPruneMergedInventory(candidate)
+			setPruneMergedProvider(providerForCommandCandidates(candidate))
+			confirmPruneMergedDirty = func(*cobra.Command, pruneMergedCandidate) (bool, error) {
+				t.Error("a removal that cannot happen must not ask for confirmation")
+				return false, nil
+			}
+			cmd, stdout, _ := fleetTestCommand()
+
+			err = runPruneMerged(cmd, nil)
+
+			assertExitCode(t, err, 1)
+			assert.Contains(t, stdout.String(), string(prunepolicy.NestedWorktree))
+			assert.Contains(t, stdout.String(), "inner'")
+			assert.DirExists(t, nested)
+		})
+	}
+}
+
 func TestPruneMergedDirtyPromptRechecksAndForcesOnlyAfterYes(t *testing.T) {
 	resetPruneMergedCommand(t)
 	oldTerminal := stdinIsTerminal
@@ -1953,6 +2005,7 @@ func resetPruneMergedCommand(t *testing.T) {
 		func(pruneMergedCandidate) error { return nil },
 	)
 	inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return false, nil }
+	validatePruneMergedDirtyWorktree = func(context.Context, pruneMergedCandidate) error { return nil }
 	runPruneMergedProtectedOperation = func(
 		_ context.Context,
 		_ *models.Config,

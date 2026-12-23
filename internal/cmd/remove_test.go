@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/discovery"
+	"go.kenn.io/kwt/internal/finder"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
@@ -467,6 +468,29 @@ func TestRemoveGlobalPublishesOnceAfterSuccessfulRemoval(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
+func TestRemoveSelectedNestedWorktreesInOneRun(t *testing.T) {
+	resetFleetCommandDeps(t)
+	resetRemoveCommandFlags(t)
+	repoPath := newTUITestRepo(t)
+	initCommandTestConfig(t, t.TempDir())
+	t.Chdir(repoPath)
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".git", "info", "exclude"), []byte("agents/\n"), 0o644))
+	outer := filepath.Join(t.TempDir(), "outer")
+	runTUITestGit(t, repoPath, "worktree", "add", "-b", "outer", outer)
+	runTUITestGit(t, repoPath, "worktree", "add", "-b", "inner", filepath.Join(outer, "agents", "inner"))
+	oldSelect := selectWorktreesToRemove
+	t.Cleanup(func() { selectWorktreesToRemove = oldSelect })
+	selectWorktreesToRemove = func(_ *finder.Finder, worktrees []models.Worktree) ([]models.Worktree, error) {
+		require.Len(t, worktrees, 2)
+		require.Equal(t, "outer", worktrees[0].Branch, "the outer worktree must be selected first")
+		return worktrees, nil
+	}
+	cmd, _, _ := fleetTestCommand()
+
+	require.NoError(t, runRemove(cmd, nil))
+	assert.NoDirExists(t, outer)
+}
+
 func TestMatchGlobalRemovalEntriesPrefersExactPath(t *testing.T) {
 	exactPath := filepath.Join(t.TempDir(), "foo")
 	exact := &discovery.GlobalWorktreeEntry{
@@ -667,9 +691,8 @@ func TestRemovePreservesReplacedCheckoutInsideWorktree(t *testing.T) {
 
 			err := runRemove(cmd, []string{outer})
 
-			assert.ErrorContains(t, err, "contains another repository's checkout at ")
-			assert.ErrorContains(t, err, filepath.Join("outer", "inner")+"; move it out first")
-			assert.NotContains(t, err.Error(), "remove or move")
+			assert.ErrorContains(t, err, "move 'inner' out first: it is another repository's checkout inside ")
+			assert.NotContains(t, err.Error(), "remove 'inner'")
 			assert.FileExists(t, work)
 			assert.Contains(t, runTUITestGitOutput(t, repoPath, "worktree", "list"), "[outer]")
 		})

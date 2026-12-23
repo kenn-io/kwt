@@ -532,9 +532,9 @@ func TestRemovalRefusesToDeleteNestedWorktree(t *testing.T) {
 			tc.set(&req)
 
 			_, err := repo.InspectRemoval(t.Context(), req)
-			requireNestedRefusal(t, err, path, nested)
+			requireNestedRefusal(t, err, path, "'"+filepath.Join("agents", "nested")+"'")
 			_, err = repo.Remove(t.Context(), req)
-			requireNestedRefusal(t, err, path, nested)
+			requireNestedRefusal(t, err, path, "'"+filepath.Join("agents", "nested")+"'")
 			require.FileExists(t, work)
 			require.Equal(t, before, git(t, root, "worktree", "list", "--porcelain"))
 
@@ -548,36 +548,36 @@ func TestRemovalRefusesToDeleteNestedWorktree(t *testing.T) {
 	}
 }
 
-func requireNestedRefusal(t *testing.T, err error, path, nested string) {
+func requireNestedRefusal(t *testing.T, err error, path, shown string) {
 	t.Helper()
 	var condition *worktree.ConditionError
 	require.ErrorAs(t, err, &condition)
 	require.Equal(t, worktree.ReasonNestedWorktree, condition.Reason)
 	require.Equal(t, path, condition.Path)
-	require.Contains(t, condition.Error(), filepath.FromSlash(nested))
+	require.Contains(t, condition.Error(), shown)
 }
 
 func TestRemovalFindsNestedWorktreeThroughPathAliases(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// arrange returns the path to remove and the registered nested path.
-		arrange func(t *testing.T, path, nested string) (string, string)
+		// arrange returns the path to remove.
+		arrange func(t *testing.T, path, nested string) string
 	}{
-		{name: "removal requested through a symlinked parent", arrange: func(t *testing.T, path, nested string) (string, string) {
+		{name: "removal requested through a symlinked parent", arrange: func(t *testing.T, path, nested string) string {
 			alias := filepath.Join(resolvedTempDir(t), "alias")
 			symlink(t, filepath.Dir(path), alias)
-			return filepath.Join(alias, filepath.Base(path)), nested
+			return filepath.Join(alias, filepath.Base(path))
 		}},
-		{name: "nested registration records a symlinked parent", arrange: func(t *testing.T, path, nested string) (string, string) {
+		{name: "nested registration records a symlinked parent", arrange: func(t *testing.T, path, nested string) string {
 			alias := filepath.Join(resolvedTempDir(t), "alias")
 			symlink(t, filepath.Dir(path), alias)
 			recorded := filepath.Join(alias, filepath.Base(path), filepath.Base(nested))
 			gitDir := git(t, nested, "rev-parse", "--absolute-git-dir")
 			require.NoError(t, os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(filepath.ToSlash(recorded)+"/.git\n"), 0o600))
-			return path, recorded
+			return path
 		}},
-		{name: "different letter case", arrange: func(t *testing.T, path, nested string) (string, string) {
+		{name: "different letter case", arrange: func(t *testing.T, path, nested string) string {
 			upper := filepath.Join(filepath.Dir(path), strings.ToUpper(filepath.Base(path)))
 			if _, err := os.Stat(upper); err != nil {
 				t.Skip("filesystem distinguishes letter case")
@@ -585,7 +585,7 @@ func TestRemovalFindsNestedWorktreeThroughPathAliases(t *testing.T) {
 			recorded := filepath.Join(upper, filepath.Base(nested))
 			gitDir := git(t, nested, "rev-parse", "--absolute-git-dir")
 			require.NoError(t, os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(filepath.ToSlash(recorded)+"/.git\n"), 0o600))
-			return path, recorded
+			return path
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -593,11 +593,11 @@ func TestRemovalFindsNestedWorktreeThroughPathAliases(t *testing.T) {
 			root, path := fixture(t)
 			nested := filepath.Join(path, "nested")
 			work := nestWorktree(t, root, nested)
-			target, recorded := tc.arrange(t, path, nested)
+			target := tc.arrange(t, path, nested)
 
 			_, err := open(t, root, kwtPolicy()).Remove(t.Context(), worktree.RemovalRequest{Path: target, Force: true})
 
-			requireNestedRefusal(t, err, target, recorded)
+			requireNestedRefusal(t, err, target, "nested'")
 			require.FileExists(t, work)
 		})
 	}
@@ -664,6 +664,17 @@ func TestRemovalFindsNestedFolderRestoredInsideClaim(t *testing.T) {
 		},
 	})
 
-	requireNestedRefusal(t, err, path, nested)
+	requireNestedRefusal(t, err, path, "'nested'")
 	require.FileExists(t, work)
+}
+
+func TestNestedRefusalNamesEveryInnerWorktree(t *testing.T) {
+	t.Parallel()
+	root, path := fixture(t)
+	nestWorktree(t, root, filepath.Join(path, "a, b"))
+	nestWorktree(t, root, filepath.Join(path, "c"))
+
+	_, err := open(t, root, kwtPolicy()).InspectRemoval(t.Context(), worktree.RemovalRequest{Path: path})
+
+	require.EqualError(t, err, "remove 'a, b', 'c' first, or move them with git worktree move: they are other worktrees inside "+path)
 }

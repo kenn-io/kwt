@@ -403,7 +403,7 @@ func pruneOutcomeForError(path string, branch string, err error) prunepolicy.Out
 		case shared.ReasonNestedWorktree:
 			outcome.Reason = prunepolicy.NestedWorktree
 			outcome.Message = conditionErr.Error()
-			outcome.Remediation = "Move the nested checkout out, or remove it if it belongs to this repository, then retry."
+			outcome.Remediation = "Then run kwt prune again."
 		case shared.ReasonMainWorktree:
 			outcome.Reason = prunepolicy.MainWorktree
 			outcome.Message = "main worktrees are never eligible for policy removal"

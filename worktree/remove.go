@@ -243,7 +243,7 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 		}
 		if check.Disposition == CleanupWorktree {
 			if nested := nestedWorktrees(inventory.Entries, activeProbes, req.Path, entry); len(nested) > 0 {
-				return check, nestedRemovalError(req.Path, nested)
+				return check, nestedRemovalError(req.Path, entry, nested)
 			}
 		}
 		if !req.Force || req.Conditions != nil && req.Conditions.RequireClean {
@@ -309,34 +309,50 @@ func keyInside(key, root string) bool {
 	return ancestorErr == nil && rootErr == nil && os.SameFile(ancestorInfo, rootInfo)
 }
 
-func nestedRemovalError(path string, nested []Entry) *ConditionError {
+// nestedRemovalError puts the short inner paths first because the dashboard cuts
+// long lines. It names git worktree move because a plain mv leaves Git's
+// registration pointing at the old path. It never suggests removing a checkout
+// that belongs to another repository.
+func nestedRemovalError(path string, target Entry, nested []Entry) *ConditionError {
 	var own, foreign []string
-	for _, entry := range nested {
-		if entry.StaleGitDir == "" {
-			own = append(own, filepath.FromSlash(entry.Path))
+	for _, inner := range nested {
+		shown := "'" + relativeInside(filepath.FromSlash(inner.Path), path, target.Path) + "'"
+		if inner.StaleGitDir == "" {
+			own = append(own, shown)
 		} else {
-			foreign = append(foreign, filepath.FromSlash(entry.Path))
+			foreign = append(foreign, shown)
 		}
 	}
-	var details []string
+	var steps []string
 	if len(own) > 0 {
-		noun, pronoun := "worktree", "it"
+		pronoun, relation := "it", "it is another worktree"
 		if len(own) > 1 {
-			noun, pronoun = "worktrees", "them"
+			pronoun, relation = "them", "they are other worktrees"
 		}
-		details = append(details, fmt.Sprintf("contains registered %s %s; remove or move %s first", noun, strings.Join(own, ", "), pronoun))
+		steps = append(steps, fmt.Sprintf("remove %s first, or move %s with git worktree move: %s inside %s", strings.Join(own, ", "), pronoun, relation, path))
 	}
 	if len(foreign) > 0 {
-		noun, pronoun := "another repository's checkout", "it"
+		relation := "it is another repository's checkout"
 		if len(foreign) > 1 {
-			noun, pronoun = "other repositories' checkouts", "them"
+			relation = "they are other repositories' checkouts"
 		}
-		details = append(details, fmt.Sprintf("contains %s at %s; move %s out first", noun, strings.Join(foreign, ", "), pronoun))
+		steps = append(steps, fmt.Sprintf("move %s out first: %s inside %s", strings.Join(foreign, ", "), relation, path))
 	}
 	return &ConditionError{
 		Reason: ReasonNestedWorktree, Path: path,
-		message: fmt.Sprintf("worktree %s %s", path, strings.Join(details, ", and ")),
+		message: strings.Join(steps, "; "),
 	}
+}
+
+// relativeInside shortens path against the first root that contains it. A path
+// recorded through a symlink stays absolute.
+func relativeInside(path string, roots ...string) string {
+	for _, root := range roots {
+		if relative, err := filepath.Rel(filepath.FromSlash(root), path); err == nil && filepath.IsLocal(relative) {
+			return relative
+		}
+	}
+	return path
 }
 
 func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entry Entry, conditions RemovalConditions) error {
