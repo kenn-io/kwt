@@ -1101,6 +1101,21 @@ func TestAttachMergedProvenanceFindsAMovedCheckout(t *testing.T) {
 	require.NotNil(t, candidate.Policy.Provenance, "it must not pass as an ordinary worktree")
 }
 
+// The record can appear between the inspection and the removal.
+func TestPruneMergedStopsWhenAMovedImportIsRecordedLater(t *testing.T) {
+	candidate := commandMergedCandidate("/worktrees/moved", "head-sha")
+	candidate.Policy.Generation = "fedcba9876543210fedcba9876543210"
+	record := commandMergedProvenance(candidate)
+	record.Workspace.Path = "/worktrees/original"
+	record.Workspace.Generation = candidate.Policy.Generation
+
+	matches, err := pruneMergedProvenanceMatches(t.Context(),
+		&fakePruneMergedProvenance{records: map[string]pullrequest.Provenance{"moved": record}}, candidate)
+
+	require.NoError(t, err)
+	assert.False(t, matches)
+}
+
 func TestAttachMergedProvenanceAcceptsLegacyGeneration(t *testing.T) {
 	candidate := commandMergedCandidate("/worktrees/legacy", "head-sha")
 	record := commandMergedProvenance(candidate)

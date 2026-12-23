@@ -753,6 +753,20 @@ func (s *currentSource) annotateProtectedSockets(
 	return nil
 }
 
+// protectMovedImport marks an entry whose generation belongs to an import that
+// is recorded at another path, because it was moved or copied.
+func protectMovedImport(records map[string]pullrequest.Provenance, entry *Entry) {
+	if entry.Generation == "" || entry.TmuxAttachMode == models.TmuxAttachProtected {
+		return
+	}
+	for _, record := range records {
+		if record.Workspace.Generation == entry.Generation {
+			entry.TmuxSocketName, entry.TmuxAttachMode, entry.SessionLive = "", models.TmuxAttachProtected, false
+			return
+		}
+	}
+}
+
 func annotateProtectedEntries(
 	records map[string]pullrequest.Provenance,
 	entries []Entry,
@@ -810,5 +824,6 @@ func annotateProtectedEntries(
 			}
 			break
 		}
+		protectMovedImport(records, &entries[index])
 	}
 }

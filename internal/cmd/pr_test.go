@@ -2941,6 +2941,17 @@ func TestProtectedWorkspaceOpenCoversFoldersInsideAnImport(t *testing.T) {
 	moved := filepath.Join(root, "moved")
 	runTUITestGit(t, repo, "worktree", "move", imported, moved)
 	require.ErrorContains(t, rejectProtectedWorkspaceOpen(t.Context(), filepath.Join(moved, "docs"), ""), "kwt pr attach "+moved)
+	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), moved, ""))
+
+	// Both copies hold the contributor's files and the import's generation.
+	folderCopy, repoCopy := filepath.Join(root, "folder-copy"), filepath.Join(root, "repo-copy")
+	require.NoError(t, os.CopyFS(folderCopy, os.DirFS(moved)))
+	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), folderCopy, ""))
+	nested := filepath.Join(repo, "nested")
+	runTUITestGit(t, repo, "worktree", "move", moved, nested)
+	require.NoError(t, os.CopyFS(repoCopy, os.DirFS(repo)))
+	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), filepath.Join(repoCopy, "nested"), ""))
+	require.NoError(t, rejectProtectedWorkspaceOpen(t.Context(), repoCopy, ""))
 }
 
 func TestProtectedAncestorCheckStopsWhenCanceled(t *testing.T) {

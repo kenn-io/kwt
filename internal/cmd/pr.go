@@ -956,7 +956,6 @@ func rejectProtectedAncestor(ctx context.Context, workspacePath string, recorded
 		if _, err := os.Lstat(filepath.Join(folder, ".git")); err == nil {
 			generation, err := readCheckoutGeneration(ctx, folder)
 			if ctx.Err() != nil {
-				// Another command can hold the repository lock for a while.
 				return ctx.Err()
 			}
 			for _, record := range recorded {
@@ -976,12 +975,18 @@ func rejectProtectedAncestor(ctx context.Context, workspacePath string, recorded
 	}
 }
 
+// readCheckoutGeneration reads the generation without checking that the checkout
+// is registered at path. A copy is not, but holds the same files.
 func readCheckoutGeneration(ctx context.Context, path string) (string, error) {
-	repo, err := gitadapter.NewWithContext(ctx, path).WorktreeRepository(ctx, nil)
+	gitDir, err := gitadapter.NewForInventory(ctx, path, nil).RunWithContext(ctx, "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return "", err
 	}
-	return repo.ReadIdentity(ctx, path, "kwt-generation")
+	generation, err := os.ReadFile(filepath.Join(strings.TrimSpace(gitDir), "kwt-generation"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", shared.ErrWorktreeGenerationNotFound
+	}
+	return strings.TrimSpace(string(generation)), err
 }
 
 func protectedWorkspaceOpenError(path string) error {

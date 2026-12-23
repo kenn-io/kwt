@@ -876,3 +876,29 @@ func TestDashboardLaunchInventoryPropagatesRefreshDeadline(t *testing.T) {
 
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
+
+// The generation stays with a checkout that was moved or copied. No recorded
+// session belongs to its new path.
+func TestAnnotateProtectedEntriesRecognizesAMovedImport(t *testing.T) {
+	const generation = "0123456789abcdef0123456789abcdef"
+	records := map[string]pullrequest.Provenance{"pr": {
+		Repository: "github.com/acme/widget", SourceRepo: "github.com/acme/widget", SourceBranch: "topic",
+		Project: pullrequest.Project{Identity: "github.com/acme/widget"},
+		Workspace: pullrequest.Workspace{
+			Repository: "github.com/acme/widget", Path: "/worktrees/original", Branch: "pr-1", Generation: generation,
+		},
+	}}
+	entries := []Entry{
+		{Path: "/worktrees/moved", Branch: "pr-1", Generation: generation, TmuxAttachMode: models.TmuxAttachDirect, TmuxSocketName: "kwt", SessionLive: true},
+		{Path: "/worktrees/other", Branch: "pr-1", Generation: "fedcba9876543210fedcba9876543210", TmuxAttachMode: models.TmuxAttachDirect, SessionLive: true},
+		{Path: "/worktrees/plain", Branch: "pr-1", TmuxAttachMode: models.TmuxAttachDirect},
+	}
+
+	annotateProtectedEntries(records, entries, true)
+
+	assert.Equal(t, models.TmuxAttachProtected, entries[0].TmuxAttachMode)
+	assert.Empty(t, entries[0].TmuxSocketName)
+	assert.False(t, entries[0].SessionLive)
+	assert.Equal(t, models.TmuxAttachDirect, entries[1].TmuxAttachMode)
+	assert.Equal(t, models.TmuxAttachDirect, entries[2].TmuxAttachMode)
+}
