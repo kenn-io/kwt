@@ -44,8 +44,8 @@ func WithoutLogin(remote string) string {
 // the first colon as the end of the host, so what follows is a path, and a
 // folder name that starts with @ is an ordinary one.
 func withoutShortFormLogin(remote string) string {
-	host, path, found := strings.Cut(remote, ":")
-	if !found || strings.Contains(host, "/") {
+	_, path, _, ok := splitSCPLikeURL(remote)
+	if !ok {
 		return remote
 	}
 	first, _, _ := strings.Cut(path, "/")
@@ -53,5 +53,5 @@ func withoutShortFormLogin(remote string) string {
 	if at <= 0 {
 		return remote
 	}
-	return host + ":" + hiddenLogin + path[at:]
+	return strings.TrimSuffix(remote, path) + hiddenLogin + path[at:]
 }
