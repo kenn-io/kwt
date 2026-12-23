@@ -1357,8 +1357,7 @@ func (m Model) startCreateWorktree(
 	}
 	planned, err := m.backend.PreviewWorktree(row, branch)
 	if err != nil {
-		m.err = err
-		m.stickyError = false
+		m = m.keepError(err)
 		m.message = ""
 		return m, nil
 	}
@@ -1563,6 +1562,9 @@ func (m Model) handleConfirmKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	kind := m.confirm.kind
 	force := m.confirm.force
 	handoff := m.confirm.handoff
+	if quitAgain {
+		handoff = Handoff{}
+	}
 	m.confirm = confirmState{}
 	switch kind {
 	case confirmQuit:
@@ -1993,6 +1995,7 @@ func (m Model) materializeWorktreeCmd(row Row) tea.Cmd {
 func (m Model) removalCanWait(row Row) bool {
 	freshness := m.projectFresh[projectFreshnessKey(rowProjectKey(row))]
 	return m.fetching && row.Entry != nil && row.Status != nil &&
+		row.Status.Status != models.WorktreeStatusUnknown &&
 		!freshness.ObservedAt.IsZero() && freshness.Diagnostic == nil
 }
 
@@ -2124,8 +2127,29 @@ func (m Model) removeWorktreeCmd(job removalJob) tea.Cmd {
 	}
 }
 
+// rescheduleFetch queues the running load again, because the outcome of a
+// deletion in project discards its result. Nothing else would repeat it, and
+// its rows would refuse every action until a manual refresh.
+func (m Model) rescheduleFetch(project string) Model {
+	switch request := m.fetchingRequest; {
+	case !m.fetching:
+	case request.Scope == InventoryCurrentRepository:
+		if !equalProjectKey(request.ProjectIdentity, project) {
+			m.removalRefreshQueue = append(m.removalRefreshQueue, request)
+		}
+	case request.Scope == InventoryCurrentDashboard && request.CollectStatuses:
+		m.pendingRefresh = true
+	case request.Scope == InventoryCurrentDashboard:
+		m.backgroundGlobalStarted = false
+	}
+	return m
+}
+
 func (m Model) applyRemovalDone(msg removalDoneMsg) (Model, tea.Cmd) {
 	m.removalActive = nil
+	if msg.refresh {
+		m = m.rescheduleFetch(msg.job.projectIdentity)
+	}
 	if msg.removed {
 		m.inventorySeq++
 		m.fetching = false
