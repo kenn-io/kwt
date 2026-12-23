@@ -133,7 +133,9 @@ target worktree, the command fails before launch. Only a caller at the root
 can map to the target root. You cannot combine `--relative` with `--temp`.
 The command and the `--stay` shell run without `GIT_DIR`, `GIT_WORK_TREE`,
 `GIT_COMMON_DIR`, `GIT_INDEX_FILE` and `GIT_NAMESPACE`, so Git uses the target
-worktree even when kwt runs from a Git alias or hook. `kwt cd` and the
+worktree even when kwt runs from a Git alias or hook. They also run without
+`KWT_GITHUB_TOKEN`, `KWT_FLEET_TOKEN` and the configured fleet token variable,
+because programs in a checkout can come from its branch. `kwt cd` and the
 dashboard start their shells the same way.
 
 The command's `PWD` names the directory it starts in. Ctrl+C goes to the
@@ -565,7 +567,9 @@ worktree and branch and runs no setup. Disk selections reject paths marked
 assume-unchanged or skip-worktree. In a sparse checkout, kwt omits staged
 changes outside the sparse area from the new worktree without a message.
 Submodule changes are not supported. You cannot combine `--take` with `--from`
-or `-i`. If kwt cannot establish checkout identity, it keeps the worktree
+or `-i`. kwt refuses `--take` in an imported pull request, and in a branch
+checkout that you have not opened yet with `kwt open`, because setup commands and
+layouts would run code you have not reviewed. If kwt cannot establish checkout identity, it keeps the worktree
 without applying the selection or running setup.
 
 Commands that create, open, or register worktrees take turns within one project,

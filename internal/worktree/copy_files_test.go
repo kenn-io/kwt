@@ -158,3 +158,31 @@ func TestCopyFilesStayInsideDestination(t *testing.T) {
 		})
 	}
 }
+
+func TestCopyFilesKeepsPrivateFilesPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permissions")
+	}
+	src, dst := t.TempDir(), t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(src, "secrets", "nested"), 0700))
+	for name, mode := range map[string]os.FileMode{
+		"local.toml": 0600, "secrets/key": 0600, "secrets/nested/tool": 0700, "read-only": 0400,
+	} {
+		file := filepath.Join(src, filepath.FromSlash(name))
+		require.NoError(t, os.WriteFile(file, []byte("content"), 0600))
+		require.NoError(t, os.Chmod(file, mode))
+	}
+
+	errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"local.toml", "secrets/**", "read-only"}, CopyProtection{})
+
+	require.Empty(t, errs)
+	for name, want := range map[string]os.FileMode{
+		"local.toml": 0600, "secrets": 0700, "secrets/key": 0600, "secrets/nested": 0700, "secrets/nested/tool": 0700,
+		// The owner can still edit the copy.
+		"read-only": 0600,
+	} {
+		info, err := os.Stat(filepath.Join(dst, filepath.FromSlash(name)))
+		require.NoError(t, err)
+		require.Equal(t, want, info.Mode().Perm(), name)
+	}
+}
