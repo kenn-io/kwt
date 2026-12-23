@@ -943,7 +943,7 @@ func rejectProtectedWorkspaceOpen(
 		if !generationMatch && !legacyPathMatch {
 			continue
 		}
-		return protectedWorkspaceOpenError(record, workspacePath)
+		return protectedWorkspaceOpenError(workspacePath)
 	}
 	return rejectProtectedAncestor(workspacePath, recorded)
 }
@@ -962,7 +962,7 @@ func rejectProtectedAncestor(workspacePath string, recorded []pullrequest.Proven
 					return fmt.Errorf("failed to verify live generation for pull-request workspace: %w", err)
 				}
 				if workspace.Generation != "" && workspace.Generation == generation || workspace.Generation == "" && atPath {
-					return protectedWorkspaceOpenError(record, folder)
+					return protectedWorkspaceOpenError(folder)
 				}
 			}
 		}
@@ -972,15 +972,7 @@ func rejectProtectedAncestor(workspacePath string, recorded []pullrequest.Proven
 	}
 }
 
-// protectedWorkspaceOpenError names the command that opens the import. A moved
-// one needs its record updated first.
-func protectedWorkspaceOpenError(record pullrequest.Provenance, path string) error {
-	if record.Number > 0 && !samePRPath(record.Workspace.Path, path) {
-		return fmt.Errorf(
-			"protected pull-request workspace moved from %s to %s; run kwt pr import %d to record that, then kwt pr attach %s",
-			record.Workspace.Path, path, record.Number, path,
-		)
-	}
+func protectedWorkspaceOpenError(path string) error {
 	return fmt.Errorf("protected pull-request workspaces must be opened with kwt pr attach %s", path)
 }
 

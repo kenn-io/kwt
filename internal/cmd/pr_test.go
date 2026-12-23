@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/tmux"
+	"go.kenn.io/kwt/internal/utils"
 	urlutil "go.kenn.io/kwt/internal/url"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/internal/worktree"
@@ -2923,7 +2924,8 @@ func TestProtectedWorkspaceOpenUsesPlatformPathIdentity(t *testing.T) {
 func TestProtectedWorkspaceOpenCoversFoldersInsideAnImport(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
 	repo := newTUITestRepo(t)
-	imported := filepath.Join(t.TempDir(), "pr-1")
+	root := utils.CanonicalPath(t.TempDir())
+	imported := filepath.Join(root, "pr-1")
 	runTUITestGit(t, repo, "worktree", "add", "-b", "pr-1", imported)
 	generation := ensureTestGeneration(t, repo, imported)
 	inside := filepath.Join(imported, "docs", "guide")
@@ -2936,9 +2938,9 @@ func TestProtectedWorkspaceOpenCoversFoldersInsideAnImport(t *testing.T) {
 	require.ErrorContains(t, rejectProtectedWorkspaceOpen(t.Context(), inside, ""), "kwt pr attach "+imported)
 	require.NoError(t, rejectProtectedWorkspaceOpen(t.Context(), repo, ""), "another checkout stays ordinary")
 
-	moved := filepath.Join(t.TempDir(), "moved")
+	moved := filepath.Join(root, "moved")
 	runTUITestGit(t, repo, "worktree", "move", imported, moved)
-	require.ErrorContains(t, rejectProtectedWorkspaceOpen(t.Context(), filepath.Join(moved, "docs"), ""), "kwt pr import 1")
+	require.ErrorContains(t, rejectProtectedWorkspaceOpen(t.Context(), filepath.Join(moved, "docs"), ""), "kwt pr attach "+moved)
 }
 
 func TestProtectedWorkspaceOpenRecognizesMovedWorkspaceByGeneration(t *testing.T) {

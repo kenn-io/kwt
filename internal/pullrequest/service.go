@@ -508,7 +508,7 @@ func provenanceWorkspaceMatchesLive(recorded, live Workspace) bool {
 func matchingProvenanceWorkspace(byPath map[string]Workspace, record Provenance) (Workspace, bool) {
 	workspace, ok := byPath[utils.CanonicalPath(record.Workspace.Path)]
 	if !ok || !provenanceWorkspaceMatchesLive(record.Workspace, workspace) {
-		return movedProvenanceWorkspace(byPath, record)
+		return Workspace{}, false
 	}
 	identities := ProvenanceRepositoryIdentities(record)
 	protected := protectedWorkspaceEndpoint(workspace, nil)
@@ -524,20 +524,6 @@ func matchingProvenanceWorkspace(byPath map[string]Workspace, record Provenance)
 		return candidate, true
 	}
 	return protected, true
-}
-
-// movedProvenanceWorkspace finds an import that left its recorded path. Git
-// keeps the generation with the checkout, so it still identifies the import.
-func movedProvenanceWorkspace(byPath map[string]Workspace, record Provenance) (Workspace, bool) {
-	if record.Workspace.Generation == "" {
-		return Workspace{}, false
-	}
-	for _, workspace := range byPath {
-		if workspace.Generation == record.Workspace.Generation {
-			return protectedWorkspaceEndpoint(workspace, ProvenanceRepositoryIdentities(record)), true
-		}
-	}
-	return Workspace{}, false
 }
 
 func protectedWorkspaceEndpoint(
