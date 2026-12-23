@@ -17,7 +17,7 @@ type Turn struct {
 	Model  string
 	Effort string
 	// Sandbox and Approval are a Codex turn's policy, as the values its -s
-	// and -a flags take. Approval is empty for a policy they cannot express.
+	// and -a flags take. Each is empty when the log does not say.
 	Sandbox  string
 	Approval string
 	// Unfinished means the turn started but never completed or was
@@ -157,10 +157,15 @@ func parseTurnLine(line []byte) (string, Turn) {
 	switch {
 	case entry.Type == "turn_context" && entry.Payload.Model != "":
 		turn := Turn{Model: entry.Payload.Model, Effort: entry.Payload.Effort}
-		var approval string
-		if json.Unmarshal(entry.Payload.Approval, &approval) == nil &&
-			slices.Contains([]string{"untrusted", "on-failure", "on-request", "never"}, approval) {
-			turn.Approval = approval
+		if len(entry.Payload.Approval) > 0 {
+			// Codex can also decide per kind of action, which no flag can
+			// express. The closest value that still asks takes its place.
+			turn.Approval = "on-request"
+			var approval string
+			if json.Unmarshal(entry.Payload.Approval, &approval) == nil &&
+				slices.Contains([]string{"untrusted", "on-failure", "on-request", "never"}, approval) {
+				turn.Approval = approval
+			}
 		}
 		var sandbox struct {
 			Type string `json:"type"`

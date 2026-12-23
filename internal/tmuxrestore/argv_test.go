@@ -328,6 +328,7 @@ func TestBuildLaunchCodexUsesTheLatestPolicy(t *testing.T) {
 	}{
 		{"bypass turned off", "codex --yolo --search", readOnly, "codex --search -s read-only -a on-request resume x"},
 		{"bypass still on", "codex --yolo", Turn{Sandbox: "danger-full-access", Approval: "never"}, "codex --yolo resume x"},
+		{"bypass replaced by rules for single actions", "codex --yolo", Turn{Sandbox: "danger-full-access", Approval: "on-request"}, "codex -s danger-full-access -a on-request resume x"},
 		{"flags replaced in every form", "codex -sdanger-full-access --ask-for-approval=never", readOnly, "codex -s read-only -a on-request resume x"},
 		{"policy without a flag value", "codex --yolo", Turn{Sandbox: "workspace-write"}, "codex -s workspace-write -a on-request resume x"},
 		{"approval kept when unknown", "codex -s danger-full-access -a untrusted", Turn{Sandbox: "read-only"}, "codex -a untrusted -s read-only resume x"},

@@ -107,8 +107,9 @@ func TestCodexTurnReadsThePolicy(t *testing.T) {
 	}
 	for _, tc := range []struct{ policy, sandbox, approval string }{
 		{`"approval_policy":"on-request","sandbox_policy":{"type":"read-only"}`, "read-only", "on-request"},
-		{`"approval_policy":{"granular":{"rules":false}},"sandbox_policy":{"type":"danger-full-access"}`, "danger-full-access", ""},
-		{`"approval_policy":"--yolo","sandbox_policy":{"type":"future"}`, "", ""},
+		{`"approval_policy":{"granular":{"rules":false}},"sandbox_policy":{"type":"danger-full-access"}`, "danger-full-access", "on-request"},
+		{`"approval_policy":"--yolo","sandbox_policy":{"type":"future"}`, "", "on-request"},
+		{`"sandbox_policy":{"type":"danger-full-access"}`, "danger-full-access", ""},
 	} {
 		turn := CodexTurn(writeRollout(t, line(tc.policy)))
 		assert.Equal(t, tc.sandbox, turn.Sandbox)

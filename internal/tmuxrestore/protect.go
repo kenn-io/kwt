@@ -124,6 +124,8 @@ func (p protectedSet) path(ctx context.Context, dir, name string) bool {
 	if !filepath.IsAbs(name) {
 		name = filepath.Join(dir, name)
 	}
+	// A file outside the workspace can be a link into it.
+	name = utils.CanonicalPath(name)
 	if info, err := os.Stat(name); err == nil && !info.IsDir() {
 		name = filepath.Dir(name)
 	}

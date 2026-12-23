@@ -518,8 +518,15 @@ func TestRestoreDoesNotStartAnAgentItCannotLimit(t *testing.T) {
 	startServer(t, f.tm, "-s", "work", "-c", f.dir)
 	mustRun(t, f.tm, "split-window", "-t", "work", "-c", f.dir)
 	setResume(t, f.tm, "work.0", claudeRecord("c-1", "claude", "--only-read", "--dangerously-skip-permissions"))
+	mustRun(t, f.tm, "split-window", "-t", "work", "-c", f.dir)
+	mustRun(t, f.tm, "split-window", "-t", "work", "-c", f.dir)
 	pullRequest := t.TempDir()
 	setResume(t, f.tm, "work.1", claudeRecord("c-1", "claude", "--add-dir", pullRequest))
+	inside, link := filepath.Join(pullRequest, "notes.md"), filepath.Join(f.dir, "settings.json")
+	require.NoError(t, os.WriteFile(inside, []byte("{}"), 0o600))
+	require.NoError(t, os.Symlink(inside, link))
+	setResume(t, f.tm, "work.2", claudeRecord("c-1", "claude", "--append-system-prompt-file", inside))
+	setResume(t, f.tm, "work.3", claudeRecord("c-1", "claude", "--settings", link))
 	f.lose(t)
 	deps := f.deps()
 	deps.Protection = func(context.Context) ([]ProtectedWorkspace, error) {
@@ -528,12 +535,14 @@ func TestRestoreDoesNotStartAnAgentItCannotLimit(t *testing.T) {
 
 	reports := f.restore(t, deps)
 
-	require.Len(t, reports[0].Panes, 2)
+	require.Len(t, reports[0].Panes, 4)
 	assert.Equal(t, LaunchNone, reports[0].Panes[0].Status)
 	assert.Equal(t, []string{"--only-read"}, reports[0].Panes[0].Dropped)
 	assert.Contains(t, reports[0].Panes[0].Note, "resume it yourself")
-	assert.Equal(t, LaunchNone, reports[0].Panes[1].Status)
-	assert.Contains(t, reports[0].Panes[1].Note, "pull-request directory")
+	for _, pane := range reports[0].Panes[1:] {
+		assert.Equal(t, LaunchNone, pane.Status)
+		assert.Contains(t, pane.Note, "pull-request directory")
+	}
 }
 
 func TestRestoreDoesNotStartAnAgentInAnotherCheckout(t *testing.T) {

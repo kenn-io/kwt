@@ -283,7 +283,10 @@ func BuildLaunch(rec Record, configured string, turn Turn) LaunchArgs {
 }
 
 // pathFlags name a folder the agent works in or files it loads.
-var pathFlags = []string{"-C", "--cd", "--add-dir", "--plugin-dir", "--settings", "--mcp-config"}
+var pathFlags = []string{
+	"-C", "--cd", "--add-dir", "--plugin-dir", "--settings", "--mcp-config",
+	"--agents", "--system-prompt-file", "--append-system-prompt-file",
+}
 
 // bypassFlags let an agent act without asking and without a sandbox.
 var bypassFlags = []string{
@@ -366,8 +369,7 @@ func applyCodexPolicy(groups []flagGroup, turn Turn) []flagGroup {
 	groups = append(groups, flagGroup{name: "-s", tokens: []string{"-s", turn.Sandbox}})
 	ask := turn.Approval
 	if ask == "" && bypassed {
-		// The turn had a policy that no flag can express, such as one that
-		// depends on the action.
+		// An older Codex did not record the policy.
 		ask = "on-request"
 	}
 	if ask != "" {

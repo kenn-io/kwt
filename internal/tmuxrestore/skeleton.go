@@ -209,7 +209,8 @@ func (b Builder) Adopt(ctx context.Context, paneID string, first Window) (Create
 	if err != nil {
 		return CreatedSession{}, fmt.Errorf("read new session: %w", err)
 	}
-	f := strings.Split(strings.TrimSpace(out), "\t")
+	// The directory comes last, because its name can hold a tab.
+	f := strings.SplitN(strings.TrimSuffix(out, "\n"), "\t", 4)
 	if len(f) != 4 {
 		return CreatedSession{}, fmt.Errorf("read new session: unexpected tmux output %q", out)
 	}
