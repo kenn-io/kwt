@@ -83,6 +83,7 @@ type checkoutProbe struct {
 	dotGitTargetIsDir     bool
 	dotGitTargetKey       string
 	dotGitTargetParentKey string
+	owner                 os.FileInfo // set only by probeCheckoutOwner
 	unreadable            bool
 	unreadableReason      string
 	unreadableErr         error
@@ -220,6 +221,14 @@ var defaultProbeTracker = newProbeFlightTracker(
 	defaultProbeActiveSlots,
 	defaultMaxStalledProbes,
 	doProbeCheckout,
+)
+
+// defaultOwnerTracker is separate from defaultProbeTracker because the two run
+// different reads for the same path.
+var defaultOwnerTracker = newProbeFlightTracker(
+	defaultProbeActiveSlots,
+	defaultMaxStalledProbes,
+	probeCheckoutOwner,
 )
 
 func newProbeFlightTracker(activeSlots, maxStalled int, run func(string) checkoutProbe) *probeFlightTracker {
@@ -715,6 +724,14 @@ func (r *Repository) probeCheckouts(ctx context.Context, paths []string) (map[st
 
 func (r *Repository) probeCheckoutsFresh(ctx context.Context, paths []string) (map[string]checkoutProbe, error) {
 	return r.effectiveProbeTracker().probeAllFresh(ctx, paths, r.effectiveProbeTimeout())
+}
+
+func (r *Repository) probeOwnersFresh(ctx context.Context, paths []string) (map[string]checkoutProbe, error) {
+	tracker := defaultOwnerTracker
+	if r.ownerTracker != nil {
+		tracker = r.ownerTracker
+	}
+	return tracker.probeAllFresh(ctx, paths, r.effectiveProbeTimeout())
 }
 
 func (r *Repository) readWorktreeBacklinkFresh(ctx context.Context, path string) (string, error) {

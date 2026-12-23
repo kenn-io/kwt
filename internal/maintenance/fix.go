@@ -275,7 +275,8 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 
 // pruneReplacedRegistration removes the reviewed stale record only while the
 // same foreign checkout is still at its path, outside every other worktree of
-// this repository. It never touches that checkout.
+// this repository, and the record holds no unsaved work. It never touches that
+// checkout.
 func pruneReplacedRegistration(ctx context.Context, root string, reviewed shared.Entry) (pruned bool, err error) {
 	repo, err := gitadapter.NewWithContext(ctx, root).WorktreeRepository(ctx, nil)
 	if err != nil {
@@ -288,7 +289,8 @@ func pruneReplacedRegistration(ctx context.Context, root string, reviewed shared
 		}
 		for _, entry := range current.Entries {
 			if entry.Path == reviewed.Path && entry.StaleGitDir == reviewed.StaleGitDir &&
-				entry.DotGitTarget == reviewed.DotGitTarget && entry.StaleInside == "" {
+				entry.DotGitTarget == reviewed.DotGitTarget && entry.StaleInside == "" &&
+				unsavedRegistrationState(ctx, root, entry) == "" {
 				pruned, err = scope.PruneRegistration(ctx, entry.Path)
 				return err
 			}

@@ -1165,6 +1165,26 @@ func TestListAvailableBranchesNormalizesRemoteAndExcludesCheckedOut(t *testing.T
 	}
 }
 
+// Git refuses to check out a branch while a worktree record still holds it, even
+// when another repository's checkout has taken over the recorded path.
+func TestListAvailableBranchesExcludesBranchOfReplacedWorktree(t *testing.T) {
+	repo, other := NewTestRepository(t), NewTestRepository(t)
+	repo.CreateBranch(t, "held")
+	repo.CreateBranch(t, "free")
+	gitOutput(t, repo.Path, "checkout", "main")
+	other.CreateBranch(t, "other")
+	path := filepath.Join(t.TempDir(), "reused")
+	repo.CreateWorktree(t, path, "held")
+	require.NoError(t, os.RemoveAll(path))
+	other.CreateWorktree(t, path, "other")
+
+	branches, err := New(repo.Path).ListAvailableBranches()
+
+	require.NoError(t, err)
+	require.Len(t, branches, 1)
+	require.Equal(t, "free", branches[0].Name)
+}
+
 func TestListAvailableBranchesUsesCustomRemoteFetchRefspec(t *testing.T) {
 	repo := NewTestRepository(t)
 	remotePath := filepath.Join(t.TempDir(), "origin.git")

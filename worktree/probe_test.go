@@ -836,3 +836,43 @@ func TestProbeTrackerUsesSingleDeadlineAcrossSlotWaitAndExecution(t *testing.T) 
 		})
 	})
 }
+
+// The owner of a replaced path can sit on storage that stalls after the first
+// checkout probe, so confirming ownership must not outlast the probe timeout.
+func TestListBoundsStalledOwnershipCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		cancel  bool
+		want    error
+	}{
+		{name: "timeout", timeout: 60 * time.Millisecond, want: ErrWorktreeRepositoryMismatch},
+		{name: "cancellation", timeout: time.Hour, cancel: true, want: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, repo := newProbeTestRepo(t)
+			other, _ := newProbeTestRepo(t)
+			path := filepath.Join(probeTestResolvedDir(t), "topic")
+			runProbeTestGit(t, root, "worktree", "add", "-b", "topic", path)
+			require.NoError(t, os.RemoveAll(path))
+			runProbeTestGit(t, other, "worktree", "add", "-b", "topic", path)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			repo.probeTimeout = tc.timeout
+			repo.ownerTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+				if tc.cancel {
+					cancel()
+				}
+				<-release
+				return probeCheckoutOwner(path)
+			})
+
+			_, err := repo.List(ctx, IdentityPolicy{FileName: generationFileName, Generate: true})
+
+			require.ErrorIs(t, err, tc.want)
+		})
+	}
+}

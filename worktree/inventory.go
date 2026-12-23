@@ -262,7 +262,8 @@ func (s *Scope) Inspect(ctx context.Context) (Inventory, error) { return s.inspe
 // the snapshot before persisting identities so stale metadata is never paired
 // with a recreated worktree. A linked registration whose path another repository
 // now owns is omitted, so callers never receive that checkout as one of theirs;
-// Inspect reports it through StaleGitDir. Any other mismatch fails the listing.
+// Inspect reports it through StaleGitDir. With an identity policy, any other
+// mismatch fails the listing.
 func (r *Repository) List(ctx context.Context, identity IdentityPolicy) ([]Entry, error) {
 	if err := identity.validate(); err != nil {
 		return nil, err
@@ -287,7 +288,7 @@ func (r *Repository) List(ctx context.Context, identity IdentityPolicy) ([]Entry
 			return nil, err
 		}
 		if identity.FileName == "" {
-			return inventory.Entries, nil
+			return withoutReplaced(inventory.Entries), nil
 		}
 		needsInit, regErrEntry := inspectIdentityInitNeeds(inventory.Entries, identity)
 		if regErrEntry != nil {
@@ -356,7 +357,7 @@ func (s *Scope) List(ctx context.Context, identity IdentityPolicy) ([]Entry, err
 		return nil, err
 	}
 	if identity.FileName == "" {
-		return inventory.Entries, nil
+		return withoutReplaced(inventory.Entries), nil
 	}
 	if err := s.initializeIdentities(ctx, inventory.Entries, identity); err != nil {
 		return nil, err
@@ -555,9 +556,6 @@ func assembleInventory(
 		if regErr != nil {
 			e.GitDirError = regErr.Error()
 			e.registrationError = regErr
-			if !e.IsMain && errors.Is(regErr, ErrWorktreeRepositoryMismatch) {
-				e.StaleGitDir = snap.admin.replacedRegistration(e.Path, probe, probes)
-			}
 		} else {
 			e.GitDir = dir
 			if gen, ok := snap.generations[dir]; ok {
@@ -569,8 +567,41 @@ func assembleInventory(
 		inventory.Entries = append(inventory.Entries, e)
 	}
 	inventory.Complete = !hasUnreadable
+	if err := recordReplaced(ctx, r, snap.admin, inventory, probes); err != nil {
+		return inventory, err
+	}
 	recordStaleContainers(inventory, probes)
 	return inventory, nil
+}
+
+// recordReplaced marks linked registrations whose path another repository
+// verifiably owns. An ownership check that stalls leaves the entry unmarked, so
+// callers keep treating its mismatch as an error.
+func recordReplaced(
+	ctx context.Context,
+	r *Repository,
+	admin *adminSnapshot,
+	inventory Inventory,
+	probes map[string]checkoutProbe,
+) error {
+	var mismatched []*Entry
+	var paths []string
+	for i := range inventory.Entries {
+		e := &inventory.Entries[i]
+		if !e.IsMain && errors.Is(e.registrationError, ErrWorktreeRepositoryMismatch) {
+			mismatched = append(mismatched, e)
+			paths = append(paths, e.Path)
+		}
+	}
+	owners, err := r.probeOwnersFresh(ctx, paths)
+	if err != nil {
+		return err
+	}
+	for _, e := range mismatched {
+		key := lexicalProbeKey(e.Path)
+		e.StaleGitDir = admin.replacedRegistration(e.Path, probes[key], owners[key], probes)
+	}
+	return nil
 }
 
 // recordStaleContainers uses the same nesting test as removal, so a record is
@@ -582,7 +613,7 @@ func recordStaleContainers(inventory Inventory, probes map[string]checkoutProbe)
 			continue
 		}
 		for _, container := range inventory.Entries {
-			if slices.Contains(nestedWorktrees(inventory, probes, container.Path, container), filepath.FromSlash(stale.Path)) {
+			if len(nestedWorktrees([]Entry{*stale}, probes, container.Path, container)) != 0 {
 				stale.StaleInside = filepath.FromSlash(container.Path)
 				break
 			}

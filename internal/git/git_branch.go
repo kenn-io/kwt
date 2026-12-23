@@ -199,6 +199,17 @@ func (g *Git) ListAvailableBranches() ([]models.Branch, error) {
 			checkedOut[worktree.Branch] = true
 		}
 	}
+	// The listing omits a record whose path another repository took over, but
+	// Git still refuses to check its branch out again.
+	inventory, err := repo.Inspect(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list branches held by stale worktrees: %w", err)
+	}
+	for _, worktree := range inventory.Entries {
+		if worktree.StaleGitDir != "" {
+			checkedOut[worktree.Branch] = true
+		}
+	}
 
 	local := make(map[string]bool)
 	available := make([]models.Branch, 0, len(branches))

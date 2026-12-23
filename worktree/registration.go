@@ -188,50 +188,68 @@ func (a *adminSnapshot) resolveWithProbe(
 func (a *adminSnapshot) replacedRegistration(
 	path string,
 	probe checkoutProbe,
+	owner checkoutProbe,
 	probes map[string]checkoutProbe,
 ) string {
 	if a.err != nil || !probe.dotGitTargetIsDir || probe.comparableKey == "" {
 		return ""
 	}
 	matches := a.matchingAdminDirs(probe.comparableKey, lexicalProbeKey(path), probes)
-	if len(matches) != 1 || !a.foreignCheckout(path, probe.dotGitTarget) {
+	if len(matches) != 1 || owner.owner == nil || owner.dotGitTarget != probe.dotGitTarget {
+		return ""
+	}
+	// Directories are compared by file identity because one repository can be
+	// reachable at two paths, such as through a bind mount.
+	own, err := os.Stat(a.commonDir)
+	if err != nil || os.SameFile(own, owner.owner) {
 		return ""
 	}
 	return matches[0]
 }
 
-// foreignCheckout reports whether gitDir belongs to a different, usable
-// repository that owns path. Directories are compared by file identity because
-// one repository can be reachable at two paths, such as through a bind mount.
-func (a *adminSnapshot) foreignCheckout(path, gitDir string) bool {
+// probeCheckoutOwner probes path and records the common directory of the usable
+// repository that owns it. It reads that repository's files, which can stall, so
+// call it only through a probe tracker.
+func probeCheckoutOwner(path string) checkoutProbe {
+	probe := doProbeCheckout(path)
+	if !probe.unreadable && probe.err == nil && probe.dotGitTargetIsDir {
+		probe.owner = usableOwner(path, probe.dotGitTarget)
+	}
+	return probe
+}
+
+// usableOwner returns nil unless gitDir is a repository, or a registration in
+// one, that also names path as its checkout.
+func usableOwner(path, gitDir string) os.FileInfo {
 	commonDir := gitDir
 	data, err := fslink.ReadFile(filepath.Join(gitDir, "commondir"))
 	switch {
 	case err == nil:
 		registered, ok, backlinkErr := readWorktreeAdminBacklink(gitDir)
 		if backlinkErr != nil || !ok || comparableWorktreePath(registered) != comparableWorktreePath(path) {
-			return false
+			return nil
 		}
 		commonDir = strings.TrimSpace(string(data))
 		if !filepath.IsAbs(commonDir) {
 			commonDir = filepath.Join(gitDir, commonDir)
 		}
 	case !errors.Is(err, os.ErrNotExist):
-		return false
+		return nil
 	}
-	own, err := os.Stat(a.commonDir)
+	owner, err := os.Stat(commonDir)
 	if err != nil {
-		return false
-	}
-	other, err := os.Stat(commonDir)
-	if err != nil || os.SameFile(own, other) {
-		return false
+		return nil
 	}
 	if _, err := os.Stat(filepath.Join(commonDir, "HEAD")); err != nil {
-		return false
+		return nil
 	}
 	objects, err := os.Stat(filepath.Join(commonDir, "objects"))
-	return err == nil && objects.IsDir()
+	// Windows can read a file's identity on first comparison; do that here,
+	// while the read is still bounded.
+	if err != nil || !objects.IsDir() || !os.SameFile(owner, owner) {
+		return nil
+	}
+	return owner
 }
 
 func (r *Repository) registration(ctx context.Context, path string) (string, error) {

@@ -1538,7 +1538,10 @@ review when the worktree is locked, the path is a symbolic link, or a known
 checkout elsewhere still uses the record. It also stays when the path is inside
 another worktree of this repository, because `kwt remove` needs the record to
 refuse deleting the files inside. Move that checkout out first, then rerun
-doctor.
+doctor. A record with staged changes or a detached commit stays too, because the
+original worktree may have been moved where kwt cannot find it. While any such
+record remains, doctor also reports the repository's outdated backlinks as
+needing review.
 Doctor groups registry paths by canonical filesystem identity. Equivalent
 aliases for one live worktree appear under **Duplicate registry paths**, and `--fix`
 atomically collapses the unchanged group to the path spelling recorded by Git.

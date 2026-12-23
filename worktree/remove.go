@@ -242,7 +242,7 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 			return check, &ConditionError{Reason: ReasonBacklinkChanged, Path: req.Path}
 		}
 		if check.Disposition == CleanupWorktree {
-			if nested := nestedWorktrees(inventory, activeProbes, req.Path, entry); len(nested) > 0 {
+			if nested := nestedWorktrees(inventory.Entries, activeProbes, req.Path, entry); len(nested) > 0 {
 				return check, nestedRemovalError(req.Path, nested)
 			}
 		}
@@ -261,16 +261,16 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 	return check, nil
 }
 
-// nestedWorktrees returns the other registered worktrees that deleting target's
+// nestedWorktrees returns the entries other than target that deleting target's
 // folder would delete. Git ignores them there, so target can look clean. Force
 // does not skip this check: it accepts losing target's own changes, and callers
 // also set it without the user naming, or knowing about, the nested worktree.
-func nestedWorktrees(inventory Inventory, probes map[string]checkoutProbe, path string, target Entry) []string {
+func nestedWorktrees(entries []Entry, probes map[string]checkoutProbe, path string, target Entry) []Entry {
 	targetKey := probeKeyFor(target.Path, probes)
 	// Recorded paths can go through symlinks, so compare both spellings.
 	roots := []string{targetKey, lexicalProbeKey(target.Path), lexicalProbeKey(path)}
-	var nested []string
-	for _, entry := range inventory.Entries {
+	var nested []Entry
+	for _, entry := range entries {
 		key := probeKeyFor(entry.Path, probes)
 		if key == targetKey || !slices.ContainsFunc(roots, func(root string) bool {
 			return keyInside(key, root) || keyInside(lexicalProbeKey(entry.Path), root)
@@ -283,7 +283,7 @@ func nestedWorktrees(inventory Inventory, probes map[string]checkoutProbe, path 
 				continue
 			}
 		}
-		nested = append(nested, filepath.FromSlash(entry.Path))
+		nested = append(nested, entry)
 	}
 	return nested
 }
@@ -309,14 +309,33 @@ func keyInside(key, root string) bool {
 	return ancestorErr == nil && rootErr == nil && os.SameFile(ancestorInfo, rootInfo)
 }
 
-func nestedRemovalError(path string, nested []string) *ConditionError {
-	noun, pronoun := "worktree", "it"
-	if len(nested) > 1 {
-		noun, pronoun = "worktrees", "them"
+func nestedRemovalError(path string, nested []Entry) *ConditionError {
+	var own, foreign []string
+	for _, entry := range nested {
+		if entry.StaleGitDir == "" {
+			own = append(own, filepath.FromSlash(entry.Path))
+		} else {
+			foreign = append(foreign, filepath.FromSlash(entry.Path))
+		}
+	}
+	var details []string
+	if len(own) > 0 {
+		noun, pronoun := "worktree", "it"
+		if len(own) > 1 {
+			noun, pronoun = "worktrees", "them"
+		}
+		details = append(details, fmt.Sprintf("contains registered %s %s; remove or move %s first", noun, strings.Join(own, ", "), pronoun))
+	}
+	if len(foreign) > 0 {
+		noun, pronoun := "another repository's checkout", "it"
+		if len(foreign) > 1 {
+			noun, pronoun = "other repositories' checkouts", "them"
+		}
+		details = append(details, fmt.Sprintf("contains %s at %s; move %s out first", noun, strings.Join(foreign, ", "), pronoun))
 	}
 	return &ConditionError{
 		Reason: ReasonNestedWorktree, Path: path,
-		message: fmt.Sprintf("worktree %s contains registered %s %s; remove or move %s first", path, noun, strings.Join(nested, ", "), pronoun),
+		message: fmt.Sprintf("worktree %s %s", path, strings.Join(details, ", and ")),
 	}
 }
 

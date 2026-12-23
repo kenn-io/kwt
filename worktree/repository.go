@@ -49,6 +49,7 @@ type Repository struct {
 	runner       gitcmd.Runner
 	runGit       managed.GitRunner
 	probeTracker *probeFlightTracker
+	ownerTracker *probeFlightTracker
 	probeTimeout time.Duration
 }
 

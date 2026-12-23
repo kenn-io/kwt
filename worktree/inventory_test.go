@@ -66,6 +66,14 @@ func TestListOmitsRegistrationReplacedByAnotherRepository(t *testing.T) {
 				listed = append(listed, filepath.FromSlash(entry.Path))
 			}
 			require.Equal(t, []string{root, healthy}, listed)
+			unmarked, err := repo.List(t.Context(), worktree.IdentityPolicy{})
+			require.NoError(t, err)
+			require.Len(t, unmarked, 2)
+			require.NoError(t, repo.WithLock(t.Context(), func(scope *worktree.Scope) error {
+				unmarked, err = scope.List(t.Context(), worktree.IdentityPolicy{})
+				return err
+			}))
+			require.Len(t, unmarked, 2)
 
 			require.NoFileExists(t, filepath.Join(foreign, identity.FileName))
 			_, err = repo.EnsureIdentity(t.Context(), path, identity)
