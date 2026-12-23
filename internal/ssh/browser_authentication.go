@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -37,7 +38,7 @@ func (w *browserAuthenticationWriter) Write(value []byte) (int, error) {
 		}
 		parsed, err := url.Parse(link)
 		if err != nil || parsed.Scheme != "https" || parsed.Host != "login.tailscale.com" ||
-			parsed.User != nil || !strings.HasPrefix(parsed.Path, "/a/") || len(parsed.Path) <= len("/a/") {
+			parsed.User != nil || !strings.HasPrefix(parsed.Path, "/a/") || len(parsed.Path) <= len("/a/") || path.Clean(parsed.Path) != parsed.Path {
 			continue
 		}
 		w.notified = true
@@ -73,7 +74,7 @@ func newBrowserAuthenticationWriter(ctx context.Context, request LeaseRequest, t
 		defer cancelPrompt()
 		_, err := request.Prompt(promptContext, service.OperationPrompt{
 			Kind:     "ssh_browser_authentication",
-			Message:  "Tailscale SSH requires an additional check. To authenticate, visit: " + link,
+			Message:  "The SSH server asks for a Tailscale SSH check. Open this link only if you expect one from this host: " + link,
 			Deadline: &deadline,
 			Details:  details,
 		})

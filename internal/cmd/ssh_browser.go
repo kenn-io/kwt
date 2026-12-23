@@ -19,7 +19,7 @@ func presentSSHBrowserPrompt(ctx context.Context, cmd *cobra.Command, prompt ser
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintln(cmd.ErrOrStderr(), terminalSafeSSHPrompt(prompt.Message)); err != nil {
+	if _, err := fmt.Fprintln(cmd.ErrOrStderr(), sshPromptText(prompt)); err != nil {
 		return err
 	}
 	if sshOpenBrowser {
