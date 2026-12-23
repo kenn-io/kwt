@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
@@ -25,8 +24,7 @@ type RemovalSessionCondition = tmux.RemovalSessionCondition
 type RemovalSessionConditionError = tmux.RemovalSessionConditionError
 
 // ProcessWorkingDirectoryLive is the conflict reason of a removal refused
-// because processes use the worktree. The process_ids detail lists them,
-// separated by commas.
+// because processes use the worktree.
 const ProcessWorkingDirectoryLive = "process_working_directory_live"
 
 type RemovalRequest struct {
@@ -354,7 +352,6 @@ func classifyRemovalError(err error, result RemovalResult) error {
 	var processCondition *worktreeProcessConditionError
 	if errors.As(err, &processCondition) {
 		details["reason"] = ProcessWorkingDirectoryLive
-		details["process_ids"] = strings.Join(processIDStrings(processCondition.pids), ",")
 		return service.NewError(service.Conflict, processCondition.Error(), true, details, err)
 	}
 	var processInspection *worktreeProcessInspectionError
@@ -365,6 +362,14 @@ func classifyRemovalError(err error, result RemovalResult) error {
 	var unreadable *shared.BacklinkUnreadableError
 	if errors.As(err, &unreadable) {
 		return service.NewError(service.RemovalFailed, unreadable.Error(), false, details, err)
+	}
+	if errors.Is(err, shared.ErrCreationInProgress) {
+		details["reason"] = "creation_in_progress"
+		return service.NewError(
+			service.Conflict,
+			"another worktree is being created in this repository; retry when it finishes",
+			true, details, err,
+		)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		prefix := "worktree removal canceled"
@@ -378,14 +383,6 @@ func classifyRemovalError(err error, result RemovalResult) error {
 			true,
 			waitDetails,
 			err,
-		)
-	}
-	if errors.Is(err, shared.ErrCreationInProgress) {
-		details["reason"] = "creation_in_progress"
-		return service.NewError(
-			service.Conflict,
-			"another worktree is being created in this repository; retry when it finishes",
-			true, details, err,
 		)
 	}
 	var commandError *gitcmd.GitError

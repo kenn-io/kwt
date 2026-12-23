@@ -2878,10 +2878,19 @@ func TestTUIBackendRemoveWorktreeDirtyErrorDoesNotSuggestCLIForce(t *testing.T) 
 	}}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
 	useInProcessTUIRemoval(t, backend)
+	backend.liveEndpoints = func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error) {
+		return []workspaceRuntime.Endpoint{testCanonicalSessionEndpoint("topic")}, nil
+	}
+	sessionStopped := false
+	backend.cleanupEndpoint = func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error {
+		sessionStopped = true
+		return nil
+	}
 
 	err := backend.RemoveWorktree(t.Context(), row, false)
 
 	require.Error(t, err)
+	assert.False(t, sessionStopped, "a refused removal must leave the session running")
 	assert.Contains(t, err.Error(), "uncommitted changes")
 	assert.NotContains(t, err.Error(), "kwt remove --force")
 	var refreshRequired interface{ RefreshRequired() bool }
@@ -2926,10 +2935,19 @@ func TestTUIBackendForceRemoveDeletesDirtyWorktree(t *testing.T) {
 	}}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
 	useInProcessTUIRemoval(t, backend)
+	processesChecked := false
+	backend.removeWorktree = kwt.NewRemovalService(kwt.RemovalServiceOptions{
+		Home: os.Getenv("KWT_HOME"),
+		ProcessGuard: func(context.Context, string) error {
+			processesChecked = true
+			return nil
+		},
+	}).Remove
 
 	err := backend.RemoveWorktree(t.Context(), row, true)
 
 	require.NoError(t, err)
+	assert.True(t, processesChecked, "discarding changes must not skip the live-process check")
 	assert.NoDirExists(t, worktreePath)
 }
 

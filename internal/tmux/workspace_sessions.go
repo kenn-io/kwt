@@ -330,18 +330,6 @@ func (s *WorkspaceSessions) Kill(endpoint SessionEndpoint) error {
 	)
 }
 
-// PanePIDs returns the process tmux started in each pane of the endpoint.
-func (s *WorkspaceSessions) PanePIDs(
-	ctx context.Context,
-	endpoint SessionEndpoint,
-) ([]int32, error) {
-	command, err := s.servers.commandForEndpoint(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	return command.SessionPanePIDsContext(ctx, endpoint.SessionName)
-}
-
 // KillMatching terminates only the session generation observed at the
 // supplied endpoint. A same-named replacement is left untouched.
 func (s *WorkspaceSessions) KillMatching(

@@ -58,8 +58,6 @@ the returned `generation` and registration fields back to `RemovalService` or
 process is using the worktree or if the check is inconclusive. Embedders with
 their own process-isolation check can supply `RemovalServiceOptions.ProcessGuard`
 to replace kwt's default check while still honoring explicit `Force` requests.
-Set `DiscardChanges` instead of `Force` to delete uncommitted files while keeping
-the process check.
 
 An SSH lifecycle owner also supplies an executable that dispatches
 `kwt.RunSSHAskpassHelper` before normal application startup, keeping prompt

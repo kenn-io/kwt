@@ -63,24 +63,6 @@ func ResolveProtectedSessionCommand(
 	return legacy, state, err
 }
 
-// ProtectedSessionPanePIDs returns the process tmux started in each pane of a
-// live protected session.
-func ProtectedSessionPanePIDs(
-	ctx context.Context,
-	socketName string,
-	session string,
-	protectedNames []string,
-	legacyTempDir string,
-) ([]int32, error) {
-	command, state, err := ResolveProtectedSessionCommand(
-		ctx, socketName, session, protectedNames, legacyTempDir,
-	)
-	if err != nil || state != ProtectedSessionLive {
-		return nil, err
-	}
-	return command.SessionPanePIDsContext(ctx, session)
-}
-
 // When tmux is unavailable, only an absent socket proves no legacy server is
 // reachable. An existing socket or an inspection error remains indeterminate.
 func protectedSocketPathsAbsent(socketName, legacyTempDir string) bool {

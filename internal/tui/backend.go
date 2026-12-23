@@ -107,10 +107,7 @@ type Backend interface {
 	ListBranches(ctx context.Context, row Row) ([]models.Branch, error)
 	CreateWorktree(ctx context.Context, row Row, branch, source string) (string, error)
 	MaterializeWorktree(ctx context.Context, row Row) (string, error)
-	// RemoveWorktree stops the worktree's own sessions and deletes it.
-	// discardChanges authorizes deleting uncommitted files, never a worktree
-	// another process still uses.
-	RemoveWorktree(ctx context.Context, row Row, discardChanges bool) error
+	RemoveWorktree(ctx context.Context, row Row, force bool) error
 	UnregisterWorkspace(row Row) error
 	KillSession(row Row) error
 	// OpenResident and OpenExistingResident prepare an attach command the

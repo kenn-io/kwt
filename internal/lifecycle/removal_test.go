@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/credentials"
@@ -1175,91 +1174,6 @@ func TestRemovalServiceForceRemovesWorktreeUsedAsProcessWorkingDirectory(t *test
 	require.NoError(t, err, "process PID %d should be bypassed by force", command.Process.Pid)
 	assert.True(t, result.WorktreeRemoved)
 	assert.NoDirExists(t, worktreePath)
-}
-
-func TestRemovalServiceDiscardChangesKeepsProcessCheck(t *testing.T) {
-	repositoryPath, worktreePath := removalRepository(t, "discard-changes")
-	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "dirty.txt"), []byte("dirty\n"), 0o644))
-	guardErr := error(&worktreeProcessConditionError{pids: []int32{42, 77}})
-	remover := NewRemovalService(RemovalServiceOptions{
-		Home:         t.TempDir(),
-		ProcessGuard: func(context.Context, string) error { return guardErr },
-	})
-	request := RemovalRequest{
-		RepositoryPath: repositoryPath,
-		Path:           worktreePath, ExpectedGeneration: generation,
-		DiscardChanges: true,
-	}
-
-	result, err := remover.Remove(t.Context(), request)
-
-	require.ErrorContains(t, err, "PIDs 42, 77")
-	assert.Equal(t, "42,77", service.AsError(err).Details["process_ids"])
-	assert.False(t, result.WorktreeRemoved)
-	assert.FileExists(t, filepath.Join(worktreePath, "dirty.txt"))
-
-	guardErr = nil
-	result, err = remover.Remove(t.Context(), request)
-
-	require.NoError(t, err)
-	assert.True(t, result.WorktreeRemoved)
-	assert.NoDirExists(t, worktreePath)
-}
-
-func TestRemovalServiceReportsCreationElsewhereInRepositoryAsRetryable(t *testing.T) {
-	repositoryPath, worktreePath := removalRepository(t, "idle")
-	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	require.NoError(t, err)
-	reservation := flock.New(filepath.Join(repositoryPath, ".git", "kwt-worktree-create.lock"))
-	require.NoError(t, reservation.Lock())
-	t.Cleanup(func() { require.NoError(t, reservation.Unlock()) })
-	require.NoError(t, os.WriteFile(
-		filepath.Join(repositoryPath, ".git", "kwt-worktree-create.path"),
-		[]byte(filepath.Join(t.TempDir(), "slow")+"\n"), 0o600,
-	))
-
-	result, err := newFixtureRemovalService(RemovalServiceOptions{Home: t.TempDir()}).Remove(
-		t.Context(),
-		RemovalRequest{
-			RepositoryPath: repositoryPath,
-			Path:           worktreePath, ExpectedGeneration: generation,
-		},
-	)
-
-	typed := service.AsError(err)
-	require.NotNil(t, typed)
-	assert.Equal(t, service.Conflict, typed.Code)
-	assert.True(t, typed.Retryable)
-	assert.Equal(t, "creation_in_progress", typed.Details["reason"])
-	assert.False(t, result.WorktreeRemoved)
-	assert.DirExists(t, worktreePath)
-}
-
-func TestRemovalServiceNamesUnreadableWorktree(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("chmod 000 permission test requires non-root POSIX")
-	}
-	repositoryPath, worktreePath := removalRepository(t, "unreadable")
-	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	require.NoError(t, err)
-	require.NoError(t, os.Chmod(worktreePath, 0))
-	t.Cleanup(func() { _ = os.Chmod(worktreePath, 0o755) })
-
-	_, err = newFixtureRemovalService(RemovalServiceOptions{Home: t.TempDir()}).Remove(
-		t.Context(),
-		RemovalRequest{
-			RepositoryPath: repositoryPath,
-			Path:           worktreePath, ExpectedGeneration: generation,
-		},
-	)
-
-	typed := service.AsError(err)
-	require.NotNil(t, typed)
-	assert.Equal(t, service.RemovalFailed, typed.Code)
-	assert.Contains(t, typed.Message, worktreePath)
-	assert.Contains(t, typed.Message, "permission denied")
 }
 
 func TestRemovalServiceResumesGuardedSessionWhenProcessUsesWorktree(t *testing.T) {

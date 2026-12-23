@@ -100,55 +100,6 @@ func TestSSHRunnerUsesAccountLoginShellAndInvocationDirectory(t *testing.T) {
 	assert.Contains(t, command, shellQuote("deploy@build.internal"))
 }
 
-func TestManagedConnectionDoesNotStartInTheCallersDirectory(t *testing.T) {
-	home, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	worktree, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	bin := t.TempDir()
-	started := filepath.Join(bin, "started")
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "ssh"), []byte(
-		"#!/bin/sh\ncase \"$1\" in -V) echo OpenSSH_9.9p1 >&2 ;; *) /bin/pwd >"+shellQuote(started)+" ;; esac\n",
-	), 0o700))
-	snapshot := directSnapshot("route-one")
-	resolverDirectory := ""
-	public := NewPublicService(PublicServiceOptions{
-		Home: home, AskpassExecutable: filepath.Join(home, "kwt"),
-	})
-	public.build = func(options ResolverOptions) snapshotResolver {
-		resolverDirectory = options.WorkingDirectory
-		return fixedPublicResolver{snapshot: snapshot}
-	}
-	public.newPersistent = func(string, openssh.PersistentConfig) (PersistentManager, error) {
-		return connectingPersistentManager{}, nil
-	}
-	t.Cleanup(func() { require.NoError(t, public.Close(context.WithoutCancel(t.Context()))) })
-
-	_, err = public.Acquire(t.Context(), LeaseRequest{
-		Snapshot:         snapshot,
-		WorkingDirectory: worktree,
-		Environment:      []string{"PATH=" + bin + ":/usr/bin:/bin"},
-	})
-
-	require.NoError(t, err)
-	got, err := os.ReadFile(started)
-	require.NoError(t, err)
-	assert.Equal(t, home, strings.TrimSpace(string(got)))
-	assert.Equal(t, worktree, resolverDirectory, "the SSH configuration still resolves from the caller's directory")
-}
-
-type connectingPersistentManager struct{ publicTestPersistentManager }
-
-func (connectingPersistentManager) ConnectWithRunner(
-	ctx context.Context,
-	_ string,
-	_ openssh.Target,
-	run openssh.RunSSH,
-) (openssh.Generation, error) {
-	_, err := run(ctx, []string{"-MNf", "--", "build.example.test"})
-	return 23, err
-}
-
 func TestSSHRunnerPreservesProcessDiagnosticForClients(t *testing.T) {
 	directory := t.TempDir()
 	diagnostic := "deploy@build.example.test: Permission denied (publickey)."

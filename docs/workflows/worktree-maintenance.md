@@ -127,9 +127,7 @@ kwt remove -b feature/old
 ```
 
 Direct removal refuses dirty worktrees and checkouts used as the working
-directory of a live process, listing the blocking PIDs. If the worktree's own
-kwt session is still open, the error gives the `kwt tmux kill` command that
-closes it. `--force` overrides
+directory of a live process, listing the blocking PIDs. `--force` overrides
 those two checks; inspect the files and stop running processes before using it.
 Deleting an unmerged branch is separate and requires `--force-delete-branch`
 alongside `-b`.
@@ -156,12 +154,8 @@ When kwt declines or cannot finish a mutation, it reports a specific outcome:
 - A dirty-worktree stop preserves local edits. Commit, move, or discard them
   before retrying unless you intend to use the force or confirmation path.
 - A live-process stop protects a shell, agent, or tool whose working directory
-  is inside the checkout. Stop the listed PIDs before retrying. In the
-  dashboard, `d` closes the worktree's own kwt session for you, but only when no
-  other process uses the checkout. Confirming "discard changes" there skips the
-  uncommitted-files check, not this one.
-- A creation-in-progress stop means another command is adding a worktree to the
-  same repository. Retry when it finishes.
+  is inside the checkout. Stop the listed PIDs before retrying. Confirming
+  "discard changes" in the dashboard does not skip this check.
 - An `unreadable` worktree means its `.git` file timed out or failed with a
   permission or I/O error. Read-only commands keep working for healthy siblings,
   and mutating commands (`remove`, `prune`, `doctor --fix`) refuse the

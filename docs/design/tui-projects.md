@@ -109,9 +109,7 @@ Confirmed worktree deletions enter one first-in, first-out queue. The TUI marks
 active and queued rows as `removing…`, keeps other rows usable, and processes
 one deletion at a time. The backend captures the removal authority while it
 holds its configuration lock, then releases that lock before daemon, Git, tmux,
-and fleet I/O. When only the worktree's own session blocks the removal, the
-backend stops that session, waits for its processes to exit, and removes the
-worktree; otherwise it leaves the session running. A known or indeterminate removal outcome triggers a current
+and fleet I/O. A known or indeterminate removal outcome triggers a current
 refresh of the affected repository. Failure clears the row's removal state and
 does not stop later queued work.
 

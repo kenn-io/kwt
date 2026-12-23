@@ -494,7 +494,6 @@ var allowedProblemDetailTypes = map[service.Code]map[string]problemDetailType{
 	},
 	service.Conflict: {
 		"path": detailString, "branch": detailString, "reason": detailString,
-		"process_ids":      detailString,
 		"worktree_removed": detailBool, "branch_deleted": detailBool,
 		"registry_unregistered": detailBool,
 	},

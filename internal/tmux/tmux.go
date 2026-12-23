@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 )
 
@@ -333,29 +332,6 @@ type SessionInfo struct {
 	Attached       string
 	CurrentCommand string
 	WorkingDir     string
-}
-
-// SessionPanePIDsContext returns the process tmux started in each pane of a
-// session.
-func (t *TmuxCommand) SessionPanePIDsContext(
-	ctx context.Context,
-	sessionName string,
-) ([]int32, error) {
-	output, err := t.RunCommandOutputContext(
-		ctx, "list-panes", "-s", "-t", exactSessionTarget(sessionName), "-F", "#{pane_pid}",
-	)
-	if err != nil {
-		return nil, err
-	}
-	var pids []int32
-	for field := range strings.FieldsSeq(output) {
-		pid, err := strconv.ParseInt(field, 10, 32)
-		if err != nil {
-			return nil, fmt.Errorf("read tmux pane process ID: %w", err)
-		}
-		pids = append(pids, int32(pid))
-	}
-	return pids, nil
 }
 
 func (t *TmuxCommand) KillSession(sessionName string) error {
