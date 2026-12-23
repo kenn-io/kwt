@@ -83,8 +83,10 @@ func Execute() {
 	// Global config initialization can wait on config.toml.lock, and a hook
 	// killed while waiting loses its state change, so the hook skips it.
 	// Folder browsing is read-only and must also skip initialization and migration.
+	// A command group, not runnable until rejectUnknownSubcommands below, only
+	// prints help or an error.
 	if cmd, _, err := rootCmd.Find(os.Args[1:]); err == nil &&
-		(cmd == agentHookRunCmd || cmd == workspaceBrowseCmd || cmd == landCmd || sessionSkipsConfig(cmd) || isHerdrRunHelper(cmd)) {
+		(!cmd.Runnable() || cmd == agentHookRunCmd || cmd == workspaceBrowseCmd || cmd == landCmd || sessionSkipsConfig(cmd) || isHerdrRunHelper(cmd)) {
 		skipConfigInit = true
 	}
 	rejectUnknownSubcommands(rootCmd)
