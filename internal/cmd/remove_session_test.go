@@ -52,18 +52,28 @@ func TestRemoveForceStopsOnlyRemovedWorktreeSession(t *testing.T) {
 	}
 }
 
-func TestRemoveGlobalPrimaryPathKeepsSimilarWorktree(t *testing.T) {
-	resetFleetCommandDeps(t)
-	resetRemoveCommandFlags(t)
-	repoPath := newTUITestRepo(t)
-	baseDir := repoPath + "-worktrees" // The scan of baseDir does not list repoPath.
-	initCommandTestConfig(t, baseDir)
-	linked := filepath.Join(baseDir, "topic")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "topic", linked)
-	removeForce, removeGlobal = true, true
+func TestRemoveAbsolutePathKeepsSimilarWorktree(t *testing.T) {
+	for _, name := range []string{"primary checkout", "no checkout"} {
+		t.Run(name, func(t *testing.T) {
+			resetFleetCommandDeps(t)
+			resetRemoveCommandFlags(t)
+			repoPath := newTUITestRepo(t)
+			baseDir := repoPath + "-worktrees" // The scan of baseDir does not list repoPath.
+			initCommandTestConfig(t, baseDir)
+			linked := filepath.Join(baseDir, "topic-2")
+			runTUITestGit(t, repoPath, "worktree", "add", "-b", "topic-2", linked)
+			target := repoPath
+			if name == "no checkout" {
+				target = filepath.Join(baseDir, "topic")
+			}
+			t.Chdir(repoPath)
+			removeForce = true
 
-	cmd, _, _ := fleetTestCommand()
-
-	require.Error(t, runRemove(cmd, []string{repoPath}))
-	assert.DirExists(t, linked)
+			cmd, _, _ := fleetTestCommand()
+			for _, removeGlobal = range []bool{false, true} {
+				require.Error(t, runRemove(cmd, []string{target}))
+				assert.DirExists(t, linked)
+			}
+		})
+	}
 }

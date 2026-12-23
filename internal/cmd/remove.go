@@ -276,6 +276,12 @@ func removeLocalWorktree(
 		if err != nil {
 			return 0, err
 		}
+		if patternPath, ok := globalRemovalPathKey(args[0]); ok {
+			matches = slices.DeleteFunc(matches, func(wt models.Worktree) bool {
+				path, _ := globalRemovalPathKey(wt.Path)
+				return path != patternPath
+			})
+		}
 
 		// Filter out main worktrees
 		var nonMainMatches []models.Worktree
@@ -578,21 +584,20 @@ func matchGlobalRemovalEntries(
 	entries []*discovery.GlobalWorktreeEntry,
 	pattern string,
 ) []*discovery.GlobalWorktreeEntry {
+	var matches []*discovery.GlobalWorktreeEntry
+	// An absolute path matches exactly or not at all, so that a path without a
+	// checkout never selects a similar one.
 	if patternPath, ok := globalRemovalPathKey(pattern); ok {
-		var exactPathMatches []*discovery.GlobalWorktreeEntry
 		for _, entry := range entries {
 			entryPath, entryOK := globalRemovalPathKey(entry.Path)
 			if entryOK && entryPath == patternPath {
-				exactPathMatches = append(exactPathMatches, entry)
+				matches = append(matches, entry)
 			}
 		}
-		if len(exactPathMatches) > 0 {
-			return exactPathMatches
-		}
+		return matches
 	}
 
 	lowerPattern := globalRemovalSearchKey(pattern)
-	var matches []*discovery.GlobalWorktreeEntry
 	for _, entry := range entries {
 		branchLower := strings.ToLower(entry.Branch)
 		pathLower := globalRemovalSearchKey(entry.Path)
@@ -612,17 +617,19 @@ func matchGlobalRemovalEntries(
 }
 
 // globalRemovalCandidates lists the worktrees a global removal can choose from.
-// An absolute path names one checkout, even outside the base directory, so it is
-// resolved directly instead of being compared with similar paths.
+// An absolute path is resolved directly because the scan lists only linked
+// worktrees under the base directory.
 func globalRemovalCandidates(
 	ctx context.Context,
 	cfg *models.Config,
 	args []string,
 ) ([]*discovery.GlobalWorktreeEntry, error) {
 	if len(args) > 0 && filepath.IsAbs(args[0]) {
-		if entry, err := discovery.DiscoverWorktreeContext(ctx, args[0], cfg.Projects); err == nil {
-			return []*discovery.GlobalWorktreeEntry{entry}, nil
+		entry, err := discovery.DiscoverWorktreeContext(ctx, args[0], cfg.Projects)
+		if err != nil {
+			return nil, fmt.Errorf("no checkout found at %s: %w", args[0], err)
 		}
+		return []*discovery.GlobalWorktreeEntry{entry}, nil
 	}
 	return discovery.DiscoverGlobalWorktreesContext(ctx, cfg.Worktree.BaseDir, cfg.Projects)
 }
@@ -650,7 +657,8 @@ func globalRemovalSearchKey(rawPath string) string {
 }
 
 func windowsStyleRemovalPath(rawPath string) bool {
-	return (len(rawPath) >= 2 && rawPath[1] == ':') ||
+	// Without the separator, "r:topic" would be a path and not a repository's branch.
+	return (len(rawPath) >= 3 && rawPath[1] == ':' && strings.ContainsRune(`\/`, rune(rawPath[2]))) ||
 		strings.HasPrefix(rawPath, `\\`) ||
 		strings.HasPrefix(rawPath, "//")
 }

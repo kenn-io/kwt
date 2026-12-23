@@ -1440,8 +1440,12 @@ first, so look before you use it.
 with `--force`, such as one that Git has locked. It does not check for local
 changes or running processes. `--force-delete-branch` without `-b` is an error,
 and nothing is removed. A pattern that matches only the primary checkout is also
-an error, because kwt never removes that checkout. With `-g`, the absolute path
-of a checkout selects exactly that checkout, even outside the base directory.
+an error, because kwt never removes that checkout.
+
+An absolute path selects exactly the checkout at that path, or fails and removes
+nothing. It never matches a similar path. With `-g`, the checkout can be outside
+the base directory. To remove a worktree whose folder is already gone but which
+Git still lists, pass its path without `-g` inside its repository.
 
 Automation that has confirmed terminal-session state can add
 `--if-session-name` with `--if-session-absent`.
