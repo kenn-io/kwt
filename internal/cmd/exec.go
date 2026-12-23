@@ -286,17 +286,25 @@ func runExec(cmd *cobra.Command, args []string) error {
 	return reportChild(cmd, err)
 }
 
-// reportChild passes on how the command ended without a message from kwt.
+// reportChild passes on how the command ended without a message from kwt. After
+// Ctrl+C, which can also end --temp before its command starts, kwt ends itself
+// by the interrupt: only then does a shell stop its loop or script.
 func reportChild(cmd *cobra.Command, err error) error {
-	if interrupted, ok := errors.AsType[*signalExitError](err); ok && interrupted.cause != nil && interrupted.code == 128+int(syscall.SIGINT) {
-		// A shell stops its loop or script on Ctrl+C only if the program it ran
-		// was ended by the interrupt. Windows cannot do this and exits normally.
-		if self, findErr := os.FindProcess(os.Getpid()); findErr == nil && self.Signal(os.Interrupt) == nil {
-			// The signal can arrive after Signal returns. Do not exit before it.
-			time.Sleep(time.Second)
-		}
+	err = silenceChildFailure(cmd, err)
+	interrupted, ok := errors.AsType[*signalExitError](err)
+	if !ok || interrupted.code != 128+int(syscall.SIGINT) || signal.Ignored(os.Interrupt) {
+		return err
 	}
-	return silenceChildFailure(cmd, err)
+	if !cmd.SilenceErrors {
+		cmd.PrintErrln(cmd.ErrPrefix(), err)
+		cmd.SilenceErrors = true
+	}
+	// Windows cannot send the interrupt, so kwt exits normally there.
+	if self, findErr := os.FindProcess(os.Getpid()); findErr == nil && self.Signal(os.Interrupt) == nil {
+		// The signal can arrive after Signal returns. Do not exit before it.
+		time.Sleep(time.Second)
+	}
+	return err
 }
 
 // silenceChildFailure leaves the command's own failure to its exit status. An
@@ -372,7 +380,8 @@ func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern s
 // is the caller's subdirectory mapped into target.
 func execDirectory(ctx context.Context, target *models.Worktree, relative bool) (string, error) {
 	if !relative {
-		return target.Path, nil
+		// Git reports forward slashes on Windows, and this also becomes PWD.
+		return filepath.FromSlash(target.Path), nil
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
