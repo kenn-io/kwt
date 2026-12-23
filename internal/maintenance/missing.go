@@ -87,6 +87,40 @@ func relinkedByRepair(entries []shared.Entry) string {
 	return ""
 }
 
+// belongsElsewhere reports whether the folder at a recorded path links to a
+// different worktree's record. Git never renames records, so the name still
+// identifies the worktree when the link points into a moved repository's old
+// location.
+func belongsElsewhere(entry shared.Entry) bool {
+	return !entry.IsMain && entry.Exists && entry.GitDir != "" && entry.DotGitTarget != "" &&
+		filepath.Base(entry.DotGitTarget) != filepath.Base(entry.GitDir)
+}
+
+// moveBackAdvice names a folder that relinking the repository moved from
+// oldCommonDir would attach to another worktree's record. It returns "" when
+// every folder belongs to the record for its path.
+func moveBackAdvice(entries []shared.Entry, oldCommonDir string) string {
+	names := func(target, record string) bool {
+		return pathKey(target) == pathKey(record) ||
+			pathKey(target) == pathKey(filepath.Join(oldCommonDir, "worktrees", filepath.Base(record)))
+	}
+	for _, entry := range entries {
+		if entry.IsMain || !entry.Exists || entry.DotGitTarget == "" || names(entry.DotGitTarget, entry.GitDir) {
+			continue
+		}
+		folder := utils.QuoteShellPath(filepath.FromSlash(entry.Path))
+		for _, owner := range entries {
+			if !owner.IsMain && names(entry.DotGitTarget, owner.GitDir) {
+				return fmt.Sprintf("Keep the folder %s. It belongs to a different worktree. When nothing else is at %s, move it back there, then rerun kwt doctor.",
+					folder, utils.QuoteShellPath(filepath.FromSlash(owner.Path)))
+			}
+		}
+		return fmt.Sprintf("Keep the folder %s. Its .git file names %s, which is not this repository's record for that path. Check which repository it belongs to and move it to an unused path, then rerun kwt doctor.",
+			folder, entry.DotGitTarget)
+	}
+	return ""
+}
+
 // linksToRecord reports whether target is the administrative directory of a
 // recorded worktree. classifyRepository then reports any folder that links to it
 // from another path.
@@ -165,7 +199,8 @@ func (i *Inspector) classifyOrphanedWorktrees(
 		recovery := recoverCommand(project, current.RepositoryIdentity, newRoot)
 		var remediation string
 		if newRoot == "" && recovery == "" {
-			recovery = "git worktree repair in its new location"
+			// Only the moved repository can show that a repair is safe.
+			recovery = "kwt doctor in its new location and follow its advice"
 		}
 		switch {
 		case newRoot != "":
@@ -173,7 +208,10 @@ func (i *Inspector) classifyOrphanedWorktrees(
 			if recovery == "" {
 				recovery = gitCommand(newRoot, "worktree repair")
 			}
-			remediation = fmt.Sprintf("Run %s, then run kwt doctor --fix.", recovery)
+			remediation = moveBackAdvice(current.Worktrees, orphan.commonDir)
+			if remediation == "" {
+				remediation = fmt.Sprintf("Run %s, then run kwt doctor --fix.", recovery)
+			}
 		case orphan.repositoryExists:
 			remediation = fmt.Sprintf("If the original repository was moved, run %s. Otherwise, save any files you need from this one worktree folder and delete it. Then run kwt doctor --fix.", recovery)
 		default:

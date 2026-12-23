@@ -303,6 +303,11 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			inspectedPaths[pathKey(inspection.Path)] = struct{}{}
 			if !inspection.Unreadable && inspection.DotGitTarget != "" {
 				addClaim(claims, inspection.DotGitTarget, inspection.Path)
+				// A dead link into a moved repository's old location still claims
+				// the record of that name.
+				if exists, err := i.PathExists(inspection.DotGitTarget); belongsElsewhere(inspection) && err == nil && !exists {
+					addClaim(claims, filepath.Join(filepath.Dir(inspection.GitDir), filepath.Base(inspection.DotGitTarget)), inspection.Path)
+				}
 			}
 		}
 	}
@@ -727,9 +732,9 @@ func (i *Inspector) classifyRepository(
 			remediation := "Run kwt doctor --fix to repair the verified backlink."
 			// The folder is another recorded worktree that was moved here. Repair
 			// would replace the link to its own record.
-			misplaced := linksToRecord(report.Worktrees, inspection.DotGitTarget)
+			misplaced := belongsElsewhere(inspection)
 			if misplaced {
-				remediation = "Keep the folder at this path. Another finding says where to move it back."
+				remediation = "Keep the folder at this path. Its .git file names a different worktree's record. Move it where the finding for that worktree says, or to an unused path if there is none, then rerun kwt doctor."
 			}
 			addFinding(report, Finding{
 				Code: BrokenWorktreeBacklink, Severity: SeverityWarning, Path: inspection.Path,
