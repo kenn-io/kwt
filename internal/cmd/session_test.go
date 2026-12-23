@@ -339,6 +339,23 @@ func TestKillingASessionForgetsItOnlyWhenTheKillSucceeds(t *testing.T) {
 	}
 }
 
+func TestCancelingAKillLeavesTheSessionRunning(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+
+	err := killAndForgetSession(ctx, "kwt",
+		func() (kwttmux.SessionInstance, error) {
+			// Ctrl+C while another kwt command holds the saved state.
+			cancel()
+			return kwttmux.SessionInstance{ServerPID: "7", SessionID: "$1", Created: "100"}, nil
+		},
+		func() error { t.Error("killed after the cancellation"); return nil },
+		func(err error) { assert.NoError(t, err) },
+	)
+
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
 func TestSessionExecRunsTheClaimedLaunchOnce(t *testing.T) {
 	env := newSessionEnv(t)
 	pane := env.mustTmux(t, "-L", "default", "new-session", "-d", "-s", "work", "-P", "-F", "#{pane_id}")

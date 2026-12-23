@@ -502,7 +502,8 @@ func forgetSession(ctx context.Context, store tmuxrestore.Store, socket tmuxrest
 //
 // The state is dropped first, because kwt can run inside the session and end
 // with it, and comes back if kill fails. A problem with the saved state never
-// stops the kill and is only reported to warn.
+// stops the kill and is only reported to warn. Canceling ctx before the kill
+// leaves the session running.
 func killAndForgetSession(
 	ctx context.Context,
 	socketName string,
@@ -512,12 +513,17 @@ func killAndForgetSession(
 ) error {
 	session, err := inspect()
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		// tmux names no such session when it had already ended.
 		return kill()
 	}
 	var killErr error
 	killed := false
-	err = updateSessionFiles(ctx, socketName, func(f *tmuxrestore.Files) error {
+	lockCtx, cancel := context.WithTimeout(ctx, sessionForgetLockWait)
+	defer cancel()
+	err = updateSessionFiles(lockCtx, socketName, func(f *tmuxrestore.Files) error {
 		saved := *f
 		if f.Live != nil {
 			live := *f.Live
@@ -538,9 +544,15 @@ func killAndForgetSession(
 		return commitErr
 	})
 	if !killed {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		killErr = kill()
 	}
 	if killErr != nil {
+		if killed && err != nil {
+			return fmt.Errorf("%w; its saved state could not be put back: %w", killErr, err)
+		}
 		return killErr
 	}
 	if err != nil {
@@ -548,6 +560,10 @@ func killAndForgetSession(
 	}
 	return nil
 }
+
+// sessionForgetLockWait bounds how long closing a session waits for another kwt
+// command that is using the saved state.
+const sessionForgetLockWait = 10 * time.Second
 
 func updateSessionFiles(ctx context.Context, socketName string, update func(*tmuxrestore.Files) error) error {
 	store, err := sessionStore()
