@@ -36,6 +36,8 @@ type sessionManagerCommand interface {
 	SetOptionContext(context.Context, string, string, any) error
 	ListSessionsDetailed() ([]*SessionInfo, error)
 	KillSession(string) error
+	KillSessionIfPresentContext(context.Context, string) error
+	InspectSessionContext(context.Context, string) (SessionInstance, error)
 	HasSession(string) bool
 	AttachSession(string) error
 	SwitchClient(string) error
@@ -369,10 +371,8 @@ func (sm *SessionManager) KillSessionDirect(session *Session) error {
 	if err != nil {
 		return err
 	}
-	if command.HasSession(session.SessionName) {
-		if err := command.KillSession(session.SessionName); err != nil {
-			return fmt.Errorf("failed to kill tmux session: %w", err)
-		}
+	if err := command.KillSessionIfPresentContext(context.Background(), session.SessionName); err != nil {
+		return fmt.Errorf("failed to kill tmux session: %w", err)
 	}
 
 	return nil

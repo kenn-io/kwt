@@ -590,6 +590,9 @@ func probeGlobalLinkedWorktree(ctx context.Context, path string, mode globalScan
 	return result{candidate: &worktreeCandidate{path: path}}
 }
 
+// ErrNotWorktreeRoot reports a path inside a checkout but not at its root.
+var ErrNotWorktreeRoot = errors.New("path is not a worktree root")
+
 // DiscoverWorktree resolves one exact worktree root independently of the
 // configured global base directory. Automation callers already holding a path
 // from repository-local inventory can therefore establish that workspace even
@@ -610,7 +613,7 @@ func DiscoverWorktreeContext(ctx context.Context, path string, projects []models
 		return nil, fmt.Errorf("failed to find worktree root: %w", err)
 	}
 	if utils.PathKey(root) != utils.PathKey(expanded) {
-		return nil, fmt.Errorf("path is not a worktree root")
+		return nil, ErrNotWorktreeRoot
 	}
 	entry, err := extractWorktreeInfo(ctx, root, projects)
 	if err != nil {

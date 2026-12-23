@@ -76,6 +76,14 @@ func (r *recordingSessionManagerCommand) KillSession(sessionName string) error {
 	return nil
 }
 
+func (r *recordingSessionManagerCommand) KillSessionIfPresentContext(_ context.Context, sessionName string) error {
+	return r.KillSession(sessionName)
+}
+
+func (r *recordingSessionManagerCommand) InspectSessionContext(context.Context, string) (SessionInstance, error) {
+	return SessionInstance{}, nil
+}
+
 func (r *recordingSessionManagerCommand) HasSession(sessionName string) bool {
 	r.calls = append(r.calls, "has-session:"+sessionName)
 	return r.has
