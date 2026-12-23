@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -72,7 +73,7 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 	}
 
 	command := strings.Join(args, " ")
-	workingDir, err := determineWorkingDirectory(cfg)
+	workingDir, err := determineWorkingDirectory(commandContext(cmd), cfg)
 	if err != nil {
 		return fmt.Errorf("failed to determine working directory: %w", err)
 	}
@@ -141,10 +142,10 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func determineWorkingDirectory(cfg *models.Config) (string, error) {
+func determineWorkingDirectory(ctx context.Context, cfg *models.Config) (string, error) {
 	if tmuxRunWorktree != "" {
 		// Worktree specified - find and validate it
-		return resolveWorktreePath(tmuxRunWorktree, cfg)
+		return resolveWorktreePath(ctx, tmuxRunWorktree, cfg)
 	}
 
 	// Use current working directory
@@ -156,7 +157,7 @@ func determineWorkingDirectory(cfg *models.Config) (string, error) {
 	return cwd, nil
 }
 
-func resolveWorktreePath(worktreePattern string, cfg *models.Config) (string, error) {
+func resolveWorktreePath(ctx context.Context, worktreePattern string, cfg *models.Config) (string, error) {
 	// Try to resolve as exact path first
 	if filepath.IsAbs(worktreePattern) {
 		if _, err := os.Stat(worktreePattern); err == nil {
@@ -169,7 +170,7 @@ func resolveWorktreePath(worktreePattern string, cfg *models.Config) (string, er
 	if err == nil {
 		// Try to find matching worktree in current repository
 		wm := worktree.New(g, cfg)
-		matches, err := wm.FindWorktrees(worktreePattern)
+		matches, err := wm.FindWorktrees(ctx, worktreePattern)
 		if err == nil && len(matches) > 0 {
 			if len(matches) == 1 {
 				return matches[0].Path, nil

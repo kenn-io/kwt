@@ -990,11 +990,15 @@ func TestFilterGlobalWorktrees(t *testing.T) {
 func TestFilterGlobalWorktreesPrefersExactNames(t *testing.T) {
 	apiRepo, _ := url.ParseRepositoryURL("https://github.com/user/api.git")
 	webRepo, _ := url.ParseRepositoryURL("https://github.com/user/web.git")
-	root := t.TempDir()
+	// A temporary directory's name could match the partial patterns.
+	root, err := filepath.Abs("/w")
+	require.NoError(t, err)
 	entries := []*GlobalWorktreeEntry{
 		{RepositoryInfo: apiRepo, Branch: "fix", Path: filepath.Join(root, "one")},
 		{RepositoryInfo: apiRepo, Branch: "fix-2", Path: filepath.Join(root, "one-more")},
 		{RepositoryInfo: webRepo, Branch: "Fix", Path: filepath.Join(root, "two")},
+		{RepositoryInfo: apiRepo, Branch: "HEAD", Path: filepath.Join(root, "detached")},
+		{RepositoryInfo: apiRepo, Branch: "header", Path: filepath.Join(root, "three")},
 	}
 
 	for _, tt := range []struct {
@@ -1003,6 +1007,10 @@ func TestFilterGlobalWorktreesPrefersExactNames(t *testing.T) {
 	}{
 		{"api:fix", []string{"one"}},
 		{"API:FIX", []string{"one"}},
+		{"api:fi", nil},
+		{"pi:fix", nil},
+		{"head", []string{"detached", "three"}},
+		{"api:head", nil},
 		{"Fix", []string{"two"}},
 		{"FIX", []string{"one", "two"}},
 		{"fi", []string{"one", "one-more", "two"}},

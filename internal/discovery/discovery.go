@@ -997,38 +997,18 @@ func ConvertToWorktreeModels(entries []*GlobalWorktreeEntry, showRepoName bool) 
 	return worktrees
 }
 
-// FilterGlobalWorktrees returns the worktrees a pattern names. An absolute path
-// matches only that path. An exact branch or project:branch wins over partial
-// matches, and its exact case wins over other cases.
+// FilterGlobalWorktrees returns the worktrees a pattern names: first by
+// worktree.ExactMatches, then by part of a branch, path or project name.
 func FilterGlobalWorktrees(entries []*GlobalWorktreeEntry, pattern string) []*GlobalWorktreeEntry {
-	var matches []*GlobalWorktreeEntry
-	if filepath.IsAbs(pattern) {
-		key := utils.PathKey(pattern)
-		for _, entry := range entries {
-			if utils.PathKey(entry.Path) == key {
-				matches = append(matches, entry)
-			}
+	matches, exactOnly := worktree.ExactMatches(entries, pattern, func(entry *GlobalWorktreeEntry) (string, string, string) {
+		project := ""
+		if entry.RepositoryInfo != nil {
+			project = entry.RepositoryInfo.Repository
 		}
+		return project, entry.Branch, entry.Path
+	})
+	if exactOnly || len(matches) > 0 {
 		return matches
-	}
-
-	var folded []*GlobalWorktreeEntry
-	for _, entry := range entries {
-		name := entry.Branch
-		if entry.RepositoryInfo != nil && strings.Contains(pattern, ":") {
-			name = entry.RepositoryInfo.Repository + ":" + entry.Branch
-		}
-		if name == pattern {
-			matches = append(matches, entry)
-		} else if strings.EqualFold(name, pattern) {
-			folded = append(folded, entry)
-		}
-	}
-	if len(matches) > 0 {
-		return matches
-	}
-	if len(folded) > 0 {
-		return folded
 	}
 
 	pattern = strings.ToLower(pattern)
@@ -1039,11 +1019,10 @@ func FilterGlobalWorktrees(entries []*GlobalWorktreeEntry, pattern string) []*Gl
 			repoName = strings.ToLower(entry.RepositoryInfo.Repository)
 		}
 
-		// Match against branch name, path, repo name, or repo:branch pattern
+		// Match against branch name, path or repo name
 		if strings.Contains(branchLower, pattern) ||
 			strings.Contains(strings.ToLower(entry.Path), pattern) ||
-			strings.Contains(repoName, pattern) ||
-			strings.Contains(repoName+":"+branchLower, pattern) {
+			strings.Contains(repoName, pattern) {
 			matches = append(matches, entry)
 		}
 	}

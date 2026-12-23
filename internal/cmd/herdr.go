@@ -75,7 +75,7 @@ replacement shell. On a launch error, inspect list --all before retrying.`,
 				return err
 			}
 			if worktree != "" {
-				directory, err = resolveWorktreePath(worktree, cfg)
+				directory, err = resolveWorktreePath(commandContext(cmd), worktree, cfg)
 				if err != nil {
 					return err
 				}

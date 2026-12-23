@@ -291,7 +291,7 @@ func selectExecWorktree(ctx context.Context, cfg *models.Config, pattern string,
 	if pattern == "" {
 		matches, err = wm.ListContext(ctx)
 	} else {
-		matches, err = wm.FindWorktrees(pattern)
+		matches, err = wm.FindWorktrees(ctx, pattern)
 	}
 	if err != nil {
 		if outsideRepository(ctx, g, cwd) {

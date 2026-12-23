@@ -44,7 +44,7 @@ func chooseWorktree(f *finder.Finder, pattern string, candidates []models.Worktr
 	if pattern != "" {
 		fmt.Fprintf(&help, "%d worktrees match %q. ", len(candidates), pattern)
 	}
-	help.WriteString("Pass one of these names or paths:")
+	help.WriteString("Pass the path of one of these worktrees:")
 	for _, candidate := range candidates {
 		fmt.Fprintf(&help, "\n  %s (%s)", candidate.Branch, candidate.Path)
 	}
@@ -61,13 +61,22 @@ func pickerError(kind string, err error, help string) error {
 }
 
 // outsideRepository reports whether dir belongs to no Git repository. A
-// repository that Git cannot read does not count as outside.
+// repository that Git cannot read does not count as outside, and neither does a
+// directory whose repository comes from GIT_DIR.
 func outsideRepository(ctx context.Context, g *git.Git, dir string) bool {
 	if _, err := g.RunWithContext(ctx, "rev-parse", "--git-dir"); err == nil || ctx.Err() != nil {
 		return false
 	}
+	if _, set := os.LookupEnv("GIT_DIR"); set {
+		return false
+	}
+	present := func(name string) bool {
+		_, err := os.Lstat(filepath.Join(dir, name))
+		return !errors.Is(err, os.ErrNotExist)
+	}
 	for {
-		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, os.ErrNotExist) {
+		// A damaged bare repository can lack HEAD or refs.
+		if present(".git") || present("objects") && (present("HEAD") || present("refs")) {
 			return false
 		}
 		parent := filepath.Dir(dir)
