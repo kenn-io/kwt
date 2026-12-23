@@ -277,7 +277,9 @@ func TestTakeCopyConflict(t *testing.T) {
 				require.Error(t, r.run("show-ref", "--verify", "refs/heads/take"))
 			} else {
 				require.NoError(t, err)
-				require.FileExists(t, marker)
+				if runtime.GOOS != "windows" { // Setup commands need sh.
+					require.FileExists(t, marker)
+				}
 				got, err := os.ReadFile(filepath.Join(dst, tc.file))
 				require.NoError(t, err)
 				require.Equal(t, tc.source, string(got))

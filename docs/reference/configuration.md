@@ -230,7 +230,9 @@ resolved as paths beneath that repository.
 A matching folder is copied with everything in it, so `*` and `.*` also bring
 whole folders such as `node_modules` or `.venv`. Copied files keep their
 executable bits. kwt prints a warning for a pattern that matches nothing and for
-a match that is not a regular file, such as a named pipe.
+a match that is not a regular file, such as a named pipe. Wildcards and folder
+copies do not follow links to folders; name the link itself, as in
+`copy_files = ["shared-config"]`, to copy what it leads to.
 
 These are never copied, and kwt prints no message for them:
 
@@ -239,13 +241,16 @@ These are never copied, and kwt prints no message for them:
 - The `.git` at the top of the primary checkout, and everything below it.
 - Other worktrees of the same repository, such as those under `./worktrees`.
 
+A bare repository has no checkout to copy from, so kwt prints a warning and
+copies nothing.
+
 kwt writes only inside the new worktree. If a symlink in the new worktree leads a
 match outside it, kwt skips that file and prints a warning.
 
 With `kwt add -b --take`, kwt copies `copy_files` from the primary checkout,
-then applies the selected changes, then runs `setup_commands`. If a copy adds a
-new file that you also selected, kwt names that file, removes the new worktree
-and branch, and skips `setup_commands`.
+then applies the selected changes, then runs `setup_commands`. If a copy changes
+or adds a file you selected, kwt names that file, removes the new worktree and
+branch, and skips `setup_commands`.
 Ignored, untracked files are not selected and can still be copied.
 
 Existing local and remote branches and PR imports skip `copy_files` and

@@ -207,20 +207,42 @@ func TestCopyFilesCopiesFolders(t *testing.T) {
 	}, copiedFiles(t, dst))
 }
 
+// Links between folders can form cycles, so only a link that a pattern names is
+// followed.
 func TestCopyFilesFolderLinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks")
 	}
-	src, dst, shared := t.TempDir(), t.TempDir(), t.TempDir()
-	writeCopyFixture(t, src, map[string]string{"config/app": "app"})
-	writeCopyFixture(t, shared, map[string]string{"settings": "shared"})
-	require.NoError(t, os.Symlink(shared, filepath.Join(src, "config", "editor")))
-	require.NoError(t, os.Symlink(".", filepath.Join(src, "config", "self")))
-	require.NoError(t, os.Symlink("..", filepath.Join(src, "config", "up")))
-
-	errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"config"}, CopyProtection{})
-	require.Empty(t, errs)
-	require.Equal(t, map[string]string{"config/app": "app", "config/editor/settings": "shared"}, copiedFiles(t, dst))
+	for _, tc := range []struct {
+		pattern string
+		want    map[string]string
+		links   bool
+	}{
+		{"a", map[string]string{"a/b/file": "file"}, true},
+		{"**", map[string]string{"a/b/file": "file"}, true},
+		{"**/file", map[string]string{"a/b/file": "file"}, false},
+		{"a/b", map[string]string{"a/b/file": "file"}, true},
+		{"a/b/editor", map[string]string{"a/b/editor/settings": "shared"}, false},
+		{"a/b/editor/**", map[string]string{"a/b/editor/settings": "shared"}, false},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			src, dst, shared := t.TempDir(), t.TempDir(), t.TempDir()
+			writeCopyFixture(t, src, map[string]string{"a/b/file": "file"})
+			writeCopyFixture(t, shared, map[string]string{"settings": "shared"})
+			for name, target := range map[string]string{"editor": shared, "self": ".", "up": ".."} {
+				require.NoError(t, os.Symlink(target, filepath.Join(src, "a", "b", name)))
+			}
+			errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{tc.pattern}, CopyProtection{})
+			require.Equal(t, tc.want, copiedFiles(t, dst))
+			if tc.links {
+				// One line for all of them, however many there are.
+				require.Len(t, errs, 1)
+				require.ErrorContains(t, errs[0], "3 links to folders")
+			} else {
+				require.Empty(t, errs)
+			}
+		})
+	}
 }
 
 func TestCopyFilesWarnsWhenPatternMatchesNothing(t *testing.T) {
@@ -346,4 +368,29 @@ func TestCreateSkipsOtherWorktrees(t *testing.T) {
 			require.Equal(t, map[string]string{"shared/local.conf": "shared"}, got)
 		})
 	}
+}
+
+func TestCreateCopiesWithSeparateGitDir(t *testing.T) {
+	repo := NewTestRepository(t)
+	root := t.TempDir()
+	source := &TestRepository{Path: filepath.Join(root, "main"), t: t}
+	require.NoError(t, repo.run("clone", "--separate-git-dir", filepath.Join(root, "admin"), repo.Path, source.Path))
+	writeCopyFixture(t, source.Path, map[string]string{".localrc": "local"})
+	dst := filepath.Join(root, "dst")
+	createWithCopyFiles(t, source, dst, models.RepositorySetting{CopyFiles: []string{".*"}})
+	got, err := os.ReadFile(filepath.Join(dst, ".localrc"))
+	require.NoError(t, err)
+	require.Equal(t, "local", string(got))
+	require.Equal(t, "copy", gitOutput(t, dst, "symbolic-ref", "--short", "HEAD"))
+}
+
+// The root of a bare repository is its Git directory, not a checkout.
+func TestCreateCopiesNothingFromBareRepository(t *testing.T) {
+	repo := NewTestRepository(t)
+	root := t.TempDir()
+	bare := &TestRepository{Path: filepath.Join(root, "project.git"), t: t}
+	require.NoError(t, repo.run("clone", "--bare", repo.Path, bare.Path))
+	dst := filepath.Join(root, "dst")
+	createWithCopyFiles(t, bare, dst, models.RepositorySetting{CopyFiles: []string{"*", "**/config"}})
+	require.Empty(t, gitOutput(t, dst, "status", "--porcelain", "--ignored"))
 }

@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -245,10 +246,9 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, patch str
 	return head, err
 }
 
-// createWithTakes copies copy_files before applying the selection. Copies leave
-// tracked files alone, and Git refuses to replace an untracked file, so a copy
-// that clashes with a new selected file stops creation instead of silently
-// changing what the user picked.
+// createWithTakes copies copy_files before applying the selection. Git refuses
+// to replace a file that differs from its index, so a clash stops creation
+// instead of silently changing what the user picked.
 func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shared.CreateResult, error) {
 	var result shared.CreateResult
 	takes, err := parseTakes(opts.Takes)
@@ -279,7 +279,7 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 		setting = m.copySetupFiles(ctx, result.Path)
 	}
 	copied := setting != nil && len(setting.CopyFiles) > 0
-	if err := applyTakes(ctx, result.Path, patch, head, copied); err != nil {
+	if err := applyTakes(ctx, result.Path, patch, head, takes, copied); err != nil {
 		err = fmt.Errorf("apply --take: %w", err)
 		// A canceled transfer must still clean up the acquired checkout.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -295,7 +295,7 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	return result, nil
 }
 
-func applyTakes(ctx context.Context, dst, patch, head string, copied bool) error {
+func applyTakes(ctx context.Context, dst, patch, head string, takes []take, copied bool) error {
 	info, err := os.Stat(patch)
 	if err != nil {
 		return err
@@ -336,7 +336,7 @@ func applyTakes(ctx context.Context, dst, patch, head string, copied bool) error
 	if err := copyIndex(indexPath, privateIndex); err != nil {
 		return err
 	}
-	// A hook that rewrote a file with the same content is not a clash.
+	// A copy that left a file's content unchanged is not a clash.
 	if _, err := run("update-index", "-q", "--refresh"); err != nil {
 		return err
 	}
@@ -345,6 +345,20 @@ func applyTakes(ctx context.Context, dst, patch, head string, copied bool) error
 			return fmt.Errorf("%w\nIf copy_files also writes a file Git names here, copy it or take it, not both", err)
 		}
 		return err
+	}
+	if copied {
+		// read-tree skips files whose selected version equals HEAD.
+		args := []string{"diff-files", "--name-only", "--ignore-submodules=all", "--"}
+		for _, sel := range takes {
+			args = append(args, cmp.Or(sel.path, "."))
+		}
+		changed, err := run(args...)
+		if err != nil {
+			return err
+		}
+		if len(changed) > 0 {
+			return fmt.Errorf("copy_files replaced selected files:\n%s", changed)
+		}
 	}
 	return ctx.Err()
 }

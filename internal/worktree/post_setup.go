@@ -32,7 +32,8 @@ func (m *Manager) runPostWorktreeSetupWithExecutor(ctx context.Context, executor
 	if setting == nil {
 		return nil
 	}
-	return m.runSetupCommands(ctx, executor, branch, worktreePath, setting.SetupCommands)
+	// A canceled caller stops the copy; setup commands always run to the end.
+	return m.runSetupCommands(context.WithoutCancel(ctx), executor, branch, worktreePath, setting.SetupCommands)
 }
 
 // copySetupFiles copies the repository's copy_files matches and returns the
@@ -72,8 +73,16 @@ func (m *Manager) copySetupFiles(ctx context.Context, worktreePath string) *mode
 func copyProtection(ctx context.Context, repoRoot, worktreePath string) (CopyProtection, error) {
 	var protected CopyProtection
 	// Inherited variables such as GIT_INDEX_FILE could name another checkout's index.
-	g := git.NewForInventory(ctx, worktreePath, nil)
-	repo, err := g.WorktreeRepository(ctx, nil)
+	source := git.NewForInventory(ctx, repoRoot, nil)
+	inside, err := source.RunWithContext(ctx, "rev-parse", "--is-inside-git-dir")
+	if err != nil {
+		return protected, err
+	}
+	if strings.TrimSpace(inside) == "true" {
+		return protected, fmt.Errorf("%s is a bare repository, so it has no local files", repoRoot)
+	}
+	// Only the primary checkout can name itself when its Git directory is elsewhere.
+	repo, err := source.WorktreeRepository(ctx, nil)
 	if err != nil {
 		return protected, err
 	}
@@ -90,7 +99,7 @@ func copyProtection(ctx context.Context, repoRoot, worktreePath string) (CopyPro
 		}
 	}
 	var tracked bytes.Buffer
-	if err := g.RunToWriterWithEnvironment(&tracked, nil, "ls-files", "-z"); err != nil {
+	if err := git.NewForInventory(ctx, worktreePath, nil).RunToWriterWithEnvironment(&tracked, nil, "ls-files", "-z"); err != nil {
 		return protected, fmt.Errorf("list tracked files: %w", err)
 	}
 	protected.Tracked = strings.FieldsFunc(tracked.String(), func(r rune) bool { return r == 0 })

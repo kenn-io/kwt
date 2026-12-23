@@ -1572,6 +1572,10 @@ func TestManagerAdd_ConfigurableSetupIntegration(t *testing.T) {
 		SetupCommands: []string{"cat copyme.txt > setup-ran"},
 	})
 
+	require.FileExists(t, filepath.Join(path, "copyme.txt"))
+	if runtime.GOOS == "windows" {
+		return // Setup commands need sh.
+	}
 	got, err := os.ReadFile(filepath.Join(path, "setup-ran"))
 	require.NoError(t, err)
 	require.Equal(t, "hello", string(got))

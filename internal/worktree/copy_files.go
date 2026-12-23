@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -40,6 +41,7 @@ func CopyFilesWithGlob(files filesystem.FileSystemInterface, srcRoot, dstRoot st
 		source:  newCopySource(srcRoot, protected.Worktrees),
 		tracked: make(map[string]bool, len(protected.Tracked)),
 		visited: map[string]bool{},
+		links:   map[string]bool{},
 	}
 	for _, name := range protected.Tracked {
 		c.tracked[name] = true
@@ -56,6 +58,9 @@ func CopyFilesWithGlob(files filesystem.FileSystemInterface, srcRoot, dstRoot st
 	})
 	for _, pattern := range patterns {
 		c.copyPattern(pattern)
+	}
+	if len(c.links) > 0 {
+		c.errs = append(c.errs, fmt.Errorf("skipped %d links to folders, such as %q; name a link to copy its contents", len(c.links), slices.Min(slices.Collect(maps.Keys(c.links)))))
 	}
 	return c.errs
 }
@@ -122,13 +127,14 @@ type fileCopier struct {
 	tracked map[string]bool
 	keep    func() []fs.FileInfo
 	visited map[string]bool
+	links   map[string]bool
 	errs    []error
 }
 
 // copyPattern copies everything a single glob pattern matches.
 func (c *fileCopier) copyPattern(pattern string) {
 	// matches are relative slash paths from srcRoot
-	matches, err := doublestar.Glob(c.source, pattern)
+	matches, err := doublestar.Glob(c.source, pattern, doublestar.WithNoFollow())
 	if err != nil {
 		c.errs = append(c.errs, fmt.Errorf("invalid glob pattern %q: %w", pattern, err))
 		return
@@ -137,13 +143,15 @@ func (c *fileCopier) copyPattern(pattern string) {
 		c.errs = append(c.errs, fmt.Errorf("pattern %q matched nothing to copy", pattern))
 	}
 	for _, match := range matches {
-		c.copyPath(path.Clean(match), nil)
+		name := path.Clean(match)
+		// Both "link" and "link/**" name the link.
+		c.copyPath(name, strings.HasPrefix(pattern+"/", name+"/"))
 	}
 }
 
-// copyPath copies a file, or a folder with its contents. parents holds the
-// folders being copied, so a link back to one of them ends the descent.
-func (c *fileCopier) copyPath(name string, parents []fs.FileInfo) {
+// copyPath copies a file, or a folder with its contents. Links between folders
+// can form cycles, so it follows one only when a pattern named it.
+func (c *fileCopier) copyPath(name string, named bool) {
 	if c.visited[name] || c.tracked[name] || c.source.hides(name) {
 		return
 	}
@@ -155,22 +163,18 @@ func (c *fileCopier) copyPath(name string, parents []fs.FileInfo) {
 		return
 	}
 	if info.IsDir() {
-		if parents == nil && name != "." {
-			if own, err := c.files.Stat(c.srcRoot); err == nil {
-				parents = append(parents, own)
-			}
-		}
-		if containsFile(parents, info) {
+		if link, err := fs.Lstat(c.source.FS, name); err == nil && !link.IsDir() && !named && name != "." {
+			c.links[name] = true
 			return
 		}
+		delete(c.links, name)
 		c.visited[name] = true
 		entries, err := c.source.ReadDir(name)
 		if err != nil {
 			c.errs = append(c.errs, fmt.Errorf("read folder %q: %w", srcPath, err))
 		}
-		parents = append(parents, info)
 		for _, entry := range entries {
-			c.copyPath(path.Join(name, entry.Name()), parents)
+			c.copyPath(path.Join(name, entry.Name()), false)
 		}
 		return
 	}
