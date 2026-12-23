@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"go.kenn.io/kwt/internal/config"
 	gitadapter "go.kenn.io/kwt/internal/git"
@@ -61,7 +62,6 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 		var repairBacklinks bool
 		var repairBacklinksBlocked bool
 		var pruneMissing bool
-		var pruneMissingBlocked bool
 		replaced := make(map[string]bool)
 		for _, finding := range repositoryReport.Findings {
 			key := pathKey(finding.Path)
@@ -88,8 +88,6 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 				if finding.Fixable {
 					pruneMissing = true
 					structural[key] = finding.Code
-				} else {
-					pruneMissingBlocked = true
 				}
 			}
 		}
@@ -115,14 +113,6 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 				}
 			}
 		}
-		if pruneMissingBlocked {
-			pruneMissing = false
-			for path, code := range structural {
-				if code == MissingWorktreeDirectory {
-					delete(structural, path)
-				}
-			}
-		}
 		if repairBacklinks || pruneMissing {
 			request := shared.MaintenanceRequest{
 				Repair: repairBacklinks,
@@ -140,8 +130,15 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 					Exists:       inspection.Exists,
 				})
 			}
-			if _, err := f.MaintainRepository(ctx, repositoryReport.Root, request); err != nil {
+			inventory, err := f.MaintainRepository(ctx, repositoryReport.Root, request)
+			if err != nil {
 				return fmt.Errorf("maintain worktrees for %s: %w", repositoryReport.Root, err)
+			}
+			for _, entry := range inventory.Entries {
+				if !entry.Exists {
+					// The registry record stays with a Git record that was kept.
+					blocked[pathKey(entry.Path)] = true
+				}
 			}
 		}
 
@@ -154,7 +151,8 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 			if condition.Retained == nil {
 				confirmedAbsent := true
 				for _, entry := range condition.Expected {
-					if entry == nil {
+					// These records also stay with a Git record that was kept.
+					if entry == nil || blocked[pathKey(entry.Path)] {
 						confirmedAbsent = false
 						break
 					}
@@ -446,7 +444,20 @@ func (f *Fixer) setDefaults() {
 			if err != nil {
 				return shared.Inventory{}, err
 			}
-			return repo.Maintain(ctx, request)
+			var inventory shared.Inventory
+			err = repo.WithLock(ctx, func(scope *shared.Scope) error {
+				// The record may have gained work since it was inspected.
+				request.Expected = slices.DeleteFunc(request.Expected, func(condition shared.StructuralCondition) bool {
+					if condition.Exists {
+						return false
+					}
+					unsaved, err := unsavedRegistrationState(ctx, root, condition.GitDir)
+					return err != nil || unsaved != ""
+				})
+				inventory, err = scope.Maintain(ctx, request)
+				return err
+			})
+			return inventory, err
 		}
 	}
 	if f.PathExists == nil {

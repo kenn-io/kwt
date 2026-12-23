@@ -66,10 +66,11 @@ common directory it:
    existence facts;
 4. repairs uniquely owned backlinks only when every backlink Git could change
    is included in the validated fix scope;
-5. inventories again and verifies that every record native Git pruning could
-   remove is a uniquely fixable record in the expected snapshot;
-6. invokes immediate native Git metadata pruning only when that complete scope
-   remains valid.
+5. inventories again after a repair;
+6. removes only the reviewed administrative records that Git still reports as
+   prunable, one at a time. Native
+   `git worktree prune` is not used because it would also remove missing records
+   that doctor decided to keep.
 
 Before backlink repair, doctor removes each registration whose path another
 repository verifiably owns. A damaged `.git` file can name any repository, so
@@ -93,6 +94,36 @@ Repair must precede pruning: a repaired backlink can make a moved live worktree
 usable again, while pruning first could discard the administrative record that
 repair needs. Locks are acquired and released one repository at a time; doctor
 never holds multiple repository locks.
+
+A missing worktree is pruned only when its absence looks deliberate. Doctor
+keeps the Git record and the matching registry record, and reports them for
+review, when:
+
+- the worktree's parent folder is missing too, because the worktree may be on a
+  disconnected drive;
+- Git has the worktree locked;
+- the record holds staged changes, or a detached commit that no branch, tag, or
+  remote ref contains. Only the record has them, and the folder may have been
+  moved where doctor cannot find it. Doctor checks again under the repository
+  lock before it prunes, and keeps the record when the check fails; or
+- one known folder still links to the record, which means the worktree was
+  moved. Doctor names `git worktree repair` instead of running it.
+
+If the moved folder now occupies a path that Git records for a different
+worktree, the finding is `ambiguous_worktree_backlink` and the advice is to move
+the folder back. Git's repair would relink it to the other record and lose its
+branch and staged changes. Repairing one path also relinks every other folder in
+the repository, so doctor withholds the repair command until each live
+worktree links to its own record. A record keeps its name when the repository
+moves, so doctor compares names to check a link into the old location. Neither
+`--fix` nor the advice relinks a folder whose link names a different record.
+
+A linked worktree whose administrative record is confirmed gone is reported as
+`project_unreachable`, with the repository location its `.git` file names. When
+doctor runs inside a repository that still records that worktree, the repository
+has moved, and the finding names the exact recovery command. Otherwise the advice
+covers a moved, disconnected, and deleted repository. Doctor never deletes the
+folder.
 
 After mutation, doctor rescans and compares stable finding code/path pairs with
 the pre-fix report. Human output lists resolved findings under **Fixed** before

@@ -1656,10 +1656,29 @@ protocols in one `KWT_HOME` are not supported. Windows retains creation lock
 files after release.
 Because Git can repair multiple backlinks in one operation, doctor
 skips backlink repair for a repository unless every repairable backlink is in
-the validated fix scope. Doctor repairs backlinks before native metadata
-pruning, prunes only when every removable record is in the validated fix scope,
-revalidates under each repository's mutation lock, and rescans before reporting
-the final state. A linked worktree's administrative directory is accepted only
+the validated fix scope. Doctor repairs backlinks before pruning, prunes only
+the missing records it reported as ready to fix, revalidates under each
+repository's mutation lock, and rescans before reporting the final state.
+
+A missing worktree stays under **Needs review**, together with its registry
+record, when:
+
+- its parent folder is missing too, for example because the drive is
+  disconnected. If the worktree is gone for good, create the folder that
+  doctor names and run `kwt doctor --fix`;
+- it is locked. Doctor names the `git worktree unlock` command;
+- its Git record holds staged changes, or a detached commit that no branch, tag,
+  or remote ref contains. If you moved the folder, move it back. If you do not
+  need the work, run the `git worktree remove` command that doctor prints; or
+- another folder still uses its Git record because you moved the worktree. Doctor
+  names the `git worktree repair` command. Do not delete the moved folder.
+
+If you moved a repository that has linked worktrees, run `kwt doctor` in its new
+location. Doctor prints the `kwt projects recover <old> --to <new>` command to run
+before `kwt doctor --fix`. When the repository was deleted, doctor names the
+worktree folders it left behind so you can save their files and delete them.
+
+A linked worktree's administrative directory is accepted only
 when a full scan of the repository's worktree metadata finds exactly one
 reverse backlink to that path. Registry entries are not reported or changed
 while their creator still holds the path lock. Tokens abandoned after a creator

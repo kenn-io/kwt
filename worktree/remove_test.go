@@ -291,7 +291,7 @@ func TestRemovalReportsPartialEffectsWithoutDeletingBranches(t *testing.T) {
 	}
 }
 
-func TestMaintenanceRepairsBeforePruningAndRejectsUnreviewedChanges(t *testing.T) {
+func TestMaintenanceRepairsBeforePruningOnlyReviewedRecords(t *testing.T) {
 	t.Parallel()
 	for _, unexpected := range []bool{false, true} {
 		t.Run(map[bool]string{true: "unexpected", false: "reviewed"}[unexpected], func(t *testing.T) {
@@ -315,14 +315,14 @@ func TestMaintenanceRepairsBeforePruningAndRejectsUnreviewedChanges(t *testing.T
 				require.NoError(t, os.RemoveAll(extra))
 			}
 			after, err := repo.Maintain(t.Context(), worktree.MaintenanceRequest{Expected: expected, Repair: true, Prune: true})
+			require.NoError(t, err)
+			require.Equal(t, "topic", git(t, live, "branch", "--show-current"))
+			require.NoDirExists(t, filepath.Join(moved, ".git", "worktrees", "missing"))
 			if unexpected {
-				require.Error(t, err)
-				require.DirExists(t, filepath.Join(moved, ".git", "worktrees", "missing"))
+				require.Len(t, after.Entries, 3)
+				require.DirExists(t, filepath.Join(moved, ".git", "worktrees", "extra"))
 			} else {
-				require.NoError(t, err)
 				require.Len(t, after.Entries, 2)
-				require.Equal(t, "topic", git(t, live, "branch", "--show-current"))
-				require.NoDirExists(t, filepath.Join(moved, ".git", "worktrees", "missing"))
 			}
 		})
 	}

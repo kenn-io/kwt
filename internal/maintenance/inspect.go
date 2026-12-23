@@ -35,6 +35,10 @@ type Inspector struct {
 	PathExists             func(string) (bool, error)
 	CreationActive         func(string) (bool, error)
 	defaultInspectRepoFunc func(string) (RepositorySnapshot, error)
+
+	// CurrentPath is where doctor was started. A repository there that records an
+	// orphaned worktree is the moved repository.
+	CurrentPath string
 }
 
 // NewInspector creates an inspector backed by the repository's real local Git
@@ -177,6 +181,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		}
 	}
 	claims := make(map[string][]string)
+	var orphans []orphanedWorktree
 	for _, path := range globalPaths {
 		if err := ctx.Err(); err != nil {
 			return Report{}, err
@@ -205,6 +210,10 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		snapshot, err := inspectRepo(path)
 		if err != nil || snapshot.CommonDir == "" {
 			inventoryComplete = false
+			if orphan, ok := i.orphanedWorktree(path, target); ok {
+				orphans = append(orphans, orphan)
+				continue
+			}
 			report := reportForKey(reports, "unreachable:"+pathKey(path))
 			report.Root = path
 			message := "global worktree repository could not be inspected"
@@ -219,7 +228,8 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			continue
 		}
 		recordSnapshotUnreadable(snapshot)
-		if !shared.HasExactWorktreeRoot(snapshot.Worktrees, path) {
+		if !shared.HasExactWorktreeRoot(snapshot.Worktrees, path) &&
+			!linksToRecord(snapshot.Worktrees, target) {
 			inventoryComplete = false
 			report := reportForKey(reports, "unreachable:"+pathKey(path))
 			report.Root = path
@@ -261,6 +271,12 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		snapshot, err := inspectRepo(entry.Path)
 		if err != nil || snapshot.CommonDir == "" {
 			inventoryComplete = false
+			if target, targetErr := readDotGit(entry.Path); targetErr == nil {
+				if orphan, ok := i.orphanedWorktree(entry.Path, target); ok {
+					orphans = append(orphans, orphan)
+					continue
+				}
+			}
 			report := reportForKey(reports, "registry-path:"+pathKey(entry.Path))
 			report.Root = entry.Path
 			message := "live registry path could not be inspected as a Git repository"
@@ -288,6 +304,11 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			inspectedPaths[pathKey(inspection.Path)] = struct{}{}
 			if !inspection.Unreadable && inspection.DotGitTarget != "" {
 				addClaim(claims, inspection.DotGitTarget, inspection.Path)
+				// A dead link into a moved repository's old location still claims
+				// the record of that name.
+				if exists, err := i.PathExists(inspection.DotGitTarget); belongsElsewhere(inspection) && err == nil && !exists {
+					addClaim(claims, filepath.Join(filepath.Dir(inspection.GitDir), filepath.Base(inspection.DotGitTarget)), inspection.Path)
+				}
 			}
 		}
 	}
@@ -308,7 +329,11 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			Remediation: "Restore access to the worktree metadata and rerun kwt doctor.",
 		})
 	}
-	i.classifyMissingProjects(reports, missingProjects, inventoryComplete)
+	movedProjects, err := i.classifyOrphanedWorktrees(ctx, reports, orphans, missingProjects, knownUnreadable)
+	if err != nil {
+		return Report{}, err
+	}
+	i.classifyMissingProjects(reports, missingProjects, inventoryComplete, movedProjects)
 
 	for _, report := range reports {
 		i.classifyRepository(ctx, report, claims)
@@ -437,17 +462,24 @@ func (i *Inspector) classifyMissingProjects(
 	reports map[string]*RepositoryReport,
 	registrations []config.ProjectRegistration,
 	inventoryComplete bool,
+	orphanAdvice map[string]string,
 ) {
 	if !inventoryComplete {
 		for _, registration := range registrations {
 			project := registration.Effective
+			message := "configured project is absent but repository inventory is incomplete"
+			remediation := "Resolve the other findings first, then rerun kwt doctor before changing this registration."
+			if advice := orphanAdvice[pathKey(project.Path)]; advice != "" {
+				message = "configured project is absent, but linked worktrees still belong to it"
+				remediation = advice
+			}
 			report := reportForKey(reports, "unreachable:"+pathKey(project.Path))
 			report.Root = project.Path
 			appendProjectName(report, project.Name)
 			addFinding(report, Finding{
 				Code: ProjectUnreachable, Severity: SeverityError, Path: project.Path,
-				Message:     "configured project is absent but repository inventory is incomplete",
-				Remediation: "Restore access to every repository reported as unreachable, then rerun kwt doctor before changing this registration.",
+				Message:     message,
+				Remediation: remediation,
 				Evidence:    map[string]string{"old_path": project.Path},
 			})
 		}
@@ -694,20 +726,43 @@ func (i *Inspector) classifyRepository(
 		if len(claimants) > 1 {
 			ambiguous = true
 		}
-		if ambiguous {
+		movedTo, misplaced := "", false
+		if owners := claims[pathKey(inspection.GitDir)]; ambiguous && len(owners) == 1 &&
+			pathKey(owners[0]) != pathKey(inspection.Path) {
+			movedTo = owners[0]
+			misplaced = recordsWorktree(report.Worktrees, movedTo)
+			ambiguous = misplaced || exists
+		}
+		if misplaced {
+			// Git's repair would relink the folder to the other worktree's
+			// record, so only moving it back keeps its branch and staged changes.
+			addFinding(report, Finding{
+				Code: AmbiguousWorktreeBacklink, Severity: SeverityError, Path: inspection.Path,
+				Message:     fmt.Sprintf("the worktree folder is now at %s, where Git records a different worktree", movedTo),
+				Remediation: fmt.Sprintf("Keep the folder. When nothing else is at %s, move it back there, then rerun kwt doctor.", utils.QuoteShellPath(filepath.FromSlash(inspection.Path))),
+				Evidence:    map[string]string{"claimants": movedTo},
+			})
+		} else if ambiguous {
 			addFinding(report, Finding{
 				Code: AmbiguousWorktreeBacklink, Severity: SeverityError, Path: inspection.Path,
 				Message:     "multiple filesystem paths claim the same Git worktree administrative record",
 				Remediation: "Choose the intended worktree path, remove or repair the conflicting copies manually, then rerun kwt doctor.",
 				Evidence:    map[string]string{"claimants": strings.Join(claimants, ",")},
 			})
-		} else if !inspection.IsMain && exists && inspection.GitDir != "" &&
+		} else if isLinked(inspection) && exists && inspection.GitDir != "" &&
 			(inspection.DotGitTarget == "" || pathKey(inspection.DotGitTarget) != pathKey(inspection.GitDir)) {
+			remediation := "Run kwt doctor --fix to repair the verified backlink."
+			// The folder is another recorded worktree that was moved here. Repair
+			// would replace the link to its own record.
+			misplaced := belongsElsewhere(inspection)
+			if misplaced {
+				remediation = "Keep the folder at this path. Its .git file names a different worktree's record. Move it where the finding for that worktree says, or to an unused path if there is none, then rerun kwt doctor."
+			}
 			addFinding(report, Finding{
 				Code: BrokenWorktreeBacklink, Severity: SeverityWarning, Path: inspection.Path,
 				Message:     "linked worktree points to an outdated Git administrative directory",
-				Remediation: "Run kwt doctor --fix to repair the verified backlink.",
-				Fixable:     true,
+				Remediation: remediation,
+				Fixable:     !misplaced,
 				Evidence: map[string]string{
 					"current_target":  inspection.DotGitTarget,
 					"expected_target": inspection.GitDir,
@@ -715,13 +770,9 @@ func (i *Inspector) classifyRepository(
 			})
 		}
 		if !exists {
-			addFinding(report, Finding{
-				Code: MissingWorktreeDirectory, Severity: SeverityWarning, Path: inspection.Path,
-				Message:     "Git records a worktree path that is confirmed absent",
-				Remediation: "Run kwt doctor --fix to prune the stale Git administrative record.",
-				Fixable:     inspection.Prunable && !inspection.Locked && inspection.GitDir != "" && !ambiguous,
-				Evidence:    map[string]string{"git_dir": inspection.GitDir},
-			})
+			if !ambiguous {
+				addFinding(report, i.missingWorktreeFinding(ctx, report, inspection, movedTo))
+			}
 			continue
 		}
 		if inspection.GenerationStatus != shared.GenerationValid {
@@ -1017,7 +1068,10 @@ func (i *Inspector) classifyRegistry(
 		case !exists:
 			message = "multiple registry paths resolve to the same confirmed-absent worktree but their policy metadata differs"
 			remediation = "Review the conflicting stale registry records and remove only the policies that are no longer needed."
-			if equivalent {
+			if kept := i.keptRegistryAdvice(byPath[key], retained.Path); kept != "" {
+				message = "multiple registry paths resolve to the same absent worktree"
+				remediation = kept
+			} else if equivalent {
 				severity = SeverityWarning
 				message = "multiple equivalent registry paths resolve to the same confirmed-absent worktree"
 				remediation = "Run kwt doctor --fix to remove the complete unchanged stale alias group."
@@ -1095,13 +1149,21 @@ func (i *Inspector) classifyRegistry(
 			continue
 		}
 		if !exists {
+			remediation := "Run kwt doctor --fix to remove the unchanged stale registry record."
+			kept := i.keptRegistryAdvice(byPath[key], entry.Path)
+			if kept != "" {
+				remediation = kept
+			}
 			addFinding(report, Finding{
 				Code: StaleRegistryEntry, Severity: SeverityWarning, Path: entry.Path,
 				Message:     "kwt registry records a path that is confirmed absent",
-				Remediation: "Run kwt doctor --fix to remove the unchanged stale registry record.",
-				Fixable:     true,
+				Remediation: remediation,
+				Fixable:     kept == "",
 				Evidence:    map[string]string{"generation": entry.Generation},
 			})
+			if kept != "" {
+				continue
+			}
 		}
 		inspection, matchedInspection := inspectionByPath[pathKey(entry.Path)]
 		if exists && !matchedInspection {

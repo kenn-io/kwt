@@ -69,11 +69,14 @@ func TestFixerRepairsBeforePruningAndRegistryCleanup(t *testing.T) {
 	assert.Equal(t, []string{"maintain", "unregister"}, calls)
 }
 
-func TestFixerSkipsRepositoryPruneWhenAnyMissingRecordIsNotFixable(t *testing.T) {
-	var mutationCalls int
+func TestFixerPrunesOnlyFixableMissingRecords(t *testing.T) {
+	var pruned []string
 	fixer := &Fixer{
-		MaintainRepository: func(context.Context, string, shared.MaintenanceRequest) (shared.Inventory, error) {
-			mutationCalls++
+		MaintainRepository: func(_ context.Context, _ string, request shared.MaintenanceRequest) (shared.Inventory, error) {
+			assert.True(t, request.Prune)
+			for _, condition := range request.Expected {
+				pruned = append(pruned, condition.Path)
+			}
 			return shared.Inventory{}, nil
 		},
 	}
@@ -81,19 +84,18 @@ func TestFixerSkipsRepositoryPruneWhenAnyMissingRecordIsNotFixable(t *testing.T)
 		Root: "/repos/widget",
 		Worktrees: []shared.Entry{
 			{Path: "/worktrees/fixable", Exists: false, Prunable: true},
-			{Path: "/worktrees/ambiguous", Exists: false, Prunable: true},
+			{Path: "/worktrees/kept", Exists: false, Prunable: true},
 		},
 		Findings: []Finding{
 			{Code: MissingWorktreeDirectory, Path: "/worktrees/fixable", Fixable: true},
-			{Code: AmbiguousWorktreeBacklink, Path: "/worktrees/ambiguous", Fixable: false},
-			{Code: MissingWorktreeDirectory, Path: "/worktrees/ambiguous", Fixable: false},
+			{Code: MissingWorktreeDirectory, Path: "/worktrees/kept", Fixable: false},
 		},
 	}}}
 
 	err := fixer.Fix(t.Context(), report)
 
 	require.NoError(t, err)
-	assert.Zero(t, mutationCalls)
+	assert.Equal(t, []string{"/worktrees/fixable"}, pruned)
 }
 
 func TestFixerSkipsBacklinkRepairButContinuesOtherSafeCleanup(t *testing.T) {

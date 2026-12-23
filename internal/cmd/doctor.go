@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
 	kwt "go.kenn.io/kwt"
@@ -42,6 +43,9 @@ var (
 	) (maintenance.Report, error) {
 		inspector := maintenance.NewInspector(cfg, entries, registrations)
 		inspector.CreationActive = creationActive
+		if current, err := os.Getwd(); err == nil {
+			inspector.CurrentPath = current
+		}
 		return inspector.Inspect(ctx)
 	}
 	doctorApplyFixes = func(
