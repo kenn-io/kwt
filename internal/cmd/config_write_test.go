@@ -58,6 +58,12 @@ func TestConfigSetRefusalLeavesTheFileUntouched(t *testing.T) {
 		{"empty sanitize rule", "[ui]\nicons = true\n", "naming.sanitize_chars.", "-", false},
 		{"value outside the allowed set", "[daemon]\nauto_restart = 'never'\n", "daemon.auto_restart", "sometimes", false},
 		{"setting that needs another", "[ui]\nicons = true\n", "workspace.backend", "herdr-core", false},
+		{
+			"needed setting in a file that is already invalid",
+			"[daemon]\nauto_restart = 'invalid'\n[workspace]\nbackend = 'herdr-core'\ncore_socket = " +
+				strconv.Quote(filepath.Join(t.TempDir(), "core.sock")) + "\n",
+			"workspace.core_socket", "", false,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			after, err := configSet(t, tc.local, tc.contents, tc.key, tc.value)

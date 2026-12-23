@@ -227,7 +227,6 @@ func applySetting(document configDocument, key, text string, check func([]byte) 
 		}
 		return check(data)
 	}
-	brokenBefore := checkDocument(document) != nil
 	table, name, err := document.locate(resolved)
 	if err != nil {
 		return err
@@ -238,13 +237,21 @@ func applySetting(document configDocument, key, text string, check func([]byte) 
 			return fmt.Errorf("%s holds more than one value; edit it in the config file", key)
 		}
 	}
+	// A setting can depend on others in its section, as workspace.backend does.
+	top := spelling(document, resolved.path[0])
+	section := func() configDocument { return configDocument{top: document[top]} }
+	documentBroken := checkDocument(document) != nil
+	sectionBroken := checkDocument(section()) != nil
 	table[name] = value
 	err = checkDocument(document)
-	if err == nil || !brokenBefore {
+	if err == nil || !documentBroken {
 		return err
 	}
-	// Another setting was already invalid. Judge this one alone, so that
-	// invalid settings can be corrected one at a time.
+	// The file was already invalid. Judge the edit by the part that was valid,
+	// so that invalid settings can be corrected one at a time.
+	if !sectionBroken {
+		return checkDocument(section())
+	}
 	alone := configDocument{}
 	if err := alone.Set(key, value); err != nil {
 		return err
