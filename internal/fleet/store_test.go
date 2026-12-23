@@ -120,18 +120,18 @@ func TestStoreHostCollisionWarning(t *testing.T) {
 	assert.Equal(t, "host_id_collision", state.Warnings[0].Code)
 	assert.Equal(t, "same", state.Warnings[0].HostID)
 
-	require.NoError(t, store.Put(ctx, testManifestWithHost("other", "three", "linux/amd64")))
-	require.NoError(t, store.Put(ctx, testManifestWithHost("other", "four", "linux/amd64")))
-	require.NoError(t, store.Put(ctx, testManifestWithHost("same", "two", "linux/amd64")))
-	state, err = store.State(ctx)
-	require.NoError(t, err)
-	require.Len(t, state.Warnings, 1)
-	assert.Equal(t, "other", state.Warnings[0].HostID)
-
-	require.NoError(t, store.Put(ctx, testManifestWithHost("same", "one", "darwin/arm64")))
-	state, err = store.State(ctx)
-	require.NoError(t, err)
-	assert.Len(t, state.Warnings, 2)
+	publish := func(machineID, hostname string) []Warning {
+		manifest := testManifestWithHost("laptop", hostname, "darwin/arm64")
+		manifest.Host.MachineID = machineID
+		require.NoError(t, store.Put(ctx, manifest))
+		state, err := store.State(ctx)
+		require.NoError(t, err)
+		return state.Warnings
+	}
+	publish("machine-a", "home")
+	assert.Len(t, publish("machine-a", "office"), 1, "a hostname change is not a collision")
+	assert.Len(t, publish("machine-b", "office"), 2)
+	assert.Len(t, publish("machine-b", "office"), 2, "the warning stays after repeated publishes")
 }
 
 func TestStorePutReplacesLatestManifestForHost(t *testing.T) {

@@ -30,6 +30,7 @@ const maxParallelWorktreeReads = 8
 type ManifestBuilderOptions struct {
 	Now                     func() time.Time
 	Hostname                func() (string, error)
+	MachineID               func() string // nil omits the ID
 	DiscoverGlobalWorktrees func(
 		baseDir string,
 		projects []models.Project,
@@ -41,6 +42,7 @@ type ManifestBuilderOptions struct {
 type ManifestBuilder struct {
 	now                     func() time.Time
 	hostname                func() (string, error)
+	machineID               func() string
 	discoverGlobalWorktrees func(
 		baseDir string,
 		projects []models.Project,
@@ -53,6 +55,7 @@ func NewManifestBuilder(opts ManifestBuilderOptions) *ManifestBuilder {
 	builder := &ManifestBuilder{
 		now:                     opts.Now,
 		hostname:                opts.Hostname,
+		machineID:               opts.MachineID,
 		discoverGlobalWorktrees: opts.DiscoverGlobalWorktrees,
 		listProjectWorktrees:    opts.ListProjectWorktrees,
 	}
@@ -106,6 +109,9 @@ func (b *ManifestBuilder) Build(ctx context.Context, cfg *models.Config) (*Manif
 			Platform: runtime.GOOS + "/" + runtime.GOARCH,
 		},
 		ObservedAt: b.now().UTC(),
+	}
+	if b.machineID != nil {
+		manifest.Host.MachineID = b.machineID()
 	}
 
 	projectIndexes := make(map[string]int)

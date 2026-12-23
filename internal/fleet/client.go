@@ -21,7 +21,7 @@ const (
 	defaultFleetClientTimeout = 2 * time.Second
 	// manifestBuildTimeout is longer than a send because the build runs Git in
 	// every project and worktree.
-	manifestBuildTimeout = 30 * time.Second
+	manifestBuildTimeout = 5 * time.Second
 )
 
 // ClientOptions configures a fleet hub HTTP client.

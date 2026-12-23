@@ -30,7 +30,7 @@ type fleetHubClient interface {
 var (
 	loadFleetConfig         = config.Load
 	newFleetManifestBuilder = func() fleet.ManifestBuildProvider {
-		return fleet.NewManifestBuilder(fleet.ManifestBuilderOptions{})
+		return fleet.NewManifestBuilder(fleet.ManifestBuilderOptions{MachineID: fleet.MachineID})
 	}
 	publishFleetBestEffort = func(ctx context.Context, cfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
 		return fleet.PublishBestEffort(ctx, cfg, builder, warn)

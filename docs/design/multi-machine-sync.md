@@ -81,7 +81,8 @@ Each publish sends a versioned manifest:
   "host_id": "host-a",
   "host": {
     "hostname": "Host-A",
-    "platform": "darwin/arm64"
+    "platform": "darwin/arm64",
+    "machine_id": "4KZ7M2QXR5TB3WJNC6HDYVFGPA"
   },
   "observed_at": "2026-07-04T12:00:00Z",
   "projects": [

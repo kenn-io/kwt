@@ -8,15 +8,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
 
 	repositoryurl "go.kenn.io/kwt/internal/url"
 )
-
-const hostIDCollisionCode = "host_id_collision"
 
 // ErrHostNotFound reports that the store has no manifest for a host ID.
 var ErrHostNotFound = errors.New("unknown host ID")
@@ -64,11 +61,9 @@ func (s *FileStore) Put(ctx context.Context, manifest Manifest) error {
 	if err != nil {
 		return err
 	}
-	existing, known := file.Hosts[manifest.HostID]
-	switch {
-	case known && hostInfoChanged(existing, manifest):
+	if existing, ok := file.Hosts[manifest.HostID]; ok && hostInfoChanged(existing, manifest) {
 		file.Warnings = upsertWarning(file.Warnings, Warning{
-			Code:   hostIDCollisionCode,
+			Code:   "host_id_collision",
 			HostID: manifest.HostID,
 			Message: fmt.Sprintf(
 				"host ID %q changed host identity from %q/%q to %q/%q",
@@ -78,12 +73,6 @@ func (s *FileStore) Put(ctx context.Context, manifest Manifest) error {
 				manifest.Host.Hostname,
 				manifest.Host.Platform,
 			),
-		})
-	case known:
-		// A machine whose hostname changed publishes the same identity again.
-		// Machines sharing the ID by mistake bring the warning back.
-		file.Warnings = slices.DeleteFunc(file.Warnings, func(warning Warning) bool {
-			return warning.Code == hostIDCollisionCode && warning.HostID == manifest.HostID
 		})
 	}
 	file.Hosts[manifest.HostID] = manifest
@@ -413,6 +402,9 @@ func storeContext(ctx context.Context) context.Context {
 }
 
 func hostInfoChanged(left Manifest, right Manifest) bool {
+	if left.Host.MachineID != "" && right.Host.MachineID != "" {
+		return left.Host.MachineID != right.Host.MachineID
+	}
 	return left.Host.Hostname != right.Host.Hostname || left.Host.Platform != right.Host.Platform
 }
 
