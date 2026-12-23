@@ -897,33 +897,41 @@ func TestRegisterProjectWritesGlobalProjects(t *testing.T) {
 	assert.Equal(t, cfg.Projects[0], persisted[0])
 }
 
-func TestRegisterProjectUpdatesExistingProject(t *testing.T) {
+func TestRegisterProjectUpdatesOnlyTheEntryAtItsPath(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(func() { viper.Reset() })
 
 	t.Setenv("KWT_HOME", t.TempDir())
 	require.NoError(t, Init())
 
-	firstPath := t.TempDir()
-	secondPath := t.TempDir()
-	require.NoError(t, RegisterProject(models.Project{
-		Repository: "github.com/example/kwt",
-		Name:       "kwt",
-		Path:       firstPath,
-	}))
-	require.NoError(t, RegisterProject(models.Project{
-		Repository: "github.com/example/kwt",
-		Name:       "kwt-renamed",
-		Path:       secondPath,
-	}))
-	wantSecondPath, err := filepath.EvalSymlinks(secondPath)
+	const repository = "github.com/example/kwt"
+	missing := filepath.Join(t.TempDir(), "unmounted")
+	firstPath, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
+	secondPath, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	for _, project := range []models.Project{
+		{Repository: repository, Name: "missing", Path: missing},
+		{Repository: repository, Name: "first", Path: firstPath},
+		{Repository: "local/second", Name: "second", Path: secondPath},
+		// The second checkout gains the remote of the other two.
+		{Repository: repository, Name: "renamed", Path: secondPath},
+	} {
+		require.NoError(t, RegisterProject(project))
+	}
 
 	cfg, err := Load()
 	require.NoError(t, err)
-	require.Len(t, cfg.Projects, 1)
-	assert.Equal(t, "kwt-renamed", cfg.Projects[0].Name)
-	assert.Equal(t, wantSecondPath, cfg.Projects[0].Path)
+	require.Len(t, cfg.Projects, 3)
+	for index, want := range []models.Project{
+		{Name: "missing", Path: missing},
+		{Name: "first", Path: firstPath},
+		{Name: "renamed", Path: secondPath},
+	} {
+		assert.Equal(t, want.Name, cfg.Projects[index].Name)
+		assert.Equal(t, want.Path, cfg.Projects[index].Path)
+		assert.Equal(t, repository, cfg.Projects[index].Repository)
+	}
 }
 
 func TestRegisterProjectPreservesUnknownProjectFields(t *testing.T) {
@@ -934,7 +942,6 @@ func TestRegisterProjectPreservesUnknownProjectFields(t *testing.T) {
 	t.Setenv("KWT_HOME", kwtHome)
 	firstPath := t.TempDir()
 	secondPath := t.TempDir()
-	replacementPath := t.TempDir()
 	configPath := filepath.Join(kwtHome, "config.toml")
 	contents := fmt.Sprintf(`[[projects]]
 repository = "github.com/example/widget"
@@ -955,9 +962,9 @@ future_policy = "untouched"
 	require.NoError(t, RegisterProject(models.Project{
 		Repository: "github.com/example/widget",
 		Name:       "widget-renamed",
-		Path:       replacementPath,
+		Path:       firstPath,
 	}))
-	wantReplacementPath, err := filepath.EvalSymlinks(replacementPath)
+	wantPath, err := filepath.EvalSymlinks(firstPath)
 	require.NoError(t, err)
 
 	stored, err := readGlobalViper(configPath)
@@ -967,7 +974,7 @@ future_policy = "untouched"
 	require.Len(t, projects, 2)
 	assert.Equal(t, "retain", projects[0]["future_policy"])
 	assert.Equal(t, "widget-renamed", projects[0]["name"])
-	assert.Equal(t, wantReplacementPath, projects[0]["path"])
+	assert.Equal(t, wantPath, projects[0]["path"])
 	assert.Equal(t, "untouched", projects[1]["future_policy"])
 }
 
@@ -978,7 +985,6 @@ func TestRegisterProjectWithIdentityReturnsCommittedFingerprint(t *testing.T) {
 	kwtHome := t.TempDir()
 	t.Setenv("KWT_HOME", kwtHome)
 	originalPath := t.TempDir()
-	replacementPath := t.TempDir()
 	configPath := filepath.Join(kwtHome, "config.toml")
 	contents := fmt.Sprintf(`[[projects]]
 repository = "github.com/example/widget"
@@ -992,7 +998,7 @@ future_policy = "retain"
 	receipt, err := RegisterProjectWithIdentity(models.Project{
 		Repository: "github.com/example/widget",
 		Name:       "widget-renamed",
-		Path:       replacementPath,
+		Path:       originalPath,
 	})
 	require.NoError(t, err)
 
@@ -1037,34 +1043,6 @@ future_policy = "retain"
 	require.Len(t, projects, 2)
 	assert.Equal(t, "retain", projects[0]["future_policy"])
 	assert.Equal(t, "github.com/example/new", projects[1]["repository"])
-}
-
-func TestRegisterProjectMatchesCaseInsensitiveRepositoryIdentity(t *testing.T) {
-	viper.Reset()
-	t.Cleanup(func() { viper.Reset() })
-
-	t.Setenv("KWT_HOME", t.TempDir())
-	require.NoError(t, Init())
-
-	firstPath := t.TempDir()
-	secondPath := t.TempDir()
-	require.NoError(t, RegisterProject(models.Project{
-		Repository: "github.com/Acme/Widget",
-		Name:       "widget",
-		Path:       firstPath,
-	}))
-	require.NoError(t, RegisterProject(models.Project{
-		Repository: "github.com/acme/widget",
-		Name:       "widget",
-		Path:       secondPath,
-	}))
-	wantSecondPath, err := filepath.EvalSymlinks(secondPath)
-	require.NoError(t, err)
-
-	cfg, err := Load()
-	require.NoError(t, err)
-	require.Len(t, cfg.Projects, 1)
-	assert.Equal(t, wantSecondPath, cfg.Projects[0].Path)
 }
 
 func TestRegisterProjectUpgradesPathFallbackByPath(t *testing.T) {

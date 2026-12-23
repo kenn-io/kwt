@@ -51,7 +51,8 @@ func (g *Git) GetCommonDir() (string, error) {
 		return "", fmt.Errorf("git returned an empty common directory")
 	}
 	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(g.workDir, commonDir)
+		// Git prints the path relative to the resolved working directory.
+		commonDir = filepath.Join(utils.CanonicalPath(g.workDir), commonDir)
 	}
 	return utils.CanonicalPath(commonDir), nil
 }
