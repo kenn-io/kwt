@@ -207,6 +207,10 @@ type WorktreeStatus struct {
 	GitStatus    GitStatus     `json:"git_status"`    // Detailed git status
 	LastActivity time.Time     `json:"last_activity"` // Last modification time
 	IsCurrent    bool          `json:"is_current"`    // Whether this is the current worktree
+
+	// ChangeFingerprint differs after another edit to a file that already has
+	// uncommitted changes, which GitStatus does not show.
+	ChangeFingerprint uint64 `json:"-"`
 }
 
 // WorktreeState represents the overall state of a worktree.

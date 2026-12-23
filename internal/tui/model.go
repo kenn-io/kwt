@@ -2009,7 +2009,7 @@ func (m Model) currentRemovalRow(confirmed Row, force bool) (Row, bool) {
 		return Row{}, false
 	}
 	// Another edit to an already changed file keeps the counts.
-	if force && !rowLastActivity(confirmed).Equal(rowLastActivity(row)) {
+	if force && confirmed.Status.ChangeFingerprint != row.Status.ChangeFingerprint {
 		return Row{}, false
 	}
 	return row, true
@@ -2399,7 +2399,7 @@ func (m Model) availableRowCount() int {
 	if m.height <= 0 {
 		return len(m.filteredRows())
 	}
-	fixedLines := 3 + max(2, lipgloss.Height(m.renderStatusLine())) + m.footerHelpLines()
+	fixedLines := 3 + max(2, m.warningLines()+lipgloss.Height(m.renderStatusLine())) + m.footerHelpLines()
 	count := m.height - fixedLines
 	if count < 1 {
 		return 1
@@ -2438,6 +2438,13 @@ func (m Model) renderWarnings() string {
 	return m.theme.warning.Render("warning: " + strings.Join(m.warnings, "; "))
 }
 
+func (m Model) warningLines() int {
+	if len(m.warnings) == 0 {
+		return 0
+	}
+	return lipgloss.Height(m.renderWarnings())
+}
+
 func (m Model) renderStatusLine() string {
 	prompt := ""
 	if m.confirm.kind != confirmNone {
@@ -2446,16 +2453,64 @@ func (m Model) renderStatusLine() string {
 		prompt = m.input.View()
 	}
 	if m.err != nil {
-		text := m.wrap(m.theme.error.Render(m.err.Error()))
 		if prompt != "" {
-			text += "\n" + prompt
+			prompt = "\n" + prompt
 		}
-		return text
+		// The header takes three lines and the table keeps at least one row.
+		room := m.height - 4 - m.footerHelpLines() - strings.Count(prompt, "\n") - m.warningLines()
+		return m.renderErrors(room) + prompt
 	}
 	if prompt != "" {
 		return prompt
 	}
 	return m.wrap(m.statusText())
+}
+
+// renderErrors shows as many errors as fit in room lines and counts the rest. A
+// first error that is too long is cut, because part of it is better than none.
+func (m Model) renderErrors(room int) string {
+	if m.height <= 0 {
+		return m.wrap(m.theme.error.Render(m.err.Error()))
+	}
+	errs := errorList(m.err)
+	var lines []string
+	for i, err := range errs {
+		next := strings.Split(m.wrap(err.Error()), "\n")
+		left := len(errs) - i
+		fit := max(room, 1) - len(lines)
+		if left > 1 {
+			fit--
+		}
+		if len(next) > fit {
+			if i == 0 && fit > 0 {
+				lines = next[:fit]
+				lines[fit-1] = truncateWithEllipsis(lines[fit-1]+"...", m.width)
+				left--
+			}
+			if left > 0 {
+				lines = append(lines, fmt.Sprintf("and %d more", left))
+			}
+			break
+		}
+		lines = append(lines, next...)
+	}
+	for i := range lines {
+		lines[i] = m.theme.error.Render(lines[i])
+	}
+	return strings.Join(lines, "\n")
+}
+
+// errorList returns the errors that keepError joined.
+func errorList(err error) []error {
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return []error{err}
+	}
+	var errs []error
+	for _, part := range joined.Unwrap() {
+		errs = append(errs, errorList(part)...)
+	}
+	return errs
 }
 
 func (m Model) wrap(text string) string {

@@ -636,8 +636,9 @@ func TestQueuedDeletionRunsOnlyWhileRowIsUnchanged(t *testing.T) {
 		{name: "new commit", change: func(row *Row) { row.Entry.CommitHash = "bbbbbbbb" }},
 		{name: "session started", change: func(row *Row) { row.SessionLive = true }},
 		{name: "file edited", change: func(row *Row) { row.Status.GitStatus.Modified = 1 }},
+		// A future-dated commit keeps LastActivity unchanged after an edit.
 		{name: "discarded file edited again", dirty: true, change: func(row *Row) {
-			row.Status.LastActivity = row.Status.LastActivity.Add(time.Second)
+			row.Status.ChangeFingerprint = 1
 		}},
 	}
 	for _, tt := range tests {

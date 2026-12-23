@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -203,13 +204,14 @@ func (c *StatusCollector) collectOne(ctx context.Context, worktree *models.Workt
 	status.GitStatus = porcelain.GitStatus
 	status.Status = c.determineWorktreeState(&porcelain.GitStatus)
 
-	lastActivity, err := c.lastActivity(ctx, worktree.Path, porcelain.Paths)
+	lastActivity, fingerprint, err := c.lastActivity(ctx, worktree.Path, porcelain.Paths)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
 	} else {
 		status.LastActivity = lastActivity
+		status.ChangeFingerprint = fingerprint
 		if time.Since(lastActivity) > c.staleThreshold {
 			status.Status = models.WorktreeStatusStale
 		}
@@ -367,13 +369,13 @@ func (c *StatusCollector) determineWorktreeState(status *models.GitStatus) model
 	return models.WorktreeStatusClean
 }
 
-func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed []string) (time.Time, error) {
+func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed []string) (time.Time, uint64, error) {
 	if err := ctx.Err(); err != nil {
-		return time.Time{}, err
+		return time.Time{}, 0, err
 	}
 	root, err := os.Stat(path)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, 0, err
 	}
 	latest := root.ModTime().UTC()
 
@@ -389,11 +391,16 @@ func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed
 			}
 		}
 	}
+	fingerprint := fnv.New64a()
 	for _, relative := range changed {
 		if err := ctx.Err(); err != nil {
-			return time.Time{}, err
+			return time.Time{}, 0, err
 		}
 		info, statErr := os.Stat(filepath.Join(path, filepath.FromSlash(relative)))
+		_, _ = fmt.Fprintf(fingerprint, "%q\n", relative)
+		if statErr == nil {
+			_, _ = fmt.Fprintf(fingerprint, "%d %d\n", info.ModTime().UnixNano(), info.Size())
+		}
 		if statErr == nil && info.ModTime().After(latest) {
 			latest = info.ModTime().UTC()
 		} else if statErr != nil {
@@ -403,7 +410,7 @@ func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed
 			}
 		}
 	}
-	return latest, ctx.Err()
+	return latest, fingerprint.Sum64(), ctx.Err()
 }
 
 func nearestExistingParentTime(root, relative string) time.Time {
