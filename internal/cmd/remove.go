@@ -63,7 +63,7 @@ By default, only the worktree directory is removed and the branch is preserved.
 Use -b flag to also delete the branch after removing the worktree.
 
 Removal is refused, even with --force, when another worktree of the repository
-is inside this one. Remove the inner one first.
+is inside the one being removed. Remove the inner worktree first.
 
 When run inside a git repository, shows worktrees for the current repository.
 When run outside a git repository, shows all worktrees from the configured base directory.
@@ -357,9 +357,12 @@ func removeLocalWorktree(
 
 // deepestFirst orders a selection so that a worktree inside another selected one
 // goes first. Removal refuses the outer worktree while the inner one exists.
+// Git can record paths through symlinks, so depth comes from the resolved path.
 // Global discovery never offers nested worktrees, so only local removal needs it.
 func deepestFirst(selection []models.Worktree) []models.Worktree {
-	depth := func(wt models.Worktree) int { return strings.Count(filepath.ToSlash(wt.Path), "/") }
+	depth := func(wt models.Worktree) int {
+		return strings.Count(filepath.ToSlash(utils.CanonicalPath(wt.Path)), "/")
+	}
 	return slices.SortedStableFunc(slices.Values(selection), func(a, b models.Worktree) int { return depth(b) - depth(a) })
 }
 

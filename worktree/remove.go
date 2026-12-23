@@ -311,11 +311,15 @@ func keyInside(key, root string) bool {
 
 // nestedRemovalError puts the short inner paths first because the dashboard cuts
 // long lines. It names git worktree move because a plain mv leaves Git's
-// registration pointing at the old path.
+// registration pointing at the old path. An inner path recorded through a
+// symlink stays absolute.
 func nestedRemovalError(path string, target Entry, nested []string) *ConditionError {
 	shown := make([]string, len(nested))
 	for i, inner := range nested {
-		shown[i] = "'" + relativeInside(inner, path, target.Path) + "'"
+		if relative, err := filepath.Rel(filepath.FromSlash(target.Path), inner); err == nil && filepath.IsLocal(relative) {
+			inner = relative
+		}
+		shown[i] = "'" + inner + "'"
 	}
 	pronoun, relation := "it", "it is another worktree"
 	if len(nested) > 1 {
@@ -323,19 +327,8 @@ func nestedRemovalError(path string, target Entry, nested []string) *ConditionEr
 	}
 	return &ConditionError{
 		Reason: ReasonNestedWorktree, Path: path,
-		message: fmt.Sprintf("remove %s first, or move %s with git worktree move: %s inside %s", strings.Join(shown, ", "), pronoun, relation, path),
+		message: fmt.Sprintf("remove %s first, or move %s with git worktree move; %s inside %s", strings.Join(shown, ", "), pronoun, relation, path),
 	}
-}
-
-// relativeInside shortens path against the first root that contains it. A path
-// recorded through a symlink stays absolute.
-func relativeInside(path string, roots ...string) string {
-	for _, root := range roots {
-		if relative, err := filepath.Rel(filepath.FromSlash(root), path); err == nil && filepath.IsLocal(relative) {
-			return relative
-		}
-	}
-	return path
 }
 
 func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entry Entry, conditions RemovalConditions) error {

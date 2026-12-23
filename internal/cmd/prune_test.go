@@ -466,6 +466,7 @@ func TestPruneExpiredPreservesNestedWorktree(t *testing.T) {
 			require.Len(t, report.Outcomes, 1)
 			assert.Equal(t, prunepolicy.Reason("nested_worktree"), report.Outcomes[0].Reason)
 			assert.Contains(t, report.Outcomes[0].Message, "'"+filepath.Join(".claude", "agent")+"'")
+			assert.Equal(t, "Then run the same kwt prune command again.", report.Outcomes[0].Remediation)
 			assert.FileExists(t, work)
 		})
 	}
