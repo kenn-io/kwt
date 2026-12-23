@@ -40,7 +40,11 @@ func rejectUnreviewedTake(ctx context.Context, g *git.Git) error {
 	if err != nil {
 		return fmt.Errorf("check whether %s was reviewed: %w", path, err)
 	}
-	// A moved checkout keeps its generation.
+	// A moved checkout keeps its generation. The record at its old path can stay
+	// unreviewed after the checkout was opened at the new one.
+	if entry, ok := reg.Get(path); ok && generation != "" && entry.Generation == generation && !entry.UnreviewedRemoteSource {
+		return nil
+	}
 	unreviewed := reg.IsUnreviewedRemoteSource(path) || slices.ContainsFunc(reg.List(), func(entry *registry.WorktreeEntry) bool {
 		return entry.UnreviewedRemoteSource && generation != "" && entry.Generation == generation
 	})

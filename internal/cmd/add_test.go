@@ -916,6 +916,19 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 		assert.FileExists(t, filepath.Join(dst, "extra"))
 	})
 
+	t.Run("reviewed after a move", func(t *testing.T) {
+		source, _ := setup(t)
+		moved := filepath.Join(newShortTUITestRoot(t), "moved")
+		runTUITestGit(t, source, "worktree", "move", source, moved)
+		t.Chdir(moved)
+		require.ErrorContains(t, rejectUnreviewedTake(t.Context(), git.New(moved)), "kwt open")
+
+		generation, err := readPRWorkspaceGeneration(moved, moved)
+		require.NoError(t, err)
+		require.NoError(t, recordOpenedWorktree(t.Context(), moved, generation))
+		require.NoError(t, rejectUnreviewedTake(t.Context(), git.New(moved)))
+	})
+
 	t.Run("pull request", func(t *testing.T) {
 		source, take := setup(t)
 		generation, err := readPRWorkspaceGeneration(source, source)
