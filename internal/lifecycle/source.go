@@ -727,6 +727,9 @@ func annotateProtectedEntries(
 			// Shared-server liveness was observed for a different endpoint. Protected
 			// liveness is not part of inventory's provenance-only annotation.
 			entries[index].SessionLive = false
+			if !pullrequest.ProvenanceComplete(record) {
+				break
+			}
 			verifiedSession := false
 			for _, identity := range pullrequest.ProvenanceRepositoryIdentities(record) {
 				info, ok := repositoryurl.CanonicalRepositoryInfo(identity)

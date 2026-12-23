@@ -868,6 +868,9 @@ func importedWorkspaceProvenance(
 			errImportedPRWorkspaceChanged,
 		)
 	}
+	if !pullrequest.ProvenanceComplete(record) {
+		return verifiedPRProvenance{}, pullrequest.UnfinishedImportError(verifiedWorkspace.Path)
+	}
 	return verifiedPRProvenance{
 		record:         record,
 		liveGeneration: verifiedWorkspace.Generation,

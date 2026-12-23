@@ -968,7 +968,7 @@ func TestImportRejectsExistingWorkspaceWithMissingSourceProvenance(t *testing.T)
 	_, err := service.Import(t.Context(), testProject(), "46")
 
 	assertErrorCode(t, err, CodeConflict)
-	assert.ErrorContains(t, err, "source provenance")
+	assert.ErrorContains(t, err, "/worktrees/46")
 	assert.Zero(t, backend.importCalls)
 }
 

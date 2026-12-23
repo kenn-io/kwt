@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -98,7 +99,7 @@ func (s *Service) List(ctx context.Context, project Project, state string) ([]Pu
 	for i := range prs {
 		prs[i].Source.IsFork = !EqualRepositoryIdentity(prs[i].Source.Repository.Identity, prs[i].Repository.Identity)
 		_, record, ok := s.findProvenance(records, prs[i])
-		if ok && !record.Incomplete && s.sameProjectClone(record, project) &&
+		if ok && s.sameProjectClone(record, project) &&
 			s.provenanceSourceMatches(record, prs[i]) {
 			if workspace, live := matchingProvenanceWorkspace(paths, record); live {
 				prs[i].Imported = true
@@ -196,17 +197,8 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 				)
 			}
 			if workspace, live := matchingProvenanceWorkspace(byPath, record); live {
-				if record.Incomplete {
-					return NewError(CodeConflict,
-						fmt.Sprintf(
-							"an earlier import did not finish and left a checkout at %s; check it for work to keep, remove it with kwt remove %s, then import again",
-							workspace.Path, workspace.Branch,
-						),
-						false, nil)
-				}
-				if !provenanceSourceComplete(record) {
-					return NewError(CodeConflict,
-						"existing import has incomplete source provenance", false, nil)
+				if !ProvenanceComplete(record) {
+					return UnfinishedImportError(workspace.Path)
 				}
 				if !s.provenanceSourceMatches(record, pr) {
 					return NewError(CodeConflict,
@@ -260,7 +252,7 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 			[]string{pr.Repository.Identity, project.Identity},
 		)
 		reservation.record = s.newProvenance(pr, project, planned)
-		reservation.record.Incomplete = true
+		reservation.record.SourceRepo, reservation.record.SourceBranch = "", ""
 		records[pr.ID] = reservation.record
 		return nil
 	})
@@ -572,7 +564,7 @@ func protectedWorkspaceEndpointForBranch(
 }
 
 func (s *Service) provenanceSourceMatches(record Provenance, pr PullRequest) bool {
-	if !provenanceSourceComplete(record) || record.SourceBranch != pr.Source.Name {
+	if !ProvenanceComplete(record) || record.SourceBranch != pr.Source.Name {
 		return false
 	}
 	if EqualRepositoryIdentity(record.SourceRepo, pr.Source.Repository.Identity) {
@@ -589,8 +581,27 @@ func (s *Service) provenanceSourceMatches(record Provenance, pr PullRequest) boo
 	) && s.recordAliasesConnected(record)
 }
 
-func provenanceSourceComplete(record Provenance) bool {
+// ProvenanceComplete reports whether the recorded import finished. Every kwt
+// version refuses to reuse a record without its source, so an older one also
+// treats an unfinished import as unusable.
+func ProvenanceComplete(record Provenance) bool {
 	return strings.TrimSpace(record.SourceRepo) != "" && strings.TrimSpace(record.SourceBranch) != ""
+}
+
+// UnfinishedImportError explains how to clear the checkout that an unfinished
+// import left at path. The command names the path because it may be run from
+// another repository that has a similar branch.
+func UnfinishedImportError(path string) *Error {
+	quoted := "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	if runtime.GOOS == "windows" {
+		quoted = `"` + path + `"`
+	}
+	return NewError(CodeConflict,
+		fmt.Sprintf(
+			"an earlier pull-request import did not finish and left a checkout; check it for work to keep, remove it with kwt remove -g %s, then import again",
+			quoted,
+		),
+		false, nil)
 }
 
 func (s *Service) recordRepositoryMatches(

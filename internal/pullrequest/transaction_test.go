@@ -299,6 +299,6 @@ func TestImportRollbackPreservesActivePlainCreation(t *testing.T) {
 		return nil
 	}))
 	_, err = pr.NewService(f.provider, f.backend, f.store).Import(t.Context(), f.project, "17")
-	require.ErrorContains(t, err, "kwt remove", "a retry must not report the leftover as imported")
+	require.ErrorContains(t, err, f.path, "a retry must not report the leftover as imported")
 	require.Equal(t, beforeRefs, transactionGit(t, f.root, "for-each-ref", "--format=%(refname) %(objectname)"))
 }

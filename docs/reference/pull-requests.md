@@ -587,9 +587,10 @@ rather than claiming rollback. Request cancellation, including `SIGINT` and
 Worktree creation retains an ownership reservation through late rollback and
 removes only the original directory identity, a clean worktree, and the
 unchanged reserved ref. A replaced path, dirty worktree, or advanced branch is
-preserved and reported for manual cleanup. Such a leftover stays protected, and
-importing the PR again returns `import_conflict` until you remove it with
-`kwt remove`. If the PR's recorded source
+preserved and reported for manual cleanup. Such a leftover stays protected.
+`kwt list --json` shows it without a `tmux_socket_name`, and `kwt pr import` and
+`kwt pr attach` return `import_conflict` with the `kwt remove -g <path>` command
+that clears it. If the PR's recorded source
 repository or branch changed while its imported workspace is still present,
 another import returns `import_conflict`.
 
