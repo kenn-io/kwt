@@ -59,19 +59,20 @@ func TestSortStatuses(t *testing.T) {
 		{
 			name: "sort by ahead",
 			statuses: []*models.WorktreeStatus{
-				{Branch: "behind", GitStatus: models.GitStatus{Ahead: 0}},
-				{Branch: "ahead", GitStatus: models.GitStatus{Ahead: 5}},
-				{Branch: "more-ahead", GitStatus: models.GitStatus{Ahead: 10}},
+				{Branch: "unknown"},
+				{Branch: "behind", GitStatus: models.GitStatus{Ahead: new(0)}},
+				{Branch: "ahead", GitStatus: models.GitStatus{Ahead: new(5)}},
+				{Branch: "more-ahead", GitStatus: models.GitStatus{Ahead: new(10)}},
 			},
 			sortBy: "ahead",
-			want:   []string{"more-ahead", "ahead", "behind"},
+			want:   []string{"more-ahead", "ahead", "behind", "unknown"},
 		},
 		{
 			name: "sort by behind",
 			statuses: []*models.WorktreeStatus{
-				{Branch: "up-to-date", GitStatus: models.GitStatus{Behind: 0}},
-				{Branch: "behind", GitStatus: models.GitStatus{Behind: 3}},
-				{Branch: "far-behind", GitStatus: models.GitStatus{Behind: 10}},
+				{Branch: "up-to-date", GitStatus: models.GitStatus{Behind: new(0)}},
+				{Branch: "behind", GitStatus: models.GitStatus{Behind: new(3)}},
+				{Branch: "far-behind", GitStatus: models.GitStatus{Behind: new(10)}},
 			},
 			sortBy: "behind",
 			want:   []string{"far-behind", "behind", "up-to-date"},

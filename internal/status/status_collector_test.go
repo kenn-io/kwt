@@ -37,8 +37,8 @@ func TestParsePorcelainV2CountsFilesAndBranchState(t *testing.T) {
 	assert.Equal(t, 1, got.GitStatus.Modified)
 	assert.Equal(t, 1, got.GitStatus.Staged)
 	assert.Equal(t, 2, got.GitStatus.Untracked)
-	assert.Equal(t, 2, got.GitStatus.Ahead)
-	assert.Equal(t, 3, got.GitStatus.Behind)
+	assert.Equal(t, new(2), got.GitStatus.Ahead)
+	assert.Equal(t, new(3), got.GitStatus.Behind)
 	assert.Equal(t, []string{"tracked.txt", "staged.txt", "untracked/one.txt", "untracked/two.txt"}, got.Paths)
 }
 
@@ -134,8 +134,58 @@ exec "$KWT_TEST_REAL_GIT" "$@"
 func TestParsePorcelainV2WithoutUpstreamDefaultsAheadBehindToZero(t *testing.T) {
 	got, err := parsePorcelainV2("# branch.oid abc\x00# branch.head main\x00")
 	require.NoError(t, err)
-	assert.Zero(t, got.GitStatus.Ahead)
-	assert.Zero(t, got.GitStatus.Behind)
+	assert.Equal(t, new(0), got.GitStatus.Ahead)
+	assert.Equal(t, new(0), got.GitStatus.Behind)
+}
+
+func TestParsePorcelainV2CountsUnmergedFilesOnlyAsConflicts(t *testing.T) {
+	for _, xy := range []string{"DD", "AU", "UD", "UA", "DU", "AA", "UU"} {
+		t.Run(xy, func(t *testing.T) {
+			got, err := parsePorcelainV2(
+				"u " + xy + " N... 100644 100644 100644 100644 aaaaaaa bbbbbbb ccccccc file\x00",
+			)
+			require.NoError(t, err)
+			assert.Equal(t, models.GitStatus{Conflicts: 1, Ahead: new(0), Behind: new(0)}, got.GitStatus)
+		})
+	}
+}
+
+func TestCollectAllReportsAheadBehindOnlyWhenRequested(t *testing.T) {
+	repo := newStatusTestRepositoryAt(t, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
+	runStatusTestGit(t, repo, "switch", "-c", "topic", "--track", "main")
+	runStatusTestGit(t, repo, "commit", "--allow-empty", "-m", "unpushed")
+	worktrees := []*models.Worktree{{Path: repo, Branch: "topic"}}
+
+	counted, err := NewStatusCollectorWithOptions(StatusCollectorOptions{FetchRemote: true}).
+		CollectAll(t.Context(), worktrees)
+	require.NoError(t, err)
+	assert.Equal(t, new(1), counted.Statuses[0].GitStatus.Ahead)
+	assert.Equal(t, new(0), counted.Statuses[0].GitStatus.Behind)
+
+	skipped, err := NewStatusCollectorWithOptions(StatusCollectorOptions{}).
+		CollectAll(t.Context(), worktrees)
+	require.NoError(t, err)
+	assert.Nil(t, skipped.Statuses[0].GitStatus.Ahead)
+	assert.Nil(t, skipped.Statuses[0].GitStatus.Behind)
+}
+
+func TestCollectAllLeavesGitIndexUntouched(t *testing.T) {
+	repo := newStatusTestRepositoryAt(t, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
+	// Changed file times make a plain git status rewrite the cached index entry.
+	touched := time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(filepath.Join(repo, "README.md"), touched, touched))
+	index := filepath.Join(repo, ".git", "index")
+	before, err := os.ReadFile(index)
+	require.NoError(t, err)
+
+	result, err := NewStatusCollectorWithOptions(StatusCollectorOptions{}).
+		CollectAll(t.Context(), []*models.Worktree{{Path: repo, Branch: "main"}})
+
+	require.NoError(t, err)
+	require.Empty(t, result.Diagnostics)
+	after, err := os.ReadFile(index)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
 }
 
 func TestCollectAllBoundsWorkersAndDegradesOneRow(t *testing.T) {
@@ -268,6 +318,37 @@ func TestCollectAllMarksCurrentPathByDirectoryBoundary(t *testing.T) {
 	require.Len(t, result.Statuses, 2)
 	assert.False(t, result.Statuses[0].IsCurrent)
 	assert.True(t, result.Statuses[1].IsCurrent)
+}
+
+func TestCollectAllMarksOnlyInnermostNestedWorktreeCurrent(t *testing.T) {
+	outer := t.TempDir()
+	inner := filepath.Join(outer, ".trees", "inside")
+	require.NoError(t, os.MkdirAll(filepath.Join(inner, "pkg"), 0o755))
+	outerWorktree := &models.Worktree{Path: outer, Branch: "main"}
+	innerWorktree := &models.Worktree{Path: inner, Branch: "nested"}
+	collector := NewStatusCollectorWithOptions(StatusCollectorOptions{})
+
+	for _, test := range []struct {
+		name, cwd, want string
+		worktrees       []*models.Worktree
+	}{
+		{"inner listed last", filepath.Join(inner, "pkg"), inner, []*models.Worktree{outerWorktree, innerWorktree}},
+		{"inner listed first", filepath.Join(inner, "pkg"), inner, []*models.Worktree{innerWorktree, outerWorktree}},
+		{"between checkouts", filepath.Dir(inner), outer, []*models.Worktree{outerWorktree, innerWorktree}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Chdir(test.cwd)
+			result, err := collector.CollectAll(t.Context(), test.worktrees)
+			require.NoError(t, err)
+			var current []string
+			for _, worktreeStatus := range result.Statuses {
+				if worktreeStatus.IsCurrent {
+					current = append(current, worktreeStatus.Path)
+				}
+			}
+			assert.Equal(t, []string{test.want}, current)
+		})
+	}
 }
 
 func TestCollectAllUsesRemoteFullPathForNestedRepository(t *testing.T) {

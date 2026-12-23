@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -52,22 +53,26 @@ func sortStatuses(statuses []*models.WorktreeStatus, sortBy string) {
 		})
 	case "ahead":
 		slices.SortFunc(statuses, func(a, b *models.WorktreeStatus) int {
-			if a.GitStatus.Ahead > b.GitStatus.Ahead {
-				return -1
-			} else if a.GitStatus.Ahead < b.GitStatus.Ahead {
-				return 1
-			}
-			return 0
+			return compareCountsDescending(a.GitStatus.Ahead, b.GitStatus.Ahead)
 		})
 	case "behind":
 		slices.SortFunc(statuses, func(a, b *models.WorktreeStatus) int {
-			if a.GitStatus.Behind > b.GitStatus.Behind {
-				return -1
-			} else if a.GitStatus.Behind < b.GitStatus.Behind {
-				return 1
-			}
-			return 0
+			return compareCountsDescending(a.GitStatus.Behind, b.GitStatus.Behind)
 		})
+	}
+}
+
+// compareCountsDescending orders higher counts first and unknown counts last.
+func compareCountsDescending(a, b *int) int {
+	switch {
+	case a == nil && b == nil:
+		return 0
+	case a == nil:
+		return 1
+	case b == nil:
+		return -1
+	default:
+		return cmp.Compare(*b, *a)
 	}
 }
 

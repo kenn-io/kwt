@@ -44,8 +44,8 @@ func outputCSV(statuses []*models.WorktreeStatus) error {
 			strconv.Itoa(s.GitStatus.Modified),
 			strconv.Itoa(s.GitStatus.Added),
 			strconv.Itoa(s.GitStatus.Deleted),
-			strconv.Itoa(s.GitStatus.Ahead),
-			strconv.Itoa(s.GitStatus.Behind),
+			formatOptionalCount(s.GitStatus.Ahead),
+			formatOptionalCount(s.GitStatus.Behind),
 			s.LastActivity.Format(time.RFC3339),
 		)
 	}
@@ -109,11 +109,13 @@ func formatStatusNoColor(status models.WorktreeState) string {
 }
 
 func formatChanges(gs models.GitStatus) string {
-	if gs.Modified == 0 && gs.Added == 0 && gs.Deleted == 0 && gs.Untracked == 0 {
-		return "-"
-	}
-
 	parts := []string{}
+	if gs.Conflicts > 0 {
+		parts = append(parts, fmt.Sprintf("%d conflicted", gs.Conflicts))
+	}
+	if gs.Staged > 0 {
+		parts = append(parts, fmt.Sprintf("%d staged", gs.Staged))
+	}
 	if gs.Added > 0 {
 		parts = append(parts, fmt.Sprintf("%d added", gs.Added))
 	}
@@ -126,12 +128,26 @@ func formatChanges(gs models.GitStatus) string {
 	if gs.Untracked > 0 {
 		parts = append(parts, fmt.Sprintf("%d untracked", gs.Untracked))
 	}
+	if len(parts) == 0 {
+		return "-"
+	}
 
 	return strings.Join(parts, ", ")
 }
 
-func formatAheadBehind(ahead, behind int) string {
-	return fmt.Sprintf("↑%d ↓%d", ahead, behind)
+func formatAheadBehind(ahead, behind *int) string {
+	if ahead == nil || behind == nil {
+		return "unknown"
+	}
+	return fmt.Sprintf("↑%d ↓%d", *ahead, *behind)
+}
+
+// formatOptionalCount leaves the CSV cell empty when the count is unknown.
+func formatOptionalCount(count *int) string {
+	if count == nil {
+		return ""
+	}
+	return strconv.Itoa(*count)
 }
 
 func formatActivity(lastActivity time.Time) string {

@@ -1,12 +1,19 @@
 package cmd
 
 import (
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/registry"
@@ -64,16 +71,35 @@ func TestCollectWorktreeStatusesLocalUsesCanonicalLocalRepository(t *testing.T) 
 	require.Equal(t, want.FullPath, statuses[0].Repository)
 }
 
-func TestCollectWorktreeStatusesReturnsPerWorktreeFailure(t *testing.T) {
-	repoDir := t.TempDir()
-	require.NoError(t, cmdStatusTestGit(t, repoDir, "init", "-b", "main"))
-	require.NoError(t, cmdStatusTestGit(t, repoDir, "config", "user.name", "Test User"))
-	require.NoError(t, cmdStatusTestGit(t, repoDir, "config", "user.email", "test@example.com"))
-	require.NoError(t, cmdStatusTestGit(t, repoDir, "commit", "--allow-empty", "-m", "initial"))
-	linked := filepath.Join(t.TempDir(), "missing-linked-worktree")
-	require.NoError(t, cmdStatusTestGit(t, repoDir, "worktree", "add", "-b", "topic", linked))
+func TestStatusWarnsAboutMissingWorktreeAndPrintsOthers(t *testing.T) {
+	repoDir, linked := newStatusTestRepositoryWithLinkedWorktree(t)
 	require.NoError(t, os.RemoveAll(linked))
-	changeDir(t, repoDir)
+	t.Chdir(repoDir)
+	resetStatusTestFlags(t)
+
+	var statuses []*models.WorktreeStatus
+	_, stderr := captureStatusOutput(t, func() error {
+		var err error
+		statuses, err = collectWorktreeStatuses(t.Context(), &models.Config{}, nil)
+		return err
+	})
+
+	byBranch := make(map[string]models.WorktreeState)
+	for _, s := range statuses {
+		byBranch[s.Branch] = s.Status
+	}
+	assert.Equal(t, map[string]models.WorktreeState{
+		"main":  models.WorktreeStatusClean,
+		"topic": models.WorktreeStatusUnknown,
+	}, byBranch)
+	assert.Contains(t, stderr, filepath.Base(linked))
+	assert.Contains(t, stderr, "kwt doctor")
+}
+
+func TestCollectWorktreeStatusesReturnsPerWorktreeFailure(t *testing.T) {
+	repoDir, linked := newStatusTestRepositoryWithLinkedWorktree(t)
+	require.NoError(t, os.Remove(filepath.Join(linked, ".git")))
+	t.Chdir(repoDir)
 	resetStatusTestFlags(t)
 	statusNoFetch = true
 
@@ -82,6 +108,70 @@ func TestCollectWorktreeStatusesReturnsPerWorktreeFailure(t *testing.T) {
 	assert.Nil(t, statuses)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), filepath.Base(linked))
+}
+
+func TestStatusRejectsUnknownFilterBeforeStarting(t *testing.T) {
+	resetStatusTestFlags(t)
+	statusFilter = "chnaged"
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	cmd := &cobra.Command{}
+	cmd.SetContext(ctx)
+	for _, watch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("watch=%t", watch), func(t *testing.T) {
+			statusWatch = watch
+			var runErr error
+			stdout, _ := captureStatusOutput(t, func() error {
+				runErr = runStatus(cmd, nil)
+				return nil
+			})
+			require.ErrorContains(t, runErr, `"chnaged"`)
+			assert.ErrorContains(t, runErr, "changed, staged, conflicted, up to date, inactive")
+			assert.Empty(t, stdout)
+		})
+	}
+}
+
+func TestStatusJSONEmitsEmptyArrayWhenFilterMatchesNothing(t *testing.T) {
+	stdout, _ := captureStatusOutput(t, func() error {
+		return outputJSON(filterStatuses([]*models.WorktreeStatus{{
+			Branch: "main", Status: models.WorktreeStatusClean,
+		}}, "staged"))
+	})
+	var output map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(stdout), &output))
+	assert.JSONEq(t, `[]`, string(output["worktrees"]))
+}
+
+func TestStatusOutputDistinguishesUnknownCountsFromZero(t *testing.T) {
+	statuses := []*models.WorktreeStatus{
+		{Branch: "skipped"},
+		{Branch: "level", GitStatus: models.GitStatus{Ahead: new(0), Behind: new(0)}},
+	}
+
+	stdout, _ := captureStatusOutput(t, func() error { return outputJSON(statuses) })
+	var output struct {
+		Worktrees []struct {
+			GitStatus map[string]int `json:"git_status"`
+		} `json:"worktrees"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &output))
+	require.Len(t, output.Worktrees, 2)
+	assert.NotContains(t, output.Worktrees[0].GitStatus, "ahead")
+	assert.NotContains(t, output.Worktrees[0].GitStatus, "behind")
+	assert.Contains(t, output.Worktrees[1].GitStatus, "ahead")
+	assert.Contains(t, output.Worktrees[1].GitStatus, "behind")
+
+	stdout, _ = captureStatusOutput(t, func() error { return outputCSV(statuses) })
+	rows, err := csv.NewReader(strings.NewReader(stdout)).ReadAll()
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+	for _, column := range []string{"ahead", "behind"} {
+		index := slices.Index(rows[0], column)
+		require.GreaterOrEqual(t, index, 0)
+		assert.Empty(t, rows[1][index])
+		assert.Equal(t, "0", rows[2][index])
+	}
 }
 
 func TestImportedWorktreeReceivesAutomaticStatusAndFleetInspection(t *testing.T) {
@@ -143,12 +233,51 @@ func TestImportedWorktreeReceivesAutomaticStatusAndFleetInspection(t *testing.T)
 func resetStatusTestFlags(t *testing.T) {
 	t.Helper()
 	origGlobal, origNoFetch, origStaleDays := statusGlobal, statusNoFetch, statusStaleDays
+	origFilter, origWatch := statusFilter, statusWatch
 	t.Cleanup(func() {
 		statusGlobal, statusNoFetch, statusStaleDays = origGlobal, origNoFetch, origStaleDays
+		statusFilter, statusWatch = origFilter, origWatch
 	})
+	statusFilter = ""
+	statusWatch = false
 	statusGlobal = false
 	statusNoFetch = false
 	statusStaleDays = 14
+}
+
+func newStatusTestRepositoryWithLinkedWorktree(t *testing.T) (string, string) {
+	t.Helper()
+	repoDir := t.TempDir()
+	require.NoError(t, cmdStatusTestGit(t, repoDir, "init", "-b", "main"))
+	require.NoError(t, cmdStatusTestGit(t, repoDir, "config", "user.name", "Test User"))
+	require.NoError(t, cmdStatusTestGit(t, repoDir, "config", "user.email", "test@example.com"))
+	require.NoError(t, cmdStatusTestGit(t, repoDir, "commit", "--allow-empty", "-m", "initial"))
+	linked := filepath.Join(t.TempDir(), "linked-worktree")
+	require.NoError(t, cmdStatusTestGit(t, repoDir, "worktree", "add", "-b", "topic", linked))
+	return repoDir, linked
+}
+
+// captureStatusOutput reads what run prints to stdout and stderr through files,
+// so output of any size cannot block it.
+func captureStatusOutput(t *testing.T, run func() error) (string, string) {
+	t.Helper()
+	stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	require.NoError(t, err)
+	defer func() { _ = stdout.Close() }()
+	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	defer func() { _ = stderr.Close() }()
+	origStdout, origStderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = stdout, stderr
+	defer func() { os.Stdout, os.Stderr = origStdout, origStderr }()
+
+	require.NoError(t, run())
+
+	out, err := os.ReadFile(stdout.Name())
+	require.NoError(t, err)
+	errOut, err := os.ReadFile(stderr.Name())
+	require.NoError(t, err)
+	return string(out), string(errOut)
 }
 
 func cmdStatusTestGit(t *testing.T, dir string, args ...string) error {
@@ -176,8 +305,10 @@ func TestCalculateSummary(t *testing.T) {
 				{Status: models.WorktreeStatusModified},
 				{Status: models.WorktreeStatusModified},
 				{Status: models.WorktreeStatusStale},
+				{Status: models.WorktreeStatusStaged},
+				{Status: models.WorktreeStatusConflict},
 			},
-			want: statusSummary{Total: 4, Modified: 2, Clean: 1, Stale: 1},
+			want: statusSummary{Total: 6, Modified: 2, Staged: 1, Conflicted: 1, Clean: 1, Stale: 1},
 		},
 		{
 			name: "all clean",
@@ -200,46 +331,46 @@ func TestCalculateSummary(t *testing.T) {
 }
 
 func TestFilterStatuses(t *testing.T) {
+	stale := models.WorktreeStatusStale
 	statuses := []*models.WorktreeStatus{
-		{Branch: "main", Status: models.WorktreeStatusClean},
-		{Branch: "feature1", Status: models.WorktreeStatusModified},
-		{Branch: "feature2", Status: models.WorktreeStatusModified},
-		{Branch: "old", Status: models.WorktreeStatusStale},
+		{Branch: "clean", Status: models.WorktreeStatusClean},
+		{Branch: "edited", Status: models.WorktreeStatusModified, GitStatus: models.GitStatus{Modified: 1}},
+		{Branch: "staged", Status: models.WorktreeStatusStaged, GitStatus: models.GitStatus{Staged: 1}},
+		{Branch: "conflicted", Status: models.WorktreeStatusConflict, GitStatus: models.GitStatus{Conflicts: 1}},
+		{Branch: "old-clean", Status: stale},
+		{Branch: "old-added", Status: stale, GitStatus: models.GitStatus{Added: 1}},
+		{Branch: "old-deleted", Status: stale, GitStatus: models.GitStatus{Deleted: 1}},
+		{Branch: "old-untracked", Status: stale, GitStatus: models.GitStatus{Untracked: 1}},
+		{Branch: "old-staged", Status: stale, GitStatus: models.GitStatus{Staged: 1}},
+		{Branch: "old-conflicted", Status: stale, GitStatus: models.GitStatus{Conflicts: 1}},
+		{Branch: "missing", Status: models.WorktreeStatusUnknown},
+	}
+	changed := []string{
+		"edited", "staged", "conflicted",
+		"old-added", "old-deleted", "old-untracked", "old-staged", "old-conflicted",
+	}
+	inactive := []string{
+		"old-clean", "old-added", "old-deleted", "old-untracked", "old-staged", "old-conflicted",
 	}
 
-	tests := []struct {
-		name   string
-		filter string
-		want   int
-	}{
-		{
-			name:   "filter modified",
-			filter: "modified",
-			want:   2,
-		},
-		{
-			name:   "filter clean",
-			filter: "clean",
-			want:   1,
-		},
-		{
-			name:   "filter stale",
-			filter: "stale",
-			want:   1,
-		},
-		{
-			name:   "invalid filter",
-			filter: "invalid",
-			want:   0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := filterStatuses(statuses, tt.filter)
-			if len(got) != tt.want {
-				t.Errorf("filterStatuses() returned %d items, want %d", len(got), tt.want)
+	for filter, want := range map[string][]string{
+		"changed":    changed,
+		"modified":   changed,
+		"staged":     {"staged", "old-staged"},
+		"conflicted": {"conflicted", "old-conflicted"},
+		"conflict":   {"conflicted", "old-conflicted"},
+		"up to date": {"clean"},
+		"clean":      {"clean"},
+		"inactive":   inactive,
+		"stale":      inactive,
+	} {
+		t.Run(filter, func(t *testing.T) {
+			require.NoError(t, validateStatusFilter(filter))
+			var got []string
+			for _, s := range filterStatuses(statuses, filter) {
+				got = append(got, s.Branch)
 			}
+			assert.Equal(t, want, got)
 		})
 	}
 }
@@ -364,6 +495,16 @@ func TestFormatChanges(t *testing.T) {
 			expected: "4 untracked",
 		},
 		{
+			name:     "only staged",
+			status:   models.GitStatus{Staged: 2},
+			expected: "2 staged",
+		},
+		{
+			name:     "only conflicted",
+			status:   models.GitStatus{Conflicts: 1},
+			expected: "1 conflicted",
+		},
+		{
 			name: "mixed changes",
 			status: models.GitStatus{
 				Added:     5,
@@ -388,32 +529,36 @@ func TestFormatChanges(t *testing.T) {
 func TestFormatAheadBehind(t *testing.T) {
 	tests := []struct {
 		name     string
-		ahead    int
-		behind   int
+		ahead    *int
+		behind   *int
 		expected string
 	}{
 		{
+			name:     "not counted",
+			expected: "unknown",
+		},
+		{
 			name:     "no ahead or behind",
-			ahead:    0,
-			behind:   0,
+			ahead:    new(0),
+			behind:   new(0),
 			expected: "↑0 ↓0",
 		},
 		{
 			name:     "ahead only",
-			ahead:    5,
-			behind:   0,
+			ahead:    new(5),
+			behind:   new(0),
 			expected: "↑5 ↓0",
 		},
 		{
 			name:     "behind only",
-			ahead:    0,
-			behind:   3,
+			ahead:    new(0),
+			behind:   new(3),
 			expected: "↑0 ↓3",
 		},
 		{
 			name:     "both ahead and behind",
-			ahead:    2,
-			behind:   4,
+			ahead:    new(2),
+			behind:   new(4),
 			expected: "↑2 ↓4",
 		},
 	}
