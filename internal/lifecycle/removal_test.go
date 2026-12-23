@@ -901,6 +901,53 @@ func TestRemovalServicePreservesConfirmedSessionWhenDirtyWorktreeCannotBeRemoved
 	assert.DirExists(t, worktreePath)
 }
 
+func TestRemovalServiceRefusesNestedWorktreeBeforeStoppingSession(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		force, session bool
+	}{
+		{name: "direct"},
+		{name: "forced", force: true},
+		{name: "guarded session", session: true},
+		{name: "forced guarded session", force: true, session: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repositoryPath, worktreePath := removalRepository(t, "outer")
+			generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(repositoryPath, ".git", "info", "exclude"), []byte(".claude/\n"), 0o644))
+			nestedPath := filepath.Join(worktreePath, ".claude", "worktrees", "agent")
+			runRemovalGit(t, repositoryPath, "worktree", "add", "-b", "agent", nestedPath)
+			work := filepath.Join(nestedPath, "new.txt")
+			require.NoError(t, os.WriteFile(work, []byte("keep me\n"), 0o644))
+			guard := &recordingRemovalSessionGuard{}
+			home := t.TempDir()
+			registerRemovalRepository(t, home, repositoryPath)
+			request := RemovalRequest{
+				RepositoryPath: repositoryPath, Path: worktreePath,
+				ExpectedGeneration: generation, Force: tc.force,
+			}
+			if tc.session {
+				request.Expansion = testExpansion(t)
+				request.Session = &RemovalSessionCondition{
+					SessionName: removalSessionName(t, worktreePath, "outer"), Absent: true,
+				}
+			}
+
+			result, err := newFixtureRemovalService(RemovalServiceOptions{
+				Home: home, SessionGuard: guard,
+			}).Remove(t.Context(), request)
+
+			require.Error(t, err)
+			assert.True(t, service.IsCode(err, service.Conflict))
+			assert.Contains(t, err.Error(), filepath.Join("outer", ".claude", "worktrees", "agent"))
+			assert.False(t, result.WorktreeRemoved)
+			assert.False(t, guard.quiesced)
+			assert.FileExists(t, work)
+		})
+	}
+}
+
 func TestRemovalServicePreservesNativeDirtyErrorWithoutSessionGuard(t *testing.T) {
 	repositoryPath, worktreePath := removalRepository(t, "direct-dirty")
 	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})

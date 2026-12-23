@@ -193,12 +193,14 @@ removal:
   when merged-PR evidence depends on them;
 - cleanliness when required.
 
-The transaction also rejects active creation reservations, main worktrees, and
-worktrees that Git marks as locked. Dry-runs use the same lock-scoped inventory
-and precondition validation as removals. A changed condition returns a typed
-reason such as `generation_changed`, `head_changed`,
-`repository_identity_changed`, `locked_worktree`, or `dirty_worktree`; the
-worktree remains.
+The transaction also rejects active creation reservations, main worktrees,
+worktrees that Git marks as locked, and worktrees that contain another
+registered worktree of the repository. Force does not relax any of these.
+Dry-runs use the same lock-scoped inventory and precondition validation as
+removals. A changed condition returns a typed reason such as
+`generation_changed`, `head_changed`,
+`repository_identity_changed`, `locked_worktree`, `nested_worktree`, or
+`dirty_worktree`; the worktree remains.
 
 Merged-prune inventory carries the protected credential names derived from the
 loaded global configuration into the removal transaction. Every Git process
@@ -300,7 +302,7 @@ outcomes include `removed`, `would_remove`, `missing_generation`,
 `source_repository_mismatch`, `source_branch_mismatch`, `ambiguous_pr_match`,
 `authentication_failed`, `network_failure`, `generation_changed`,
 `expiration_policy_changed`, `head_changed`, `repository_identity_changed`, `main_worktree`,
-`locked_worktree`, `protected_session_live`,
+`locked_worktree`, `nested_worktree`, `protected_session_live`,
 `protected_endpoint_inventory_incomplete`, `registration_changed`, and
 `cleanup_incomplete`.
 `no_associated_pr` and `pr_not_merged` are normal non-candidates and do not by

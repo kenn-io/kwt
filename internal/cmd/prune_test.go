@@ -428,6 +428,49 @@ func TestPruneExpiredRemovesWorktreeWithIgnoredArtifact(t *testing.T) {
 	assert.NoDirExists(t, worktreePath)
 }
 
+func TestPruneExpiredPreservesNestedWorktree(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		force, dryRun bool
+	}{
+		{name: "remove"},
+		{name: "force", force: true},
+		{name: "dry run", dryRun: true},
+		{name: "force dry run", force: true, dryRun: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetFleetCommandDeps(t)
+			resetPruneCommandFlags(t)
+			repoPath := newTUITestRepo(t)
+			initCommandTestConfig(t, t.TempDir())
+			worktreePath := filepath.Join(t.TempDir(), "expired-outer")
+			runTUITestGit(t, repoPath, "worktree", "add", "-b", "expired-outer", worktreePath)
+			generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(
+				filepath.Join(repoPath, ".git", "info", "exclude"), []byte(".claude/\n"), 0o644,
+			))
+			nestedPath := filepath.Join(worktreePath, ".claude", "agent")
+			runTUITestGit(t, repoPath, "worktree", "add", "-b", "agent", nestedPath)
+			work := filepath.Join(nestedPath, "new.txt")
+			require.NoError(t, os.WriteFile(work, []byte("keep\n"), 0o644))
+			registerExpiredWorktree(t, worktreePath, generation)
+			pruneExpired, pruneForce, pruneDryRun, pruneJSON = true, tc.force, tc.dryRun, true
+			cmd, stdout, _ := fleetTestCommand()
+
+			err = runPrune(cmd, nil)
+
+			assertExitCode(t, err, 1)
+			var report prunepolicy.Report
+			require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
+			require.Len(t, report.Outcomes, 1)
+			assert.Equal(t, prunepolicy.Reason("nested_worktree"), report.Outcomes[0].Reason)
+			assert.Contains(t, report.Outcomes[0].Message, filepath.Join("expired-outer", ".claude", "agent"))
+			assert.FileExists(t, work)
+		})
+	}
+}
+
 func TestPruneExpiredPreservesReplacementGeneration(t *testing.T) {
 	resetFleetCommandDeps(t)
 	resetPruneCommandFlags(t)

@@ -31,7 +31,7 @@ func removalFixture(t *testing.T) (string, *worktree.Repository, worktree.Remova
 
 func TestRemovalRevalidatesConditionsInsideClaim(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"generation", "head", "backlink", "branch", "repository", "upstream repository", "upstream branch", "staged", "ignored"} {
+	for _, kind := range []string{"generation", "head", "backlink", "branch", "repository", "upstream repository", "upstream branch", "staged", "ignored", "nested"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			root, repo, req := removalFixture(t)
@@ -76,6 +76,9 @@ func TestRemovalRevalidatesConditionsInsideClaim(t *testing.T) {
 					require.NoError(t, os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte("ignored.txt\n"), 0o600))
 					require.NoError(t, os.WriteFile(filepath.Join(req.Path, "ignored.txt"), []byte("keep"), 0o600))
 					reason = worktree.ReasonDirty
+				case "nested":
+					nestWorktree(t, root, filepath.Join(req.Path, "nested"))
+					reason = worktree.ReasonNestedWorktree
 				}
 				_, err := remove()
 				return true, err
@@ -492,4 +495,175 @@ func TestRemovalLockedWorktreeReportsReasonAndRecovery(t *testing.T) {
 			require.True(t, result.CheckoutRemoved)
 		})
 	}
+}
+
+// nestWorktree adds a worktree that Git ignores from the outside and that holds
+// uncommitted work, then returns the uncommitted file.
+func nestWorktree(t *testing.T, root, path string) string {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte(filepath.Base(path)+"/\n"), 0o600))
+	git(t, root, "worktree", "add", "--detach", path)
+	work := filepath.Join(path, "uncommitted.txt")
+	require.NoError(t, os.WriteFile(work, []byte("keep"), 0o600))
+	return work
+}
+
+func TestRemovalRefusesToDeleteNestedWorktree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		set  func(*worktree.RemovalRequest)
+	}{
+		{name: "default", set: func(*worktree.RemovalRequest) {}},
+		{name: "deferred preflight", set: func(req *worktree.RemovalRequest) { req.DeferNativePreflight = true }},
+		{name: "force", set: func(req *worktree.RemovalRequest) { req.Force = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, path := fixture(t)
+			nested := filepath.Join(path, "agents", "nested")
+			work := nestWorktree(t, root, nested)
+			repo := open(t, root, kwtPolicy())
+			before := git(t, root, "worktree", "list", "--porcelain")
+			req := worktree.RemovalRequest{Path: path, Claim: func(context.Context, func() error, func() (worktree.RemovalResult, error)) (bool, error) {
+				t.Error("a refused removal must not reach the caller's claim")
+				return false, nil
+			}}
+			tc.set(&req)
+
+			_, err := repo.InspectRemoval(t.Context(), req)
+			requireNestedRefusal(t, err, path, nested)
+			_, err = repo.Remove(t.Context(), req)
+			requireNestedRefusal(t, err, path, nested)
+			require.FileExists(t, work)
+			require.Equal(t, before, git(t, root, "worktree", "list", "--porcelain"))
+
+			_, err = repo.Remove(t.Context(), worktree.RemovalRequest{Path: nested, Force: true})
+			require.NoError(t, err)
+			req.Claim = nil
+			result, err := repo.Remove(t.Context(), req)
+			require.NoError(t, err)
+			require.True(t, result.CheckoutRemoved)
+		})
+	}
+}
+
+func requireNestedRefusal(t *testing.T, err error, path, nested string) {
+	t.Helper()
+	var condition *worktree.ConditionError
+	require.ErrorAs(t, err, &condition)
+	require.Equal(t, worktree.ReasonNestedWorktree, condition.Reason)
+	require.Equal(t, path, condition.Path)
+	require.Contains(t, condition.Error(), filepath.FromSlash(nested))
+}
+
+func TestRemovalFindsNestedWorktreeThroughPathAliases(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// arrange returns the path to remove and the registered nested path.
+		arrange func(t *testing.T, path, nested string) (string, string)
+	}{
+		{name: "removal requested through a symlinked parent", arrange: func(t *testing.T, path, nested string) (string, string) {
+			alias := filepath.Join(resolvedTempDir(t), "alias")
+			symlink(t, filepath.Dir(path), alias)
+			return filepath.Join(alias, filepath.Base(path)), nested
+		}},
+		{name: "nested registration records a symlinked parent", arrange: func(t *testing.T, path, nested string) (string, string) {
+			alias := filepath.Join(resolvedTempDir(t), "alias")
+			symlink(t, filepath.Dir(path), alias)
+			recorded := filepath.Join(alias, filepath.Base(path), filepath.Base(nested))
+			gitDir := git(t, nested, "rev-parse", "--absolute-git-dir")
+			require.NoError(t, os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(filepath.ToSlash(recorded)+"/.git\n"), 0o600))
+			return path, recorded
+		}},
+		{name: "different letter case", arrange: func(t *testing.T, path, nested string) (string, string) {
+			upper := filepath.Join(filepath.Dir(path), strings.ToUpper(filepath.Base(path)))
+			if _, err := os.Stat(upper); err != nil {
+				t.Skip("filesystem distinguishes letter case")
+			}
+			recorded := filepath.Join(upper, filepath.Base(nested))
+			gitDir := git(t, nested, "rev-parse", "--absolute-git-dir")
+			require.NoError(t, os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(filepath.ToSlash(recorded)+"/.git\n"), 0o600))
+			return path, recorded
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, path := fixture(t)
+			nested := filepath.Join(path, "nested")
+			work := nestWorktree(t, root, nested)
+			target, recorded := tc.arrange(t, path, nested)
+
+			_, err := open(t, root, kwtPolicy()).Remove(t.Context(), worktree.RemovalRequest{Path: target, Force: true})
+
+			requireNestedRefusal(t, err, target, recorded)
+			require.FileExists(t, work)
+		})
+	}
+}
+
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+}
+
+func TestRemovalIgnoresWorktreesItWouldNotDelete(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		arrange func(t *testing.T, root, path string)
+	}{
+		{name: "sibling sharing a name prefix", arrange: func(t *testing.T, root, path string) {
+			nestWorktree(t, root, path+"-2")
+		}},
+		{name: "worktree inside a sibling that differs only by case", arrange: func(t *testing.T, root, path string) {
+			sibling := filepath.Join(filepath.Dir(path), strings.ToUpper(filepath.Base(path)))
+			if _, err := os.Stat(sibling); err == nil {
+				t.Skip("filesystem ignores letter case")
+			}
+			nestWorktree(t, root, filepath.Join(sibling, "nested"))
+		}},
+		{name: "registration whose folder is gone", arrange: func(t *testing.T, root, path string) {
+			nested := filepath.Join(path, "nested")
+			nestWorktree(t, root, nested)
+			require.NoError(t, os.RemoveAll(nested))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, path := fixture(t)
+			tc.arrange(t, root, path)
+
+			result, err := open(t, root, kwtPolicy()).Remove(t.Context(), worktree.RemovalRequest{Path: path})
+
+			require.NoError(t, err)
+			require.True(t, result.CheckoutRemoved)
+		})
+	}
+}
+
+// The checkout probes taken before the repository lock can be older than the
+// removal, so a nested folder restored in between must still be found.
+func TestRemovalFindsNestedFolderRestoredInsideClaim(t *testing.T) {
+	t.Parallel()
+	root, path := fixture(t)
+	nested := filepath.Join(path, "nested")
+	work := nestWorktree(t, root, nested)
+	away := filepath.Join(resolvedTempDir(t), "away")
+	require.NoError(t, os.Rename(nested, away))
+
+	_, err := open(t, root, kwtPolicy()).Remove(t.Context(), worktree.RemovalRequest{
+		Path: path,
+		Claim: func(_ context.Context, _ func() error, remove func() (worktree.RemovalResult, error)) (bool, error) {
+			require.NoError(t, os.Rename(away, nested))
+			_, err := remove()
+			return true, err
+		},
+	})
+
+	requireNestedRefusal(t, err, path, nested)
+	require.FileExists(t, work)
 }
