@@ -889,7 +889,7 @@ func TestAnnotateProtectedEntriesRecognizesAMovedImport(t *testing.T) {
 		},
 	}}
 	entries := []Entry{
-		{Path: "/worktrees/moved", Branch: "pr-1", Generation: generation, TmuxAttachMode: models.TmuxAttachDirect, TmuxSocketName: "kwt", SessionLive: true},
+		{Path: "/worktrees/moved", Branch: "pr-1", Generation: generation, TmuxAttachMode: models.TmuxAttachDirect, TmuxSocketName: "kwt", SessionLive: true, WorkspaceAddress: "core-1", WorkspaceCreatedMS: 5},
 		{Path: "/worktrees/other", Branch: "pr-1", Generation: "fedcba9876543210fedcba9876543210", TmuxAttachMode: models.TmuxAttachDirect, SessionLive: true},
 		{Path: "/worktrees/plain", Branch: "pr-1", TmuxAttachMode: models.TmuxAttachDirect},
 	}
@@ -899,6 +899,55 @@ func TestAnnotateProtectedEntriesRecognizesAMovedImport(t *testing.T) {
 	assert.Equal(t, models.TmuxAttachProtected, entries[0].TmuxAttachMode)
 	assert.Empty(t, entries[0].TmuxSocketName)
 	assert.False(t, entries[0].SessionLive)
+	assert.Empty(t, entries[0].WorkspaceAddress, "killing this row must not stop the recorded checkout's terminal")
+	assert.Zero(t, entries[0].WorkspaceCreatedMS)
 	assert.Equal(t, models.TmuxAttachDirect, entries[1].TmuxAttachMode)
 	assert.Equal(t, models.TmuxAttachDirect, entries[2].TmuxAttachMode)
+}
+
+// Core finds terminals by generation, which a copy shares with the original.
+func TestSourceKeepsACoreTerminalWithItsOwnCheckout(t *testing.T) {
+	home, repository := t.TempDir(), t.TempDir()
+	repository, err := filepath.EvalSymlinks(repository)
+	require.NoError(t, err)
+	for _, args := range [][]string{
+		{"init", "-b", "main", repository},
+		{"-C", repository, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial"},
+	} {
+		require.NoError(t, exec.CommandContext(t.Context(), "git", args...).Run())
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(
+		"[workspace]\nbackend = '"+models.WorkspaceBackendHerdrCore+"'\ncore_socket = '"+filepath.Join(home, "core.sock")+"'\n[[projects]]\nrepository = 'github.com/acme/widget'\nname = 'widget'\npath = '"+repository+"'\n",
+	), 0o600))
+	source := &currentSource{home: home, resolveWorkspaceSessions: func(
+		_ context.Context, _ *models.Config, _ tmux.WorkspaceSessionsOptions, requests []workspaceRuntime.Request,
+	) ([]workspaceRuntime.Resolution, error) {
+		resolutions := make([]workspaceRuntime.Resolution, len(requests))
+		for i, request := range requests {
+			resolutions[i].Session = workspaceRuntime.Session{Live: true, Endpoint: workspaceRuntime.Endpoint{
+				Runtime: models.WorkspaceBackendHerdrCore, SessionName: request.SessionName, Address: "core-1", CreatedMS: 5, Protected: request.Protected,
+			}}
+		}
+		return resolutions, nil
+	}}
+	load := func() Entry {
+		t.Helper()
+		result, err := source.Load(t.Context(), Request{View: ViewDashboard, LaunchDirectory: repository, Expansion: testExpansion(t), UntrustedConfig: IgnoreUntrustedConfig})
+		require.NoError(t, err)
+		require.NotEmpty(t, result.Snapshot.Entries)
+		return result.Snapshot.Entries[0]
+	}
+	live := load()
+	require.Equal(t, "core-1", live.WorkspaceAddress)
+	require.NotEmpty(t, live.Generation)
+	require.NoError(t, pullrequest.NewFileStore(filepath.Join(home, "pull-requests.json")).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
+		records["pr"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{Path: "/worktrees/original", Generation: live.Generation}}
+		return nil
+	}))
+
+	copied := load()
+
+	assert.Equal(t, models.TmuxAttachProtected, copied.TmuxAttachMode)
+	assert.Empty(t, copied.WorkspaceAddress)
+	assert.False(t, copied.SessionLive)
 }

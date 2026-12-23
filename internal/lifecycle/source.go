@@ -134,7 +134,11 @@ func (s *currentSource) Load(ctx context.Context, request Request) (result Resul
 		return Result{}, inventorySourceFailure("inspect workspace endpoints", err)
 	}
 	result.Notes = append(result.Notes, notes...)
-	if !usesCore {
+	if usesCore {
+		if err := s.protectMovedImports(ctx, result.Snapshot.Entries, result.Snapshot.LaunchEntries); err != nil {
+			return Result{}, inventorySourceFailure("failed to read pull-request provenance", err)
+		}
+	} else {
 		if err := s.annotateProtectedSockets(
 			ctx,
 			request.IncludeProtectedSockets,
@@ -734,6 +738,31 @@ func (s *currentSource) annotateProtectedSockets(
 	includeSocketName bool,
 	entryGroups ...[]Entry,
 ) error {
+	records, err := s.importRecords(ctx)
+	if err != nil {
+		return err
+	}
+	for _, entries := range entryGroups {
+		annotateProtectedEntries(records, entries, includeSocketName)
+	}
+	return nil
+}
+
+// protectMovedImports runs after Core reported its terminals.
+func (s *currentSource) protectMovedImports(ctx context.Context, entryGroups ...[]Entry) error {
+	records, err := s.importRecords(ctx)
+	if err != nil {
+		return err
+	}
+	for _, entries := range entryGroups {
+		for index := range entries {
+			protectMovedImport(records, &entries[index])
+		}
+	}
+	return nil
+}
+
+func (s *currentSource) importRecords(ctx context.Context) (map[string]pullrequest.Provenance, error) {
 	records := make(map[string]pullrequest.Provenance)
 	err := pullrequest.NewFileStore(filepath.Join(s.home, "pull-requests.json")).View(
 		ctx,
@@ -745,25 +774,28 @@ func (s *currentSource) annotateProtectedSockets(
 		},
 	)
 	if err != nil {
-		return fmt.Errorf("failed to read pull-request provenance: %w", err)
+		return nil, fmt.Errorf("failed to read pull-request provenance: %w", err)
 	}
-	for _, entries := range entryGroups {
-		annotateProtectedEntries(records, entries, includeSocketName)
-	}
-	return nil
+	return records, nil
 }
 
 // protectMovedImport marks an entry whose generation belongs to an import that
-// is recorded at another path, because it was moved or copied.
+// is recorded only at another path, because it was moved or copied. A session
+// found by that generation belongs to the recorded checkout.
 func protectMovedImport(records map[string]pullrequest.Provenance, entry *Entry) {
-	if entry.Generation == "" || entry.TmuxAttachMode == models.TmuxAttachProtected {
-		return
-	}
+	moved := false
 	for _, record := range records {
-		if record.Workspace.Generation == entry.Generation {
-			entry.TmuxSocketName, entry.TmuxAttachMode, entry.SessionLive = "", models.TmuxAttachProtected, false
+		if entry.Generation == "" || record.Workspace.Generation != entry.Generation {
+			continue
+		}
+		if utils.PathKey(record.Workspace.Path) == utils.PathKey(entry.Path) {
 			return
 		}
+		moved = true
+	}
+	if moved {
+		entry.TmuxSocketName, entry.TmuxAttachMode, entry.SessionLive = "", models.TmuxAttachProtected, false
+		entry.WorkspaceAddress, entry.WorkspaceCreatedMS = "", 0
 	}
 }
 
