@@ -304,9 +304,9 @@ func missingAddressError(address string) error {
 
 // Resolve never falls back from a stale Core address to a label match.
 // With patternOnly, even an address searches just identifiers, contexts and names.
-// An exact identifier or name wins over any other match, even a live one. An
-// exact context does not, because many terminals share the default contexts.
-// Among equally good matches, the only live one wins.
+// An exact identifier or name wins over any other match, even a live one, and
+// the only live terminal wins among several exact ones. Contexts never count as
+// exact, because many terminals share the default ones.
 func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal, error) {
 	if pattern == "" {
 		return nil, fmt.Errorf("a terminal address or pattern is required")
@@ -321,31 +321,32 @@ func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal,
 			return nil, missingAddressError(pattern)
 		}
 	}
-	var matches, live []*Terminal
+	var matches, exact, live []*Terminal
 	pattern = strings.ToLower(pattern)
-	foundExact := false
 	for i := range terminals {
 		terminal := &terminals[i]
 		identifier, name := strings.ToLower(terminal.Identifier()), strings.ToLower(terminal.Name)
-		exact := identifier == pattern || name == pattern
-		if !exact && (foundExact || !strings.Contains(identifier, pattern) && !strings.Contains(name, pattern) && !strings.Contains(strings.ToLower(terminal.Context()), pattern)) {
-			continue
+		if identifier == pattern || name == pattern {
+			exact = append(exact, terminal)
+			if !terminal.Finished() {
+				live = append(live, terminal)
+			}
 		}
-		if exact && !foundExact {
-			matches, live, foundExact = nil, nil, true
-		}
-		matches = append(matches, terminal)
-		if !terminal.Finished() {
-			live = append(live, terminal)
+		if strings.Contains(identifier, pattern) || strings.Contains(strings.ToLower(terminal.Context()), pattern) || strings.Contains(name, pattern) {
+			matches = append(matches, terminal)
 		}
 	}
-	switch {
-	case len(matches) == 0:
-		return nil, fmt.Errorf("no Core terminal matches %q", pattern)
-	case len(matches) == 1:
-		return matches[0], nil
-	case len(live) == 1:
+	if len(live) == 1 {
 		return live[0], nil
+	}
+	if len(exact) > 0 {
+		matches = exact
+	}
+	switch len(matches) {
+	case 0:
+		return nil, fmt.Errorf("no Core terminal matches %q", pattern)
+	case 1:
+		return matches[0], nil
 	}
 	var list strings.Builder
 	for _, terminal := range matches {
