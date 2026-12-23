@@ -27,7 +27,8 @@ var tmuxAttachCmd = &cobra.Command{
 	Short: "Attach to tmux session",
 	Long: `Attach to tmux session matching the given pattern.
 
-If multiple sessions match the pattern, an interactive fuzzy finder will be shown.
+A session whose identifier or full name equals the pattern wins over partial
+matches. If multiple sessions match the pattern, an interactive fuzzy finder will be shown.
 If no pattern is provided, all sessions will be shown in the fuzzy finder.`,
 	Example: `  # Attach to session matching 'auth'
   kwt tmux attach auth
@@ -102,19 +103,32 @@ func runTmuxAttach(cmd *cobra.Command, args []string) error {
 	return sessionManager.AttachSessionDirect(sessionToAttach)
 }
 
+// findMatchingSessions returns the sessions whose identifier or name equals
+// pattern, or every partial match when there are none. Both sides are
+// normalized because a session name does not keep every character of its
+// original identifier.
 func findMatchingSessions(sessions []*tmux.Session, pattern string) []*tmux.Session {
-	pattern = strings.ToLower(pattern)
-	var matches []*tmux.Session
+	pattern = tmux.NormalizeIdentifier(pattern)
+	lowerPattern := strings.ToLower(pattern)
+	var exact, partial []*tmux.Session
 
 	for _, session := range sessions {
-		if strings.Contains(strings.ToLower(session.SessionName), pattern) ||
-			strings.Contains(strings.ToLower(session.Identifier), pattern) ||
-			strings.Contains(strings.ToLower(session.Context), pattern) {
-			matches = append(matches, session)
+		name := tmux.NormalizeIdentifier(session.SessionName)
+		identifier := tmux.NormalizeIdentifier(session.Identifier)
+		if name == pattern || identifier == pattern {
+			exact = append(exact, session)
+		}
+		if strings.Contains(strings.ToLower(name), lowerPattern) ||
+			strings.Contains(strings.ToLower(identifier), lowerPattern) ||
+			strings.Contains(strings.ToLower(session.Context), lowerPattern) {
+			partial = append(partial, session)
 		}
 	}
 
-	return matches
+	if len(exact) > 0 {
+		return exact
+	}
+	return partial
 }
 
 func createSessionFinder(cfg *models.Config) *finder.Finder {

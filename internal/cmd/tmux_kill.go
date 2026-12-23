@@ -22,7 +22,8 @@ var tmuxKillCmd = &cobra.Command{
 	Short: "Terminate tmux sessions",
 	Long: `Terminate tmux sessions matching the given pattern.
 
-If multiple sessions match the pattern, an interactive selection will be shown.
+A session whose identifier or full name equals the pattern wins over partial
+matches. If multiple sessions match the pattern, an interactive selection will be shown.
 If no pattern is provided, an interactive session selector will be displayed.`,
 	Example: `  # Terminate session matching 'auth'
   kwt tmux kill auth

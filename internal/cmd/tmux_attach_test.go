@@ -78,3 +78,37 @@ func TestRunTmuxAttachPassesConfiguredProtectedNames(t *testing.T) {
 	}, protectedNames)
 	assert.Same(t, manager.sessions[0], manager.attached)
 }
+
+func TestRunTmuxAttachPrefersExactMatch(t *testing.T) {
+	sessions := []*tmux.Session{
+		{SessionName: "kwt-run-auth-impl-20260101120000", Context: "run", Identifier: "auth-impl"},
+		{SessionName: "kwt-run-auth-20260101120000", Context: "run", Identifier: "auth"},
+		{SessionName: "kwt-run-v1-2-20260101120000", Context: "run", Identifier: "v1-2"},
+	}
+	for _, tc := range []struct {
+		pattern string
+		want    *tmux.Session
+	}{
+		{"auth", sessions[1]},
+		{"kwt-run-auth-20260101120000", sessions[1]},
+		{"IMPL", sessions[0]},
+		{"v1.2", sessions[2]},
+		{"run/v1.2", sessions[2]},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			initCommandTestConfig(t, t.TempDir())
+			manager := &recordingTmuxAttachSessionManager{sessions: sessions}
+			previousManager := newTmuxAttachSessionManager
+			t.Cleanup(func() { newTmuxAttachSessionManager = previousManager })
+			newTmuxAttachSessionManager = func(
+				*tmux.SessionConfig, ...string,
+			) tmux.SessionManagerInterface {
+				return manager
+			}
+
+			require.NoError(t, runTmuxAttach(tmuxAttachCmd, []string{tc.pattern}))
+
+			assert.Same(t, tc.want, manager.attached)
+		})
+	}
+}

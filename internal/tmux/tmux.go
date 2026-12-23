@@ -280,7 +280,9 @@ func (t *TmuxCommand) ServerPIDContext(ctx context.Context) (string, error) {
 }
 
 func (t *TmuxCommand) ListSessionsDetailed() ([]*SessionInfo, error) {
-	format := "#{session_name}:#{session_created}:#{session_activity}:#{session_attached}:#{pane_current_command}:#{pane_current_path}"
+	// A pane whose command has ended has no current path, only a start path.
+	format := "#{session_name}:#{session_created}:#{session_activity}:#{session_attached}:#{pane_current_command}:" +
+		"#{?pane_current_path,#{pane_current_path},#{pane_start_path}}"
 	args := []string{"list-sessions", "-F", format}
 	output, stderr, err := t.runCommandOutputContextWithStderr(
 		context.Background(),

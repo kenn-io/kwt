@@ -36,14 +36,14 @@ func TestTmuxRunAutoCleanupUsesPaneServer(t *testing.T) {
 	})
 
 	previousManager := newTmuxRunSessionManager
-	previousDetach := tmuxRunDetach
+	previousAttach := tmuxRunAttach
 	previousCleanup := tmuxRunAutoCleanup
 	previousContext := tmuxRunContext
 	previousIdentifier := tmuxRunIdentifier
 	previousWorktree := tmuxRunWorktree
 	t.Cleanup(func() {
 		newTmuxRunSessionManager = previousManager
-		tmuxRunDetach = previousDetach
+		tmuxRunAttach = previousAttach
 		tmuxRunAutoCleanup = previousCleanup
 		tmuxRunContext = previousContext
 		tmuxRunIdentifier = previousIdentifier
@@ -57,7 +57,7 @@ func TestTmuxRunAutoCleanupUsesPaneServer(t *testing.T) {
 		protectedNames = append([]string(nil), names...)
 		return manager
 	}
-	tmuxRunDetach = true
+	tmuxRunAttach = false
 	tmuxRunAutoCleanup = true
 	tmuxRunContext = "integration"
 	tmuxRunIdentifier = "cleanup"

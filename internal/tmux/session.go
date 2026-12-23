@@ -29,6 +29,9 @@ type SessionOptions struct {
 	Identifier string
 	WorkingDir string
 	Command    string
+	// KeepOnExit keeps the session, with its output and exit status, after
+	// Command ends.
+	KeepOnExit bool
 	Metadata   map[string]string
 }
 

@@ -101,6 +101,11 @@ func newSessionManagerWithCommands(
 	}
 }
 
+// NormalizeIdentifier returns identifier as it appears in a session name.
+func NormalizeIdentifier(identifier string) string {
+	return sanitizeTmuxName(identifier)
+}
+
 func (sm *SessionManager) CreateSession(ctx context.Context, opts SessionOptions) (*Session, error) {
 	sessionName := sanitizeTmuxName(fmt.Sprintf(
 		"kwt-%s-%s-%s",
@@ -122,7 +127,11 @@ func (sm *SessionManager) CreateSession(ctx context.Context, opts SessionOptions
 		return nil, fmt.Errorf("cannot inspect tmux bootstrap environment: %w", err)
 	}
 
-	createCmd := BuildSessionCreateCommand(sessionName, opts.WorkingDir)
+	// tmux expands formats in both the new session's name and its directory.
+	workingDir := LiteralDirectory(opts.WorkingDir)
+	createCmd := BuildSessionCreateCommand(
+		strings.ReplaceAll(sessionName, "#", "##"), workingDir,
+	)
 	firstPaneOut, err := sm.kwtServer.RunCommandOutputContext(ctx, createCmd...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create tmux session: %w", wrapTmuxErr(createCmd, err))
@@ -150,8 +159,17 @@ func (sm *SessionManager) CreateSession(ctx context.Context, opts SessionOptions
 		)
 	}
 
+	if opts.KeepOnExit {
+		keepCmd := []string{
+			"set-window-option", "-t", firstPane, "remain-on-exit", "on",
+		}
+		if err := sm.kwtServer.RunCommandContext(ctx, keepCmd...); err != nil {
+			return nil, sm.abortCreate(sessionName, keepCmd, err)
+		}
+	}
+
 	respawnCmd, err := sm.sessionRespawnCommand(
-		ctx, sessionName, firstPane, opts.WorkingDir, opts.Command,
+		ctx, sessionName, firstPane, workingDir, opts.Command,
 	)
 	if err != nil {
 		return nil, sm.abortCreate(sessionName, nil, err)
@@ -281,10 +299,6 @@ func (sm *SessionManager) parseSessionFromEndpoint(
 	// Parse the timestamped run format before the broad eight-hex workspace
 	// suffix, because the last eight decimal timestamp digits are also hex.
 	if matches := legacySessionRe.FindStringSubmatch(info.Name); len(matches) == 4 {
-		startTime, err := time.Parse("20060102150405", matches[3])
-		if err != nil {
-			startTime = time.Now()
-		}
 		command := info.CurrentCommand
 		if command == "bash" || command == "zsh" || command == "sh" {
 			command = "Shell session (original command completed)"
@@ -297,7 +311,7 @@ func (sm *SessionManager) parseSessionFromEndpoint(
 			Identifier:  matches[2],
 			WorkingDir:  info.WorkingDir,
 			Command:     command,
-			StartTime:   startTime,
+			StartTime:   parseCreated(info.Created),
 			HistorySize: sm.config.HistoryLimit,
 			Metadata:    map[string]string{},
 		}
