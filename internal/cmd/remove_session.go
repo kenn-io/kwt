@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/signal"
+	"syscall"
 
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/pullrequest"
@@ -17,7 +19,8 @@ type removedWorktree struct{ path, generation string }
 
 // stopRemovedSessions stops the sessions of worktrees that a forced removal
 // deleted and adds any failure to removalErr. Callers run it last: kwt may be
-// running inside one of these sessions.
+// running inside one of these sessions. Ignoring the hangup lets it still stop
+// the rest.
 func stopRemovedSessions(
 	ctx context.Context,
 	command *CommandContext,
@@ -27,6 +30,8 @@ func stopRemovedSessions(
 	if !removeForce {
 		return removalErr
 	}
+	signal.Ignore(syscall.SIGHUP)
+	defer signal.Reset(syscall.SIGHUP)
 	var stopErrs []error
 	for _, worktree := range removed {
 		if err := stopRemovedSession(ctx, command, worktree); err != nil {
@@ -73,15 +78,20 @@ func protectedRemovalEndpoint(ctx context.Context, worktree removedWorktree) (wo
 	err := pullrequest.NewFileStore(prStorePath()).View(ctx, func(records map[string]pullrequest.Provenance) error {
 		for _, record := range records {
 			workspace := record.Workspace
-			if workspace.SessionName == "" || workspace.Generation != worktree.generation &&
-				(workspace.Generation != "" || utils.PathKey(workspace.Path) != utils.PathKey(worktree.path)) {
+			exact := workspace.Generation == worktree.generation
+			// A record without a generation can be left from an earlier worktree at
+			// this path, so it only counts when no record matches exactly.
+			legacy := workspace.Generation == "" && utils.PathKey(workspace.Path) == utils.PathKey(worktree.path)
+			if workspace.SessionName == "" || !exact && !legacy {
 				continue
 			}
 			endpoint = workspaceRuntime.Endpoint{
 				SessionName: workspace.SessionName,
 				SocketName:  tmux.ProtectedWorkspaceSocketName(workspace.SessionName, workspace.Path),
 			}
-			return nil
+			if exact {
+				return nil
+			}
 		}
 		return nil
 	})
