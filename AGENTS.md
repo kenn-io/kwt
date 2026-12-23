@@ -74,8 +74,9 @@ lock, in that order. The provenance lock is machine-wide: take it only to
 reserve the import before fetching and to record it afterwards, never while
 fetching or waiting for the repository lock. The reservation carries the
 workspace's path and generation, so readers treat the checkout as protected as
-soon as it exists; a failed import withdraws it and restores the record it
-replaced. Listing uses a short scope before import. Creation, identity
+soon as it exists. A failed import withdraws it and restores the record it
+replaced only when no checkout is left on disk; otherwise the incomplete record
+stays, protects the leftover, and is never reported as imported. Listing uses a short scope before import. Creation, identity
 finalization, and immediate rollback share the import scope; a failed
 provenance save reacquires the repository lock for conservative cleanup and
 must respect an active plain-creation reservation.

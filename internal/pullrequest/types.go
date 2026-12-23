@@ -136,6 +136,9 @@ type Provenance struct {
 	SourceBranch      string    `json:"source_branch"`
 	Project           Project   `json:"project"`
 	Workspace         Workspace `json:"workspace"`
+	// Incomplete marks a reserved import that has not been recorded as
+	// finished. It protects its workspace but is never reported as imported.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 type ImportStatus string

@@ -292,6 +292,13 @@ func TestImportRollbackPreservesActivePlainCreation(t *testing.T) {
 	require.ErrorContains(t, err, "rollback failed")
 	require.ErrorIs(t, err, managed.ErrWorktreeCleanupIncomplete)
 	require.DirExists(t, f.path)
-	requireNoImportRecords(t, f.store)
+	generation, readErr := os.ReadFile(filepath.Join(transactionGit(t, f.path, "rev-parse", "--absolute-git-dir"), "kwt-generation"))
+	require.NoError(t, readErr)
+	require.NoError(t, f.store.View(t.Context(), func(records map[string]pr.Provenance) error {
+		require.Equal(t, strings.TrimSpace(string(generation)), records[f.provider.request.ID].Workspace.Generation, "a leftover contributor checkout must stay protected")
+		return nil
+	}))
+	_, err = pr.NewService(f.provider, f.backend, f.store).Import(t.Context(), f.project, "17")
+	require.ErrorContains(t, err, "kwt remove", "a retry must not report the leftover as imported")
 	require.Equal(t, beforeRefs, transactionGit(t, f.root, "for-each-ref", "--format=%(refname) %(objectname)"))
 }

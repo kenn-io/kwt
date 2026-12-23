@@ -98,7 +98,7 @@ func (s *Service) List(ctx context.Context, project Project, state string) ([]Pu
 	for i := range prs {
 		prs[i].Source.IsFork = !EqualRepositoryIdentity(prs[i].Source.Repository.Identity, prs[i].Repository.Identity)
 		_, record, ok := s.findProvenance(records, prs[i])
-		if ok && s.sameProjectClone(record, project) &&
+		if ok && !record.Incomplete && s.sameProjectClone(record, project) &&
 			s.provenanceSourceMatches(record, prs[i]) {
 			if workspace, live := matchingProvenanceWorkspace(paths, record); live {
 				prs[i].Imported = true
@@ -196,6 +196,14 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 				)
 			}
 			if workspace, live := matchingProvenanceWorkspace(byPath, record); live {
+				if record.Incomplete {
+					return NewError(CodeConflict,
+						fmt.Sprintf(
+							"an earlier import did not finish and left a checkout at %s; check it for work to keep, remove it with kwt remove %s, then import again",
+							workspace.Path, workspace.Branch,
+						),
+						false, nil)
+				}
 				if !provenanceSourceComplete(record) {
 					return NewError(CodeConflict,
 						"existing import has incomplete source provenance", false, nil)
@@ -252,6 +260,7 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 			[]string{pr.Repository.Identity, project.Identity},
 		)
 		reservation.record = s.newProvenance(pr, project, planned)
+		reservation.record.Incomplete = true
 		records[pr.ID] = reservation.record
 		return nil
 	})
@@ -261,8 +270,12 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 	if result.Status == ImportExisting {
 		return result, nil
 	}
-	workspace, err := s.createReserved(ctx, pr, project, reservation.record)
+	workspace, leftover, err := s.createReserved(ctx, pr, project, reservation.record)
 	if err != nil {
+		if leftover {
+			// Contributor files may remain; their record keeps them protected.
+			return ImportResult{}, err
+		}
 		if releaseErr := s.releaseReservation(ctx, reservation); releaseErr != nil {
 			err = errors.Join(err, NewError(
 				CodeWorkspaceCreation, "failed to release pull-request import record", false, releaseErr))
@@ -285,21 +298,22 @@ type importReservation struct {
 }
 
 // createReserved creates and records the reserved workspace. On failure it
-// removes what it created, as far as ownership can be proven.
+// removes what it created, as far as ownership can be proven, and reports
+// whether anything may be left over.
 func (s *Service) createReserved(
 	ctx context.Context,
 	pr PullRequest,
 	project Project,
 	reserved Provenance,
-) (Workspace, error) {
+) (created Workspace, leftover bool, err error) {
 	workspace, err := s.backend.ImportPullRequest(ctx, pr, reserved.Workspace)
 	if err != nil {
 		typed := AsError(err, CodeWorkspaceCreation, "failed to create pull-request workspace")
 		if workspace.Path == "" && workspace.Branch == "" {
-			return Workspace{}, typed
+			return Workspace{}, false, typed
 		}
 		if workspace.preserveOnImportError {
-			return Workspace{}, NewError(
+			return Workspace{}, true, NewError(
 				CodeWorkspaceCreation,
 				fmt.Sprintf(
 					"pull-request lifecycle preserved path %q and branch %q; manual cleanup is required",
@@ -308,7 +322,8 @@ func (s *Service) createReserved(
 				false, err,
 			)
 		}
-		return Workspace{}, s.rollBack(ctx, workspace, typed, "workspace setup failed")
+		leftover, err := s.rollBack(ctx, workspace, typed, "workspace setup failed")
+		return Workspace{}, leftover, err
 	}
 	workspace = protectedWorkspaceEndpoint(
 		workspace,
@@ -327,33 +342,38 @@ func (s *Service) createReserved(
 		return nil
 	})
 	if err != nil {
-		return Workspace{}, s.rollBack(
+		leftover, err := s.rollBack(
 			ctx, workspace, err, "workspace created but provenance could not be persisted",
 		)
+		return Workspace{}, leftover, err
 	}
-	return workspace, nil
+	return workspace, false, nil
 }
 
-func (s *Service) rollBack(ctx context.Context, created Workspace, cause error, reason string) error {
+// rollBack removes a created workspace. It returns the import's error and
+// whether the workspace is left over because cleanup failed.
+func (s *Service) rollBack(
+	ctx context.Context, created Workspace, cause error, reason string,
+) (leftover bool, err error) {
 	// Cleanup must finish after cancellation. The project claim and registry
 	// lease still apply; the record lock is not held.
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if rollbackErr := s.backend.Rollback(cleanupCtx, created); rollbackErr != nil {
-		return NewError(CodeWorkspaceCreation,
+		return true, NewError(CodeWorkspaceCreation,
 			fmt.Sprintf("%s and rollback failed; manual cleanup is required at %s for branch %q", reason, created.Path, created.Branch),
 			false, errors.Join(cause, rollbackErr))
 	}
 	var typed *Error
 	if errors.As(cause, &typed) {
-		return NewError(
+		return false, NewError(
 			typed.Code,
 			typed.Message+"; "+reason+"; rolled it back",
 			typed.Retryable,
 			cause,
 		)
 	}
-	return NewError(CodeWorkspaceCreation, reason+"; rolled it back", false, cause)
+	return false, NewError(CodeWorkspaceCreation, reason+"; rolled it back", false, cause)
 }
 
 // releaseReservation withdraws a failed import's reservation and restores the
