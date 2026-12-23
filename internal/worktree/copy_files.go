@@ -69,12 +69,13 @@ func CopyFilesWithGlob(files filesystem.FileSystemInterface, srcRoot, dstRoot st
 // Hidden folders cannot be entered, whatever name or link leads to them.
 type copySource struct {
 	fs.FS
+	root   string
 	hidden []fs.FileInfo
 	cache  map[string]bool
 }
 
 func newCopySource(srcRoot string, worktrees []string) copySource {
-	s := copySource{FS: os.DirFS(srcRoot), cache: map[string]bool{}}
+	s := copySource{FS: os.DirFS(srcRoot), root: srcRoot, cache: map[string]bool{}}
 	own, ownErr := os.Stat(srcRoot)
 	for _, name := range append([]string{filepath.Join(srcRoot, ".git")}, worktrees...) {
 		info, err := os.Stat(name)
@@ -92,13 +93,35 @@ func (s copySource) hides(name string) bool {
 	if hidden, ok := s.cache[name]; ok {
 		return hidden
 	}
-	hidden := s.hides(path.Dir(name))
-	if !hidden {
-		info, err := fs.Stat(s.FS, name)
-		hidden = err == nil && containsFile(s.hidden, info)
-	}
+	hidden := s.hides(path.Dir(name)) || s.leadsToHidden(filepath.Join(s.root, filepath.FromSlash(name)))
 	s.cache[name] = hidden
 	return hidden
+}
+
+// leadsToHidden reports whether file is hidden or is a link to something at or
+// below a hidden folder. The caller has checked the folders above file.
+func (s copySource) leadsToHidden(file string) bool {
+	info, err := os.Lstat(file)
+	if err != nil || info.IsDir() || info.Mode().IsRegular() {
+		return err == nil && containsFile(s.hidden, info)
+	}
+	target, err := filepath.EvalSymlinks(file)
+	if err != nil {
+		return false
+	}
+	own, ownErr := os.Stat(s.root)
+	for {
+		info, err := os.Stat(target)
+		if err == nil && containsFile(s.hidden, info) {
+			return true
+		}
+		// The checkout itself may lie inside another worktree.
+		parent := filepath.Dir(target)
+		if parent == target || (err == nil && ownErr == nil && os.SameFile(info, own)) {
+			return false
+		}
+		target = parent
+	}
 }
 
 func (s copySource) Stat(name string) (fs.FileInfo, error) {

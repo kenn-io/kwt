@@ -1577,6 +1577,9 @@ func TestManagerAdd_ConfigurableSetupIntegration(t *testing.T) {
 	for _, path := range []string{filepath.Join(src, "README.md"), filepath.Join(src, "copyme.txt"), filepath.Join(other, "copyme.txt")} {
 		require.NoError(t, os.WriteFile(path, []byte("local"), 0644))
 	}
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Symlink("worktrees/other/copyme.txt", filepath.Join(src, "into-other")))
+	}
 
 	m := New(git.NewWithContext(t.Context(), src), &models.Config{RepositorySettings: []models.RepositorySetting{{
 		Repository: "**", CopyFiles: []string{"**"}, SetupCommands: []string{"echo test"},

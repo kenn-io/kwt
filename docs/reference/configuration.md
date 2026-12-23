@@ -232,14 +232,17 @@ whole folders such as `node_modules` or `.venv`. Copied files keep their
 executable bits. kwt prints a warning for a pattern that matches nothing and for
 a match that is not a regular file, such as a named pipe. Wildcards and folder
 copies do not follow links to folders; name the link itself, as in
-`copy_files = ["shared-config"]`, to copy what it leads to.
+`copy_files = ["shared-config"]`, to copy what it leads to. That works only for a
+link that Git does not track. A tracked link is already in the new worktree, so
+name the folder it leads to instead.
 
 These are never copied, and kwt prints no message for them:
 
 - Files that Git tracks in the new worktree. They keep the version from the
   branch you started from.
 - The `.git` at the top of the primary checkout, and everything below it.
-- Other worktrees of the same repository, such as those under `./worktrees`.
+- Other worktrees of the same repository, such as those under `./worktrees`,
+  even when a link leads into them.
 
 A bare repository has no checkout to copy from, so kwt prints a warning and
 copies nothing.
