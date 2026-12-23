@@ -243,7 +243,7 @@ func missingOriginMessage(g *git.Git) string {
 		return ""
 	}
 	return fmt.Sprintf(
-		"kwt needs a remote called origin, but this repository has only %s; rename it with git remote rename <name> origin",
+		"kwt needs a remote called origin, but this repository has only %s; rename it with git remote rename <name> origin, then run kwt projects add again",
 		strings.Join(remotes, ", "))
 }
 

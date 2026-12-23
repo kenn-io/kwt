@@ -271,19 +271,20 @@ safety-critical endpoint and attachment policy.
 registered project name, or its absolute canonical main-repository path.
 Identity and unique-name matching take precedence over path matching; relative
 and symlinked path selectors are rejected. `--project` may be omitted when the
-command runs inside the desired repository. If a display name identifies
+command runs inside the desired repository. If an identity or name matches
 multiple projects, kwt returns `repository_mismatch`; callers must use the
-repository identity or path. `--state` accepts `open`, `closed`, or `all` and
-defaults to `open`.
+path. `--state` accepts `open`, `closed`, or `all` and defaults to `open`.
 
 Pull-request commands and `kwt prune --merged` read the repository from the
 project's `repository` setting, or from the remote called `origin` when that
 setting is absent. They accept `github.com` and GitHub's own SSH addresses,
 `ssh://git@ssh.github.com:443/owner/name.git` and an explicit `github.com:22`.
 The registered identity and existing worktree paths keep the address the clone
-uses. A repository whose remotes are all called something else fails with
-`unsupported_provider`; rename its GitHub remote with
-`git remote rename <name> origin`.
+uses. When clones of one repository are registered under different addresses,
+`--project` picks the one whose identity uses the address you pass. A repository
+whose remotes are all called something else fails with `unsupported_provider`;
+rename its GitHub remote with `git remote rename <name> origin`, then run
+`kwt projects add <path>` again to update the registered identity.
 
 Kwt does not resolve SSH host aliases. For a clone of
 `git@github-work:team/app.git`, change `repository` in the project's

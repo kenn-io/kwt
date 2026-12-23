@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -1418,18 +1419,27 @@ func resolvePRProject(cfg *models.Config, selector string) (pullrequest.Project,
 		return validatePRProject(pullrequest.Project{Identity: info.FullPath, Name: info.Repository, Path: mainPath})
 	}
 
-	var sameRepository *models.Project
+	var identityMatches []models.Project
 	for _, candidate := range cfg.Projects {
-		candidate.Repository = publishableProjectRepository(candidate)
-		if lifecycle.EqualProjectIdentity(selector, candidate.Repository) {
-			return prProjectFromModel(candidate)
-		}
-		if sameRepository == nil && pullrequest.EqualRepositoryIdentity(selector, candidate.Repository) {
-			sameRepository = &candidate
+		identity := publishableProjectRepository(candidate)
+		if pullrequest.EqualRepositoryIdentity(selector, identity) {
+			candidate.Repository = identity
+			identityMatches = append(identityMatches, candidate)
 		}
 	}
-	if sameRepository != nil {
-		return prProjectFromModel(*sameRepository)
+	// GitHub's SSH addresses match too, so prefer the address that was asked for.
+	if exact := slices.DeleteFunc(slices.Clone(identityMatches), func(candidate models.Project) bool {
+		return !lifecycle.EqualProjectIdentity(selector, candidate.Repository)
+	}); len(exact) == 1 {
+		identityMatches = exact
+	}
+	if len(identityMatches) == 1 {
+		return prProjectFromModel(identityMatches[0])
+	}
+	if len(identityMatches) > 1 {
+		return pullrequest.Project{}, pullrequest.NewError(
+			pullrequest.CodeRepositoryMismatch,
+			fmt.Sprintf("several registered projects match %q; select one by path", selector), false, nil)
 	}
 	var nameMatches []models.Project
 	for _, candidate := range cfg.Projects {
@@ -1491,7 +1501,7 @@ func validatePRProject(project pullrequest.Project) (pullrequest.Project, error)
 		message := fmt.Sprintf("project %q is not a supported github.com repository", project.Identity)
 		if hint := pullrequest.SSHAliasHint(project.Identity); hint != "" {
 			message += ". " + hint
-		} else if project.Path != "" {
+		} else if urlutil.IsPathFallbackIdentity(project.Identity) && project.Path != "" {
 			if missing := missingOriginMessage(gitadapter.New(project.Path)); missing != "" {
 				message = missing
 			}

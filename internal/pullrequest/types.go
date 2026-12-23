@@ -178,10 +178,13 @@ func EqualRepositoryIdentity(left, right string) bool {
 }
 
 // SSHAliasHint names the setting that lets kwt treat a clone made through an
-// SSH host alias as a GitHub repository. It is empty when identity has no host.
+// SSH host alias as a GitHub repository. It is empty when identity cannot be
+// one: GitHub's own hosts, path identities, and paths other than owner/name.
 func SSHAliasHint(identity string) string {
-	host, path, ok := strings.Cut(identity, "/")
-	if !ok || repositoryurl.IsPathFallbackIdentity(identity) {
+	host, path, _ := strings.Cut(identity, "/")
+	name, _, _ := strings.Cut(strings.ToLower(host), ":")
+	if name == "github.com" || name == "ssh.github.com" ||
+		strings.Count(path, "/") != 1 || repositoryurl.IsPathFallbackIdentity(identity) {
 		return ""
 	}
 	return fmt.Sprintf(

@@ -1726,7 +1726,8 @@ the `.bare/` control directory from worktree inventory. Repeating the command
 updates the existing entry rather than adding a duplicate. Registration changes
 serialize with protected project operations across both the old and new
 repository identities. If the repository has remotes but none called `origin`,
-registration succeeds and prints a warning on stderr that kwt needs one.
+registration succeeds and prints a warning on stderr that kwt needs one. Rename
+the remote, then run `kwt projects add <path>` again to update the identity.
 
 Machine callers use `kwt projects remove <exact-registered-path>
 --expected-repository <identity> --expected-registration <fingerprint> --json`
