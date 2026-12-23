@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"go.kenn.io/kwt/internal/config"
 	internalssh "go.kenn.io/kwt/internal/ssh"
 	"golang.org/x/term"
@@ -86,6 +87,7 @@ func Execute() {
 		(cmd == agentHookRunCmd || cmd == workspaceBrowseCmd || cmd == landCmd || sessionSkipsConfig(cmd) || isHerdrRunHelper(cmd)) {
 		skipConfigInit = true
 	}
+	rejectUnknownSubcommands(rootCmd)
 	err := rootCmd.Execute()
 	exitCode := 0
 	if err != nil {
@@ -97,6 +99,29 @@ func Execute() {
 	}
 	if exitCode != 0 {
 		os.Exit(exitCode)
+	}
+}
+
+// rejectUnknownSubcommands makes each command group fail on a word that names
+// no subcommand. Cobra checks arguments only for runnable commands, and shows
+// help with exit 0 for the rest. Returning ErrHelp from Args keeps a bare group
+// showing help before any configuration check or trust prompt.
+func rejectUnknownSubcommands(root *cobra.Command) {
+	for _, group := range root.Commands() {
+		if group.Runnable() || !group.HasSubCommands() {
+			continue
+		}
+		validate := group.Args
+		if validate == nil {
+			validate = cobra.NoArgs
+		}
+		group.Args = func(cmd *cobra.Command, args []string) error {
+			if err := validate(cmd, args); err != nil {
+				return err
+			}
+			return pflag.ErrHelp
+		}
+		group.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
 	}
 }
 

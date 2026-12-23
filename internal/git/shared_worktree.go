@@ -2,8 +2,10 @@ package git
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
@@ -66,4 +68,42 @@ func (g *Git) WorktreeRepository(ctx context.Context, protectedNames []string) (
 		return nil, err
 	}
 	return OpenWorktrees(ctx, opts)
+}
+
+// WorktreeConfigFix returns the config move from git-worktree(1) when Kit
+// refused to enable worktree-scoped configuration, and "" for other errors.
+// kwt prints the commands because the change affects the user's shared config.
+func WorktreeConfigFix(ctx context.Context, opts shared.RepositoryOptions, err error) string {
+	if err == nil || !strings.Contains(err.Error(), "cannot enable worktree-scoped configuration") {
+		return ""
+	}
+	out, runErr := opts.Runner.Output(ctx, opts.Path, "rev-parse", "--git-common-dir")
+	if runErr != nil {
+		return ""
+	}
+	commonDir := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(opts.Path, commonDir)
+	}
+	key, value := "core.bare", "true"
+	if strings.Contains(err.Error(), "core.worktree") {
+		key = "core.worktree"
+		out, runErr = opts.Runner.Output(ctx, opts.Path, "config", "--local", "--get", key)
+		if runErr != nil {
+			return ""
+		}
+		value = quoteShell(strings.TrimSpace(string(out)))
+	}
+	config := "  git --git-dir=" + quoteShell(filepath.ToSlash(commonDir)) + " config "
+	return fmt.Sprintf(
+		"Move %s out of the shared Git config, as git-worktree(1) describes, and try again:\n"+
+			"%sextensions.worktreeConfig true\n"+
+			"%s--worktree %s %s\n"+
+			"%s--local --unset %s",
+		key, config, config, key, value, config, key,
+	)
+}
+
+func quoteShell(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }

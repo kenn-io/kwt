@@ -119,7 +119,19 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 		result = shared.CreateResult{}
 		return createErr
 	})
-	return result, err
+	return result, explainIsolatedCheckout(ctx, execution, "kwt add for an existing or remote branch", err)
+}
+
+// explainIsolatedCheckout names the command that needs a newer Git and says
+// how to clear a shared setting that blocks the checkout.
+func explainIsolatedCheckout(ctx context.Context, execution shared.RepositoryOptions, command string, err error) error {
+	if changeRequest, ok := errors.AsType[*managed.ChangeRequestError](err); ok && changeRequest.Kind == managed.ChangeRequestUnsupportedGit {
+		return fmt.Errorf("%s: %w", command, err)
+	}
+	if fix := git.WorktreeConfigFix(ctx, execution, err); fix != "" {
+		return fmt.Errorf("%w\n%s", err, fix)
+	}
+	return err
 }
 
 func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions) (string, error) {

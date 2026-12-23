@@ -15,9 +15,10 @@ packages, local daemon, tmux or Rex endpoints, and SSH leases should start with
 [Embed and connect kwt](../integrations/embedding.md). Pull-request imports have
 their own [automation contract](pull-requests.md).
 
-kwt requires Git 2.20 or newer. `kwt pr import` and `kwt exec --temp` require
-Git 2.42.0 or newer on macOS and Linux, or Git for Windows 2.53.0.windows.3 or
-newer. `kwt doctor` and the `kwt prune --expired` or `--merged` policies require
+kwt requires Git 2.20 or newer. `kwt add` for an existing local or remote
+branch, `kwt pr import`, and `kwt exec --temp` require Git 2.42.0 or newer on
+macOS and Linux, or Git for Windows 2.53.0.windows.3 or newer.
+`kwt doctor` and the `kwt prune --expired` or `--merged` policies require
 Git 2.31 or newer:
 maintenance inventory relies on `git worktree list --expire`, and structural
 repair uses `git worktree repair`. `kwt land` also requires Git 2.31 or newer
@@ -544,6 +545,23 @@ Environment references in the source-derived branch name remain literal when
 kwt builds the destination path. Submodules are not recursively updated during
 creation; inspect the superproject first, then update submodules explicitly
 after acknowledgement.
+
+These checkouts use worktree-scoped Git configuration, which Git cannot enable
+while the shared config sets `core.bare=true` or `core.worktree`.
+`git clone --bare` and submodules set them, so `kwt add` for an existing branch,
+`kwt pr import`, and `kwt exec --temp` stop there. kwt does not change these
+settings; the error prints the commands for your repository. For a `.bare/`
+layout, run them once from the container directory:
+
+```sh
+git --git-dir=.bare config extensions.worktreeConfig true
+git --git-dir=.bare config --worktree core.bare true
+git --git-dir=.bare config --local --unset core.bare
+```
+
+This is the move that
+[git-worktree(1)](https://git-scm.com/docs/git-worktree#_configuration_file)
+describes.
 
 The created worktree participates in ordinary status and fleet observation.
 Review the checkout and run `kwt open <worktree>` as the explicit

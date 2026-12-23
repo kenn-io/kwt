@@ -12,13 +12,13 @@ var completionCmd = &cobra.Command{
 	Long: `Generate shell completion scripts with optional shell integration.
 
 When cd.launch_shell is set to false in your config, this also generates
-a shell wrapper function that enables 'kwt cd' to change directory
-in the current shell without launching a new shell.
+a shell wrapper function for bash, zsh, and fish that enables 'kwt cd' to
+change directory in the current shell without launching a new shell.
 
   # bash (~/.bashrc)
-  source <(kwt completion bash)
+  eval "$(kwt completion bash)"
 
-  # zsh (~/.zshrc)
+  # zsh (~/.zshrc, after compinit)
   source <(kwt completion zsh)
 
   # fish (~/.config/fish/config.fish)
