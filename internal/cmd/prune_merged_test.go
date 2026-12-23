@@ -200,7 +200,6 @@ func TestPruneMergedDryRunRefusesUnreachableConfiguredCore(t *testing.T) {
 			setPruneMergedProvider(providerForCommandCandidates(candidate))
 			inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return dirty, nil }
 			validatePruneMergedWorktree = func(context.Context, pruneMergedCandidate) error { return nil }
-			validatePruneMergedDirtyWorktree = func(context.Context, pruneMergedCandidate) error { return nil }
 			cmd, stdout, stderr := fleetTestCommand()
 
 			err := runPrune(cmd, nil)
@@ -291,7 +290,6 @@ func TestPruneMergedDirtyDryRunWouldRequireConfirmation(t *testing.T) {
 	setPruneMergedInventory(candidate)
 	setPruneMergedProvider(providerForCommandCandidates(candidate))
 	inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return true, nil }
-	validatePruneMergedDirtyWorktree = func(context.Context, pruneMergedCandidate) error { return nil }
 	cmd, stdout, _ := fleetTestCommand()
 
 	err := runPruneMerged(cmd, nil)
@@ -367,6 +365,7 @@ func TestPruneMergedDirtyReportsNestedWorktreeWithoutAsking(t *testing.T) {
 			assertExitCode(t, err, 1)
 			assert.Contains(t, stdout.String(), string(prunepolicy.NestedWorktree))
 			assert.Contains(t, stdout.String(), "inner'")
+			assert.Contains(t, stdout.String(), "Then run the same kwt prune command again.")
 			assert.DirExists(t, nested)
 		})
 	}

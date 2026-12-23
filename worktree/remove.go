@@ -311,16 +311,20 @@ func keyInside(key, root string) bool {
 
 // nestedRemovalError puts the short inner paths first because the dashboard cuts
 // long lines. It names git worktree move because a plain mv leaves Git's
-// registration pointing at the old path. It never suggests removing a checkout
-// that belongs to another repository.
+// registration pointing at the old path. An inner path recorded through a
+// symlink stays absolute. It never suggests removing a checkout that belongs to
+// another repository.
 func nestedRemovalError(path string, target Entry, nested []Entry) *ConditionError {
 	var own, foreign []string
-	for _, inner := range nested {
-		shown := "'" + relativeInside(filepath.FromSlash(inner.Path), path, target.Path) + "'"
-		if inner.StaleGitDir == "" {
-			own = append(own, shown)
+	for _, entry := range nested {
+		inner := filepath.FromSlash(entry.Path)
+		if relative, err := filepath.Rel(filepath.FromSlash(target.Path), inner); err == nil && filepath.IsLocal(relative) {
+			inner = relative
+		}
+		if entry.StaleGitDir == "" {
+			own = append(own, "'"+inner+"'")
 		} else {
-			foreign = append(foreign, shown)
+			foreign = append(foreign, "'"+inner+"'")
 		}
 	}
 	var steps []string
@@ -329,30 +333,19 @@ func nestedRemovalError(path string, target Entry, nested []Entry) *ConditionErr
 		if len(own) > 1 {
 			pronoun, relation = "them", "they are other worktrees"
 		}
-		steps = append(steps, fmt.Sprintf("remove %s first, or move %s with git worktree move: %s inside %s", strings.Join(own, ", "), pronoun, relation, path))
+		steps = append(steps, fmt.Sprintf("remove %s first, or move %s with git worktree move; %s inside %s", strings.Join(own, ", "), pronoun, relation, path))
 	}
 	if len(foreign) > 0 {
 		relation := "it is another repository's checkout"
 		if len(foreign) > 1 {
 			relation = "they are other repositories' checkouts"
 		}
-		steps = append(steps, fmt.Sprintf("move %s out first: %s inside %s", strings.Join(foreign, ", "), relation, path))
+		steps = append(steps, fmt.Sprintf("move %s out first; %s inside %s", strings.Join(foreign, ", "), relation, path))
 	}
 	return &ConditionError{
 		Reason: ReasonNestedWorktree, Path: path,
-		message: strings.Join(steps, "; "),
+		message: strings.Join(steps, ". Also "),
 	}
-}
-
-// relativeInside shortens path against the first root that contains it. A path
-// recorded through a symlink stays absolute.
-func relativeInside(path string, roots ...string) string {
-	for _, root := range roots {
-		if relative, err := filepath.Rel(filepath.FromSlash(root), path); err == nil && filepath.IsLocal(relative) {
-			return relative
-		}
-	}
-	return path
 }
 
 func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entry Entry, conditions RemovalConditions) error {

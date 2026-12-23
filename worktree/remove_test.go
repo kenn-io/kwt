@@ -676,5 +676,5 @@ func TestNestedRefusalNamesEveryInnerWorktree(t *testing.T) {
 
 	_, err := open(t, root, kwtPolicy()).InspectRemoval(t.Context(), worktree.RemovalRequest{Path: path})
 
-	require.EqualError(t, err, "remove 'a, b', 'c' first, or move them with git worktree move: they are other worktrees inside "+path)
+	require.EqualError(t, err, "remove 'a, b', 'c' first, or move them with git worktree move; they are other worktrees inside "+path)
 }
