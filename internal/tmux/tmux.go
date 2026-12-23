@@ -689,16 +689,16 @@ func (t *TmuxCommand) globalOptionContext(
 func (t *TmuxCommand) newCmd(ctx context.Context, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, t.command, t.socketArgs(args)...)
 	if t.socketName != "" {
-		cmd.Dir = serverDirectory()
+		cmd.Dir = ServerDirectory()
 	}
 	cmd.Env = t.socketEnvironment(SanitizedEnviron(os.Environ()))
 	return cmd
 }
 
-// serverDirectory is where kwt runs commands that can start one of its tmux
+// ServerDirectory is where kwt runs commands that can start one of its tmux
 // servers. A server keeps its working directory for life, so starting it in
 // the caller's worktree would keep that worktree busy.
-func serverDirectory() string {
+func ServerDirectory() string {
 	home, err := filepath.Abs(utils.KWTHome())
 	if err == nil {
 		if info, statErr := os.Stat(home); statErr == nil && info.IsDir() {

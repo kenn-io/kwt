@@ -425,7 +425,6 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 			return errors.Join(err, dirErr)
 		}
 		shell := shellCommand(ctx, dir)
-		shell.Env = git.WithoutRepositoryBindings(shell.Env)
 		if args.relative {
 			shell.Env = updateEnvVar(shell.Env, "PWD", dir)
 		}

@@ -116,7 +116,8 @@ target worktree, the command fails before launch. Only a caller at the root
 can map to the target root. You cannot combine `--relative` with `--temp`.
 The command and the `--stay` shell run without `GIT_DIR`, `GIT_WORK_TREE`,
 `GIT_COMMON_DIR`, `GIT_INDEX_FILE` and `GIT_NAMESPACE`, so Git uses the target
-worktree even when kwt runs from a Git alias or hook.
+worktree even when kwt runs from a Git alias or hook. `kwt cd` and the
+dashboard start their shells the same way.
 
 `kwt exec --on HOST project:branch -- command [args...]` runs at the root
 of one existing checkout on the SSH host. Both names must match exactly.
