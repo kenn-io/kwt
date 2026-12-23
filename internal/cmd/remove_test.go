@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -756,7 +757,7 @@ func TestRemoveDetachedLabelRequiresTerminal(t *testing.T) {
 			cmd, _, _ := fleetTestCommand()
 			err := runRemove(cmd, []string{"HEAD"})
 
-			require.ErrorContains(t, err, "Nothing was deleted")
+			require.ErrorContains(t, err, "Nothing was deleted. Pass an absolute path")
 			assert.DirExists(t, path)
 		})
 	}
@@ -824,6 +825,33 @@ func TestRemoveDryRunPickerDoesNotOfferDeletion(t *testing.T) {
 	require.Len(t, prompts, 1)
 	assert.NotContains(t, prompts[0], "deletes")
 	assert.DirExists(t, path)
+}
+
+func TestRemovePickerForSeveralMatchesFitsTerminal(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dryRun=%t", dryRun), func(t *testing.T) {
+			repoPath, baseDir := newRemovalTestRepo(t)
+			addRemovalTestWorktree(t, repoPath, baseDir, "feature/one", "one")
+			addRemovalTestWorktree(t, repoPath, baseDir, "feature/two", "two")
+			var prompts, headers []string
+			stubRemovalSelection(t, true, func(
+				_ []models.Worktree, prompt, header string,
+			) ([]models.Worktree, error) {
+				prompts, headers = append(prompts, prompt), append(headers, header)
+				return nil, errors.New("abort")
+			})
+			removeDryRun = dryRun
+
+			cmd, _, _ := fleetTestCommand()
+			require.Error(t, runRemove(cmd, []string{"feature"}))
+
+			require.Len(t, prompts, 1)
+			assert.Contains(t, prompts[0], "Tab marks")
+			assert.Equal(t, !dryRun, strings.Contains(prompts[0], "Enter deletes"))
+			assert.Less(t, len(prompts[0]), 40, "the preview covers an 80-column terminal from column 40")
+			assert.Equal(t, []string{""}, headers, "a header lets the highlighted row scroll off screen")
+		})
+	}
 }
 
 func TestRemoveExactTargetDoesNotAsk(t *testing.T) {

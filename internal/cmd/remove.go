@@ -572,20 +572,27 @@ func chooseRemovalWorktrees(
 		var list strings.Builder
 		for _, candidate := range candidates {
 			fmt.Fprintf(&list, "\n  %s (%s)", candidate.Branch, candidate.Path)
+			if candidate.Branch == pattern {
+				// The caller already passed this name, so only a path can work.
+				accepted = "an absolute path"
+			}
 		}
 		return nil, fmt.Errorf(
 			"%s, and there is no terminal to ask in. Nothing was deleted. Pass %s:%s",
 			reason, accepted, list.String(),
 		)
 	}
-	prompt := "Enter deletes, Esc cancels> "
+	action, marks, header := "Enter deletes", "", reason
 	if removeDryRun {
-		prompt = "Dry run. Enter selects, Esc cancels> "
+		action = "Dry run"
 	}
 	if len(candidates) > 1 {
-		reason += ". Tab selects several."
+		// go-fuzzyfinder lets the highlighted row scroll off screen when a long
+		// list has a header.
+		marks, header = " Tab marks,", ""
 	}
-	selected, err := selectRemovalWorktrees(f, candidates, prompt, reason)
+	prompt := action + "," + marks + " Esc cancels> "
+	selected, err := selectRemovalWorktrees(f, candidates, prompt, header)
 	if err != nil {
 		return nil, fmt.Errorf("worktree selection cancelled")
 	}
