@@ -28,7 +28,9 @@ func (i *Inspector) unavailableAdvice(path string) string {
 
 // missingWorktreeFinding classifies a Git record whose recorded path is absent.
 // movedTo names the only folder that still uses the record, if there is one.
-func (i *Inspector) missingWorktreeFinding(report *RepositoryReport, inspection shared.Entry, movedTo string) Finding {
+func (i *Inspector) missingWorktreeFinding(
+	ctx context.Context, report *RepositoryReport, inspection shared.Entry, movedTo string,
+) Finding {
 	finding := Finding{
 		Code: MissingWorktreeDirectory, Severity: SeverityWarning, Path: inspection.Path,
 		Message:     "Git records a worktree path that is confirmed absent",
@@ -54,7 +56,18 @@ func (i *Inspector) missingWorktreeFinding(report *RepositoryReport, inspection 
 	case !inspection.Prunable || inspection.GitDir == "":
 		finding.Remediation = "Rerun kwt doctor. Git does not report this record as safe to prune."
 	default:
-		finding.Fixable = true
+		unsaved, err := unsavedRegistrationState(ctx, report.Root, inspection.GitDir)
+		switch {
+		case err != nil:
+			finding.Message = fmt.Sprintf("the worktree folder is missing, and its Git record could not be checked for unsaved work: %v", err)
+			finding.Remediation = fmt.Sprintf("Check that %s is a usable checkout, then rerun kwt doctor.", utils.QuoteShellPath(filepath.FromSlash(report.Root)))
+		case unsaved != "":
+			finding.Message = fmt.Sprintf("the worktree folder is missing, but its Git record holds %s that no branch has", unsaved)
+			finding.Remediation = fmt.Sprintf("If you still have the folder, move it to %s, then rerun kwt doctor. If you do not need this work, run %s.",
+				utils.QuoteShellPath(filepath.FromSlash(inspection.Path)), gitCommand(report.Root, "worktree remove", inspection.Path))
+		default:
+			finding.Fixable = true
+		}
 	}
 	return finding
 }
@@ -74,12 +87,18 @@ func (i *Inspector) keptRegistryAdvice(report *RepositoryReport, path string) st
 	return i.unavailableAdvice(path)
 }
 
+// isLinked reports whether the entry is a linked worktree. The main worktree of a
+// .bare container is marked IsMain but is linked, with a record like any other.
+func isLinked(entry shared.Entry) bool {
+	return !entry.IsMain || (entry.GitDir != "" && pathKey(entry.GitDir) != pathKey(entry.CommonDir))
+}
+
 // relinkedByRepair names a live worktree whose .git file does not name its own
 // record. Git's repair rewrites every such link, even when given another path,
 // which detaches a misplaced folder from its branch and staged changes.
 func relinkedByRepair(entries []shared.Entry) string {
 	for _, entry := range entries {
-		if !entry.IsMain && entry.Exists && entry.DotGitTarget != "" &&
+		if isLinked(entry) && entry.Exists && entry.DotGitTarget != "" &&
 			pathKey(entry.DotGitTarget) != pathKey(entry.GitDir) {
 			return entry.Path
 		}
@@ -92,25 +111,26 @@ func relinkedByRepair(entries []shared.Entry) string {
 // identifies the worktree when the link points into a moved repository's old
 // location.
 func belongsElsewhere(entry shared.Entry) bool {
-	return !entry.IsMain && entry.Exists && entry.GitDir != "" && entry.DotGitTarget != "" &&
+	return isLinked(entry) && entry.Exists && entry.GitDir != "" && entry.DotGitTarget != "" &&
 		filepath.Base(entry.DotGitTarget) != filepath.Base(entry.GitDir)
 }
 
-// moveBackAdvice names a folder that relinking the repository moved from
-// oldCommonDir would attach to another worktree's record. It returns "" when
-// every folder belongs to the record for its path.
-func moveBackAdvice(entries []shared.Entry, oldCommonDir string) string {
-	names := func(target, record string) bool {
-		return pathKey(target) == pathKey(record) ||
-			pathKey(target) == pathKey(filepath.Join(oldCommonDir, "worktrees", filepath.Base(record)))
-	}
+// moveBackAdvice names a folder that relinking a moved repository would attach to
+// another worktree's record. It returns "" when every folder belongs to the
+// record for its path.
+func (i *Inspector) moveBackAdvice(entries []shared.Entry) string {
 	for _, entry := range entries {
-		if entry.IsMain || !entry.Exists || entry.DotGitTarget == "" || names(entry.DotGitTarget, entry.GitDir) {
+		live, err := i.PathExists(entry.DotGitTarget)
+		names := func(record string) bool {
+			return pathKey(entry.DotGitTarget) == pathKey(record) ||
+				(err == nil && !live && filepath.Base(entry.DotGitTarget) == filepath.Base(record))
+		}
+		if !isLinked(entry) || !entry.Exists || entry.DotGitTarget == "" || names(entry.GitDir) {
 			continue
 		}
 		folder := utils.QuoteShellPath(filepath.FromSlash(entry.Path))
 		for _, owner := range entries {
-			if !owner.IsMain && names(entry.DotGitTarget, owner.GitDir) {
+			if isLinked(owner) && names(owner.GitDir) {
 				return fmt.Sprintf("Keep the folder %s. It belongs to a different worktree. When nothing else is at %s, move it back there, then rerun kwt doctor.",
 					folder, utils.QuoteShellPath(filepath.FromSlash(owner.Path)))
 			}
@@ -126,7 +146,7 @@ func moveBackAdvice(entries []shared.Entry, oldCommonDir string) string {
 // from another path.
 func linksToRecord(entries []shared.Entry, target string) bool {
 	for _, entry := range entries {
-		if !entry.IsMain && !entry.Unreadable && entry.GitDir != "" &&
+		if isLinked(entry) && !entry.Unreadable && entry.GitDir != "" &&
 			pathKey(entry.GitDir) == pathKey(target) {
 			return true
 		}
@@ -208,7 +228,7 @@ func (i *Inspector) classifyOrphanedWorktrees(
 			if recovery == "" {
 				recovery = gitCommand(newRoot, "worktree repair")
 			}
-			remediation = moveBackAdvice(current.Worktrees, orphan.commonDir)
+			remediation = i.moveBackAdvice(current.Worktrees)
 			if remediation == "" {
 				remediation = fmt.Sprintf("Run %s, then run kwt doctor --fix.", recovery)
 			}
@@ -234,7 +254,7 @@ func (i *Inspector) classifyOrphanedWorktrees(
 
 func recordsWorktree(entries []shared.Entry, path string) bool {
 	for _, entry := range entries {
-		if !entry.IsMain && (entry.GitDir != "" || entry.GitDirError != "") &&
+		if isLinked(entry) && (entry.GitDir != "" || entry.GitDirError != "") &&
 			pathKey(entry.Path) == pathKey(path) {
 			return true
 		}

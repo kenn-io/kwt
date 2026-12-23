@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,6 +29,10 @@ func TestDoctorFixPrunesOnlyDeletedWorktrees(t *testing.T) {
 			require.NoError(t, err)
 			at := func(name string) string { return filepath.Join(base, "in-"+name, name) }
 			record := func(name string) string { return filepath.Join(repo, ".git", "worktrees", name) }
+			stage := func(path string) {
+				require.NoError(t, os.WriteFile(filepath.Join(path, "staged.txt"), []byte("work\n"), 0o644))
+				runMaintenanceGit(t, path, "add", "staged.txt")
+			}
 			tests := []lostWorktree{
 				{name: "deleted", lose: os.RemoveAll},
 				{name: "unavailable", kept: true, lose: func(path string) error { return os.RemoveAll(filepath.Dir(path)) }},
@@ -37,13 +40,10 @@ func TestDoctorFixPrunesOnlyDeletedWorktrees(t *testing.T) {
 					runMaintenanceGit(t, repo, "worktree", "lock", path)
 					return os.RemoveAll(path)
 				}},
-				{name: "renamed", kept: true, lose: func(path string) error { return os.Rename(path, path+"-better") }},
+				{name: "staged", kept: true, lose: func(path string) error { stage(path); return os.RemoveAll(path) }},
+				{name: "renamed", kept: true, lose: func(path string) error { stage(path); return os.Rename(path, path+"-better") }},
 				{name: "replaced", kept: true, lose: os.RemoveAll},
 				{name: "moved", kept: true, lose: func(path string) error { return os.Rename(path, at("replaced")) }},
-			}
-			if repositoryMoved {
-				// Doctor cannot yet match a renamed folder to a record in a moved repository.
-				tests = slices.DeleteFunc(tests, func(test lostWorktree) bool { return test.name == "renamed" })
 			}
 			var entries []*registry.WorktreeEntry
 			for _, test := range tests {

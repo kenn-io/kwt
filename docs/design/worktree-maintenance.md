@@ -83,7 +83,11 @@ review, when:
 
 - the worktree's parent folder is missing too, because the worktree may be on a
   disconnected drive;
-- Git has the worktree locked; or
+- Git has the worktree locked;
+- the record holds staged changes, or a detached commit that no branch, tag, or
+  remote ref contains. Only the record has them, and the folder may have been
+  moved where doctor cannot find it. Doctor checks again under the repository
+  lock before it prunes, and keeps the record when the check fails; or
 - one known folder still links to the record, which means the worktree was
   moved. Doctor names `git worktree repair` instead of running it.
 

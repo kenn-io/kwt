@@ -1530,7 +1530,10 @@ record, when:
 - its parent folder is missing too, for example because the drive is
   disconnected. If the worktree is gone for good, create the folder that
   doctor names and run `kwt doctor --fix`;
-- it is locked. Doctor names the `git worktree unlock` command; or
+- it is locked. Doctor names the `git worktree unlock` command;
+- its Git record holds staged changes, or a detached commit that no branch, tag,
+  or remote ref contains. If you moved the folder, move it back. If you do not
+  need the work, run the `git worktree remove` command that doctor prints; or
 - another folder still uses its Git record because you moved the worktree. Doctor
   names the `git worktree repair` command. Do not delete the moved folder.
 

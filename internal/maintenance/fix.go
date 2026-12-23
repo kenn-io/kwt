@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"go.kenn.io/kwt/internal/config"
 	gitadapter "go.kenn.io/kwt/internal/git"
@@ -106,8 +107,15 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 					Exists:       inspection.Exists,
 				})
 			}
-			if _, err := f.MaintainRepository(ctx, repositoryReport.Root, request); err != nil {
+			inventory, err := f.MaintainRepository(ctx, repositoryReport.Root, request)
+			if err != nil {
 				return fmt.Errorf("maintain worktrees for %s: %w", repositoryReport.Root, err)
+			}
+			for _, entry := range inventory.Entries {
+				if !entry.Exists {
+					// The registry record stays with a Git record that was kept.
+					blocked[pathKey(entry.Path)] = true
+				}
 			}
 		}
 
@@ -336,7 +344,20 @@ func (f *Fixer) setDefaults() {
 			if err != nil {
 				return shared.Inventory{}, err
 			}
-			return repo.Maintain(ctx, request)
+			var inventory shared.Inventory
+			err = repo.WithLock(ctx, func(scope *shared.Scope) error {
+				// The record may have gained work since it was inspected.
+				request.Expected = slices.DeleteFunc(request.Expected, func(condition shared.StructuralCondition) bool {
+					if condition.Exists {
+						return false
+					}
+					unsaved, err := unsavedRegistrationState(ctx, root, condition.GitDir)
+					return err != nil || unsaved != ""
+				})
+				inventory, err = scope.Maintain(ctx, request)
+				return err
+			})
+			return inventory, err
 		}
 	}
 	if f.PathExists == nil {

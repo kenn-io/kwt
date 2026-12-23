@@ -335,7 +335,10 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	i.classifyMissingProjects(reports, missingProjects, inventoryComplete, movedProjects)
 
 	for _, report := range reports {
-		i.classifyRepository(report, claims)
+		i.classifyRepository(ctx, report, claims)
+	}
+	if err := ctx.Err(); err != nil {
+		return Report{}, err
 	}
 	i.classifyRegistry(reports, liveRepositoryIdentities, knownUnreadable)
 
@@ -656,6 +659,7 @@ func repairableProjectIdentity(raw string) (string, bool) {
 }
 
 func (i *Inspector) classifyRepository(
+	ctx context.Context,
 	report *RepositoryReport,
 	claims map[string][]string,
 ) {
@@ -727,7 +731,7 @@ func (i *Inspector) classifyRepository(
 				Remediation: "Choose the intended worktree path, remove or repair the conflicting copies manually, then rerun kwt doctor.",
 				Evidence:    map[string]string{"claimants": strings.Join(claimants, ",")},
 			})
-		} else if !inspection.IsMain && exists && inspection.GitDir != "" &&
+		} else if isLinked(inspection) && exists && inspection.GitDir != "" &&
 			(inspection.DotGitTarget == "" || pathKey(inspection.DotGitTarget) != pathKey(inspection.GitDir)) {
 			remediation := "Run kwt doctor --fix to repair the verified backlink."
 			// The folder is another recorded worktree that was moved here. Repair
@@ -749,7 +753,7 @@ func (i *Inspector) classifyRepository(
 		}
 		if !exists {
 			if !ambiguous {
-				addFinding(report, i.missingWorktreeFinding(report, inspection, movedTo))
+				addFinding(report, i.missingWorktreeFinding(ctx, report, inspection, movedTo))
 			}
 			continue
 		}
@@ -762,6 +766,40 @@ func (i *Inspector) classifyRepository(
 			})
 		}
 	}
+}
+
+// unsavedRegistrationState names work that exists nowhere outside the stale
+// record at gitDir. Its checkout may have been moved where doctor cannot find it,
+// and the index and a detached HEAD live only in the record. The result is empty
+// when a branch, tag, or remote ref can rebuild both.
+func unsavedRegistrationState(ctx context.Context, root, gitDir string) (string, error) {
+	git := gitadapter.NewForInventory(ctx, root, nil)
+	head, err := git.RunCommand("--git-dir="+gitDir, "rev-parse", "--symbolic-full-name", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	staged, err := git.RunCommand(
+		"--git-dir="+gitDir, "diff-index", "--cached", "--name-only", "--ignore-submodules=none", "HEAD", "--",
+	)
+	if err != nil {
+		return "", err
+	}
+	var unsaved []string
+	if staged != "" {
+		unsaved = append(unsaved, "staged changes")
+	}
+	if !strings.HasPrefix(head, "refs/heads/") {
+		holder, err := git.RunCommand(
+			"--git-dir="+gitDir, "for-each-ref", "--count=1", "--contains=HEAD", "refs/heads", "refs/tags", "refs/remotes",
+		)
+		if err != nil {
+			return "", err
+		}
+		if holder == "" {
+			unsaved = append(unsaved, "a detached commit")
+		}
+	}
+	return strings.Join(unsaved, " and "), nil
 }
 
 func (i *Inspector) classifyRegistry(
