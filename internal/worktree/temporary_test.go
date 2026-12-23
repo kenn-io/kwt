@@ -66,7 +66,7 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 			case "lock":
 				require.Contains(t, err.Error(), "locked")
 			case "nested":
-				require.Contains(t, err.Error(), filepath.Join(path, "nested"))
+				require.Contains(t, err.Error(), "'nested'")
 				require.DirExists(t, filepath.Join(path, "nested"))
 			case "symlink":
 				require.Contains(t, err.Error(), "symlink")

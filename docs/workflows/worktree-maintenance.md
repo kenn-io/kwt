@@ -140,8 +140,9 @@ repository and retrying.
 A worktree that contains another registered worktree also stays intact, even
 with `--force`. Coding agents often create these in an ignored folder such as
 `.claude/worktrees`, so the outer worktree can look clean while the inner one
-holds uncommitted work. The error names each inner worktree. Remove or move
-those first, then retry. `kwt prune` reports the same case as `nested_worktree`.
+holds uncommitted work. The error names each inner worktree. Remove those first,
+or move them with `git worktree move`, then retry. `kwt prune` reports the same
+case as `nested_worktree`.
 
 Automation can bind removal to the `generation` and tmux endpoint from
 `kwt list --json`. See [`kwt remove`](../reference/cli.md#kwt-remove) for those

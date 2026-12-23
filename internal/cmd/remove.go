@@ -7,6 +7,7 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -35,6 +36,9 @@ var (
 	forceDeleteBranch              bool
 )
 
+// selectWorktreesToRemove is replaceable because the picker needs a terminal.
+var selectWorktreesToRemove = (*finder.Finder).SelectMultipleWorktrees
+
 type removalGenerationCondition struct {
 	generation string
 	specified  bool
@@ -57,6 +61,9 @@ The pattern can match against branch name or path.
 
 By default, only the worktree directory is removed and the branch is preserved.
 Use -b flag to also delete the branch after removing the worktree.
+
+Removal is refused, even with --force, when another worktree of the repository
+is inside this one. Remove the inner one first.
 
 When run inside a git repository, shows worktrees for the current repository.
 When run outside a git repository, shows all worktrees from the configured base directory.
@@ -281,14 +288,14 @@ func removeLocalWorktree(
 			toRemove = nonMainMatches
 		} else {
 			// Multiple matches - use fuzzy finder
-			selected, err := ctx.GetFinder().SelectMultipleWorktrees(nonMainMatches)
+			selected, err := selectWorktreesToRemove(ctx.GetFinder(), nonMainMatches)
 			if err != nil {
 				return 0, fmt.Errorf("worktree selection cancelled")
 			}
 			toRemove = selected
 		}
 	} else {
-		selected, err := ctx.GetFinder().SelectMultipleWorktrees(nonMainWorktrees)
+		selected, err := selectWorktreesToRemove(ctx.GetFinder(), nonMainWorktrees)
 		if err != nil {
 			return 0, fmt.Errorf("worktree selection cancelled")
 		}
@@ -317,7 +324,7 @@ func removeLocalWorktree(
 	if err != nil {
 		return 0, fmt.Errorf("failed to resolve main repository: %w", err)
 	}
-	for _, wt := range toRemove {
+	for _, wt := range deepestFirst(toRemove) {
 		generation := wt.Generation
 		if conditions.generation.specified {
 			generation = conditions.generation.generation
@@ -346,6 +353,14 @@ func removeLocalWorktree(
 	}
 
 	return removed, failures.result()
+}
+
+// deepestFirst orders a selection so that a worktree inside another selected one
+// goes first. Removal refuses the outer worktree while the inner one exists.
+// Global discovery never offers nested worktrees, so only local removal needs it.
+func deepestFirst(selection []models.Worktree) []models.Worktree {
+	depth := func(wt models.Worktree) int { return strings.Count(filepath.ToSlash(wt.Path), "/") }
+	return slices.SortedStableFunc(slices.Values(selection), func(a, b models.Worktree) int { return depth(b) - depth(a) })
 }
 
 func filterNonMainWorktrees(worktrees []models.Worktree) []models.Worktree {

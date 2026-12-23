@@ -377,22 +377,24 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 		}
 		force := false
 		if dirty {
+			// Report a removal that cannot happen before asking to approve it.
+			// Removal repeats these checks, because the answer can take a while.
+			if err := runPruneMergedProtectedOperation(ctx, cfg, candidate, func() error {
+				return withPruneMergedOwnershipGuard(ctx, reg, store, candidate, func() error {
+					if err := validatePruneMergedDirtyWorktree(cmd.Context(), candidate); err != nil {
+						return err
+					}
+					return checkCoreWorkspaceRemoval(ctx, cfg, candidate.Policy.Path, candidate.Policy.Generation)
+				})
+			}); err != nil {
+				providerEvidence := outcome.Evidence
+				outcome = pruneMergedOutcomeForError(candidate, err)
+				mergePruneEvidence(&outcome, providerEvidence)
+				outcomes[index] = outcome
+				continue
+			}
 			switch {
 			case pruneDryRun:
-				if err := runPruneMergedProtectedOperation(ctx, cfg, candidate, func() error {
-					return withPruneMergedOwnershipGuard(ctx, reg, store, candidate, func() error {
-						if err := validatePruneMergedDirtyWorktree(cmd.Context(), candidate); err != nil {
-							return err
-						}
-						return checkCoreWorkspaceRemoval(ctx, cfg, candidate.Policy.Path, candidate.Policy.Generation)
-					})
-				}); err != nil {
-					providerEvidence := outcome.Evidence
-					outcome = pruneMergedOutcomeForError(candidate, err)
-					mergePruneEvidence(&outcome, providerEvidence)
-					outcomes[index] = outcome
-					continue
-				}
 				outcome.Reason = prunepolicy.WouldRequireConfirmation
 				outcome.Message = "merged worktree has local files or changes and would require confirmation"
 				outcomes[index] = outcome

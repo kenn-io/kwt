@@ -243,7 +243,7 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 		}
 		if check.Disposition == CleanupWorktree {
 			if nested := nestedWorktrees(inventory, activeProbes, req.Path, entry); len(nested) > 0 {
-				return check, nestedRemovalError(req.Path, nested)
+				return check, nestedRemovalError(req.Path, entry, nested)
 			}
 		}
 		if !req.Force || req.Conditions != nil && req.Conditions.RequireClean {
@@ -309,15 +309,33 @@ func keyInside(key, root string) bool {
 	return ancestorErr == nil && rootErr == nil && os.SameFile(ancestorInfo, rootInfo)
 }
 
-func nestedRemovalError(path string, nested []string) *ConditionError {
-	noun, pronoun := "worktree", "it"
+// nestedRemovalError puts the short inner paths first because the dashboard cuts
+// long lines. It names git worktree move because a plain mv leaves Git's
+// registration pointing at the old path.
+func nestedRemovalError(path string, target Entry, nested []string) *ConditionError {
+	shown := make([]string, len(nested))
+	for i, inner := range nested {
+		shown[i] = "'" + relativeInside(inner, path, target.Path) + "'"
+	}
+	pronoun, relation := "it", "it is another worktree"
 	if len(nested) > 1 {
-		noun, pronoun = "worktrees", "them"
+		pronoun, relation = "them", "they are other worktrees"
 	}
 	return &ConditionError{
 		Reason: ReasonNestedWorktree, Path: path,
-		message: fmt.Sprintf("worktree %s contains registered %s %s; remove or move %s first", path, noun, strings.Join(nested, ", "), pronoun),
+		message: fmt.Sprintf("remove %s first, or move %s with git worktree move: %s inside %s", strings.Join(shown, ", "), pronoun, relation, path),
 	}
+}
+
+// relativeInside shortens path against the first root that contains it. A path
+// recorded through a symlink stays absolute.
+func relativeInside(path string, roots ...string) string {
+	for _, root := range roots {
+		if relative, err := filepath.Rel(filepath.FromSlash(root), path); err == nil && filepath.IsLocal(relative) {
+			return relative
+		}
+	}
+	return path
 }
 
 func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entry Entry, conditions RemovalConditions) error {
