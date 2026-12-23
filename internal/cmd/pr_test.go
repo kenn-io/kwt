@@ -3453,26 +3453,54 @@ func TestResolvePRProjectSupportsStableIdentityNameAndPath(t *testing.T) {
 	}
 }
 
-func TestResolvePRProjectRejectsAmbiguousProjectName(t *testing.T) {
+func TestResolvePRProjectRejectsAmbiguousProject(t *testing.T) {
 	acmePath, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	octocatPath, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
+	clonePath, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	cfg := &models.Config{Projects: []models.Project{
 		{Repository: "github.com/acme/widget", Name: "widget", Path: acmePath},
 		{Repository: "github.com/octocat/widget", Name: "Widget", Path: octocatPath},
+		{Repository: "github.com/acme/widget", Name: "clone", Path: clonePath},
 	}}
 
-	_, err = resolvePRProject(cfg, "widget")
-
-	assertPRCode(t, err, pullrequest.CodeRepositoryMismatch)
-	assert.Contains(t, err.Error(), "ambiguous")
+	for _, selector := range []string{"widget", "github.com/acme/widget"} {
+		_, err = resolvePRProject(cfg, selector)
+		assertPRCode(t, err, pullrequest.CodeRepositoryMismatch)
+	}
+	clone, err := resolvePRProject(cfg, clonePath)
+	require.NoError(t, err)
+	assert.Equal(t, clonePath, clone.Path)
 
 	for _, selector := range []string{"github.com/octocat/widget", octocatPath} {
 		project, selectErr := resolvePRProject(cfg, selector)
 		require.NoError(t, selectErr)
 		assert.Equal(t, "github.com/octocat/widget", project.Identity)
 	}
+}
+
+func TestResolvePRProjectPrefersTheAddressAskedFor(t *testing.T) {
+	clone := func(repository string) models.Project {
+		path, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		return models.Project{Repository: repository, Name: "widget", Path: path}
+	}
+	overHTTPSPort, plain := clone("ssh.github.com:443/Acme/Widget"), clone("github.com/acme/widget")
+	cfg := &models.Config{Projects: []models.Project{overHTTPSPort, plain}}
+	for selector, want := range map[string]models.Project{
+		"ssh.github.com:443/acme/widget": overHTTPSPort,
+		"github.com/Acme/Widget":         plain,
+	} {
+		project, err := resolvePRProject(cfg, selector)
+		require.NoError(t, err, selector)
+		assert.Equal(t, want.Path, project.Path, selector)
+	}
+
+	cfg.Projects = append(cfg.Projects, clone("github.com/acme/widget"))
+	_, err := resolvePRProject(cfg, "github.com/acme/widget")
+	assertPRCode(t, err, pullrequest.CodeRepositoryMismatch)
 }
 
 func TestResolvePRProjectPrefersIdentityAndNameOverCallerRelativePaths(t *testing.T) {

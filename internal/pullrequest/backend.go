@@ -208,6 +208,10 @@ func (b *GitBackend) ImportPullRequest(ctx context.Context, pr PullRequest, plan
 				TrustedMergeDrivers: trustedMergeDrivers,
 			}, Identity: shared.IdentityPolicy{FileName: "kwt-generation", Value: planned.Generation},
 		})
+		execution := shared.RepositoryOptions{Path: b.project.Path, Runner: runner}
+		if hint := gitadapter.WorktreeConfigHint(ctx, execution, createErr); hint != "" {
+			createErr = NewError(CodeWorkspaceCreation, createErr.Error()+"\n"+hint, false, createErr)
+		}
 		if created.Path == "" && created.OwnedBranch == "" {
 			return mapSharedChangeRequestError(createErr)
 		}
@@ -356,7 +360,8 @@ func validatePushDestination(
 		) {
 		return errors.New("pull-request push remote targets a different repository")
 	}
-	if strings.EqualFold(pushInfo.Host, sourceInfo.Host) {
+	if strings.EqualFold(pushInfo.Host, sourceInfo.Host) ||
+		EqualRepositoryIdentity(pushInfo.FullPath, sourceInfo.FullPath) {
 		return nil
 	}
 

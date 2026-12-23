@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,7 +52,8 @@ func (g *Git) GetCommonDir() (string, error) {
 		return "", fmt.Errorf("git returned an empty common directory")
 	}
 	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(g.workDir, commonDir)
+		// Git prints the path relative to the resolved working directory.
+		commonDir = filepath.Join(utils.CanonicalPath(g.workDir), commonDir)
 	}
 	return utils.CanonicalPath(commonDir), nil
 }
@@ -177,6 +179,16 @@ func (g *Git) GetRepositoryURL() (string, error) {
 		return "", fmt.Errorf("failed to get repository URL: %w", err)
 	}
 	return strings.TrimSpace(output), nil
+}
+
+// RemotesWithoutOrigin returns the repository's remotes when none of them is
+// called origin, and nothing otherwise.
+func (g *Git) RemotesWithoutOrigin() []string {
+	remotes, err := g.remoteNames()
+	if err != nil || slices.Contains(remotes, "origin") {
+		return nil
+	}
+	return remotes
 }
 
 // GetRecentCommits returns recent commits for a specific path.

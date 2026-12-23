@@ -46,10 +46,9 @@ type PublicService struct {
 }
 
 type requestContext struct {
-	resolver         snapshotResolver
-	config           *config.GlobalSnapshot
-	workingDirectory string
-	environment      []string
+	resolver    snapshotResolver
+	config      *config.GlobalSnapshot
+	environment []string
 }
 
 func NewPublicService(options PublicServiceOptions) *PublicService {
@@ -134,8 +133,7 @@ func (s *PublicService) requestContext(
 	})
 	return requestContext{
 		resolver: resolver, config: snapshot,
-		workingDirectory: workingDirectory,
-		environment:      append([]string(nil), environment...),
+		environment: append([]string(nil), environment...),
 	}, nil
 }
 
@@ -147,7 +145,9 @@ func (s *PublicService) Acquire(
 	if err != nil {
 		return nil, err
 	}
-	request.WorkingDirectory = requestContext.workingDirectory
+	// The connection outlives this request, so it must not keep the caller's
+	// worktree busy. Only resolution depends on the caller's directory.
+	request.WorkingDirectory = s.home
 	request.Environment = requestContext.environment
 	resolveRequest := ResolveRequest{
 		Target: request.Snapshot.LogicalTarget, Compression: request.Snapshot.Compression,
@@ -176,6 +176,9 @@ func (s *PublicService) initializeManager(idleTimeout time.Duration) error {
 	}
 	if s.home == "" {
 		return connectionFailed(errors.New("kwt home is required for SSH lifecycle"))
+	}
+	if err := os.MkdirAll(s.home, 0o700); err != nil {
+		return connectionFailed(err)
 	}
 	managerDirectory, err := newManagerDirectory()
 	if err != nil {

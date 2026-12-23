@@ -24,7 +24,12 @@ import (
 	shared "go.kenn.io/kwt/worktree"
 )
 
-const maxDashboardRepositoryScans = 8
+const (
+	maxDashboardRepositoryScans = 8
+	// Longer than one checkout probe, so a single unresponsive linked worktree
+	// does not hide the rest of its repository.
+	repositoryScanTimeout = 2 * shared.DefaultBacklinkProbeTimeout
+)
 
 type repositoryScanResult struct {
 	entries []Entry
@@ -447,7 +452,13 @@ func (s *currentSource) loadDashboard(
 		ctx context.Context,
 		path string,
 	) ([]Entry, error) {
-		return entriesForRepository(ctx, path, cfg.Projects, protectedNames)
+		entries, err := entriesForRepository(ctx, path, cfg.Projects, protectedNames)
+		if err != nil && ctx.Err() == nil && !shared.IsIncompleteInventory(err) {
+			if entry, ok := unreadableProjectEntry(ctx, path, cfg.Projects, err); ok {
+				return []Entry{entry}, nil
+			}
+		}
+		return entries, err
 	})
 	if err != nil {
 		return nil, nil, err
@@ -471,7 +482,7 @@ func (s *currentSource) loadDashboard(
 			protectedNames,
 		)
 		if loadErr != nil {
-			if errors.Is(loadErr, context.Canceled) || errors.Is(loadErr, context.DeadlineExceeded) {
+			if ctx.Err() != nil {
 				return nil, nil, loadErr
 			}
 			if shared.IsIncompleteInventory(loadErr) {
@@ -484,6 +495,38 @@ func (s *currentSource) loadDashboard(
 		return nil, nil, err
 	}
 	return entries, launchEntries, nil
+}
+
+// unreadableProjectEntry keeps a registered repository that kwt cannot read in
+// the dashboard. It returns false when no repository is left at path.
+func unreadableProjectEntry(
+	ctx context.Context,
+	path string,
+	projects []models.Project,
+	scanErr error,
+) (Entry, bool) {
+	reason := ""
+	if shared.IsBacklinkUnreadable(scanErr) {
+		reason = shared.BacklinkUnreadableReason(scanErr)
+	} else {
+		reason = discovery.UnreadableRepositoryReason(ctx, path, scanErr)
+	}
+	if reason == "" {
+		return Entry{}, false
+	}
+	info, _ := internalworktree.RepositoryInfoFromLocalPath(path)
+	for _, project := range projects {
+		if project.Path != path {
+			continue
+		}
+		if stored, ok := repositoryurl.CanonicalRepositoryInfo(project.Repository); ok {
+			info = stored
+		}
+		break
+	}
+	return modelEntry(models.Worktree{
+		Path: path, IsMain: true, Unreadable: true, UnreadableReason: reason,
+	}, "", info), true
 }
 
 func scanRepositories(
@@ -531,10 +574,23 @@ func entriesForRepository(
 	path string,
 	projects []models.Project,
 	protectedNames []string,
-) ([]Entry, error) {
+) (entries []Entry, err error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil
 	}
+	callerCtx := ctx
+	ctx, cancel := context.WithTimeout(callerCtx, repositoryScanTimeout)
+	defer cancel()
+	defer func() {
+		if err == nil || ctx.Err() == nil || callerCtx.Err() != nil {
+			return
+		}
+		// Drop the cause: only this repository timed out, not the inventory.
+		waitErr, _ := lockWaitDetails(err, nil)
+		err = &shared.BacklinkUnreadableError{Path: path, Reason: formatLockWaitMessage(
+			fmt.Sprintf("repository did not respond within %s", repositoryScanTimeout), waitErr,
+		)}
+	}()
 	g := git.NewForInventory(ctx, path, protectedNames)
 	repo, err := g.WorktreeRepository(ctx, nil)
 	if err != nil {
@@ -550,7 +606,7 @@ func entriesForRepository(
 		return nil, err
 	}
 	repositoryURL, _ := g.GetRepositoryURL()
-	entries := make([]Entry, 0, len(worktrees))
+	entries = make([]Entry, 0, len(worktrees))
 	for _, worktree := range worktrees {
 		entries = append(entries, modelEntry(worktree, repositoryURL, info))
 	}
@@ -612,7 +668,7 @@ func publishedProjectRegistrations(
 		if registration.Persisted.Path == "" || registration.Effective.Path == "" {
 			continue
 		}
-		identity, err := resolveProjectIdentity(ctx, registration, protectedNames...)
+		identity, err := publishedProjectIdentity(ctx, registration, protectedNames...)
 		if err != nil {
 			continue
 		}

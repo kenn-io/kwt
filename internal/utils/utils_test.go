@@ -361,3 +361,11 @@ func TestPlatformPathKeyPreservesUnixBackslashes(t *testing.T) {
 		)
 	}
 }
+
+func TestQuotePowerShellPathPreservesQuoteCharacters(t *testing.T) {
+	path := `C:\worktrees\owner's ‘left’ ‚low‛ $(echo untouched)`
+	want := `'C:\worktrees\owner''s ‘‘left’’ ‚‚low‛‛ $(echo untouched)'`
+	if got := quotePowerShellPath(path); got != want {
+		t.Errorf("quotePowerShellPath() = %s, want %s", got, want)
+	}
+}

@@ -2,6 +2,7 @@ package maintenance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -310,7 +311,10 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	i.classifyMissingProjects(reports, missingProjects, inventoryComplete)
 
 	for _, report := range reports {
-		i.classifyRepository(report, claims)
+		i.classifyRepository(ctx, report, claims)
+	}
+	if err := ctx.Err(); err != nil {
+		return Report{}, err
 	}
 	i.classifyRegistry(reports, liveRepositoryIdentities, knownUnreadable)
 
@@ -528,11 +532,17 @@ func (i *Inspector) classifyMissingProjects(
 			continue
 		}
 		identity, ok := repairableProjectIdentity(registration.Persisted.Repository)
+		// These commands match the stored path exactly.
+		quotedPath := utils.QuoteShellPath(registration.Persisted.Path)
 		if !ok {
+			remediation := "Update or remove this project registration manually, then rerun kwt doctor."
+			if repositoryurl.IsLocalFallbackIdentity(registration.Persisted.Repository) {
+				remediation = fmt.Sprintf("If the repository moved, run kwt projects recover %s --to <new-path>. If its new folder is already registered or the repository is gone, run kwt projects remove %s.", quotedPath, quotedPath)
+			}
 			addFinding(report, Finding{
 				Code: ProjectUnreachable, Severity: SeverityError, Path: project.Path,
 				Message:     "configured project is absent and its stored repository identity is not safe for automatic matching",
-				Remediation: "Update or remove this project registration manually, then rerun kwt doctor.",
+				Remediation: remediation,
 			})
 			continue
 		}
@@ -595,13 +605,17 @@ func (i *Inspector) classifyMissingProjects(
 			})
 		default:
 			paths := make([]string, 0, len(matches))
+			remediation := fmt.Sprintf("If you no longer need this registration, run kwt projects remove %s.", quotedPath)
 			for _, match := range matches {
 				paths = append(paths, match.root)
+				if _, registered := registeredProjectPaths[pathKey(match.root)]; !registered {
+					remediation = fmt.Sprintf("If the repository moved, run kwt projects recover %s --to <new-path>. Otherwise, run kwt projects remove %s.", quotedPath, quotedPath)
+				}
 			}
 			addFinding(report, Finding{
 				Code: AmbiguousProjectRelocation, Severity: SeverityError, Path: project.Path,
 				Message:     "configured project path is absent and multiple matching live repositories were found",
-				Remediation: "Choose the intended repository path and update the project registration manually.",
+				Remediation: remediation,
 				Evidence: map[string]string{
 					"old_path": project.Path, "candidate_paths": strings.Join(paths, "\n"),
 				},
@@ -624,9 +638,11 @@ func repairableProjectIdentity(raw string) (string, bool) {
 }
 
 func (i *Inspector) classifyRepository(
+	ctx context.Context,
 	report *RepositoryReport,
 	claims map[string][]string,
 ) {
+	var blockedBy string
 	for _, inspection := range report.Worktrees {
 		if inspection.Unreadable {
 			message := "worktree path could not be read"
@@ -647,6 +663,12 @@ func (i *Inspector) classifyRepository(
 				Message:     fmt.Sprintf("worktree path could not be inspected: %v", statErr),
 				Remediation: "Restore filesystem access and rerun kwt doctor.",
 			})
+			continue
+		}
+		if inspection.StaleGitDir != "" {
+			if !classifyReplacedRegistration(ctx, report, inspection, claims) && blockedBy == "" {
+				blockedBy = filepath.FromSlash(inspection.Path)
+			}
 			continue
 		}
 		if inspection.GitDirError != "" {
@@ -711,6 +733,151 @@ func (i *Inspector) classifyRepository(
 			})
 		}
 	}
+	if blockedBy == "" {
+		return
+	}
+	// Git's repair rewrites the .git file at every recorded path, so a kept
+	// record of another repository's checkout blocks it for the whole repository.
+	for i := range report.Findings {
+		finding := &report.Findings[i]
+		if finding.Code == BrokenWorktreeBacklink && finding.Fixable {
+			finding.Fixable = false
+			finding.Remediation = fmt.Sprintf("Resolve the finding for %s, then run kwt doctor --fix to repair this backlink.", blockedBy)
+		}
+	}
+}
+
+// classifyReplacedRegistration handles a path another repository took over. The
+// registration is stale unless a checkout moved elsewhere still links to it. It
+// reports whether doctor can remove the record.
+func classifyReplacedRegistration(
+	ctx context.Context,
+	report *RepositoryReport,
+	inspection shared.Entry,
+	claims map[string][]string,
+) bool {
+	if claimants := claims[pathKey(inspection.StaleGitDir)]; len(claimants) != 0 {
+		addFinding(report, Finding{
+			Code: AmbiguousWorktreeBacklink, Severity: SeverityError, Path: inspection.Path,
+			Message:     "another repository's checkout is at the recorded path, and a different path still uses the Git worktree administrative record",
+			Remediation: "Choose where the worktree of this repository belongs, repair or remove the conflicting copy manually, then rerun kwt doctor.",
+			Evidence:    map[string]string{"claimants": strings.Join(claimants, ",")},
+		})
+		return false
+	}
+	finding := Finding{
+		Code: ReplacedWorktreeRegistration, Severity: SeverityWarning, Path: inspection.Path,
+		Message:     "Git records a worktree path that now holds another repository's checkout",
+		Remediation: "Run kwt doctor --fix to remove the stale Git administrative record. The files at the path are kept.",
+		Fixable:     true,
+		Evidence: map[string]string{
+			"git_dir": inspection.StaleGitDir, "current_target": inspection.DotGitTarget,
+		},
+	}
+	info, err := os.Lstat(inspection.Path)
+	switch {
+	case err != nil:
+		finding.Fixable = false
+		finding.Message = fmt.Sprintf("worktree path could not be inspected: %v", err)
+		finding.Remediation = "Restore filesystem access and rerun kwt doctor."
+	case inspection.StaleInside != "":
+		// Without the record, removing the containing worktree would delete
+		// the other repository's files.
+		finding.Fixable = false
+		finding.Message = "Git records a worktree path that now holds another repository's checkout inside another worktree. kwt keeps the record because it protects the checkout's files from removal"
+		finding.Remediation = fmt.Sprintf("Move the other repository's checkout out of %s, with git worktree move if it is a linked worktree, then rerun kwt doctor.", inspection.StaleInside)
+		finding.Evidence["containing_worktree"] = inspection.StaleInside
+	case info.Mode()&os.ModeSymlink != 0:
+		finding.Fixable = false
+		finding.Message = "Git records a worktree path that is now a symbolic link to another repository's checkout"
+		finding.Remediation = "Remove the symbolic link if it is no longer needed, then rerun kwt doctor."
+	case inspection.Locked:
+		finding.Fixable = false
+		finding.Message = "Git records a locked worktree at a path that now holds another repository's checkout"
+		finding.Remediation = fmt.Sprintf("From %s, run git worktree unlock for this path if its record is no longer needed, then rerun kwt doctor.", report.Root)
+	}
+	if err == nil {
+		keepUnsavedRecord(ctx, report.Root, inspection.StaleGitDir, &finding)
+	}
+	addFinding(report, finding)
+	return finding.Fixable
+}
+
+// keepUnsavedRecord makes the finding manual when the record at gitDir is in use
+// or holds work. It puts keeping the work before any advice the finding already
+// gives, because that advice can empty the recorded path, and a later repair then
+// deletes the record as an ordinary missing worktree.
+func keepUnsavedRecord(ctx context.Context, root, gitDir string, finding *Finding) {
+	deleteRecord := fmt.Sprintf("delete the record directory %s and rerun kwt doctor. Do not delete the worktree path, because it belongs to the other repository.", gitDir)
+	if finding.Fixable && usesReftable(gitDir) {
+		finding.Fixable = false
+		finding.Message += ". The repository uses the reftable format, where kwt cannot lock the record"
+		finding.Remediation = "If no moved worktree uses the record, " + deleteRecord
+	}
+	for _, name := range recordLocks {
+		lock := filepath.Join(gitDir, name)
+		if _, err := os.Lstat(lock); finding.Fixable && !errors.Is(err, os.ErrNotExist) {
+			finding.Fixable = false
+			finding.Message += ". A Git command may still be using the record"
+			finding.Remediation = fmt.Sprintf("Let that command finish, or delete %s if none is running. Then rerun kwt doctor.", lock)
+			return
+		}
+	}
+	unsaved, err := unsavedRegistrationState(ctx, root, gitDir)
+	if err != nil {
+		finding.Fixable = false
+		finding.Message += fmt.Sprintf(". The record could not be checked for unsaved work: %v", err)
+		finding.Remediation = "Leave the path and the record unchanged until this problem is fixed, then rerun kwt doctor."
+		return
+	}
+	if unsaved == "" {
+		return
+	}
+	discard := "follow this step. " + finding.Remediation
+	if finding.Fixable {
+		discard = deleteRecord
+	}
+	finding.Fixable = false
+	finding.Message += ". The record has " + unsaved
+	// Reconnecting keeps the whole index, including merge conflicts, and HEAD.
+	finding.Remediation = fmt.Sprintf(
+		"To keep this work, write the path of a .git file to %s. Use the one in the original worktree if you moved it, or one in an empty folder that contains \"gitdir: %s\". If you do not need the work, %s",
+		filepath.Join(gitDir, "gitdir"), gitDir, discard,
+	)
+}
+
+// unsavedRegistrationState names work that exists nowhere outside the stale
+// record at gitDir. Its checkout may have been moved where doctor cannot find it,
+// and the index and a detached HEAD live only in the record. The result is empty
+// when a branch, tag, or remote ref can rebuild both.
+func unsavedRegistrationState(ctx context.Context, root, gitDir string) (string, error) {
+	git := gitadapter.NewForInventory(ctx, root, nil)
+	head, err := git.RunCommand("--git-dir="+gitDir, "rev-parse", "--symbolic-full-name", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	staged, err := git.RunCommand(
+		"--git-dir="+gitDir, "diff-index", "--cached", "--name-only", "--ignore-submodules=none", "HEAD", "--",
+	)
+	if err != nil {
+		return "", err
+	}
+	var unsaved []string
+	if staged != "" {
+		unsaved = append(unsaved, "staged changes")
+	}
+	if !strings.HasPrefix(head, "refs/heads/") {
+		holder, err := git.RunCommand(
+			"--git-dir="+gitDir, "for-each-ref", "--count=1", "--contains=HEAD", "refs/heads", "refs/tags", "refs/remotes",
+		)
+		if err != nil {
+			return "", err
+		}
+		if holder == "" {
+			unsaved = append(unsaved, "a detached commit")
+		}
+	}
+	return strings.Join(unsaved, " and "), nil
 }
 
 func (i *Inspector) classifyRegistry(
@@ -727,6 +894,10 @@ func (i *Inspector) classifyRegistry(
 			byIdentity[identity] = append(byIdentity[identity], report)
 		}
 		for _, inspection := range report.Worktrees {
+			// The repository that owns the checkout answers for this path.
+			if inspection.StaleGitDir != "" {
+				continue
+			}
 			key := pathKey(inspection.Path)
 			byPath[key] = report
 			inspectionByPath[key] = inspection
@@ -1126,13 +1297,9 @@ func (i *Inspector) inspectRepositoryContext(ctx context.Context, path string) (
 	if err != nil {
 		return RepositorySnapshot{}, err
 	}
-	commonDir, err := g.RunCommand("rev-parse", "--git-common-dir")
+	commonDir, err := g.GetCommonDir()
 	if err != nil {
 		return RepositorySnapshot{}, err
-	}
-	commonDir = strings.TrimSpace(commonDir)
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(path, commonDir)
 	}
 	repo, err := g.WorktreeRepository(ctx, nil)
 	if err != nil {
@@ -1184,7 +1351,7 @@ func (i *Inspector) inspectRepositoryContext(ctx context.Context, path string) (
 	}
 	liveIdentities := make(map[string]string)
 	for _, inspection := range worktrees {
-		if inspection.Unreadable || !inspection.Exists {
+		if inspection.Unreadable || !inspection.Exists || inspection.StaleGitDir != "" {
 			continue
 		}
 		remote, remoteErr := gitadapter.NewWithContext(ctx, inspection.Path).GetRepositoryURL()
@@ -1197,7 +1364,7 @@ func (i *Inspector) inspectRepositoryContext(ctx context.Context, path string) (
 		}
 	}
 	return RepositorySnapshot{
-		Root: root, CommonDir: utils.CanonicalPath(commonDir),
+		Root: root, CommonDir: commonDir,
 		RepositoryIdentity: identity, LiveRepositoryIdentities: liveIdentities,
 		Worktrees: worktrees,
 	}, nil

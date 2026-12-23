@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -1227,6 +1228,14 @@ func prepareGuardedPRImportProject(
 		expectedIdentity,
 		prImportExpectedRepository,
 	) {
+		if err == nil && urlutil.IsLocalFallbackIdentity(expected.Persisted.Repository) &&
+			!urlutil.IsLocalFallbackIdentity(expectedIdentity) {
+			return pullrequest.Project{}, service.NewError(
+				service.RegistrationChanged,
+				"the project gained a remote after it was registered; run kwt projects add for its folder again",
+				true, nil, nil,
+			)
+		}
 		return pullrequest.Project{}, changedPRImportRegistration(err)
 	}
 
@@ -1235,7 +1244,7 @@ func prepareGuardedPRImportProject(
 		return pullrequest.Project{}, err
 	}
 	if !samePRPath(selected.Path, expected.Effective.Path) ||
-		!lifecycle.EqualProjectIdentity(selected.Identity, expectedIdentity) {
+		!pullrequest.EqualRepositoryIdentity(selected.Identity, expectedIdentity) {
 		return pullrequest.Project{}, changedPRImportRegistration(nil)
 	}
 	selected.Identity = expectedIdentity
@@ -1443,12 +1452,27 @@ func resolvePRProject(cfg *models.Config, selector string) (pullrequest.Project,
 		return validatePRProject(pullrequest.Project{Identity: info.FullPath, Name: info.Repository, Path: mainPath})
 	}
 
+	var identityMatches []models.Project
 	for _, candidate := range cfg.Projects {
 		identity := publishableProjectRepository(candidate)
 		if pullrequest.EqualRepositoryIdentity(selector, identity) {
 			candidate.Repository = identity
-			return prProjectFromModel(candidate)
+			identityMatches = append(identityMatches, candidate)
 		}
+	}
+	// GitHub's SSH addresses match too, so prefer the address that was asked for.
+	if exact := slices.DeleteFunc(slices.Clone(identityMatches), func(candidate models.Project) bool {
+		return !strings.EqualFold(selector, candidate.Repository)
+	}); len(exact) == 1 {
+		identityMatches = exact
+	}
+	if len(identityMatches) == 1 {
+		return prProjectFromModel(identityMatches[0])
+	}
+	if len(identityMatches) > 1 {
+		return pullrequest.Project{}, pullrequest.NewError(
+			pullrequest.CodeRepositoryMismatch,
+			fmt.Sprintf("several registered projects match %q; select one by path", selector), false, nil)
 	}
 	var nameMatches []models.Project
 	for _, candidate := range cfg.Projects {
@@ -1505,11 +1529,18 @@ func prProjectFromModel(project models.Project) (pullrequest.Project, error) {
 }
 
 func validatePRProject(project pullrequest.Project) (pullrequest.Project, error) {
-	info, ok := urlutil.CanonicalRepositoryInfo(project.Identity)
+	info, ok := urlutil.CanonicalRepositoryInfo(urlutil.NormalizeGitHubAuthority(project.Identity))
 	if !ok || !strings.EqualFold(info.Host, "github.com") {
+		message := fmt.Sprintf("project %q is not a supported github.com repository", project.Identity)
+		if hint := pullrequest.SSHAliasHint(project.Identity); hint != "" {
+			message += ". " + hint
+		} else if urlutil.IsPathFallbackIdentity(project.Identity) && project.Path != "" {
+			if missing := missingOriginMessage(gitadapter.New(project.Path)); missing != "" {
+				message = missing
+			}
+		}
 		return pullrequest.Project{}, pullrequest.NewError(
-			pullrequest.CodeUnsupportedProvider,
-			fmt.Sprintf("project %q is not a supported github.com repository", project.Identity), false, nil)
+			pullrequest.CodeUnsupportedProvider, message, false, nil)
 	}
 	project.Identity = pullrequest.NormalizeRepositoryIdentity(info.FullPath)
 	if strings.TrimSpace(project.Path) == "" {

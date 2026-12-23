@@ -3,6 +3,8 @@ package status
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -129,6 +131,15 @@ func (s *inspectionService) inspect(
 		return InspectionResult{}, contextErr
 	}
 	if err != nil {
+		if _, statErr := os.Stat(request.Path); errors.Is(statErr, os.ErrNotExist) {
+			return InspectionResult{}, service.NewError(
+				service.NotFound,
+				fmt.Sprintf("worktree path does not exist: %q", request.Path),
+				false,
+				nil,
+				err,
+			)
+		}
 		var typed *service.Error
 		if errors.As(err, &typed) {
 			return InspectionResult{}, err

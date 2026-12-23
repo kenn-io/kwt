@@ -92,8 +92,9 @@ that neither acquires the mutation lock nor initializes generation files. A
 bare repository's primary path is its bare root, or `main` beside `.bare`; it is
 never empty. A Git directory named `.git` reports its parent even when bare,
 matching `git worktree list` and kwt's project registration; this is intended
-(`internal/git/git_test.go::TestBareRepositoryInventory`). Default-base selection stays within the Git 2.20 baseline, so do
-not route it through `worktree list --expire`.
+(`internal/git/git_test.go::TestBareRepositoryInventory`). Default-base selection
+and branch listing stay within the Git 2.20 baseline, so do not route them through
+`Inspect` or `worktree list --expire`.
 
 Removal claims receive cleanup effects before committing registry changes.
 A removed registration permits registry cleanup even if checkout files remain;
@@ -147,6 +148,18 @@ For a recorded path replaced by another repository, use the held scope's
 `InspectRegistration` and `PruneRegistration`: stale cleanup removes only that
 administrative entry, preserving replacement files and unrelated registrations.
 Symlink paths never authorize registration cleanup.
+
+`List` omits a linked registration whose path another repository verifiably
+owns, so no command can reach that checkout through this repository. `Inspect`
+reports it in `Entry.StaleGitDir`, and doctor prunes it unless
+`Entry.StaleInside` names a containing worktree: removal refuses to delete a
+nested checkout only while its registration exists. Doctor also keeps a record
+that may hold the only copy of staged changes or a detached commit, and every
+record in a reftable repository, where `HEAD.lock` does not stop Git. A `.git`
+file or symbolic link that names another repository does not prove ownership: the
+other repository must name the checkout in return. A mismatch without that proof,
+or one at the primary checkout, still fails the listing. Remove a replaced record
+with `PruneReplaced`, which probes other checkouts before it takes the lock.
 
 Use `ObserveRegistration` for advisory repository selection before acquiring a
 scope. It reads an optional marker without creating one or taking another lock;

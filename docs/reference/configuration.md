@@ -23,6 +23,25 @@ the platform config directory automatically. To move an existing installation,
 stop other kwt processes and copy its `registry.json` into `KWT_HOME` before
 running kwt with the new home. Do not combine two registry files.
 
+kwt works without a global file: it uses the settings below, plus the `grid` and
+`focus` layout presets. Reading configuration never creates or changes the
+file. A setting that the file leaves out uses its default. The built-in layout
+presets are the exception: they apply only when there is no file.
+
+Commands that change configuration, such as `kwt config set`,
+`kwt projects add`, `kwt workspace add` and `kwt add`, create or rewrite the
+file. They keep every setting, including ones kwt does not know, but they drop
+comments and may reorder keys. When the file has a syntax error, they stop and
+leave it unchanged.
+
+`kwt config set` also refuses a value that does not fit the setting, such as a
+duration without a unit or a global `layouts.default` without a matching preset.
+It does not set tables or lists, or the `projects`, `workspaces` and
+`pull_request` sections. With `--local` it refuses the global-only sections and
+a symlinked `.kwt.toml`. Changing `.kwt.toml` makes it untrusted, so
+run `kwt config trust` afterwards. `kwt config get` fails when a setting has no
+value, and says whether the setting is unset or unknown.
+
 The global file is the source of truth for worktree naming, tmux layouts, agent
 commands, repository setup rules, and the known project registry.
 
@@ -87,6 +106,13 @@ literal template text, preserving Go template variables inside actions.
 Global `naming.sanitize_chars` replacement values expand before branch
 sanitization.
 
+Each `naming.sanitize_chars` key is literal, case-sensitive text, so `"."`
+replaces dots and `"X"` leaves `x` alone. Rules in the global file replace the
+two defaults. Rules in a trusted `.kwt.toml` add to the global rules and win
+when both name the same text. To set one from the command line, put the text
+after the setting name: `kwt config set naming.sanitize_chars.. -` replaces dots
+with dashes.
+
 Daemon and SSH lifecycle policy is global-only. Repository-local `.kwt.toml`
 files never control daemon lifetime, replacement, connection persistence, or
 authority. `daemon.idle_timeout`
@@ -145,9 +171,9 @@ without opening the dashboard by running `kwt projects add <path> --json`.
 They can unregister that metadata with `kwt projects remove <path> --json`;
 the command never deletes repository, worktree, or tmux-session data. The
 project registry is structured metadata, so `kwt config set projects ...`
-refuses direct scalar writes that would corrupt it. On startup, kwt also
-repairs the historical string-encoded empty value `projects = '[]'` to the
-canonical empty array. Other malformed project values still fail validation.
+refuses direct scalar writes that would corrupt it. kwt reads the historical
+string-encoded value `projects = '[]'` as an empty list. Other malformed project
+values still fail validation.
 
 Project entries are discovery metadata, not worktree-creation policy:
 
@@ -213,7 +239,7 @@ creates a new branch and worktree:
 [[repository_settings]]
 repository = "~/code/myapp"
 basedir = "./worktrees"
-copy_files = ["templates/.env.example"]
+copy_files = ["config/local.toml", ".vscode"]
 setup_commands = [
   "npm install",
   'printf "branch=%s\npath=%s\n" "{{.Branch}}" "{{.Path}}" > .worktree-info',
@@ -246,9 +272,38 @@ spaces. `repository` may also be a glob such as `**/acme/widget`; trusted
 repository-local glob selectors remain repository selectors rather than being
 resolved as paths beneath that repository.
 
-`copy_files` never copies `.git` and writes only inside the new worktree. If a
-symlink in the new worktree leads a match outside it, kwt skips that file and
-prints a warning.
+kwt prints each setup command when it starts and streams its output to stderr. A
+failing command is a warning, and the remaining commands still run. kwt goes on
+as soon as the command itself exits, so a server started with `&` keeps running
+and does not hold up `kwt add`. If a script captures kwt's stderr through a pipe,
+redirect that server's output, or the pipe stays open until the server stops.
+The dashboard hides setup output and shows only what failed or was skipped. When
+a command fails, the message names a private log in `$KWT_HOME/cache` with the
+output of that setup run. kwt keeps the log until you delete it.
+
+`copy_files` takes paths and glob patterns from the root of the primary checkout.
+A matching folder is copied with everything in it, so `*` and `.*` also bring
+whole folders such as `node_modules` or `.venv`. Copied files keep their
+executable bits. kwt prints a warning for a pattern that matches nothing and for
+a match that is not a regular file, such as a named pipe. Wildcards and folder
+copies do not follow links to folders; name the link itself, as in
+`copy_files = ["shared-config"]`, to copy what it leads to. That works only for a
+link that Git does not track. A tracked link is already in the new worktree, so
+name the folder it leads to instead.
+
+These are never copied, and kwt prints no message for them:
+
+- Files that Git tracks in the new worktree. They keep the version from the
+  branch you started from.
+- The `.git` at the top of the primary checkout, and everything below it.
+- Other worktrees of the same repository, such as those under `./worktrees`,
+  even when a link leads into them.
+
+A bare repository has no checkout to copy from, so kwt prints a warning and
+copies nothing.
+
+kwt writes only inside the new worktree. If a symlink in the new worktree leads a
+match outside it, kwt skips that file and prints a warning.
 
 With `kwt add -b --take`, kwt copies `copy_files` from the primary checkout,
 then applies the selected changes, then runs `setup_commands`. If a copy changes
