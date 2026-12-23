@@ -2089,9 +2089,10 @@ exact. If `t7` disappears, `kwt herdr kill t7` fails even if another terminal
 has the identifier `build-t70`. Other text matches a case-insensitive substring
 of the identifier, context, or name. Use `kwt herdr attach --pattern t7` to
 search those fields even when an address `t7` exists. An exact
-identifier or name wins over an exact context, which wins over a partial match,
-even if only the weaker match is live. Among equally good matches, there must be
-only one, or only one that is still live: after you restart `dev` under the same
+identifier or name wins over any other match, even if only the other one is
+live. An exact context counts like a partial match, because many terminals share
+one. Among equally good matches, there must be only one, or only one that is
+still live: after you restart `dev` under the same
 identifier, `kwt herdr kill dev` stops the running one and leaves the finished
 record. Otherwise the error lists each match with its state.
 

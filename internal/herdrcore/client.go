@@ -304,7 +304,8 @@ func missingAddressError(address string) error {
 
 // Resolve never falls back from a stale Core address to a label match.
 // With patternOnly, even an address searches just identifiers, contexts and names.
-// An exact match wins over a partial one, even when only the partial one is live.
+// An exact identifier or name wins over any other match, even a live one. An
+// exact context does not, because many terminals share the default contexts.
 // Among equally good matches, the only live one wins.
 func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal, error) {
 	if pattern == "" {
@@ -321,15 +322,17 @@ func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal,
 		}
 	}
 	var matches, live []*Terminal
-	best := 1
+	pattern = strings.ToLower(pattern)
+	foundExact := false
 	for i := range terminals {
 		terminal := &terminals[i]
-		rank := terminal.matchRank(pattern)
-		if rank < best {
+		identifier, name := strings.ToLower(terminal.Identifier()), strings.ToLower(terminal.Name)
+		exact := identifier == pattern || name == pattern
+		if !exact && (foundExact || !strings.Contains(identifier, pattern) && !strings.Contains(name, pattern) && !strings.Contains(strings.ToLower(terminal.Context()), pattern)) {
 			continue
 		}
-		if rank > best {
-			matches, live, best = nil, nil, rank
+		if exact && !foundExact {
+			matches, live, foundExact = nil, nil, true
 		}
 		matches = append(matches, terminal)
 		if !terminal.Finished() {
@@ -353,22 +356,6 @@ func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal,
 		fmt.Fprintf(&list, "\n  %s %q (%s)", terminal.Address, terminal.Identifier(), state)
 	}
 	return nil, fmt.Errorf("multiple Core terminals match %q:%s\nnarrow the pattern or use an exact address from 'kwt herdr list --all' without --pattern", pattern, list.String())
-}
-
-// matchRank orders case-insensitive matches; zero means none. Many terminals
-// share a context, so an exact context ranks below an exact identifier or name.
-func (t Terminal) matchRank(pattern string) int {
-	pattern = strings.ToLower(pattern)
-	identifier, sessionContext, name := strings.ToLower(t.Identifier()), strings.ToLower(t.Context()), strings.ToLower(t.Name)
-	switch {
-	case identifier == pattern || name == pattern:
-		return 3
-	case sessionContext == pattern:
-		return 2
-	case strings.Contains(identifier, pattern) || strings.Contains(sessionContext, pattern) || strings.Contains(name, pattern):
-		return 1
-	}
-	return 0
 }
 
 // CheckAttach rejects direct attachment to a protected workspace.

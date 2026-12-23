@@ -422,6 +422,7 @@ func TestResolveExactAddressWinsAndAmbiguityFails(t *testing.T) {
 		{"pending may still start", []Terminal{live, pending}, ""},
 		{"none live", []Terminal{finished, finished}, ""},
 		{"exact finished over partial live", []Terminal{finished, {Name: "dev-server", State: "live"}}, "t1"},
+		{"shared context is not exact", []Terminal{{Name: "web", State: "live", Labels: map[string]string{labelContext: "dev"}}, {Name: "dev-server", State: "live"}}, ""},
 		{"exact name over shared context", []Terminal{finished, {Name: "web", State: "live", Labels: map[string]string{labelContext: "dev"}}}, "t1"},
 	} {
 		for i := range tc.matches {
