@@ -86,18 +86,20 @@ func LoadTrustedMergeDrivers() ([]string, error) {
 
 func readGlobalViper(path string) (*viper.Viper, error) {
 	current := viper.New()
-	return current, readGlobalInto(current, path)
+	_, err := readGlobalInto(current, path)
+	return current, err
 }
 
-func readGlobalInto(target *viper.Viper, path string) error {
+func readGlobalInto(target *viper.Viper, path string) (unknown []string, err error) {
 	data, err := readGlobalData(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := loadGlobalSettings(target, data); err != nil {
-		return fmt.Errorf("failed to read config %s: %w", path, err)
+	unknown, err = loadGlobalSettings(target, data)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read config %s: %w", path, err)
 	}
-	return nil
+	return unknown, nil
 }
 
 // writeConfigFile replaces a config file atomically. It follows a symlink to

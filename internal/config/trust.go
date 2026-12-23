@@ -204,27 +204,6 @@ func computeSHA256(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// normalizeConfigPath returns the absolute, symlink-resolved path for a local config file.
-// Returns an error if the resolved target is not a regular file (directory / FIFO / socket / device).
-func normalizeConfigPath(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("abs path %s: %w", path, err)
-	}
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", fmt.Errorf("resolve symlinks %s: %w", abs, err)
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return "", fmt.Errorf("stat %s: %w", resolved, err)
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file (mode %s)", resolved, info.Mode())
-	}
-	return resolved, nil
-}
-
 // isStdinInteractive reports whether stdin is attached to a terminal.
 func isStdinInteractive() bool {
 	return term.IsTerminal(int(os.Stdin.Fd()))

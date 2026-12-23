@@ -31,7 +31,52 @@ type configDocument map[string]any
 func parseConfigDocument(data []byte) (configDocument, error) {
 	document := map[string]any{}
 	err := toml.Unmarshal(data, &document)
+	if syntax, ok := errors.AsType[*toml.DecodeError](err); ok {
+		line, _ := syntax.Position()
+		err = fmt.Errorf("line %d: %w", line, err)
+	}
 	return document, err
+}
+
+// inspect returns the keys kwt does not know, sorted. It fails on a duration
+// without a unit: a bare number would be read as nanoseconds.
+func (d configDocument) inspect() ([]string, error) {
+	unknown := map[string]bool{}
+	var visit func(path string, value any, kind reflect.Type) error
+	visit = func(path string, value any, kind reflect.Type) error {
+		switch {
+		case kind == reflect.TypeFor[time.Duration]():
+			valid := value == int64(0)
+			if text, ok := value.(string); ok {
+				_, err := time.ParseDuration(text)
+				valid = err == nil
+			}
+			if !valid {
+				return fmt.Errorf(`%s must be a duration with a unit, for example "30s", not %#v`, path, value)
+			}
+		case kind.Kind() == reflect.Slice:
+			entries, _ := value.([]any)
+			for _, entry := range entries {
+				if err := visit(path, entry, kind.Elem()); err != nil {
+					return err
+				}
+			}
+		case kind.Kind() == reflect.Struct:
+			table, _ := value.(map[string]any)
+			for name, child := range table {
+				key := strings.TrimPrefix(path+"."+name, ".")
+				childKind := fieldKind(kind, name)
+				if childKind == nil {
+					unknown[key] = true
+				} else if err := visit(key, child, childKind); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	err := visit("", map[string]any(d), reflect.TypeFor[models.Config]())
+	return slices.Sorted(maps.Keys(unknown)), err
 }
 
 // spelling returns the key that table already uses for name, ignoring case as
@@ -162,9 +207,18 @@ func resolveSetting(key string) (setting, error) {
 	return resolved, nil
 }
 
+// pullRequestSettings is the one section that LoadTrustedMergeDrivers reads
+// instead of models.Config, so that a mistake in it stops only imports.
+type pullRequestSettings struct {
+	TrustedMergeDrivers []string `mapstructure:"trusted_merge_drivers"`
+}
+
 func fieldKind(owner reflect.Type, name string) reflect.Type {
 	if owner == nil {
 		return nil
+	}
+	if owner == reflect.TypeFor[models.Config]() && strings.EqualFold(name, "pull_request") {
+		return reflect.TypeFor[pullRequestSettings]()
 	}
 	for field := range owner.Fields() {
 		if tag := field.Tag.Get("mapstructure"); tag != "-" && strings.EqualFold(tag, name) {
@@ -219,6 +273,11 @@ func applySetting(document configDocument, key, text string, check func([]byte) 
 	value, err := resolved.parseValue(key, text)
 	if err != nil {
 		return err
+	}
+	if strings.EqualFold(key, "naming.template") {
+		if _, err := worktreetemplate.New(text, nil); err != nil {
+			return err
+		}
 	}
 	checkDocument := func(d configDocument) error {
 		data, err := toml.Marshal(d)
@@ -304,12 +363,17 @@ func localSetting(target, local *viper.Viper, key string) any {
 	return merged
 }
 
-// loadGlobalSettings loads a global config file into target. Values that an
-// older kwt wrote, or that were left blank, yield to the defaults.
-func loadGlobalSettings(target *viper.Viper, data []byte) error {
+// loadGlobalSettings loads a global config file into target and returns the
+// keys kwt does not know. Values that an older kwt wrote, or that were left
+// blank, yield to the defaults.
+func loadGlobalSettings(target *viper.Viper, data []byte) ([]string, error) {
 	settings, err := parseConfigDocument(data)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	unknown, err := settings.inspect()
+	if err != nil {
+		return nil, err
 	}
 	if name := spelling(settings, "projects"); settings[name] == encodedEmptyList {
 		delete(settings, name)
@@ -326,7 +390,7 @@ func loadGlobalSettings(target *viper.Viper, data []byte) error {
 	if text, ok := naming[name].(string); ok && strings.TrimSpace(text) == legacyDefaultNamingTemplate {
 		delete(naming, name)
 	}
-	return loadSettings(target, settings)
+	return unknown, loadSettings(target, settings)
 }
 
 // readGlobalData returns the global config file, or the starter config when
@@ -349,7 +413,7 @@ func SetGlobal(key, value string) error {
 		func(document configDocument) (bool, error) {
 			if err := applySetting(document, key, value, func(data []byte) error {
 				global := viper.New()
-				if err := loadGlobalSettings(global, data); err != nil {
+				if _, err := loadGlobalSettings(global, data); err != nil {
 					return err
 				}
 				applyGlobalDefaults(global)
@@ -364,34 +428,28 @@ func SetGlobal(key, value string) error {
 	return err
 }
 
-// checkGlobalReference rejects a naming template that does not parse and a
-// default layout that has no preset.
+// checkGlobalReference rejects a default layout that has no preset.
 func checkGlobalReference(document configDocument, key, value string) error {
-	switch strings.ToLower(key) {
-	case "naming.template":
-		_, err := worktreetemplate.New(value, nil)
-		return err
-	case "layouts.default":
-		if value == "" || value == tmux.BlankLayoutName {
-			return nil
-		}
-		var layouts models.LayoutsConfig
-		if err := mapstructure.WeakDecode(document.section("layouts"), &layouts); err != nil {
-			return fmt.Errorf("failed to read layouts: %w", err)
-		}
-		_, err := tmux.FindPreset(layouts, value)
-		return err
+	if !strings.EqualFold(key, "layouts.default") || value == "" || value == tmux.BlankLayoutName {
+		return nil
 	}
-	return nil
+	var layouts models.LayoutsConfig
+	if err := mapstructure.WeakDecode(document.section("layouts"), &layouts); err != nil {
+		return fmt.Errorf("failed to read layouts: %w", err)
+	}
+	_, err := tmux.FindPreset(layouts, value)
+	return err
 }
 
-// SetLocal checks a value and writes it to .kwt.toml in the working directory.
+// SetLocal checks a value and writes it to the .kwt.toml that applies in the
+// working directory.
 func SetLocal(key, value string) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("failed to get current directory: %w", err)
 	}
-	path := filepath.Join(cwd, localConfigName+"."+configType)
+	dir := LocalConfigDir(cwd)
+	path := filepath.Join(dir, localConfigName+"."+configType)
 	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
 		return fmt.Errorf("%s is a symlink or not a regular file, so kwt does not read it", path)
 	}
@@ -408,7 +466,7 @@ func SetLocal(key, value string) error {
 		if err != nil {
 			return err
 		}
-		if err := resolveTargetLocalPaths(local, cwd); err != nil {
+		if err := resolveTargetLocalPaths(local, dir); err != nil {
 			return err
 		}
 		applyGlobalDefaults(local)

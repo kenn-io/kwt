@@ -69,6 +69,7 @@ func ResolveWorkingDirectory(request ResolveRequest) (*ResolveResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	workingDirectory = LocalConfigDir(workingDirectory)
 
 	target, err := readGlobalViper(filepath.Join(home, configName+"."+configType))
 	if err != nil {
