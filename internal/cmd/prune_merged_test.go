@@ -835,6 +835,7 @@ func TestPruneMergedMapsRemovalPreconditionChanges(t *testing.T) {
 		{name: "dirty", gitReason: shared.ReasonDirty, want: prunepolicy.DirtyWorktree},
 		{name: "locked", gitReason: shared.ReasonLocked, want: prunepolicy.LockedWorktree},
 		{name: "main", gitReason: shared.ReasonMainWorktree, want: prunepolicy.MainWorktree},
+		{name: "nested", gitReason: shared.ReasonNestedWorktree, want: prunepolicy.NestedWorktree},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetPruneMergedCommand(t)

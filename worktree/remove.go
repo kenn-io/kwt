@@ -30,9 +30,11 @@ const (
 )
 
 type RemovalRequest struct {
-	Path                                                             string
-	Identity                                                         IdentityPolicy
-	Authority                                                        RemovalAuthority
+	Path      string
+	Identity  IdentityPolicy
+	Authority RemovalAuthority
+	// Force accepts losing the worktree's own changes. It never permits deleting
+	// another registered worktree inside it, or one that Git marks as locked.
 	Force, IncludeIgnored, DeleteObservedBranch, ForceObservedBranch bool
 	// DeferNativePreflight lets Git enforce its ordinary dirty/submodule rules
 	// during cleanup, after Claim, instead of before admission. Explicit
@@ -239,6 +241,11 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 		if pathKey(strings.TrimSpace(string(actual))) != pathKey(entry.GitDir) {
 			return check, &ConditionError{Reason: ReasonBacklinkChanged, Path: req.Path}
 		}
+		if check.Disposition == CleanupWorktree {
+			if nested := nestedWorktrees(inventory, activeProbes, req.Path, entry); len(nested) > 0 {
+				return check, nestedRemovalError(req.Path, nested)
+			}
+		}
 		if !req.Force || req.Conditions != nil && req.Conditions.RequireClean {
 			args := []string{"status", "--porcelain", "--untracked-files=normal"}
 			if req.IncludeIgnored || req.Conditions != nil && req.Conditions.IncludeIgnored {
@@ -252,6 +259,65 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 		}
 	}
 	return check, nil
+}
+
+// nestedWorktrees returns the other registered worktrees that deleting target's
+// folder would delete. Git ignores them there, so target can look clean. Force
+// does not skip this check: it accepts losing target's own changes, and callers
+// also set it without the user naming, or knowing about, the nested worktree.
+func nestedWorktrees(inventory Inventory, probes map[string]checkoutProbe, path string, target Entry) []string {
+	targetKey := probeKeyFor(target.Path, probes)
+	// Recorded paths can go through symlinks, so compare both spellings.
+	roots := []string{targetKey, lexicalProbeKey(target.Path), lexicalProbeKey(path)}
+	var nested []string
+	for _, entry := range inventory.Entries {
+		key := probeKeyFor(entry.Path, probes)
+		if key == targetKey || !slices.ContainsFunc(roots, func(root string) bool {
+			return keyInside(key, root) || keyInside(lexicalProbeKey(entry.Path), root)
+		}) {
+			continue
+		}
+		if !entry.Exists && !entry.Unreadable {
+			// The probe can predate the repository lock, so confirm the absence.
+			if _, err := os.Lstat(entry.Path); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+		}
+		nested = append(nested, filepath.FromSlash(entry.Path))
+	}
+	return nested
+}
+
+// keyInside reports whether the path key names something below root.
+func keyInside(key, root string) bool {
+	root = strings.TrimSuffix(root, "/")
+	if strings.HasPrefix(key, root+"/") {
+		return true
+	}
+	// macOS volumes usually ignore letter case, but path keys preserve it.
+	depth := strings.Count(root, "/") + 1
+	parts := strings.Split(key, "/")
+	if len(parts) <= depth {
+		return false
+	}
+	ancestor := strings.Join(parts[:depth], "/")
+	if !strings.EqualFold(ancestor, root) {
+		return false
+	}
+	ancestorInfo, ancestorErr := os.Stat(ancestor)
+	rootInfo, rootErr := os.Stat(root)
+	return ancestorErr == nil && rootErr == nil && os.SameFile(ancestorInfo, rootInfo)
+}
+
+func nestedRemovalError(path string, nested []string) *ConditionError {
+	noun, pronoun := "worktree", "it"
+	if len(nested) > 1 {
+		noun, pronoun = "worktrees", "them"
+	}
+	return &ConditionError{
+		Reason: ReasonNestedWorktree, Path: path,
+		message: fmt.Sprintf("worktree %s contains registered %s %s; remove or move %s first", path, noun, strings.Join(nested, ", "), pronoun),
+	}
 }
 
 func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entry Entry, conditions RemovalConditions) error {

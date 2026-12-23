@@ -137,6 +137,12 @@ lock reason when recorded and gives you the quoted `git worktree unlock`
 command. Check why the worktree was locked before unlocking it from its
 repository and retrying.
 
+A worktree that contains another registered worktree also stays intact, even
+with `--force`. Coding agents often create these in an ignored folder such as
+`.claude/worktrees`, so the outer worktree can look clean while the inner one
+holds uncommitted work. The error names each inner worktree. Remove or move
+those first, then retry. `kwt prune` reports the same case as `nested_worktree`.
+
 Automation can bind removal to the `generation` and tmux endpoint from
 `kwt list --json`. See [`kwt remove`](../reference/cli.md#kwt-remove) for those
 flags.
