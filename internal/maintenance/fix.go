@@ -296,7 +296,8 @@ func pruneReplacedRegistration(ctx context.Context, root string, reviewed shared
 				if err != nil || !locked {
 					return err
 				}
-				if unsavedRegistrationState(ctx, root, entry.StaleGitDir).reason == "" {
+				unsaved, err := unsavedRegistrationState(ctx, root, entry.StaleGitDir)
+				if err == nil && unsaved == "" {
 					pruned, err = scope.PruneRegistration(ctx, entry.Path)
 				}
 				return errors.Join(err, unlock())
@@ -306,6 +307,8 @@ func pruneReplacedRegistration(ctx context.Context, root string, reviewed shared
 	})
 	return pruned, err
 }
+
+var recordLocks = []string{"index.lock", "HEAD.lock"}
 
 // lockRecord takes the locks Git takes before it changes a worktree's index or
 // HEAD. The repository lock does not cover native Git, so without these a moved
@@ -322,7 +325,7 @@ func lockRecord(gitDir string) (unlock func() error, locked bool, err error) {
 		}
 		return errors.Join(errs...)
 	}
-	for _, name := range []string{"index.lock", "HEAD.lock"} {
+	for _, name := range recordLocks {
 		path := filepath.Join(gitDir, name)
 		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if errors.Is(err, os.ErrExist) {

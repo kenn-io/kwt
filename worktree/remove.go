@@ -309,58 +309,47 @@ func keyInside(key, root string) bool {
 	return ancestorErr == nil && rootErr == nil && os.SameFile(ancestorInfo, rootInfo)
 }
 
-// nestedRemovalError names every short inner path and its step before the reason
-// and the outer path, because the dashboard cuts long lines. It names git worktree
-// move because a plain mv leaves Git's registration pointing at the old path. An
-// inner path recorded through a symlink stays absolute. It suggests removal only
-// for a confirmed worktree of this repository.
+// nestedRemovalError names every short inner path before the outer path, because
+// the dashboard cuts long lines. It names git worktree move because a plain mv
+// leaves Git's registration pointing at the old path. An inner path recorded
+// through a symlink stays absolute. It suggests removal only for a checkout that
+// links back to its registration in this repository.
 func nestedRemovalError(path string, target Entry, nested []Entry) *ConditionError {
-	var own, foreign, unconfirmed []string
+	var own, other []string
 	for _, entry := range nested {
 		inner := filepath.FromSlash(entry.Path)
 		if relative, err := filepath.Rel(filepath.FromSlash(target.Path), inner); err == nil && filepath.IsLocal(relative) {
 			inner = relative
 		}
 		inner = "'" + inner + "'"
-		switch {
-		case entry.StaleGitDir != "":
-			foreign = append(foreign, inner)
-		case entry.Unreadable || entry.registrationError != nil:
-			unconfirmed = append(unconfirmed, inner)
-		default:
+		if entry.GitDir != "" && entry.DotGitTarget != "" && pathKey(entry.DotGitTarget) == pathKey(entry.GitDir) {
 			own = append(own, inner)
+		} else {
+			other = append(other, inner)
 		}
 	}
-	plural := func(paths []string, one, many string) string {
+	pronoun := func(paths []string) string {
 		if len(paths) == 1 {
-			return one
+			return "it"
 		}
-		return many
+		return "them"
 	}
 	var steps []string
-	if len(foreign) > 0 {
-		steps = append(steps, fmt.Sprintf("move %s out first, as kwt doctor advises", strings.Join(foreign, ", ")))
-	}
-	if len(unconfirmed) > 0 {
-		steps = append(steps, fmt.Sprintf("check %s with kwt doctor first, because %s unconfirmed",
-			strings.Join(unconfirmed, ", "), plural(unconfirmed, "its owner is", "their owners are")))
+	if len(other) > 0 {
+		steps = append(steps, fmt.Sprintf("check %s with kwt doctor first and do not delete %s, because another repository may own %[2]s",
+			strings.Join(other, ", "), pronoun(other)))
 	}
 	if len(own) > 0 {
-		steps = append(steps, fmt.Sprintf("remove %s first, or move %s with git worktree move", strings.Join(own, ", "), plural(own, "it", "them")))
+		steps = append(steps, fmt.Sprintf("remove %s first, or move %s with git worktree move", strings.Join(own, ", "), pronoun(own)))
 	}
-	var relation string
-	switch len(nested) {
-	case len(own):
-		relation = plural(own, "it is another worktree", "they are other worktrees")
-	case len(foreign):
-		relation = plural(foreign, "it is another repository's checkout", "they are other repositories' checkouts")
-	case len(unconfirmed):
-		relation = plural(unconfirmed, "it is", "they are")
-	default:
-		if len(foreign) > 0 {
-			steps = append(steps, plural(foreign, "another repository owns ", "other repositories own ")+strings.Join(foreign, ", "))
-		}
-		relation = "they are"
+	relation := "all are"
+	switch {
+	case len(other) == 0 && len(own) == 1:
+		relation = "it is another worktree"
+	case len(other) == 0:
+		relation = "they are other worktrees"
+	case len(nested) == 1:
+		relation = "it is"
 	}
 	return &ConditionError{
 		Reason: ReasonNestedWorktree, Path: path,

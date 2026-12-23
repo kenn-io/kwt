@@ -684,15 +684,16 @@ func TestNestedRefusalNamesEveryInnerWorktree(t *testing.T) {
 func TestNestedRefusalNeverSuggestsRemovingUnownedCheckout(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                     string
-		own, foreign, unverified bool
-		want                     string
+		name                           string
+		own, foreign, unverified, bare bool
+		want                           string
 	}{
-		{name: "another repository", foreign: true, want: "move 'foreign' out first, as kwt doctor advises; it is another repository's checkout inside "},
-		{name: "unconfirmed owner", unverified: true, want: "check 'unverified' with kwt doctor first, because its owner is unconfirmed; it is inside "},
+		{name: "another repository", foreign: true, want: "check 'foreign' with kwt doctor first and do not delete it, because another repository may own it; it is inside "},
+		{name: "unconfirmed owner", unverified: true, want: "check 'unverified' with kwt doctor first and do not delete it, because another repository may own it; it is inside "},
+		{name: "folder without a Git link", bare: true, want: "check 'bare' with kwt doctor first and do not delete it, because another repository may own it; it is inside "},
 		{
 			name: "every kind", own: true, foreign: true, unverified: true,
-			want: "move 'foreign' out first, as kwt doctor advises; check 'unverified' with kwt doctor first, because its owner is unconfirmed; remove 'own' first, or move it with git worktree move; another repository owns 'foreign'; they are inside ",
+			want: "check 'foreign', 'unverified' with kwt doctor first and do not delete them, because another repository may own them; remove 'own' first, or move it with git worktree move; all are inside ",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -714,6 +715,12 @@ func TestNestedRefusalNeverSuggestsRemovingUnownedCheckout(t *testing.T) {
 				// The other repository's registration names a different path.
 				owner := git(t, otherPath, "rev-parse", "--absolute-git-dir")
 				require.NoError(t, os.WriteFile(filepath.Join(nested, ".git"), []byte("gitdir: "+owner+"\n"), 0o600))
+			}
+
+			if tc.bare {
+				nested := filepath.Join(path, "bare")
+				nestWorktree(t, root, nested)
+				require.NoError(t, os.Remove(filepath.Join(nested, ".git")))
 			}
 
 			_, err := open(t, root, kwtPolicy()).InspectRemoval(t.Context(), worktree.RemovalRequest{Path: path, Force: true})
