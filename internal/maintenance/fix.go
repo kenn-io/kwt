@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"go.kenn.io/kwt/internal/config"
 	gitadapter "go.kenn.io/kwt/internal/git"
@@ -289,15 +291,53 @@ func pruneReplacedRegistration(ctx context.Context, root string, reviewed shared
 		}
 		for _, entry := range current.Entries {
 			if entry.Path == reviewed.Path && entry.StaleGitDir == reviewed.StaleGitDir &&
-				entry.DotGitTarget == reviewed.DotGitTarget && entry.StaleInside == "" &&
-				unsavedRegistrationState(ctx, root, entry) == "" {
-				pruned, err = scope.PruneRegistration(ctx, entry.Path)
-				return err
+				entry.DotGitTarget == reviewed.DotGitTarget && entry.StaleInside == "" {
+				unlock, locked, err := lockRecord(entry.StaleGitDir)
+				if err != nil || !locked {
+					return err
+				}
+				if unsavedRegistrationState(ctx, root, entry.StaleGitDir).reason == "" {
+					pruned, err = scope.PruneRegistration(ctx, entry.Path)
+				}
+				return errors.Join(err, unlock())
 			}
 		}
 		return nil
 	})
 	return pruned, err
+}
+
+// lockRecord takes the locks Git takes before it changes a worktree's index or
+// HEAD. The repository lock does not cover native Git, so without these a moved
+// worktree could stage work after the check and lose it to the deletion. It
+// reports false when Git already holds one.
+func lockRecord(gitDir string) (unlock func() error, locked bool, err error) {
+	var held []string
+	unlock = func() error {
+		var errs []error
+		for _, path := range held {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+		return errors.Join(errs...)
+	}
+	for _, name := range []string{"index.lock", "HEAD.lock"} {
+		path := filepath.Join(gitDir, name)
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			return nil, false, unlock()
+		}
+		if err != nil {
+			return nil, false, errors.Join(fmt.Errorf("lock worktree record: %w", err), unlock())
+		}
+		held = append(held, path)
+		// Windows cannot delete the record while the file is open.
+		if err := file.Close(); err != nil {
+			return nil, false, errors.Join(fmt.Errorf("lock worktree record: %w", err), unlock())
+		}
+	}
+	return unlock, true, nil
 }
 
 // FixProject rechecks one project finding and reports whether its guarded

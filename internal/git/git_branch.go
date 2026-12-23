@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	gitworktree "go.kenn.io/kit/git/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -201,14 +202,12 @@ func (g *Git) ListAvailableBranches() ([]models.Branch, error) {
 	}
 	// The listing omits a record whose path another repository took over, but
 	// Git still refuses to check its branch out again.
-	inventory, err := repo.Inspect(ctx)
+	output, err := g.run("worktree", "list", "--porcelain")
 	if err != nil {
-		return nil, fmt.Errorf("failed to list branches held by stale worktrees: %w", err)
+		return nil, fmt.Errorf("failed to list branches held by worktree records: %w", err)
 	}
-	for _, worktree := range inventory.Entries {
-		if worktree.StaleGitDir != "" {
-			checkedOut[worktree.Branch] = true
-		}
+	for _, record := range gitworktree.ParsePorcelain(output) {
+		checkedOut[record.Branch] = true
 	}
 
 	local := make(map[string]bool)

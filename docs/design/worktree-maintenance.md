@@ -80,7 +80,8 @@ manual. Removal finds nested checkouts through their registrations, so pruning
 that record would let a removal delete the other repository's files. A record
 with staged changes or a detached commit also stays manual: its checkout may have
 been moved where the claim scan cannot find it, and that state exists nowhere
-else.
+else. Doctor holds Git's own `index.lock` and `HEAD.lock` for the record while it
+checks and deletes, because native Git ignores the repository lock.
 
 Repair must precede pruning: a repaired backlink can make a moved live worktree
 usable again, while pruning first could discard the administrative record that

@@ -1177,6 +1177,7 @@ func TestListAvailableBranchesExcludesBranchOfReplacedWorktree(t *testing.T) {
 	repo.CreateWorktree(t, path, "held")
 	require.NoError(t, os.RemoveAll(path))
 	other.CreateWorktree(t, path, "other")
+	rejectWorktreeListExpire(t)
 
 	branches, err := New(repo.Path).ListAvailableBranches()
 
@@ -1745,4 +1746,25 @@ func TestRunWithContextKeepsOriginalErrorText(t *testing.T) {
 	require.Equal(t, "git rev-parse --verify HEAD: "+stderr.String(), err.Error())
 	var exit *exec.ExitError
 	require.ErrorAs(t, err, &exit)
+}
+
+// Git before 2.31 rejects `worktree list --expire`. Branch discovery must stay
+// within kwt's documented Git 2.20 baseline.
+func rejectWorktreeListExpire(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return // The shim is a POSIX shell script; other platforms cover this.
+	}
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	shim := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = worktree ] && [ \"$2\" = list ]; then\n" +
+		"  for arg in \"$@\"; do\n" +
+		"    if [ \"$arg\" = --expire ]; then echo \"error: unknown option \\`expire'\" >&2; exit 129; fi\n" +
+		"  done\n" +
+		"fi\n" +
+		"exec \"" + realGit + "\" \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755))
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
 }

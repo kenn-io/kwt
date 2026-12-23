@@ -2,6 +2,7 @@ package maintenance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -661,7 +662,7 @@ func (i *Inspector) classifyRepository(
 			continue
 		}
 		if inspection.GitDirError != "" {
-			addFinding(report, Finding{
+			finding := Finding{
 				Code: AmbiguousWorktreeBacklink, Severity: SeverityError,
 				Path:        inspection.Path,
 				Message:     "Git worktree administrative ownership could not be determined",
@@ -669,7 +670,13 @@ func (i *Inspector) classifyRepository(
 				Evidence: map[string]string{
 					"git_dir_error": inspection.GitDirError,
 				},
-			})
+			}
+			// The code stays the same because it keeps backlink repair blocked.
+			if inspection.UnreadableReason != "" {
+				finding.Message = "the repository that owns this checkout could not be read: " + inspection.UnreadableReason
+				finding.Remediation = "Restore access to the storage that holds that repository, then rerun kwt doctor."
+			}
+			addFinding(report, finding)
 			continue
 		}
 		claimants := claimantPaths(claims, inspection)
@@ -792,35 +799,77 @@ func classifyReplacedRegistration(
 		finding.Fixable = false
 		finding.Message = "Git records a locked worktree at a path that now holds another repository's checkout"
 		finding.Remediation = fmt.Sprintf("From %s, run git worktree unlock for this path if its record is no longer needed, then rerun kwt doctor.", report.Root)
-	default:
-		if unsaved := unsavedRegistrationState(ctx, report.Root, inspection); unsaved != "" {
-			finding.Fixable = false
-			finding.Message = fmt.Sprintf("Git records a worktree path that now holds another repository's checkout, and the record %s", unsaved)
-			finding.Remediation = fmt.Sprintf("If you moved the original worktree, write the new path of its .git file to %s. Otherwise recover what you need from the record, then delete its directory. Then rerun kwt doctor.", filepath.Join(inspection.StaleGitDir, "gitdir"))
+	}
+	if err == nil {
+		if unsaved := unsavedRegistrationState(ctx, report.Root, inspection.StaleGitDir); unsaved.reason != "" {
+			unsaved.describe(&finding, inspection.StaleGitDir)
 		}
 	}
 	addFinding(report, finding)
 	return finding.Fixable
 }
 
-// unsavedRegistrationState says why a stale record may hold work that exists
-// nowhere else. Its checkout may have been moved where doctor cannot find it, and
-// the index and a detached HEAD live only in the record. It returns "" when both
-// can be rebuilt from the branch.
-func unsavedRegistrationState(ctx context.Context, root string, entry shared.Entry) string {
-	if entry.Detached {
-		return "has a detached commit"
+// unsavedState describes work that may exist only in a worktree record.
+type unsavedState struct {
+	reason string
+	// steps save the work. They are empty when the record could not be read.
+	steps []string
+}
+
+// describe keeps the finding manual and puts saving the work before any advice
+// the finding already gives. That advice can empty the recorded path, and a later
+// repair then deletes the record as an ordinary missing worktree.
+func (u unsavedState) describe(finding *Finding, gitDir string) {
+	fixable, advice := finding.Fixable, finding.Remediation
+	finding.Fixable = false
+	finding.Message += ", and the record " + u.reason
+	if len(u.steps) == 0 {
+		finding.Remediation = "Leave the path and the record unchanged until this problem is fixed, then rerun kwt doctor."
+		return
 	}
-	staged, err := gitadapter.NewForInventory(ctx, root, nil).RunCommand(
-		"--git-dir="+entry.StaleGitDir, "diff-index", "--cached", "--name-only", "--ignore-submodules=none", "HEAD",
+	finding.Remediation = fmt.Sprintf(
+		"If you moved the original worktree, write the new path of its .git file to %s, then rerun kwt doctor. Otherwise, from the repository that has this record, run %s to save the work.",
+		filepath.Join(gitDir, "gitdir"), strings.Join(u.steps, " and "),
 	)
-	if err != nil {
-		return fmt.Sprintf("could not be checked for staged changes: %v", err)
+	if fixable {
+		finding.Remediation += fmt.Sprintf(" Then delete the record directory %s and rerun kwt doctor. Do not delete the worktree path, because it belongs to the other repository.", gitDir)
+	} else {
+		finding.Remediation += " After that: " + advice
 	}
+}
+
+// unsavedRegistrationState reports work that exists nowhere outside the stale
+// record at gitDir. Its checkout may have been moved where doctor cannot find it,
+// and the index and a detached HEAD live only in the record. The reason is empty
+// when a branch can rebuild both.
+func unsavedRegistrationState(ctx context.Context, root, gitDir string) (state unsavedState) {
+	git := gitadapter.NewForInventory(ctx, root, nil)
+	head, headErr := git.RunCommand("--git-dir="+gitDir, "rev-parse", "--symbolic-full-name", "HEAD")
+	staged, stagedErr := git.RunCommand(
+		"--git-dir="+gitDir, "diff-index", "--cached", "--name-only", "--ignore-submodules=none", "HEAD",
+	)
+	if err := errors.Join(headErr, stagedErr); err != nil {
+		return unsavedState{reason: fmt.Sprintf("could not be checked for unsaved work: %v", err)}
+	}
+	var reasons []string
+	command := "git --git-dir=" + quoteShellPath(gitDir)
 	if staged != "" {
-		return "has staged changes"
+		reasons = append(reasons, "has staged changes")
+		state.steps = append(state.steps, command+" diff --cached --binary --output=staged.patch")
 	}
-	return ""
+	if strings.TrimSpace(head) == "HEAD" {
+		reasons = append(reasons, "has a detached commit")
+		state.steps = append(state.steps, command+" branch recovered HEAD")
+	}
+	state.reason = strings.Join(reasons, " and ")
+	return state
+}
+
+func quoteShellPath(path string) string {
+	if runtime.GOOS == "windows" {
+		return "'" + strings.ReplaceAll(path, "'", "''") + "'"
+	}
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
 // containingWorktree returns the worktree of report's repository that holds the

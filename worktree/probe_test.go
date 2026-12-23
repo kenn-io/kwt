@@ -873,6 +873,19 @@ func TestListBoundsStalledOwnershipCheck(t *testing.T) {
 			_, err := repo.List(ctx, IdentityPolicy{FileName: generationFileName, Generate: true})
 
 			require.ErrorIs(t, err, tc.want)
+			if tc.cancel {
+				return
+			}
+			require.ErrorContains(t, err, "timed out")
+			_, err = repo.List(ctx, IdentityPolicy{})
+			require.ErrorIs(t, err, tc.want)
+			require.ErrorIs(t, repo.WithLock(ctx, func(scope *Scope) error {
+				_, err := scope.List(ctx, IdentityPolicy{})
+				return err
+			}), tc.want)
+			inventory, err := repo.Inspect(ctx)
+			require.NoError(t, err)
+			require.Contains(t, inventory.Entries[1].UnreadableReason, "timed out")
 		})
 	}
 }

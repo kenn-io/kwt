@@ -262,8 +262,7 @@ func (s *Scope) Inspect(ctx context.Context) (Inventory, error) { return s.inspe
 // the snapshot before persisting identities so stale metadata is never paired
 // with a recreated worktree. A linked registration whose path another repository
 // now owns is omitted, so callers never receive that checkout as one of theirs;
-// Inspect reports it through StaleGitDir. With an identity policy, any other
-// mismatch fails the listing.
+// Inspect reports it through StaleGitDir. Any other mismatch fails the listing.
 func (r *Repository) List(ctx context.Context, identity IdentityPolicy) ([]Entry, error) {
 	if err := identity.validate(); err != nil {
 		return nil, err
@@ -288,7 +287,7 @@ func (r *Repository) List(ctx context.Context, identity IdentityPolicy) ([]Entry
 			return nil, err
 		}
 		if identity.FileName == "" {
-			return withoutReplaced(inventory.Entries), nil
+			return confirmedEntries(inventory.Entries)
 		}
 		needsInit, regErrEntry := inspectIdentityInitNeeds(inventory.Entries, identity)
 		if regErrEntry != nil {
@@ -357,12 +356,24 @@ func (s *Scope) List(ctx context.Context, identity IdentityPolicy) ([]Entry, err
 		return nil, err
 	}
 	if identity.FileName == "" {
-		return withoutReplaced(inventory.Entries), nil
+		return confirmedEntries(inventory.Entries)
 	}
 	if err := s.initializeIdentities(ctx, inventory.Entries, identity); err != nil {
 		return nil, err
 	}
 	return withoutReplaced(inventory.Entries), nil
+}
+
+// confirmedEntries serves listings that initialize no identity. Those skip the
+// registration checks, so it fails on a path whose owner is unconfirmed.
+func confirmedEntries(entries []Entry) ([]Entry, error) {
+	kept := withoutReplaced(entries)
+	for _, e := range kept {
+		if errors.Is(e.registrationError, ErrWorktreeRepositoryMismatch) {
+			return nil, &IncompleteInventoryError{Path: e.Path, Err: e.registrationError}
+		}
+	}
+	return kept, nil
 }
 
 func withoutReplaced(entries []Entry) []Entry {
@@ -576,7 +587,7 @@ func assembleInventory(
 
 // recordReplaced marks linked registrations whose path another repository
 // verifiably owns. An ownership check that stalls leaves the entry unmarked, so
-// callers keep treating its mismatch as an error.
+// callers keep treating its mismatch as an error, which then names the stall.
 func recordReplaced(
 	ctx context.Context,
 	r *Repository,
@@ -599,6 +610,12 @@ func recordReplaced(
 	}
 	for _, e := range mismatched {
 		key := lexicalProbeKey(e.Path)
+		if owner := owners[key]; owner.unreadable {
+			e.UnreadableReason = owner.unreadableReason
+			e.registrationError = fmt.Errorf("%w: could not check its owner: %s", e.registrationError, owner.unreadableReason)
+			e.GitDirError = e.registrationError.Error()
+			continue
+		}
 		e.StaleGitDir = admin.replacedRegistration(e.Path, probes[key], owners[key], probes)
 	}
 	return nil

@@ -84,8 +84,9 @@ that neither acquires the mutation lock nor initializes generation files. A
 bare repository's primary path is its bare root, or `main` beside `.bare`; it is
 never empty. A Git directory named `.git` reports its parent even when bare,
 matching `git worktree list` and kwt's project registration; this is intended
-(`internal/git/git_test.go::TestBareRepositoryInventory`). Default-base selection stays within the Git 2.20 baseline, so do
-not route it through `worktree list --expire`.
+(`internal/git/git_test.go::TestBareRepositoryInventory`). Default-base selection
+and branch listing stay within the Git 2.20 baseline, so do not route them through
+`Inspect` or `worktree list --expire`.
 
 Removal claims receive cleanup effects before committing registry changes.
 A removed registration permits registry cleanup even if checkout files remain;
