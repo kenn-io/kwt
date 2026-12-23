@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -98,7 +99,7 @@ func (s *Service) List(ctx context.Context, project Project, state string) ([]Pu
 	}
 	for i := range prs {
 		prs[i].Source.IsFork = !EqualRepositoryIdentity(prs[i].Source.Repository.Identity, prs[i].Repository.Identity)
-		_, record, ok := s.findProvenance(records, prs[i])
+		_, record, ok := s.findProvenance(records, paths, project, prs[i])
 		if ok && s.sameProjectClone(record, project) &&
 			s.provenanceSourceMatches(record, prs[i]) {
 			if workspace, live := matchingProvenanceWorkspace(paths, record); live {
@@ -187,16 +188,17 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 				nil,
 			)
 		}
-		recordKey, record, ok := s.findProvenance(records, pr)
+		recordKey, record, ok := s.findProvenance(records, byPath, project, pr)
 		if ok {
-			if !s.sameProjectClone(record, project) {
+			sameClone := s.sameProjectClone(record, project)
+			if !sameClone && !ProjectMissing(record.Project.Path) {
 				return NewError(
 					CodeConflict,
 					"pull request is recorded for a different project clone",
 					false, nil,
 				)
 			}
-			if workspace, live := matchingProvenanceWorkspace(byPath, record); live {
+			if workspace, live := matchingProvenanceWorkspace(byPath, record); live && sameClone {
 				if !ProvenanceComplete(record) {
 					return UnfinishedImportError(workspace.Path)
 				}
@@ -204,8 +206,9 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 					return NewError(CodeConflict,
 						"pull-request source repository or branch changed after import", false, nil)
 				}
-				if recordKey != pr.ID {
+				if _, taken := records[pr.ID]; !taken {
 					delete(records, recordKey)
+					recordKey = pr.ID
 				}
 				aliases := s.mergedRepositoryAliases(record)
 				record.PullRequestID = pr.ID
@@ -231,16 +234,18 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 					persistedWorkspace.SessionName = record.Workspace.SessionName
 				}
 				record.Workspace = persistedWorkspace
-				records[pr.ID] = record
+				records[recordKey] = record
 				result = ImportResult{Status: ImportExisting, PullRequest: pr, Project: project, Workspace: workspace}
 				result.PullRequest.Imported = true
 				result.PullRequest.Workspace = &result.Workspace
 				return nil
 			}
-			if recordKey != pr.ID {
+			// A checkout that may come back keeps its record, which is what
+			// protects it from being opened as an ordinary worktree.
+			if sameClone && !workspaceRegistered(byPath, record) {
 				delete(records, recordKey)
+				reservation.replacedKey, reservation.replaced = recordKey, &record
 			}
-			reservation.replacedKey, reservation.replaced = recordKey, &record
 		}
 
 		planned, planErr := s.backend.PlanWorkspace(branch)
@@ -253,7 +258,11 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 		)
 		reservation.record = s.newProvenance(pr, project, planned)
 		reservation.record.SourceRepo, reservation.record.SourceBranch = "", ""
-		records[pr.ID] = reservation.record
+		reservation.key = pr.ID
+		if _, taken := records[pr.ID]; taken {
+			reservation.key += "@" + planned.Generation
+		}
+		records[reservation.key] = reservation.record
 		return nil
 	})
 	if err != nil {
@@ -262,7 +271,7 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 	if result.Status == ImportExisting {
 		return result, nil
 	}
-	workspace, leftover, err := s.createReserved(ctx, pr, project, reservation.record)
+	workspace, leftover, err := s.createReserved(ctx, pr, project, reservation)
 	if err != nil {
 		if leftover {
 			// Contributor files may remain; their record keeps them protected.
@@ -284,6 +293,7 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 // pull-request import before its contributor files exist, and the stale record
 // it replaced.
 type importReservation struct {
+	key         string
 	record      Provenance
 	replacedKey string
 	replaced    *Provenance
@@ -296,9 +306,9 @@ func (s *Service) createReserved(
 	ctx context.Context,
 	pr PullRequest,
 	project Project,
-	reserved Provenance,
+	reservation importReservation,
 ) (created Workspace, leftover bool, err error) {
-	workspace, err := s.backend.ImportPullRequest(ctx, pr, reserved.Workspace)
+	workspace, err := s.backend.ImportPullRequest(ctx, pr, reservation.record.Workspace)
 	if err != nil {
 		typed := AsError(err, CodeWorkspaceCreation, "failed to create pull-request workspace")
 		if workspace.Path == "" && workspace.Branch == "" {
@@ -322,7 +332,7 @@ func (s *Service) createReserved(
 		[]string{pr.Repository.Identity, project.Identity},
 	)
 	err = s.store.Update(ctx, func(records map[string]Provenance) error {
-		if records[pr.ID].Workspace.Generation != reserved.Workspace.Generation {
+		if records[reservation.key].Workspace.Generation != reservation.record.Workspace.Generation {
 			return NewError(
 				CodeConflict,
 				"pull-request import record changed; retry the import",
@@ -330,7 +340,7 @@ func (s *Service) createReserved(
 				nil,
 			)
 		}
-		records[pr.ID] = s.newProvenance(pr, project, workspace)
+		records[reservation.key] = s.newProvenance(pr, project, workspace)
 		return nil
 	})
 	if err != nil {
@@ -374,12 +384,11 @@ func (s *Service) releaseReservation(ctx context.Context, reservation importRese
 	// An interrupted import must not leave its reservation behind.
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	reserved := reservation.record
 	return s.store.Update(releaseCtx, func(records map[string]Provenance) error {
-		if records[reserved.PullRequestID].Workspace.Generation != reserved.Workspace.Generation {
+		if records[reservation.key].Workspace.Generation != reservation.record.Workspace.Generation {
 			return nil
 		}
-		delete(records, reserved.PullRequestID)
+		delete(records, reservation.key)
 		if reservation.replaced != nil {
 			records[reservation.replacedKey] = *reservation.replaced
 		}
@@ -442,44 +451,105 @@ func (s *Service) importBranchFromState(
 	project Project,
 	pr PullRequest,
 ) string {
-	_, record, ok := s.findProvenance(records, pr)
-	if !ok || !s.sameProjectClone(record, project) {
+	_, record, ok := s.findProvenance(records, byPath, project, pr)
+	if !ok {
 		return importBranchName(pr)
 	}
-	if _, live := matchingProvenanceWorkspace(byPath, record); live {
+	if _, live := matchingProvenanceWorkspace(byPath, record); live && s.sameProjectClone(record, project) {
 		return record.Workspace.Branch
 	}
-	return reassociationBranchName(pr, record.Workspace)
+	return reassociationBranchName(pr, records, s.provenanceKeys(records, pr))
 }
 
-func reassociationBranchName(pr PullRequest, workspace Workspace) string {
-	association := strings.Join([]string{
-		workspace.ID,
-		workspace.Branch,
-		utils.CanonicalPath(workspace.Path),
-		workspace.Generation,
-	}, "\x00")
-	return importBranchName(pr) + "-" + template.ShortHash(association)
+// reassociationBranchName avoids the branches of all earlier imports of pr,
+// which can outlive their checkouts and move along with the repository.
+func reassociationBranchName(pr PullRequest, records map[string]Provenance, keys []string) string {
+	var association []string
+	for _, key := range keys {
+		workspace := records[key].Workspace
+		association = append(association,
+			workspace.ID,
+			workspace.Branch,
+			utils.CanonicalPath(workspace.Path),
+			workspace.Generation,
+		)
+	}
+	return importBranchName(pr) + "-" + template.ShortHash(strings.Join(association, "\x00"))
 }
 
+// provenanceKeys returns the keys of all records of pr in a fixed order. There
+// is more than one when an earlier import's checkout may still come back.
+func (s *Service) provenanceKeys(records map[string]Provenance, pr PullRequest) []string {
+	var keys []string
+	for key, record := range records {
+		if key != pr.ID && (record.Number != pr.Number ||
+			!s.recordRepositoryMatches(record, pr.Repository.Identity) ||
+			record.Provider != "" && !strings.EqualFold(record.Provider, pr.Provider)) {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// findProvenance returns the record of pr that matters most to project, at its
+// checkout's current paths: a live checkout, then a record of this clone, then
+// one of another clone that still exists, then one whose clone is missing.
 func (s *Service) findProvenance(
 	records map[string]Provenance,
+	byPath map[string]Workspace,
+	project Project,
 	pr PullRequest,
-) (string, Provenance, bool) {
-	if record, ok := records[pr.ID]; ok {
-		return pr.ID, record, true
+) (foundKey string, found Provenance, ok bool) {
+	best := -1
+	for _, key := range s.provenanceKeys(records, pr) {
+		record := followMovedWorkspace(byPath, project, records[key])
+		rank := 0
+		if s.sameProjectClone(record, project) {
+			rank = 2
+			if _, live := matchingProvenanceWorkspace(byPath, record); live {
+				rank = 3
+			}
+		} else if !ProjectMissing(record.Project.Path) {
+			rank = 1
+		}
+		if rank > best {
+			best, foundKey, found = rank, key, record
+		}
 	}
-	for key, record := range records {
-		if record.Number != pr.Number ||
-			!s.recordRepositoryMatches(record, pr.Repository.Identity) {
+	return foundKey, found, best >= 0
+}
+
+// followMovedWorkspace returns record at the paths where project now has its
+// checkout. The generation identifies the checkout; paths can be reused.
+func followMovedWorkspace(byPath map[string]Workspace, project Project, record Provenance) Provenance {
+	if record.Workspace.Generation == "" {
+		return record
+	}
+	for _, workspace := range byPath {
+		if workspace.State == workspaceMissing || workspace.Generation != record.Workspace.Generation {
 			continue
 		}
-		if record.Provider != "" && !strings.EqualFold(record.Provider, pr.Provider) {
-			continue
+		if moved, ok := record.MovedTo(project.Path, workspace.Path); ok {
+			return moved
 		}
-		return key, record, true
 	}
-	return "", Provenance{}, false
+	return record
+}
+
+// workspaceRegistered reports whether Git still registers the recorded checkout.
+// An older record without a generation has only its path to go by.
+func workspaceRegistered(byPath map[string]Workspace, record Provenance) bool {
+	if record.Workspace.Generation == "" {
+		return byPath[utils.CanonicalPath(record.Workspace.Path)].State == workspaceMissing
+	}
+	for _, workspace := range byPath {
+		if workspace.Generation == record.Workspace.Generation {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) sameProjectClone(record Provenance, current Project) bool {
@@ -507,7 +577,8 @@ func provenanceWorkspaceMatchesLive(recorded, live Workspace) bool {
 
 func matchingProvenanceWorkspace(byPath map[string]Workspace, record Provenance) (Workspace, bool) {
 	workspace, ok := byPath[utils.CanonicalPath(record.Workspace.Path)]
-	if !ok || !provenanceWorkspaceMatchesLive(record.Workspace, workspace) {
+	if !ok || workspace.State == workspaceMissing ||
+		!provenanceWorkspaceMatchesLive(record.Workspace, workspace) {
 		return Workspace{}, false
 	}
 	identities := ProvenanceRepositoryIdentities(record)
