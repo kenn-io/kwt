@@ -43,7 +43,7 @@ func (t *target) checkout(ctx context.Context, l *targetLedger) error {
 	if t.name == "git" {
 		args := append([]string{}, t.gitArgs...)
 		args = append(args, "worktree", "add", "--detach", l.path, t.fixture.Commit)
-		_, err := runGit(ctx, t.fixture, args...)
+		err := t.runGitMutation(ctx, args...)
 		l.completed = err == nil
 		return err
 	}
@@ -64,13 +64,22 @@ func (t *target) checkout(ctx context.Context, l *targetLedger) error {
 func (t *target) inventory(ctx context.Context) ([]worktree.Entry, error) {
 	return t.repo.List(ctx, worktree.IdentityPolicy{})
 }
+
+// runGitMutation shares inventory's lock: Git readers can observe an empty
+// commondir file while another worktree add is still writing its registration.
+func (t *target) runGitMutation(ctx context.Context, args ...string) error {
+	return t.repo.WithLock(ctx, func(*worktree.Scope) error {
+		_, err := runGit(ctx, t.fixture, args...)
+		return err
+	})
+}
+
 func (t *target) cleanupCheckout(ctx context.Context, l *targetLedger) error {
 	if !l.completed {
 		return errors.New("checkout acquisition not verified; preserved")
 	}
 	if t.name == "git" {
-		_, err := runGit(ctx, t.fixture, "worktree", "remove", "--force", l.path)
-		return err
+		return t.runGitMutation(ctx, "worktree", "remove", "--force", l.path)
 	}
 	_, err := t.repo.Remove(ctx, worktree.RemovalRequest{Path: l.path, Authority: worktree.ExactRegisteredPath, Force: true, IncludeIgnored: true})
 	return err
