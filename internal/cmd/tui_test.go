@@ -2353,7 +2353,7 @@ func TestTUIBackendCreateWorktreeNeverAsksForALogin(t *testing.T) {
 	fetches, err := os.ReadFile(log)
 	require.NoError(t, err)
 	for line := range strings.Lines(strings.TrimSpace(string(fetches))) {
-		assert.Equal(t, "prompt=0 ssh=ssh -o BatchMode=yes", strings.TrimSpace(line))
+		assert.Equal(t, "prompt=0 ssh=SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force ssh -o BatchMode=yes", strings.TrimSpace(line))
 	}
 }
 

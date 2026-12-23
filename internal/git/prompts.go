@@ -13,7 +13,9 @@ import (
 func NewWithoutPrompts(workDir string) *Git {
 	environment := append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if command := sshCommandWithoutPrompts(workDir, environment); command != "" {
-		environment = append(environment, "GIT_SSH_COMMAND="+command)
+		// The command no longer starts with the program, so Git could not tell
+		// which options it takes.
+		environment = append(environment, "GIT_SSH_COMMAND="+command, "GIT_SSH_VARIANT=ssh")
 	}
 	return &Git{workDir: workDir, environment: environment}
 }
@@ -49,7 +51,9 @@ func sshCommandWithoutPrompts(workDir string, environment []string) string {
 		return ""
 	}
 	// OpenSSH keeps the first value of an option, so this one comes first.
-	return command[:end] + " -o BatchMode=yes" + command[end:]
+	// It does not reach the ssh that connects to a jump host. The variables do:
+	// OpenSSH 8.4 and later then asks a program that always refuses.
+	return "SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force " + command[:end] + " -o BatchMode=yes" + command[end:]
 }
 
 // firstShellWord returns where the program ends in a shell command.
