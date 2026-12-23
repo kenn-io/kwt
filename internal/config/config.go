@@ -1010,7 +1010,7 @@ func expandConfigPathsWith(
 		if path == "" {
 			continue
 		}
-		expandedPath, err = expandPath(path)
+		expandedPath, err = utils.ExpandExistingPath(path, expandPath)
 		if err != nil {
 			return fmt.Errorf("failed to expand project path: %w", err)
 		}
@@ -1024,7 +1024,7 @@ func expandConfigPathsWith(
 		if path == "" {
 			continue
 		}
-		expandedPath, err = expandPath(path)
+		expandedPath, err = utils.ExpandExistingPath(path, expandPath)
 		if err != nil {
 			return fmt.Errorf("failed to expand workspace path: %w", err)
 		}
@@ -1120,7 +1120,7 @@ func updateRawProject(raw map[string]any, project models.Project) map[string]any
 }
 
 func normalizeProjectPath(path string) (string, error) {
-	expanded, err := utils.ExpandPath(path)
+	expanded, err := utils.ExpandExistingPath(path, utils.ExpandPath)
 	if err != nil {
 		return "", fmt.Errorf("failed to expand project path: %w", err)
 	}

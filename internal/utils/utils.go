@@ -99,6 +99,19 @@ func ExpandPath(path string) (string, error) {
 	return path, nil
 }
 
+// ExpandExistingPath expands path unless something exists at the absolute path
+// as written. kwt names worktree folders after branches, and a branch name can
+// hold a "$". Expanding such a path would select another folder or show the
+// variable's value.
+func ExpandExistingPath(path string, expand func(string) (string, error)) (string, error) {
+	if filepath.IsAbs(path) && strings.Contains(path, "$") {
+		if _, err := os.Lstat(path); err == nil {
+			return path, nil
+		}
+	}
+	return expand(path)
+}
+
 // ExpandPathReferences expands environment variables and a leading tilde. It
 // leaves a relative path relative, for callers that choose its starting folder.
 func ExpandPathReferences(path string) (string, error) {

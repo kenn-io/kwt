@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTildePath(t *testing.T) {
@@ -368,4 +371,20 @@ func TestQuotePowerShellPathPreservesQuoteCharacters(t *testing.T) {
 	if got := quotePowerShellPath(path); got != want {
 		t.Errorf("quotePowerShellPath() = %s, want %s", got, want)
 	}
+}
+
+func TestExpandExistingPathKeepsLiteralNames(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("KWT_TEST_BRANCH", "other")
+	literal := filepath.Join(root, "$KWT_TEST_BRANCH")
+	other := filepath.Join(root, "other")
+
+	got, err := ExpandExistingPath(literal, ExpandPath)
+	require.NoError(t, err)
+	assert.Equal(t, other, got, "a path that does not exist as written can hold a variable")
+
+	require.NoError(t, os.Mkdir(literal, 0o755))
+	got, err = ExpandExistingPath(literal, ExpandPath)
+	require.NoError(t, err)
+	assert.Equal(t, literal, got)
 }
