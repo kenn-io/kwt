@@ -17,7 +17,12 @@ import (
 	"go.kenn.io/kwt/pkg/models"
 )
 
-const defaultFleetClientTimeout = 2 * time.Second
+const (
+	defaultFleetClientTimeout = 2 * time.Second
+	// manifestBuildTimeout is longer than a send because the build runs Git in
+	// every project and worktree.
+	manifestBuildTimeout = 5 * time.Second
+)
 
 // ClientOptions configures a fleet hub HTTP client.
 type ClientOptions struct {
@@ -193,7 +198,7 @@ func PublishBestEffort(ctx context.Context, cfg *models.Config, builder Manifest
 		ctx = context.Background()
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, defaultFleetClientTimeout)
+	ctx, cancel := context.WithTimeout(ctx, manifestBuildTimeout+defaultFleetClientTimeout)
 	defer cancel()
 
 	result := make(chan error, 1)
@@ -230,7 +235,9 @@ func publishBestEffort(ctx context.Context, cfg *models.Config, builder Manifest
 	if builder == nil {
 		return errors.New("sync manifest builder is not configured")
 	}
-	manifest, err := builder.Build(ctx, cfg)
+	buildCtx, cancel := context.WithTimeout(ctx, manifestBuildTimeout)
+	defer cancel()
+	manifest, err := builder.Build(buildCtx, cfg)
 	if err != nil {
 		return err
 	}

@@ -91,7 +91,7 @@ Add --pane inside tmux to split the current pane and open a shell in the worktre
 	// root cwd merge keeps the global config pristine while still
 	// propagating global config initialization failures.
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error { return requireConfigInitialization() },
-	Args:              cobra.MaximumNArgs(1),
+	Args:              maximumOneSelector,
 	RunE:              runOpen,
 }
 
@@ -423,25 +423,19 @@ func resolveOpenWorktree(
 		case 1:
 			entry = matches[0]
 		default:
-			selected, selectErr := finder.SelectWorktree(
-				discovery.ConvertToWorktreeModels(matches, true),
+			selected, selectErr := chooseWorktree(
+				finder, requestedPath, discovery.ConvertToWorktreeModels(matches, true),
 			)
 			if selectErr != nil {
-				return nil, requestedPath, fmt.Errorf(
-					"selection cancelled: %w",
-					selectErr,
-				)
+				return nil, requestedPath, selectErr
 			}
 			entry = findEntryByPath(matches, selected.Path)
 		}
 	} else {
 		worktrees := discovery.ConvertToWorktreeModels(entries, false)
-		selected, selectErr := finder.SelectWorktree(worktrees)
+		selected, selectErr := chooseWorktree(finder, "", worktrees)
 		if selectErr != nil {
-			return nil, requestedPath, fmt.Errorf(
-				"selection cancelled: %w",
-				selectErr,
-			)
+			return nil, requestedPath, selectErr
 		}
 		requestedPath = selected.Path
 		entry = findEntryByPath(entries, requestedPath)

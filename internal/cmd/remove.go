@@ -358,7 +358,12 @@ func removeLocalWorktree(
 // Global discovery never offers nested worktrees, so only local removal needs it.
 func deepestFirst(selection []models.Worktree) []models.Worktree {
 	depth := func(wt models.Worktree) int {
-		return strings.Count(filepath.ToSlash(utils.CanonicalPath(wt.Path)), "/")
+		path := wt.Path
+		// Resolving the path of a stalled worktree could hang.
+		if !wt.Unreadable {
+			path = utils.CanonicalPath(path)
+		}
+		return strings.Count(filepath.ToSlash(path), "/")
 	}
 	return slices.SortedStableFunc(slices.Values(selection), func(a, b models.Worktree) int { return depth(b) - depth(a) })
 }

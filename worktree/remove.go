@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"strings"
 
+	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 type RemovalAuthority uint8
@@ -451,7 +453,7 @@ func (s *Scope) removeWithProbes(ctx context.Context, req RemovalRequest, probes
 		if err != nil {
 			return err
 		}
-		result.RemoveWorktreeResult, err = managed.RemoveWorktreeFromDisk(ctx, managed.RemoveWorktreeOptions{ProjectRoot: root, Path: req.Path, Branch: branch, Force: req.Force, Branches: branches, Runner: s.repo.runner, RunGit: s.repo.runGit})
+		result.RemoveWorktreeResult, err = managed.RemoveWorktreeFromDisk(ctx, managed.RemoveWorktreeOptions{ProjectRoot: root, Path: req.Path, Branch: branch, Force: req.Force, Branches: branches, Runner: s.repo.runner, RunGit: s.repo.runRemovalGit})
 		if err != nil && result.RegistrationRemoved {
 			if !result.CheckoutRemoved {
 				return fmt.Errorf("worktree removed, but files remain at %s: %w", req.Path, err)
@@ -472,6 +474,20 @@ func (s *Scope) removeWithProbes(ctx context.Context, req RemovalRequest, probes
 		err = remove()
 	}
 	return result, err
+}
+
+// runRemovalGit makes Git's own dirty check see untracked files when the user
+// sets status.showUntrackedFiles=no. The setting is an argument because
+// Runner.Config needs Git 2.31 and loses to an inherited "git -c".
+func (r *Repository) runRemovalGit(ctx context.Context, runner gitcmd.Runner, dir string, args ...string) ([]byte, error) {
+	if len(args) > 1 && args[0] == "worktree" && args[1] == "remove" {
+		args = slices.Concat([]string{"-c", "status.showUntrackedFiles=all"}, args)
+	}
+	if r.runGit != nil {
+		return r.runGit(ctx, runner, dir, args...)
+	}
+	stdout, stderr, err := runner.Run(ctx, dir, nil, args...)
+	return append(stdout, stderr...), err
 }
 
 // rootOutside returns a directory for Git to run from that removing target
@@ -552,19 +568,12 @@ func lockedRemovalError(path, reason string) *ConditionError {
 	if reason != "" {
 		detail = "Git reported: " + reason + "."
 	}
-	quotedPath := "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
 	shell := ""
 	if runtime.GOOS == "windows" {
-		quotedPath = quotePowerShellPath(path)
 		shell = " in PowerShell"
 	}
 	return &ConditionError{
 		Reason: ReasonLocked, Path: path,
-		message: fmt.Sprintf("worktree %s is locked by Git. %s Run git worktree unlock %s from its repository%s, then retry deletion.", path, detail, quotedPath, shell),
+		message: fmt.Sprintf("worktree %s is locked by Git. %s Run git worktree unlock %s from its repository%s, then retry deletion.", path, detail, utils.QuoteShellPath(path), shell),
 	}
-}
-
-func quotePowerShellPath(path string) string {
-	// PowerShell also recognizes typographic single quotes as delimiters.
-	return "'" + strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛").Replace(path) + "'"
 }

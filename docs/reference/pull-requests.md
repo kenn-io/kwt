@@ -274,7 +274,8 @@ and symlinked path selectors are rejected. `--project` may be omitted when the
 command runs inside the desired repository. If a display name identifies
 multiple projects, kwt returns `repository_mismatch`; callers must use the
 repository identity or path. `--state` accepts `open`, `closed`, or `all` and
-defaults to `open`.
+defaults to `open`. When several registered clones share an identity, select one
+by path.
 
 Before listing or importing pull requests, kwt resolves the selected repository
 through GitHub and uses the current canonical identity for the provider request,

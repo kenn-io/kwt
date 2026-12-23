@@ -22,8 +22,8 @@ Existing-branch worktrees start inert: kwt skips repository setup, file copies,
 and workspace launch until you inspect the checkout and open it explicitly:
 
 ```sh
-kwt changes "$(kwt get feature/review)"
-kwt open "$(kwt get feature/review)"
+worktree=$(kwt get feature/review) && kwt changes "$worktree"
+kwt open "$worktree"
 ```
 
 `kwt pr import` creates the same inert checkout for a GitHub pull request, with
@@ -129,6 +129,8 @@ kwt remove -b feature/old
 Direct removal refuses dirty worktrees and checkouts used as the working
 directory of a live process, listing the blocking PIDs. `--force` overrides
 those two checks; inspect the files and stop running processes before using it.
+Untracked files count as dirty even when Git's `status.showUntrackedFiles` is
+`no`. Run `git status -u` in the worktree to list them.
 Deleting an unmerged branch is separate and requires `--force-delete-branch`
 alongside `-b`.
 
@@ -163,8 +165,8 @@ When kwt declines or cannot finish a mutation, it reports a specific outcome:
   before retrying unless you intend to use the force or confirmation path.
 - A live-process stop protects a shell, agent, or tool whose working directory
   is inside the checkout. Stop the listed PIDs before retrying.
-- An `unreadable` worktree means its `.git` file timed out or failed with a
-  permission or I/O error. Read-only commands keep working for healthy siblings,
+- An `unreadable` worktree means its `.git` file or its repository timed out or
+  failed with a permission or I/O error. Read-only commands keep working for healthy siblings,
   and mutating commands (`remove`, `prune`, `doctor --fix`) refuse the
   unreadable worktree by name.
 - A worktree missing from `kwt list` can mean another clone's checkout now uses

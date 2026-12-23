@@ -20,7 +20,7 @@ func (r *Repository) ObserveWorktree(ctx context.Context, path string) (Worktree
 	if reg.GitDir == "" {
 		// The primary checkout has no linked registration. Verify both the
 		// worktree root and its administrative directory against this repo.
-		dirs, err := r.revParseAbsolute(ctx, path, "--show-toplevel", "--git-dir", "--git-common-dir")
+		dirs, err := r.withEnglishErrors().revParseAbsolute(ctx, path, "--show-toplevel", "--git-dir", "--git-common-dir")
 		if IsCheckoutAbsent(err) {
 			return WorktreeObservation{}, nil
 		}

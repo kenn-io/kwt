@@ -97,6 +97,9 @@ func rowDisplayBranch(row Row) string {
 			branch += "@" + short
 		}
 	}
+	if row.Entry != nil && row.Entry.Unreadable && rowBranch(row) == "" {
+		branch = "unreadable"
+	}
 	if primary {
 		branch += primaryBranchSuffix
 	}

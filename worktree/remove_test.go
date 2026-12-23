@@ -3,10 +3,12 @@ package worktree_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -193,6 +195,55 @@ func TestForceRemovalRetainsIdentityGuard(t *testing.T) {
 	require.FileExists(t, filepath.Join(req.Path, "untracked"))
 }
 
+// status.showUntrackedFiles=no also hides untracked files from the check that
+// makes "git worktree remove" refuse a dirty checkout.
+func TestRemovalRefusesUntrackedFilesHiddenByGitConfig(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"repository", "environment"} {
+		for _, customGit := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/custom git=%t", source, customGit), func(t *testing.T) {
+				t.Parallel()
+				root, path := fixture(t)
+				runner := testGitRunner()
+				if source == "repository" {
+					git(t, root, "config", "status.showUntrackedFiles", "no")
+				} else {
+					// "git -c" passes its settings to child processes this way.
+					runner = runner.WithEnv(append(os.Environ(), "GIT_CONFIG_PARAMETERS='status.showUntrackedFiles=no'"))
+					runner.StripEnv = false
+				}
+				opts := worktree.RepositoryOptions{Path: root, Runner: runner}
+				if customGit {
+					opts.RunGit = func(ctx context.Context, r gitcmd.Runner, dir string, args ...string) ([]byte, error) {
+						return r.Output(ctx, dir, args...)
+					}
+				}
+				coordinator, err := worktree.NewCoordinator(kwtPolicy())
+				require.NoError(t, err)
+				repo, err := coordinator.Open(t.Context(), opts)
+				require.NoError(t, err)
+				untracked := filepath.Join(path, "nested", "untracked")
+				require.NoError(t, os.Mkdir(filepath.Dir(untracked), 0o700))
+				require.NoError(t, os.WriteFile(untracked, []byte("keep"), 0o600))
+				req := worktree.RemovalRequest{Path: path, DeferNativePreflight: true, DeleteObservedBranch: true, ForceObservedBranch: true}
+
+				result, err := repo.Remove(t.Context(), req)
+
+				require.ErrorContains(t, err, "contains modified or untracked files")
+				require.False(t, result.CheckoutRemoved)
+				require.False(t, result.RegistrationRemoved)
+				require.FileExists(t, untracked)
+				require.NotEmpty(t, git(t, root, "rev-parse", "refs/heads/topic"))
+
+				require.NoError(t, os.RemoveAll(filepath.Dir(untracked)))
+				result, err = repo.Remove(t.Context(), req)
+				require.NoError(t, err)
+				require.True(t, result.CheckoutRemoved)
+			})
+		}
+	}
+}
+
 func TestRemovalReportsPartialEffectsWithoutDeletingBranches(t *testing.T) {
 	t.Parallel()
 	for _, variant := range []string{"checkout remnant", "branch failure"} {
@@ -209,7 +260,7 @@ func TestRemovalReportsPartialEffectsWithoutDeletingBranches(t *testing.T) {
 					return nil, boundaryFailure
 				}
 				out, err := r.Output(ctx, dir, args...)
-				if variant == "checkout remnant" && len(args) > 1 && args[0] == "worktree" && args[1] == "remove" && err == nil {
+				if variant == "checkout remnant" && slices.Contains(args, "worktree") && slices.Contains(args, "remove") && err == nil {
 					require.NoError(t, os.Mkdir(path, 0o700))
 					require.NoError(t, os.WriteFile(filepath.Join(path, "keep"), []byte("residue"), 0o600))
 					return out, boundaryFailure
@@ -298,7 +349,7 @@ func TestRemovalReportsEffectsAfterCancellation(t *testing.T) {
 	require.NoError(t, err)
 	repo, err := c.Open(ctx, worktree.RepositoryOptions{Path: root, Runner: testGitRunner(), RunGit: func(ctx context.Context, r gitcmd.Runner, dir string, args ...string) ([]byte, error) {
 		out, err := r.Output(ctx, dir, args...)
-		if len(args) > 1 && args[0] == "worktree" && args[1] == "remove" && err == nil {
+		if slices.Contains(args, "worktree") && slices.Contains(args, "remove") && err == nil {
 			cancel()
 			return out, ctx.Err()
 		}

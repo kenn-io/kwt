@@ -987,6 +987,49 @@ func TestFilterGlobalWorktrees(t *testing.T) {
 	}
 }
 
+func TestFilterGlobalWorktreesPrefersExactNames(t *testing.T) {
+	apiRepo, _ := url.ParseRepositoryURL("https://github.com/user/api.git")
+	webRepo, _ := url.ParseRepositoryURL("https://github.com/user/web.git")
+	upperRepo, _ := url.ParseRepositoryURL("https://github.com/user/API.git")
+	// A temporary directory's name could match the partial patterns.
+	root, err := filepath.Abs("/w")
+	require.NoError(t, err)
+	entries := []*GlobalWorktreeEntry{
+		{RepositoryInfo: apiRepo, Branch: "fix", Path: filepath.Join(root, "one")},
+		{RepositoryInfo: apiRepo, Branch: "fix-2", Path: filepath.Join(root, "one-more")},
+		{RepositoryInfo: webRepo, Branch: "Fix", Path: filepath.Join(root, "two")},
+		{RepositoryInfo: apiRepo, Branch: "HEAD", Path: filepath.Join(root, "detached")},
+		{RepositoryInfo: apiRepo, Branch: "header", Path: filepath.Join(root, "three")},
+		{Branch: "lone", Path: filepath.Join(root, "four")},
+		{RepositoryInfo: upperRepo, Branch: "header", Path: filepath.Join(root, "upper")},
+	}
+
+	for _, tt := range []struct {
+		pattern string
+		want    []string
+	}{
+		{"api:fix", []string{"one"}},
+		{"API:FIX", []string{"one"}},
+		{"api:fi", nil},
+		{"pi:fix", nil},
+		{":lone", nil},
+		{"head", []string{"detached", "three", "upper"}},
+		{"api:header", []string{"three"}},
+		{"api:head", nil},
+		{"Fix", []string{"two"}},
+		{"FIX", []string{"one", "two"}},
+		{"fi", []string{"one", "one-more", "two"}},
+		{filepath.Join(root, "one"), []string{"one"}},
+		{filepath.Join(root, "one-m"), nil},
+	} {
+		var got []string
+		for _, entry := range FilterGlobalWorktrees(entries, tt.pattern) {
+			got = append(got, filepath.Base(entry.Path))
+		}
+		require.Equal(t, tt.want, got, "pattern %q", tt.pattern)
+	}
+}
+
 func TestIsSubmoduleGitDir(t *testing.T) {
 	tests := []struct {
 		name     string

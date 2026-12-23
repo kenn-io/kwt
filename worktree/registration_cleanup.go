@@ -86,7 +86,8 @@ func (r *Repository) ObserveRegistration(ctx context.Context, path, identityFile
 	if backlink == "" || pathKey(backlink) != pathKey(state.GitDir) {
 		return state, nil
 	}
-	inside, err := r.run(ctx, path, "rev-parse", "--is-inside-work-tree")
+	english := r.withEnglishErrors()
+	inside, err := english.run(ctx, path, "rev-parse", "--is-inside-work-tree")
 	if IsCheckoutAbsent(err) {
 		return state, nil
 	}
@@ -98,7 +99,7 @@ func (r *Repository) ObserveRegistration(ctx context.Context, path, identityFile
 	}
 	var paths []string
 	for _, option := range []string{"--show-toplevel", "--absolute-git-dir", "--git-common-dir"} {
-		out, err := r.run(ctx, path, "rev-parse", option)
+		out, err := english.run(ctx, path, "rev-parse", option)
 		if IsCheckoutAbsent(err) {
 			return state, nil
 		}

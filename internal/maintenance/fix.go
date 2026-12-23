@@ -388,6 +388,11 @@ func (f *Fixer) FixProject(ctx context.Context, finding Finding) (bool, error) {
 			return false, fmt.Errorf("recheck project relocation target %s: %w", condition.TargetRoot, err)
 		}
 		targetIdentity, identityOK := repairableProjectIdentity(target.RepositoryIdentity)
+		// projects recover may choose a repository without a remote. Its
+		// identity is its path, so only the exact value matches.
+		if !identityOK && target.RepositoryIdentity == condition.TargetRepository {
+			targetIdentity, identityOK = target.RepositoryIdentity, target.RepositoryIdentity != ""
+		}
 		if pathKey(target.Root) != pathKey(condition.TargetRoot) ||
 			pathKey(target.CommonDir) != pathKey(condition.TargetCommonDir) ||
 			!identityOK || !repositoryIdentityMatchesAny(targetIdentity, condition.TargetRepository) {

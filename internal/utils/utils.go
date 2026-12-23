@@ -82,6 +82,26 @@ func ExpandPath(path string) (string, error) {
 		return "", nil
 	}
 
+	path, err := ExpandPathReferences(path)
+	if err != nil {
+		return "", err
+	}
+
+	// Step 3: Convert to absolute path if relative
+	if !filepath.IsAbs(path) {
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			return "", fmt.Errorf("failed to get absolute path: %w", err)
+		}
+		path = absPath
+	}
+
+	return path, nil
+}
+
+// ExpandPathReferences expands environment variables and a leading tilde. It
+// leaves a relative path relative, for callers that choose its starting folder.
+func ExpandPathReferences(path string) (string, error) {
 	// Step 1: Expand environment variables
 	path = os.ExpandEnv(path)
 
@@ -96,15 +116,6 @@ func ExpandPath(path string) (string, error) {
 		} else {
 			path = filepath.Join(home, path[2:])
 		}
-	}
-
-	// Step 3: Convert to absolute path if relative
-	if !filepath.IsAbs(path) {
-		absPath, err := filepath.Abs(path)
-		if err != nil {
-			return "", fmt.Errorf("failed to get absolute path: %w", err)
-		}
-		path = absPath
 	}
 
 	return path, nil
@@ -285,4 +296,18 @@ func EscapeForShell(s string) string {
 	s = strings.ReplaceAll(s, `$`, `\$`)  // Escape dollar signs (variable expansion)
 	s = strings.ReplaceAll(s, "`", "\\`") // Escape backticks (command substitution)
 	return s
+}
+
+// QuoteShellPath quotes a path for a command that kwt prints: for PowerShell on
+// Windows, and for a POSIX shell elsewhere.
+func QuoteShellPath(path string) string {
+	if runtime.GOOS == "windows" {
+		return quotePowerShellPath(path)
+	}
+	return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
+}
+
+func quotePowerShellPath(path string) string {
+	// PowerShell also recognizes typographic single quotes as delimiters.
+	return "'" + strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛").Replace(path) + "'"
 }
