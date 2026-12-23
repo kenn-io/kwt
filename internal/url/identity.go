@@ -226,10 +226,14 @@ func hasCredentialBearingAuthoritySlug(raw string) bool {
 // identity surfaces refuse to persist or publish this ambiguous shape.
 func hasAmbiguousSCPCredentialPath(raw string) bool {
 	_, remotePath, user, ok := splitSCPLikeURL(raw)
-	if !ok || user != "" {
+	if !ok {
 		return false
 	}
 	firstComponent, _, _ := strings.Cut(strings.TrimLeft(remotePath, "/"), "/")
+	if user != "" {
+		// A leading @ is an ordinary folder name, as in git@host:@scope/repo.
+		return strings.LastIndexByte(firstComponent, '@') > 0
+	}
 	return strings.Contains(firstComponent, "@")
 }
 

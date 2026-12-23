@@ -281,6 +281,7 @@ func TestCanonicalRepositoryIdentityRejectsCredentialBearingRemotes(t *testing.T
 		"user:ghp_SECRET@github.com/org/repo.git",
 		"ssh://user:token@github.com/org/repo.git",
 		"ghp_secret@github.com:2222/org/repo",
+		"user@name:ghp_secret@github.com/org/repo",
 	} {
 		identity, ok := CanonicalRepositoryIdentity(raw)
 		if ok {

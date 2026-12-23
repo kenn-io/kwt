@@ -206,7 +206,9 @@ func NewServer(opts ServerOptions) http.Handler {
 				defer release()
 				result, err := opts.SSHResolver.Resolve(ctx, input.Body)
 				if err != nil {
-					return nil, reportProblem(opts, "/api/v1/ssh/resolve", err)
+					return nil, reportProblemWithExpansion(
+						opts, "/api/v1/ssh/resolve", err, sshInvocation(input.Body),
+					)
 				}
 				if err := validateSSHSnapshotSize(result); err != nil {
 					return nil, reportProblem(opts, "/api/v1/ssh/resolve", err)
@@ -234,6 +236,19 @@ func NewServer(opts ServerOptions) http.Handler {
 		mux.Handle("/api/ping", opts.Ping)
 	}
 	return secureLocalHandler(mux, opts)
+}
+
+// sshInvocation gives the error log the environment whose secrets it hides.
+func sshInvocation(request kwt.SSHResolveRequest) kwt.ExpansionContext {
+	invocation := kwt.ExpansionContext{
+		WorkingDirectory: request.WorkingDirectory, Environment: make(map[string]string, len(request.Environment)),
+	}
+	for _, entry := range request.Environment {
+		if name, value, ok := strings.Cut(entry, "="); ok {
+			invocation.Environment[name] = value
+		}
+	}
+	return invocation
 }
 
 func validateSSHSnapshotSize(snapshot kwt.SSHRouteSnapshot) error {

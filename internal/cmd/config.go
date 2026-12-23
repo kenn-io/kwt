@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/ui"
+	"go.kenn.io/kwt/internal/url"
 )
 
 // configCmd represents the config command.
@@ -110,6 +112,9 @@ func runConfigList(cmd *cobra.Command, args []string) error {
 
 	printer := ui.New(&cfg.UI)
 	settings := config.AllSettings()
+	if projects, ok := settings["projects"]; ok {
+		settings["projects"] = withoutProjectLogins(projects)
+	}
 	printer.PrintConfig(settings)
 
 	return nil
@@ -186,8 +191,34 @@ func runConfigGet(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("configuration key '%s' not found - use 'kwt config list' to see available keys", key)
 	}
 
+	if strings.EqualFold(key, "projects") {
+		value = withoutProjectLogins(value)
+	}
 	fmt.Println(value)
 	return nil
+}
+
+// withoutProjectLogins copies the project list for output. Older kwt versions
+// saved the address of origin as it was, and some addresses hold a login.
+func withoutProjectLogins(projects any) any {
+	entries, ok := projects.([]any)
+	if !ok {
+		return projects
+	}
+	result := make([]any, len(entries))
+	for i, entry := range entries {
+		result[i] = entry
+		project, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		project = maps.Clone(project)
+		if repository, ok := project["repository"].(string); ok {
+			project["repository"] = url.WithoutLogin(repository)
+		}
+		result[i] = project
+	}
+	return result
 }
 
 func runConfigTrust(cmd *cobra.Command, args []string) error {

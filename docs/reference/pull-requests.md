@@ -318,7 +318,7 @@ repository identity.
 GitHub API authentication is resolved without prompting:
 
 1. `KWT_GITHUB_TOKEN`, when nonempty.
-2. The output of `gh auth token`.
+2. The output of `gh auth token --hostname github.com`.
 
 kwt uses that token only through `go-github`; it never writes or prints the
 token. Git fetch and push use normal Git remote authentication. Import fetches
