@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	configpkg "go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
@@ -1563,20 +1564,25 @@ func TestGenerateWorktreePathRejectsSymlinkEscapeFromBaseDir(t *testing.T) {
 	}
 }
 
+// Copying brings local files only: not files Git tracks, other worktrees, or the
+// .git file, which would send commits to the source's branch.
 func TestManagerAdd_ConfigurableSetupIntegration(t *testing.T) {
 	repo := NewTestRepository(t)
-	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "copyme.txt"), []byte("hello"), 0644))
-	path := filepath.Join(t.TempDir(), "wt1")
-	createWithCopyFiles(t, repo, path, models.RepositorySetting{
-		CopyFiles:     []string{"copyme.txt"},
-		SetupCommands: []string{"cat copyme.txt > setup-ran"},
-	})
-
-	require.FileExists(t, filepath.Join(path, "copyme.txt"))
-	if runtime.GOOS == "windows" {
-		return // Setup commands need sh.
+	root := t.TempDir()
+	src := filepath.Join(root, "main")
+	other, dst := filepath.Join(src, "worktrees", "other"), filepath.Join(src, "worktrees", "copy")
+	// A separate Git directory makes the source's .git a file.
+	require.NoError(t, repo.run("clone", "--separate-git-dir", filepath.Join(root, "admin"), ".", src))
+	gitOutput(t, src, "worktree", "add", "-b", "other", other)
+	for _, path := range []string{filepath.Join(src, "README.md"), filepath.Join(src, "copyme.txt"), filepath.Join(other, "copyme.txt")} {
+		require.NoError(t, os.WriteFile(path, []byte("local"), 0644))
 	}
-	got, err := os.ReadFile(filepath.Join(path, "setup-ran"))
+
+	m := New(git.NewWithContext(t.Context(), src), &models.Config{RepositorySettings: []models.RepositorySetting{{
+		Repository: "**", CopyFiles: []string{"**"}, SetupCommands: []string{"echo test"},
+	}}})
+	_, err := m.Create(t.Context(), CreateOptions{Branch: "copy", Path: dst, NewBranch: true})
 	require.NoError(t, err)
-	require.Equal(t, "hello", string(got))
+	require.Equal(t, "copy", gitOutput(t, dst, "symbolic-ref", "--short", "HEAD"))
+	require.Equal(t, "?? copyme.txt", gitOutput(t, dst, "status", "--porcelain", "--untracked-files=all"))
 }
