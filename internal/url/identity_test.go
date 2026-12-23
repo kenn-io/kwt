@@ -119,6 +119,7 @@ func TestCanonicalRepositoryIdentityFromRemote(t *testing.T) {
 		raw    string
 		wantOK bool
 		want   string
+		github string // identity after NormalizeGitHubAuthority, when it differs from want
 	}{
 		{name: "relative dotless remote", raw: "cache/team/repo.git", wantOK: false},
 		{name: "relative dotless remote without suffix", raw: "cache/team/repo", wantOK: false},
@@ -131,6 +132,11 @@ func TestCanonicalRepositoryIdentityFromRemote(t *testing.T) {
 		{name: "scp alias remote without suffix", raw: "workgit:org/repo", wantOK: true, want: "workgit/org/repo"},
 		{name: "scp remote with user", raw: "git@github.com:org/repo.git", wantOK: true, want: "github.com/org/repo"},
 		{name: "https remote", raw: "https://github.com/org/repo.git", wantOK: true, want: "github.com/org/repo"},
+		{name: "GitHub SSH address keeps its own identity", raw: "ssh://git@SSH.GitHub.com:443/Org/repo.git", wantOK: true, want: "SSH.GitHub.com:443/Org/repo", github: "github.com/Org/repo"},
+		{name: "explicit GitHub SSH port", raw: "ssh://git@GitHub.com:22/Org/repo.git", wantOK: true, want: "GitHub.com:22/Org/repo", github: "github.com/Org/repo"},
+		{name: "GitHub on another port", raw: "ssh://git@github.com:2222/org/repo.git", wantOK: true, want: "github.com:2222/org/repo"},
+		{name: "GitHub look-alike host", raw: "ssh://git@ssh.github.com.example:443/org/repo.git", wantOK: true, want: "ssh.github.com.example:443/org/repo"},
+		{name: "GitHub host with trailing dot", raw: "ssh://git@ssh.github.com.:443/org/repo.git", wantOK: true, want: "ssh.github.com.:443/org/repo"},
 		{name: "ssh scheme dotless host", raw: "ssh://localhost/user/repo", wantOK: true, want: "localhost/user/repo"},
 		{name: "dotted slug without scheme is a relative path", raw: "github.com/org/repo", wantOK: false},
 		{
@@ -159,6 +165,13 @@ func TestCanonicalRepositoryIdentityFromRemote(t *testing.T) {
 			}
 			if identity != tt.want {
 				t.Errorf("CanonicalRepositoryIdentityFromRemote(%q) = %q, want %q", tt.raw, identity, tt.want)
+			}
+			github := tt.github
+			if github == "" {
+				github = tt.want
+			}
+			if got := NormalizeGitHubAuthority(identity); got != github {
+				t.Errorf("NormalizeGitHubAuthority(%q) = %q, want %q", identity, got, github)
 			}
 		})
 	}

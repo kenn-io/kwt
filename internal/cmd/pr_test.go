@@ -3446,6 +3446,28 @@ func TestResolvePRProjectRejectsAmbiguousProject(t *testing.T) {
 	}
 }
 
+func TestResolvePRProjectPrefersTheAddressAskedFor(t *testing.T) {
+	clone := func(repository string) models.Project {
+		path, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		return models.Project{Repository: repository, Name: "widget", Path: path}
+	}
+	overHTTPSPort, plain := clone("ssh.github.com:443/Acme/Widget"), clone("github.com/acme/widget")
+	cfg := &models.Config{Projects: []models.Project{overHTTPSPort, plain}}
+	for selector, want := range map[string]models.Project{
+		"ssh.github.com:443/acme/widget": overHTTPSPort,
+		"github.com/Acme/Widget":         plain,
+	} {
+		project, err := resolvePRProject(cfg, selector)
+		require.NoError(t, err, selector)
+		assert.Equal(t, want.Path, project.Path, selector)
+	}
+
+	cfg.Projects = append(cfg.Projects, clone("github.com/acme/widget"))
+	_, err := resolvePRProject(cfg, "github.com/acme/widget")
+	assertPRCode(t, err, pullrequest.CodeRepositoryMismatch)
+}
+
 func TestResolvePRProjectPrefersIdentityAndNameOverCallerRelativePaths(t *testing.T) {
 	caller := t.TempDir()
 	changeDir(t, caller)

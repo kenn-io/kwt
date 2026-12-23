@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -1218,7 +1219,7 @@ func prepareGuardedPRImportProject(
 		return pullrequest.Project{}, err
 	}
 	if !samePRPath(selected.Path, expected.Effective.Path) ||
-		!lifecycle.EqualProjectIdentity(selected.Identity, expectedIdentity) {
+		!pullrequest.EqualRepositoryIdentity(selected.Identity, expectedIdentity) {
 		return pullrequest.Project{}, changedPRImportRegistration(nil)
 	}
 	selected.Identity = expectedIdentity
@@ -1434,6 +1435,12 @@ func resolvePRProject(cfg *models.Config, selector string) (pullrequest.Project,
 			identityMatches = append(identityMatches, candidate)
 		}
 	}
+	// GitHub's SSH addresses match too, so prefer the address that was asked for.
+	if exact := slices.DeleteFunc(slices.Clone(identityMatches), func(candidate models.Project) bool {
+		return !strings.EqualFold(selector, candidate.Repository)
+	}); len(exact) == 1 {
+		identityMatches = exact
+	}
 	if len(identityMatches) == 1 {
 		return prProjectFromModel(identityMatches[0])
 	}
@@ -1497,11 +1504,18 @@ func prProjectFromModel(project models.Project) (pullrequest.Project, error) {
 }
 
 func validatePRProject(project pullrequest.Project) (pullrequest.Project, error) {
-	info, ok := urlutil.CanonicalRepositoryInfo(project.Identity)
+	info, ok := urlutil.CanonicalRepositoryInfo(urlutil.NormalizeGitHubAuthority(project.Identity))
 	if !ok || !strings.EqualFold(info.Host, "github.com") {
+		message := fmt.Sprintf("project %q is not a supported github.com repository", project.Identity)
+		if hint := pullrequest.SSHAliasHint(project.Identity); hint != "" {
+			message += ". " + hint
+		} else if urlutil.IsPathFallbackIdentity(project.Identity) && project.Path != "" {
+			if missing := missingOriginMessage(gitadapter.New(project.Path)); missing != "" {
+				message = missing
+			}
+		}
 		return pullrequest.Project{}, pullrequest.NewError(
-			pullrequest.CodeUnsupportedProvider,
-			fmt.Sprintf("project %q is not a supported github.com repository", project.Identity), false, nil)
+			pullrequest.CodeUnsupportedProvider, message, false, nil)
 	}
 	project.Identity = pullrequest.NormalizeRepositoryIdentity(info.FullPath)
 	if strings.TrimSpace(project.Path) == "" {

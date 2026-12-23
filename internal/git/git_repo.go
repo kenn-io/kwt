@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -178,6 +179,16 @@ func (g *Git) GetRepositoryURL() (string, error) {
 		return "", fmt.Errorf("failed to get repository URL: %w", err)
 	}
 	return strings.TrimSpace(output), nil
+}
+
+// RemotesWithoutOrigin returns the repository's remotes when none of them is
+// called origin, and nothing otherwise.
+func (g *Git) RemotesWithoutOrigin() []string {
+	remotes, err := g.remoteNames()
+	if err != nil || slices.Contains(remotes, "origin") {
+		return nil
+	}
+	return remotes
 }
 
 // GetRecentCommits returns recent commits for a specific path.
