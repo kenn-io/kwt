@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	configpkg "go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
@@ -238,6 +239,10 @@ func (m *mockGit) GetCommonDir() (string, error) {
 	}
 	root, err := m.GetMainRepositoryPath()
 	return filepath.Join(root, ".git"), err
+}
+
+func (m *mockGit) IsCommittedSymlink(string) (bool, error) {
+	return false, nil
 }
 
 func (m *mockGit) GetBareContainerPath() (string, error) {
@@ -1466,7 +1471,7 @@ func TestPreparePathRejectsFolderGitPrunes(t *testing.T) {
 				assert.Equal(t, tc.want, got)
 				return
 			}
-			_, refused := errors.AsType[*PrunedFolderError](err)
+			_, refused := errors.AsType[*RefusedPathError](err)
 			require.True(t, refused, "got %v", err)
 			assert.NoDirExists(t, repo)
 		})
@@ -1481,9 +1486,97 @@ func TestPreparePathRejectsFolderGitPrunes(t *testing.T) {
 			Naming:   models.NamingConfig{Template: "{{.Branch}}"},
 		})
 		_, err := manager.PreparePath("", "topic")
-		_, refused := errors.AsType[*PrunedFolderError](err)
+		_, refused := errors.AsType[*RefusedPathError](err)
 		assert.True(t, refused, "got %v", err)
 	})
+}
+
+func TestPreparePathRefusesCommittedSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks and folder names need POSIX")
+	}
+	outside := t.TempDir()
+	for _, tc := range []struct {
+		name, basedir, link, target string
+		fromLinkedWorktree          bool
+		untracked                   bool
+		refused                     bool
+	}{
+		{name: "outside", basedir: "./worktrees", link: "worktrees", target: outside, refused: true},
+		{name: "outside from a linked worktree", basedir: "./worktrees", link: "worktrees", target: outside, fromLinkedWorktree: true, refused: true},
+		{name: "into Git refs", basedir: "./worktrees", link: "worktrees", target: ".git/refs/tags", refused: true},
+		{name: "parent folder", basedir: "./parent/worktrees", link: "parent", target: outside, refused: true},
+		{name: "naming folder", basedir: ".", link: "named", target: ".git/refs/tags", refused: true},
+		{name: "path with pattern characters", basedir: "./w[o]*", link: "w[o]*", target: outside, refused: true},
+		{name: "absolute basedir", basedir: "{repo}/worktrees", link: "worktrees", target: outside, refused: true},
+		{name: "own untracked link", basedir: "./worktrees", link: "worktrees", target: outside, untracked: true},
+		{name: "unrelated committed link", basedir: "./elsewhere", link: "worktrees", target: outside},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := NewTestRepository(t).Path
+			require.NoError(t, os.Symlink(tc.target, filepath.Join(repo, tc.link)))
+			if !tc.untracked {
+				gitOutput(t, repo, "add", ".")
+			}
+			gitOutput(t, repo, "commit", "--allow-empty", "-m", "link")
+			directory := repo
+			if tc.fromLinkedWorktree {
+				directory = filepath.Join(t.TempDir(), "linked")
+				gitOutput(t, repo, "worktree", "add", directory, "-b", "linked")
+			}
+			manager := New(git.New(directory), &models.Config{
+				Worktree: models.WorktreeConfig{BaseDir: t.TempDir(), AutoMkdir: true},
+				Naming:   models.NamingConfig{Template: "named/{{.Branch}}"},
+				RepositorySettings: []models.RepositorySetting{{
+					Repository: "**", BaseDir: strings.ReplaceAll(tc.basedir, "{repo}", repo),
+				}},
+			})
+
+			_, err := manager.PreparePath("", "topic")
+
+			if !tc.refused {
+				require.NoError(t, err)
+				require.NoError(t, os.RemoveAll(filepath.Join(outside, "named")))
+				return
+			}
+			_, refused := errors.AsType[*RefusedPathError](err)
+			require.True(t, refused, "got %v", err)
+			for _, folder := range []string{outside, filepath.Join(repo, ".git/refs/tags")} {
+				entries, err := os.ReadDir(folder)
+				require.NoError(t, err)
+				assert.Empty(t, entries, folder)
+			}
+		})
+	}
+}
+
+// A linked worktree can hold a link that the main checkout does not have, and a
+// bare repository's own folder has no committed files.
+func TestPreparePathChecksCheckoutThatHoldsTheLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need POSIX")
+	}
+	outside, bare := t.TempDir(), filepath.Join(t.TempDir(), "bare.git")
+	linked := filepath.Join(bare, "linked")
+	gitOutput(t, NewTestRepository(t).Path, "clone", "--bare", ".", bare)
+	gitOutput(t, bare, "worktree", "add", linked, "-b", "linked")
+	for _, checkout := range []string{bare, linked} {
+		require.NoError(t, os.Symlink(outside, filepath.Join(checkout, "wt")))
+	}
+	gitOutput(t, linked, "add", "wt")
+
+	for basedir, wantRefused := range map[string]bool{
+		filepath.Join(bare, "wt"):   false,
+		filepath.Join(linked, "wt"): true,
+	} {
+		manager := New(git.New(linked), &models.Config{
+			Worktree: models.WorktreeConfig{BaseDir: basedir},
+			Naming:   models.NamingConfig{Template: "{{.Branch}}"},
+		})
+		_, err := manager.PreparePath("", "topic")
+		_, refused := errors.AsType[*RefusedPathError](err)
+		assert.Equal(t, wantRefused, refused, "%s: %v", basedir, err)
+	}
 }
 
 func TestPreparePathDoesNotExpandRepositoryLocalTemplateOutput(t *testing.T) {

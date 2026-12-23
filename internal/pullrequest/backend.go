@@ -79,7 +79,7 @@ func (b *GitBackend) preparePath(branch string) (string, error) {
 	path, err := b.manager.PreparePathForRepository("", branch, b.project.Identity)
 	// The user must change their config, so show the reason. The import command
 	// replaces untyped errors with a general message.
-	if refused, ok := errors.AsType[*worktree.PrunedFolderError](err); ok {
+	if refused, ok := errors.AsType[*worktree.RefusedPathError](err); ok {
 		return "", NewError(CodeWorkspaceCreation, refused.Error(), false, err)
 	}
 	return path, err

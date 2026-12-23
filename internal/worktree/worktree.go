@@ -31,6 +31,7 @@ type GitInterface interface {
 	GetRepositoryURL() (string, error)
 	GetMainRepositoryPath() (string, error)
 	GetCommonDir() (string, error)
+	IsCommittedSymlink(link string) (bool, error)
 	GetRepositoryPath() (string, error)
 }
 
@@ -395,16 +396,13 @@ func (m *Manager) PreparePathForRepository(
 	return m.preparePath(customPath, branch, repoInfo)
 }
 
-// PrunedFolderError reports a configured path in the folder where Git keeps its
-// worktree records. `git worktree prune` deletes anything there that Git does
-// not recognize, including a checkout with uncommitted files.
-type PrunedFolderError struct {
-	Folder string
+// RefusedPathError reports a configured worktree path that kwt does not use.
+// The user must change their config to continue.
+type RefusedPathError struct {
+	message string
 }
 
-func (e *PrunedFolderError) Error() string {
-	return "change basedir in worktree or repository_settings: Git can delete worktrees in " + e.Folder
-}
+func (e *RefusedPathError) Error() string { return e.message }
 
 // preparePath resolves and prepares the worktree path, creating parent directories if needed.
 func (m *Manager) preparePath(
@@ -417,7 +415,7 @@ func (m *Manager) preparePath(
 		if err != nil {
 			return "", fmt.Errorf("failed to generate worktree path: %w", err)
 		}
-		if err := m.rejectPrunedFolder(generatedPath); err != nil {
+		if err := m.checkGeneratedPath(generatedPath); err != nil {
 			return "", err
 		}
 		path = generatedPath
@@ -544,7 +542,14 @@ func (m *Manager) generateWorktreePathForRepository(
 	return path, ensurePathWithinBase(baseDir, path)
 }
 
-func (m *Manager) rejectPrunedFolder(path string) error {
+// checkGeneratedPath refuses two kinds of configured path. A symlink committed
+// to the repository would let its contents choose where kwt writes. In the
+// folder where Git keeps its worktree records, `git worktree prune` deletes
+// anything that Git does not recognize, including uncommitted files.
+func (m *Manager) checkGeneratedPath(path string) error {
+	if err := m.refuseCommittedSymlinks(path); err != nil {
+		return err
+	}
 	commonDir, err := m.git.GetCommonDir()
 	if err != nil {
 		return fmt.Errorf("failed to check worktree path: %w", err)
@@ -555,7 +560,36 @@ func (m *Manager) rejectPrunedFolder(path string) error {
 	}
 	folder := filepath.Join(commonDir, "worktrees")
 	if utils.IsSameOrChildPath(resolved, folder) {
-		return &PrunedFolderError{Folder: folder}
+		return &RefusedPathError{message: fmt.Sprintf(
+			"set basedir in [worktree] or [[repository_settings]] to a folder outside %s, where Git can delete worktrees",
+			folder,
+		)}
+	}
+	return nil
+}
+
+func (m *Manager) refuseCommittedSymlinks(path string) error {
+	for parent := filepath.Dir(path); path != parent; path, parent = parent, filepath.Dir(parent) {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("failed to check worktree path: %w", err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		committed, err := m.git.IsCommittedSymlink(path)
+		if err != nil {
+			return fmt.Errorf("failed to check worktree path: %w", err)
+		}
+		if committed {
+			return &RefusedPathError{message: fmt.Sprintf(
+				"set basedir in [worktree] or [[repository_settings]] to another folder: the repository commits %s as a symlink",
+				path,
+			)}
+		}
 	}
 	return nil
 }

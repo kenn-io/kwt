@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -52,6 +53,63 @@ func (g *Git) GetCommonDir() (string, error) {
 		commonDir = filepath.Join(g.workDir, commonDir)
 	}
 	return utils.CanonicalPath(commonDir), nil
+}
+
+// IsCommittedSymlink reports whether a checkout of this repository tracks link
+// as a symlink, so that repository contents choose where it leads.
+func (g *Git) IsCommittedSymlink(link string) (bool, error) {
+	folder := utils.CanonicalPath(filepath.Dir(link))
+	link = filepath.Join(folder, filepath.Base(link))
+	commonDir, err := g.GetCommonDir()
+	if err != nil {
+		return false, err
+	}
+	main, err := g.GetMainRepositoryPath()
+	if err != nil {
+		return false, err
+	}
+	output, err := g.run("worktree", "list", "--porcelain")
+	if err != nil {
+		return false, fmt.Errorf("failed to list repository worktrees: %w", err)
+	}
+	// The innermost folder decides: a checkout can be inside a bare repository,
+	// and the Git directory itself has no committed files.
+	folders := []string{main}
+	for _, entry := range gitworktree.ParsePorcelain(output) {
+		folders = append(folders, utils.CanonicalPath(entry.Path))
+	}
+	owner := ""
+	for _, candidate := range append(folders, commonDir) {
+		if len(candidate) > len(owner) && utils.IsSameOrChildPathLexical(link, candidate) {
+			owner = candidate
+		}
+	}
+	if owner == "" || owner == commonDir {
+		return false, nil
+	}
+
+	environment := g.environment
+	if environment == nil {
+		environment = os.Environ()
+	}
+	// Run in the link's folder, which can belong to a submodule. A file system
+	// that ignores case follows a link whose committed name differs in case.
+	inFolder := &Git{
+		workDir: folder, ctx: g.ctx, executable: g.executable,
+		environment: WithoutRepositoryBindings(environment),
+	}
+	name := filepath.Base(link)
+	staged, err := inFolder.run("ls-files", "-z", "--stage", "--", ":(icase,literal)"+name)
+	if err != nil {
+		return false, fmt.Errorf("failed to check whether Git tracks %s: %w", link, err)
+	}
+	for entry := range strings.SplitSeq(staged, "\x00") {
+		info, path, _ := strings.Cut(entry, "\t")
+		if strings.HasPrefix(info, "120000 ") && strings.EqualFold(path, name) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // GetBareContainerPath returns the parent directory shared by a conventional

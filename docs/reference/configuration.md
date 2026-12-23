@@ -232,6 +232,10 @@ records, and Git can delete worktrees placed there. kwt refuses to create a
 worktree in that folder when any `basedir` leads to it, relative or absolute. Use
 a folder outside it, such as `../worktrees`.
 
+kwt also refuses a `basedir` that goes through a symlink committed to the
+repository, because the repository's contents would then choose where kwt writes.
+Your own symlinks work if you do not add them to Git.
+
 Template variables include `Host`, `Owner`, `Repository`, `FullPath`, `Branch`,
 `Hash`, and `Path`. Quote variables in shell commands when values may contain
 spaces. `repository` may also be a glob such as `**/acme/widget`; trusted
