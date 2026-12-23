@@ -1814,8 +1814,6 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 		return removalErr
 	}
 
-	publishTUIFleetBestEffort(ctx, operation.config)
-
 	endpoints, cleanupErr := removalEndpointsWith(ctx, operation.row, operation.endpointRequest, operation.liveEndpoints)
 	for _, endpoint := range endpoints {
 		var err error
@@ -1832,6 +1830,7 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 			))
 		}
 	}
+	publishTUIFleetBestEffort(ctx, operation.config)
 	joinedErr := errors.Join(removalErr, cleanupErr)
 	if joinedErr != nil && result.WorktreeRemoved {
 		return &removedWorktreeCleanupError{err: joinedErr}

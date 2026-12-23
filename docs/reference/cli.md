@@ -496,10 +496,11 @@ Use `--host-key-policy review` from a terminal to permit the daemon's bounded
 host-key and authentication prompts. A nonterminal caller never answers a
 prompt implicitly and receives `ssh_interaction_required`. Copy accepts one
 local file and one remote path, resolves the local source to an absolute
-literal path, escapes SFTP batch metacharacters in both paths, and never embeds
-the destination in a remote shell command. It translates the reviewed SSH
-projection into SFTP's option grammar internally, so consumers never handle
-control-path quoting or the SSH/SFTP `-p` versus `-P` distinction.
+literal path, quotes both paths so SFTP takes every character in them
+literally, and never embeds the destination in a remote shell command. It
+translates the reviewed SSH projection into SFTP's option grammar internally, so
+consumers never handle control-path quoting or the SSH/SFTP `-p` versus `-P`
+distinction.
 
 ## `kwt add` and `kwt branches`
 
