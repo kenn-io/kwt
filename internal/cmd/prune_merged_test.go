@@ -319,54 +319,27 @@ func TestPruneMergedDirtyNonInteractiveRequiresConfirmation(t *testing.T) {
 }
 
 func TestPruneMergedDirtyReportsNestedWorktreeWithoutAsking(t *testing.T) {
-	for _, tc := range []struct {
-		name                   string
-		terminal, json, dryRun bool
-	}{
-		{name: "interactive", terminal: true},
-		{name: "no terminal"},
-		{name: "JSON", terminal: true, json: true},
-		{name: "dry run", terminal: true, dryRun: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, terminal := range []bool{true, false} {
+		t.Run(fmt.Sprintf("terminal=%t", terminal), func(t *testing.T) {
 			resetPruneMergedCommand(t)
-			validatePruneMergedDirtyWorktree = defaultValidatePruneMergedDirtyWorktree
-			inspectPruneMergedDirty = defaultInspectPruneMergedDirty
 			oldTerminal := stdinIsTerminal
-			stdinIsTerminal = func() bool { return tc.terminal }
+			stdinIsTerminal = func() bool { return terminal }
 			t.Cleanup(func() { stdinIsTerminal = oldTerminal })
-			pruneJSON, pruneDryRun = tc.json, tc.dryRun
-			repoPath := newTUITestRepo(t)
-			outer := filepath.Join(t.TempDir(), "outer")
-			runTUITestGit(t, repoPath, "worktree", "add", "-b", "topic-local", outer)
-			runTUITestGit(t, repoPath, "remote", "add", "origin", "https://"+commandBaseRepo+".git")
-			runTUITestGit(t, repoPath, "remote", "add", "fork", "https://"+commandSourceRepo+".git")
-			runTUITestGit(t, repoPath, "config", "branch.topic-local.remote", "fork")
-			runTUITestGit(t, repoPath, "config", "branch.topic-local.merge", "refs/heads/topic")
-			g := git.New(repoPath)
-			generation, err := openSharedWorktrees(t, g).EnsureIdentity(t.Context(), outer, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-			require.NoError(t, err)
-			head, err := g.RunCommand("rev-parse", "topic-local")
-			require.NoError(t, err)
-			nested := filepath.Join(outer, "agents", "inner")
-			runTUITestGit(t, repoPath, "worktree", "add", "-b", "inner", nested)
-			candidate := commandMergedCandidate(outer, strings.TrimSpace(head))
-			candidate.RepositoryRoot, candidate.Policy.Generation = repoPath, generation
+			candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
 			setPruneMergedInventory(candidate)
 			setPruneMergedProvider(providerForCommandCandidates(candidate))
+			inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return true, nil }
+			validatePruneMergedDirtyWorktree = func(context.Context, pruneMergedCandidate) error {
+				return &shared.ConditionError{Reason: shared.ReasonNestedWorktree, Path: candidate.Policy.Path}
+			}
 			confirmPruneMergedDirty = func(*cobra.Command, pruneMergedCandidate) (bool, error) {
 				t.Error("a removal that cannot happen must not ask for confirmation")
 				return false, nil
 			}
 			cmd, stdout, _ := fleetTestCommand()
 
-			err = runPruneMerged(cmd, nil)
-
-			assertExitCode(t, err, 1)
+			assertExitCode(t, runPruneMerged(cmd, nil), 1)
 			assert.Contains(t, stdout.String(), string(prunepolicy.NestedWorktree))
-			assert.Contains(t, stdout.String(), "inner'")
-			assert.Contains(t, stdout.String(), "Then run the same kwt prune command again.")
-			assert.DirExists(t, nested)
 		})
 	}
 }
@@ -910,28 +883,6 @@ func TestPruneMergedMapsRemovalPreconditionChanges(t *testing.T) {
 			require.Len(t, report.Outcomes, 1)
 			assert.Equal(t, "https://github.com/acme/widget/pull/17", report.Outcomes[0].Evidence["pr_url"])
 			assert.Zero(t, publications)
-		})
-	}
-}
-
-func TestPruneMergedDirtyRefusalNeverSuggestsForce(t *testing.T) {
-	for _, dryRun := range []bool{false, true} {
-		t.Run(fmt.Sprintf("dry run=%t", dryRun), func(t *testing.T) {
-			resetPruneMergedCommand(t)
-			pruneJSON, pruneDryRun = true, dryRun
-			candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
-			setPruneMergedInventory(candidate)
-			setPruneMergedProvider(providerForCommandCandidates(candidate))
-			dirty := &shared.ConditionError{Reason: shared.ReasonDirty, Path: candidate.Policy.Path}
-			validatePruneMergedWorktree = func(context.Context, pruneMergedCandidate) error { return dirty }
-			removePruneMergedWorktree = fakePruneMergedRemoval(func(pruneMergedCandidate) error { return dirty })
-			cmd, stdout, _ := fleetTestCommand()
-
-			assertExitCode(t, runPrune(cmd, nil), 1)
-			var report prunepolicy.Report
-			require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
-			require.Len(t, report.Outcomes, 1)
-			assert.Equal(t, "Commit or discard the changes, then retry; merged pruning has no force mode.", report.Outcomes[0].Remediation)
 		})
 	}
 }

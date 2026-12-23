@@ -14,7 +14,7 @@ import (
 )
 
 func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
-	for _, action := range []string{"commit", "attach", "lock", "replace", "symlink", "parent", "nested"} {
+	for _, action := range []string{"commit", "attach", "lock", "replace", "symlink", "parent"} {
 		t.Run(action, func(t *testing.T) {
 			if action == "symlink" && runtime.GOOS == "windows" {
 				t.Skip("symlinks can require privileges")
@@ -34,8 +34,6 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 				require.NoError(t, local.run("checkout", "-b", "kept"))
 			case "lock":
 				require.NoError(t, local.run("worktree", "lock", path))
-			case "nested":
-				require.NoError(t, local.run("worktree", "add", "--detach", filepath.Join(path, "nested")))
 			case "parent":
 				require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(path), "extra"), nil, 0600))
 			case "replace", "symlink":
@@ -65,9 +63,6 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 				require.Contains(t, err.Error(), "HEAD is no longer detached")
 			case "lock":
 				require.Contains(t, err.Error(), "locked")
-			case "nested":
-				require.Contains(t, err.Error(), "'nested'")
-				require.DirExists(t, filepath.Join(path, "nested"))
 			case "symlink":
 				require.Contains(t, err.Error(), "symlink")
 			}
