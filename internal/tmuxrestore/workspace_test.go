@@ -24,11 +24,14 @@ type worktreeFixture struct {
 	*restoreFixture
 	tempDir  string
 	worktree string
+	// session is the name kwt gives the worktree's session now; it follows
+	// the branch.
+	session string
 }
 
 func newWorktreeFixture(t *testing.T) *worktreeFixture {
 	t.Helper()
-	f := &worktreeFixture{restoreFixture: newRestoreFixture(t), worktree: t.TempDir()}
+	f := &worktreeFixture{restoreFixture: newRestoreFixture(t), worktree: t.TempDir(), session: worktreeSession}
 	tempDir, err := os.MkdirTemp("/tmp", "kwr")
 	require.NoError(t, err)
 	f.tempDir = tempDir
@@ -53,7 +56,7 @@ func (f *worktreeFixture) open(t *testing.T, generation string, restore kwttmux.
 		DefaultServerTempDir: f.tempDir,
 		Restore:              restore,
 	})
-	_, err := sessions.EstablishWithGeneration(t.Context(), worktreeSession, f.worktree, generation, kwttmux.BlankLayout())
+	_, err := sessions.EstablishWithGeneration(t.Context(), f.session, f.worktree, generation, kwttmux.BlankLayout())
 	return err
 }
 
@@ -73,7 +76,7 @@ func (f *worktreeFixture) loseTwoPanes(t *testing.T) string {
 
 func (f *worktreeFixture) geometry(t *testing.T) string {
 	t.Helper()
-	return mustRun(t, f.tm, "list-panes", "-t", "="+worktreeSession+":", "-F",
+	return mustRun(t, f.tm, "list-panes", "-t", "="+f.session+":", "-F",
 		"#{pane_index} #{pane_left} #{pane_top} #{pane_width} #{pane_height} #{pane_active}")
 }
 
@@ -106,24 +109,41 @@ func TestOpeningAWorktreeRestoresItsSavedSession(t *testing.T) {
 	assert.Equal(t, StateLaunching, f.entryNamed(t, worktreeSession).State)
 }
 
-func TestOpeningAWorktreeSavedTwiceRestoresTheNewerSession(t *testing.T) {
+func TestAWorktreeSavedTwiceRestoresTheNewerSessionAcrossBranches(t *testing.T) {
 	f := newWorktreeFixture(t)
 	f.loseTwoPanes(t)
 	older := f.entryNamed(t, worktreeSession)
-	// The session is then opened without restore, as the dashboard opens it,
+	// The worktree switches branches, so kwt names its session differently.
+	// The session is opened without restore, as the dashboard opens it,
 	// given a layout unlike the older save and the blank preset, and lost
 	// again.
+	f.session = "kwt-wt-restore-renamed-01234567"
 	require.NoError(t, f.open(t, worktreeGeneration, nil))
-	mustRun(t, f.tm, "split-window", "-v", "-t", "="+worktreeSession+":", "-c", f.worktree)
+	mustRun(t, f.tm, "split-window", "-v", "-t", "="+f.session+":", "-c", f.worktree)
 	newer := f.geometry(t)
 	f.lose(t)
 	require.Len(t, f.entries(t), 2)
 
+	f.session = "kwt-wt-restore-again-01234567"
 	require.NoError(t, f.open(t, worktreeGeneration, f.restoreHook(nil)))
 
-	assert.Equal(t, newer, f.geometry(t), "the session as it was last")
+	assert.Equal(t, newer, f.geometry(t), "the session as it was last, under the branch's name")
 	assert.Equal(t, StatePending, f.entries(t)[0].State)
 	assert.Equal(t, older.ID, f.entries(t)[0].ID, "the older one stays saved")
+
+	f.lose(t)
+	f.session = "kwt-wt-restore-last-01234567"
+	deps := f.deps()
+	deps.Workspace = f.workspaceOpener(t, worktreeGeneration)
+	reports := f.restore(t, deps)
+
+	require.Len(t, reports, 2)
+	assert.Equal(t, older.ID, reports[0].ID)
+	assert.Equal(t, OutcomeSkipped, reports[0].Outcome)
+	assert.Equal(t, OutcomeRestored, reports[1].Outcome, reports[1].Reason)
+	require.NotNil(t, reports[1].Live)
+	assert.Equal(t, f.session, reports[1].Live.Session)
+	assert.Equal(t, newer, f.geometry(t))
 }
 
 func TestOpeningAWorktreeFirstAfterTheServerIsLostRestoresIt(t *testing.T) {

@@ -90,9 +90,17 @@ Add --pane inside tmux to split the current pane and open a shell in the worktre
 	// Isolation: open must not merge the caller's cwd .kwt.toml. Skipping the
 	// root cwd merge keeps the global config pristine while still
 	// propagating global config initialization failures.
-	PersistentPreRunE: func(cmd *cobra.Command, args []string) error { return requireConfigInitialization() },
-	Args:              cobra.MaximumNArgs(1),
-	RunE:              runOpen,
+	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		return openFailure(cmd, requireConfigInitialization())
+	},
+	Args: func(cmd *cobra.Command, args []string) error {
+		return openInvalidRequest(cmd, cobra.MaximumNArgs(1)(cmd, args))
+	},
+	// Cobra checks flag groups after this and prints no JSON.
+	PreRunE: func(cmd *cobra.Command, args []string) error {
+		return openInvalidRequest(cmd, cmd.ValidateFlagGroups())
+	},
+	RunE: runOpen,
 }
 
 func init() {
@@ -116,6 +124,29 @@ func init() {
 	openCmd.Flags().StringVar(&openExpectedSession, "expected-session", "", "require this exact tmux session identity before opening")
 	openCmd.MarkFlagsMutuallyExclusive("layout", "select-layout")
 	openCmd.MarkFlagsMutuallyExclusive("start-session", "select-layout")
+	openCmd.SetFlagErrorFunc(openInvalidRequest)
+}
+
+// openFailure prints err in the shared JSON error form when --json was
+// requested. Every failure exits 1.
+func openFailure(cmd *cobra.Command, err error) error {
+	if err == nil || !inspectionJSONRequested(openJSON) {
+		return err
+	}
+	descriptor := service.Descriptor{Code: service.Internal, Message: err.Error()}
+	if typed, ok := errors.AsType[*service.Error](err); ok {
+		descriptor = typed.Descriptor
+	}
+	failure := writeCommandFailure(cmd, descriptor, 1, true, "open")
+	failure.cause = err
+	return failure
+}
+
+func openInvalidRequest(cmd *cobra.Command, err error) error {
+	if err == nil {
+		return nil
+	}
+	return openFailure(cmd, service.NewError(service.InvalidRequest, err.Error(), false, nil, err))
 }
 
 // openPaneWorkspaceFlags configure a workspace session, which pane mode does
@@ -123,9 +154,9 @@ func init() {
 var openPaneWorkspaceFlags = []string{"layout", "select-layout", "start-session", "json", "expected-repository", "expected-registration", "expected-generation", "expected-session"}
 
 func runOpen(cmd *cobra.Command, args []string) error {
-	return ExecuteWithContext(false, func(ctx *CommandContext) error {
+	return openFailure(cmd, ExecuteWithContext(false, func(ctx *CommandContext) error {
 		return runOpenWithContext(cmd, args, ctx)
-	})(cmd, args)
+	})(cmd, args))
 }
 
 func runOpenWithContext(
@@ -136,13 +167,14 @@ func runOpenWithContext(
 	if openPaneMode {
 		for _, flag := range openPaneWorkspaceFlags {
 			if commandFlagChanged(cmd, flag) {
-				return fmt.Errorf("--pane cannot be used with --%s", flag)
+				return service.NewError(service.InvalidRequest,
+					fmt.Sprintf("--pane cannot be used with --%s", flag), false, nil, nil)
 			}
 		}
 		return runOpenPane(commandContext(cmd), ctx, args, openAgent, commandFlagChanged(cmd, "agent"))
 	}
 	if commandFlagChanged(cmd, "agent") {
-		return fmt.Errorf("--agent requires --pane")
+		return service.NewError(service.InvalidRequest, "--agent requires --pane", false, nil, nil)
 	}
 	guardedOpen, err := validateExpectedOpenFlags(cmd, args)
 	if err != nil {
@@ -152,7 +184,7 @@ func runOpenWithContext(
 		return err
 	}
 	if err := validateOpenOutputMode(args, openStartSession, openJSON); err != nil {
-		return err
+		return service.NewError(service.InvalidRequest, err.Error(), false, nil, err)
 	}
 	finder := ctx.GetGlobalFinder()
 	selectLayout := func(layouts []models.Layout) (models.Layout, error) {
@@ -372,11 +404,11 @@ func resolveOpenWorktree(
 			ctx.Config.Projects,
 		)
 		if err != nil {
-			return nil, requestedPath, fmt.Errorf(
-				"could not resolve worktree %s: %w",
-				requestedPath,
-				err,
-			)
+			err = fmt.Errorf("could not resolve worktree %s: %w", requestedPath, err)
+			if _, statErr := os.Stat(requestedPath); errors.Is(statErr, os.ErrNotExist) {
+				err = service.NewError(service.NotFound, err.Error(), false, nil, err)
+			}
+			return nil, requestedPath, err
 		}
 		return entry, requestedPath, nil
 	}

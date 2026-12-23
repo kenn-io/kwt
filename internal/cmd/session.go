@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -315,7 +317,13 @@ var newSavedWorktreeSessions = func(names []string, restore kwttmux.SkeletonRest
 func openSavedWorktreeSession(names []string, workspaces []models.Workspace) func(context.Context, tmuxrestore.Entry, kwttmux.SkeletonRestorer) error {
 	return func(ctx context.Context, entry tmuxrestore.Entry, restore kwttmux.SkeletonRestorer) error {
 		path, generation := entry.Session.Path, entry.Session.WorkspaceGeneration
-		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		root := path
+		if generation != "" {
+			// Every checkout root has .git; a session moved to a plain
+			// folder with "tmux attach-session -c" does not start in one.
+			root = filepath.Join(path, ".git")
+		}
+		if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
 			return tmuxrestore.ErrWorktreeChanged
 		}
 		sessions := newSavedWorktreeSessions(names, restore)
@@ -334,9 +342,6 @@ func openSavedWorktreeSession(names []string, workspaces []models.Workspace) fun
 			return err
 		}
 		_, err := runWorktreeSessionEstablishment(ctx, path, generation, names, func(session string) error {
-			if session != entry.Session.Name {
-				return tmuxrestore.ErrWorktreeChanged
-			}
 			_, err := sessions.EstablishWithGeneration(ctx, session, path, generation, kwttmux.BlankLayout())
 			return err
 		})
@@ -468,21 +473,56 @@ func runSessionForget(cmd *cobra.Command, _ []string) error {
 	}
 	socket := tmuxrestore.Socket{Path: sessionForget.socket}
 	if name := sessionForget.socketName; name != "" {
-		// kwt's own server lives under /tmp whatever TMUX_TMPDIR says, as
-		// when kwt saves it.
-		if name == kwttmux.KWTServerSocketName {
-			socket, err = tmuxrestore.SocketIn("", name)
-		} else {
-			socket, err = tmuxrestore.NamedSocket(name)
-		}
-		if err != nil {
+		if socket, err = namedSessionSocket(name); err != nil {
 			return err
 		}
 	}
-	return store.WithLock(commandContext(cmd), socket, func(f *tmuxrestore.Files) error {
-		f.Forget(tmuxrestore.ServerID{PID: sessionForget.serverPID}, sessionForget.sessionID, sessionForget.created)
+	return forgetSession(commandContext(cmd), store, socket, kwttmux.SessionInstance{
+		ServerPID: sessionForget.serverPID, SessionID: sessionForget.sessionID, Created: sessionForget.created,
+	})
+}
+
+// namedSessionSocket returns the socket kwt saves for tmux -L name. kwt's own
+// server lives under /tmp whatever TMUX_TMPDIR says.
+func namedSessionSocket(name string) (tmuxrestore.Socket, error) {
+	if name == kwttmux.KWTServerSocketName {
+		return tmuxrestore.SocketIn("", name)
+	}
+	return tmuxrestore.NamedSocket(name)
+}
+
+func forgetSession(ctx context.Context, store tmuxrestore.Store, socket tmuxrestore.Socket, session kwttmux.SessionInstance) error {
+	return store.WithLock(ctx, socket, func(f *tmuxrestore.Files) error {
+		f.Forget(tmuxrestore.ServerID{PID: session.ServerPID}, session.SessionID, session.Created)
 		return nil
 	})
+}
+
+// killAndForgetSession runs kill, which ends the session at endpoint, then
+// drops the session from kwt's saved state. Killing a server's last session
+// stops the server, which a later save cannot tell from a reboot, so without
+// this the closed session would be offered for restore. The session is gone
+// once kill succeeds, so a failure to forget it is only reported to warn.
+func killAndForgetSession(ctx context.Context, endpoint kwttmux.SessionEndpoint, warn func(error), kill func() error) error {
+	session, inspectErr := kwttmux.InspectSession(ctx, endpoint)
+	if err := kill(); err != nil {
+		return err
+	}
+	if inspectErr != nil {
+		// tmux names no such session when it had already ended.
+		return nil
+	}
+	store, err := sessionStore()
+	if err == nil {
+		var socket tmuxrestore.Socket
+		if socket, err = namedSessionSocket(cmp.Or(endpoint.SocketName, "default")); err == nil {
+			err = forgetSession(ctx, store, socket, session)
+		}
+	}
+	if err != nil {
+		warn(fmt.Errorf("session %s was closed but kwt may still offer to restore it: %w", endpoint.SessionName, err))
+	}
+	return nil
 }
 
 // sessionExecLockWait bounds how long a restored pane waits for the restore

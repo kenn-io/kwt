@@ -2075,7 +2075,11 @@ func (b *tuiBackend) KillSession(row dashboard.Row) error {
 	if row.Entry != nil && row.Entry.Protected && endpoint.SocketName != "" {
 		return killProtectedEndpoint(context.Background(), endpoint, request)
 	}
-	return cleanupEndpoint(context.Background(), endpoint, request)
+	kill := func() error { return cleanupEndpoint(context.Background(), endpoint, request) }
+	if endpoint.IsCore() {
+		return kill()
+	}
+	return killAndForgetSession(context.Background(), endpoint.Tmux(), b.reportTmuxDiagnostic, kill)
 }
 
 func killEndpointRequest(row dashboard.Row) (workspaceRuntime.Request, error) {

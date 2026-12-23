@@ -352,3 +352,30 @@ func quoteTmuxCommandArgument(value string) string {
 func quotePOSIXShellArgument(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
 }
+
+// SessionInstance identifies one session of one running server. tmux reuses
+// session IDs on a new server, so all three fields together name it.
+type SessionInstance struct {
+	ServerPID string
+	SessionID string
+	Created   string
+}
+
+// InspectSession identifies the live session at endpoint. It fails when there
+// is none.
+func InspectSession(ctx context.Context, endpoint SessionEndpoint) (SessionInstance, error) {
+	command, err := newServerCommands(WorkspaceSessionsOptions{}).commandForEndpoint(endpoint)
+	if err != nil {
+		return SessionInstance{}, err
+	}
+	output, err := command.RunCommandOutputContext(ctx, "display-message", "-p",
+		"-t", exactSessionTarget(endpoint.SessionName)+":", "#{pid} #{session_id} #{session_created}")
+	if err != nil {
+		return SessionInstance{}, err
+	}
+	fields := strings.Fields(output)
+	if len(fields) != 3 {
+		return SessionInstance{}, fmt.Errorf("tmux session %q was not found", endpoint.SessionName)
+	}
+	return SessionInstance{ServerPID: fields[0], SessionID: fields[1], Created: fields[2]}, nil
+}

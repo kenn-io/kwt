@@ -25,6 +25,13 @@ import (
 // the terminal to record, or "" for a checkout without one. kwt never writes a
 // generation marker for a directory workspace.
 func runDirectorySessionEstablishment(ctx context.Context, cfg *models.Config, path string, establish func(string) error) error {
+	// tmux starts a session in the home directory when its folder is missing.
+	if info, err := os.Stat(path); errors.Is(err, os.ErrNotExist) || err == nil && !info.IsDir() {
+		return service.NewError(service.NotFound,
+			fmt.Sprintf("directory workspace folder %s is missing", path), false, nil, err)
+	} else if err != nil {
+		return fmt.Errorf("inspect directory workspace folder: %w", err)
+	}
 	if !cfg.Workspace.UsesCore() {
 		return establish("")
 	}

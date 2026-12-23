@@ -75,13 +75,15 @@ kwt workspace list --json
 JSON returns each workspace's `name`, canonical absolute `path`, effective
 `session_name`, `session_live`, `tmux_socket_name`, and `tmux_attach_mode`
 (plus `workspace_runtime`, `workspace_address`, and `workspace_created_ms` for
-Herdr Core). Entries with a `.kwt.toml` also include `config_trust`
+Herdr Core). An entry whose session kwt cannot use has `session_error` with the
+reason. Entries with a `.kwt.toml` also include `config_trust`
 (`trusted`, `untrusted`, or `unsafe`); entries without the file omit it. An
 empty registry returns `[]`.
 
 You do not need a running tmux server first. When no server is running,
 `workspace list` reports `session_live: false`, and `open --start-session`
-starts the server and creates the session automatically.
+starts the server and creates the session automatically. It fails when the
+workspace's folder is missing.
 
 To start the workspace detached for another terminal client:
 

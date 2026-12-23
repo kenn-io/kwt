@@ -11,10 +11,12 @@ type directoryWorkspaceRecord struct {
 	WorkspaceAddress   string `json:"workspace_address,omitempty"`
 	WorkspaceCreatedMS int64  `json:"workspace_created_ms,omitempty"`
 
-	Name           string                `json:"name"`
-	Path           string                `json:"path"`
-	SessionName    string                `json:"session_name"`
-	SessionLive    bool                  `json:"session_live"`
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	SessionName string `json:"session_name"`
+	SessionLive bool   `json:"session_live"`
+	// SessionError says why kwt cannot use the session with this name.
+	SessionError   string                `json:"session_error,omitempty"`
 	TmuxSocketName string                `json:"tmux_socket_name,omitempty"`
 	TmuxAttachMode models.TmuxAttachMode `json:"tmux_attach_mode"`
 	// ConfigTrust is "trusted", "untrusted", or "unsafe" when the

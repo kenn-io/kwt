@@ -158,7 +158,7 @@ Additional hooks for embedding terminal front ends:
 - **Deliberately closed sessions:** call
   `kwt session forget --socket-name NAME ...` when closing a session on purpose
   so `kwt session restore` does not offer it later, even if the server already
-  exited.
+  exited. `kwt tmux kill` does this for you.
 - **Rex sessions and windows:** use `kwt rex ls --json` (returning `sessions`
   and `terminals` with `statuses`), `kwt rex attach [--session SESSION_ID]
   BLOCK_ID`, `kwt rex control WINDOW_ID` or `kwt rex control --session

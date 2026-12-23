@@ -611,6 +611,13 @@ and guarded opens (`--expected-*`) skip interactive `.kwt.toml` trust prompts
 while still honoring already-trusted target configs, keeping automation
 noninteractive and supporting both plain directories and linked worktrees stored
 outside that base.
+With `--json`, a failed open prints the same `error` object to stdout as
+[`kwt changes`](#kwt-changes) and exits 1. Its `code` is
+`registration_changed` when the workspace no longer matches the `--expected-*`
+flags, `not_found` when the path is missing, `invalid_request` when the
+arguments are wrong, and `internal` for most other failures.
+Opening a registered directory whose folder is missing fails, even while a
+session for it is still running.
 Protected pull-request imports remain restricted to `kwt pr attach`.
 
 With tmux 3.0 or newer, a new workspace stays alive through setup even when tmux has
@@ -662,7 +669,11 @@ absolute `path`, effective `session_name`, and boolean `session_live`. An empty
 registry emits `[]` with no table prose. When a workspace was renamed while its
 session remained live, `session_name` reports that matching live session so
 clients can attach to it; otherwise it reports the canonical name kwt will use
-when establishing the session. Core records also carry the separate
+when establishing the session. When a session has that name but kwt cannot use
+it, for example because another tool created it without
+[identity markers](#attaching-from-other-tools), `session_error` says why and
+`session_live` is `false`; the table shows `error` and prints the reason on
+stderr. Other workspaces are still listed. Core records also carry the separate
 `workspace_runtime`, `workspace_address`, and `workspace_created_ms` fields,
 and report `tmux_attach_mode: "none"`. A workspace with a `.kwt.toml` carries
 `config_trust`; see [Repository config trust](configuration.md#repository-config-trust).
@@ -1284,12 +1295,15 @@ for a kwt worktree session, and `state` (`pending`, `creating`, or
   runs that agent's configured command again.
 - **Worktree and directory workspace sessions** are created through
   `kwt open`'s path, so they keep kwt's environment cleanup and workspace
-  markers. Opening one with `kwt open` also restores its saved session when
-  the path and session name still match, and for a worktree, the checkout.
+  markers. Opening one with `kwt open` also restores its saved session. A
+  worktree matches by its path and checkout, so switching or renaming its
+  branch does not matter; the session comes back under the current branch's
+  name, reported in `live`. A directory must still be registered under the
+  same name.
   `--layout` or `--select-layout` opens the chosen layout instead. When kwt
   cannot read the server to tell whether a saved session applies, `kwt open`
   fails rather than reuse the saved session's name. A
-  worktree whose path now holds another checkout, or a directory that is no
+  worktree whose path now holds another checkout or none, or a directory that is no
   longer registered under the same name, is skipped as `worktree changed`.
 - **Pull-request workspaces** are never saved, and no program starts in a
   pull-request checkout, including one moved to another path. While kwt
@@ -1300,7 +1314,9 @@ for a kwt worktree session, and `state` (`pending`, `creating`, or
 - **Saved sessions that share a name** are all kept, for example a session
   saved before a reboot and a fresh one that took its name afterward.
   `restore` and `kwt open` take the one saved last and skip the others as
-  `a newer saved session has this name`. Restore an older one by ID once the
+  `a newer saved session has this name`. Sessions one worktree saved on
+  different branches are treated the same way, and the older ones are skipped
+  as `a newer saved session has this worktree`. Restore an older one by ID once the
   name is free, or dismiss it.
 
 Each restored pane starts tmux's `default-shell` as a login shell, never
@@ -1318,7 +1334,8 @@ reported as `already restored`. A restored entry stays saved until a save
 records the restored session, so losing the server again before then leaves
 it restorable.
 
-`dismiss` deletes saved entries without restoring them. Front ends run
+`dismiss` deletes saved entries without restoring them. A session closed with
+`kwt tmux kill` or `K` in the dashboard is not offered for restore. Front ends run
 `forget` after they kill a session on purpose, so it is not offered for
 restore. The server PID and `#{session_created}` time keep a reused session ID
 from matching another session. `--socket-name NAME` names the socket as
@@ -1930,8 +1947,12 @@ pane applications resolving tmux's own `TERM`.
 kwt applies this bootstrap when it _creates_ a session. A session that some
 other tool created, for example with `tmux new-session -A -s <session_name>`,
 which attaches if the session exists or creates it bare, starts
-without the `default-command` and remove-markers, so its windows do not
-match kwt's until repaired.
+without the `default-command`, remove-markers, and identity markers. kwt
+refuses to open a session without identity markers, because it cannot tell
+which workspace the session belongs to.
+
+The simplest way to create a session kwt accepts is
+`kwt open <path> --start-session --json`.
 
 Two rules keep external tools consistent with kwt:
 
@@ -1954,11 +1975,26 @@ Two rules keep external tools consistent with kwt:
   inert direct-argv placeholder, install the markers, resolve the session's
   `default-shell`, and respawn that pane with the resolved shell and `-l`.
 
-kwt is also self-healing here: the next time it attaches to a session it finds
-already running, it re-applies the safe bootstrap subset (`default-command`
-plus the remove-markers, never construction or pane commands), so a session
-another tool created bare converges on consistent behavior for windows opened
-after that attach.
+  Then set the identity markers, which are tmux session options:
+
+  - `@kwt-workspace-id`: the lowercase hex SHA-256 of the workspace's absolute
+    path with symlinks resolved and no trailing newline.
+  - `@kwt-workspace-generation`: the worktree's `generation` from
+    `kwt list --json`. Leave it unset for a directory workspace.
+
+  ```sh
+  id=$(printf %s "$path" | sha256sum | cut -d ' ' -f 1)
+  tmux -L kwt set-option -t "=$session_name:" @kwt-workspace-id "$id"
+  tmux -L kwt set-option -t "=$session_name:" @kwt-workspace-generation "$generation"
+  ```
+
+  You can set the same options on a session that is already running, so you do
+  not have to end it to open it with kwt. Only do this for a session that
+  belongs to that workspace.
+
+When kwt opens a running session that has these markers, it re-applies
+`default-command` and the remove-markers for windows opened afterward. It never
+adds missing identity markers.
 
 The canonical endpoint ignores ambient `TMUX_TMPDIR`; this is why the manual
 commands above explicitly unset it. A remote client must follow the same rule
