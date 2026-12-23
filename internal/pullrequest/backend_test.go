@@ -313,6 +313,9 @@ func TestGitBackendForkImportWithoutTrackingRejectsExplicitOriginPush(t *testing
 	request.Source.Repository.CloneURL = fork
 	request.HeadSHA = runGit(t, repo, "rev-parse", "HEAD")
 	runGit(t, repo, "update-ref", "refs/pull/17/head", request.HeadSHA)
+	// The source branch can be deleted while the pull request is still open.
+	_, err := importTestPR(t, backend, request)
+	assertErrorCode(t, err, CodeInaccessibleHead)
 	// A source branch that no longer matches the pull request is not tracked.
 	runGit(t, repo, "commit", "--allow-empty", "-m", "later work")
 	runGit(t, repo, "push", fork, "HEAD:refs/heads/feature/widgets")
