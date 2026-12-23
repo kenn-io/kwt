@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kwt/internal/config"
@@ -166,12 +167,13 @@ func (s *projectRemovalService) RemoveProject(
 			true, nil, nil,
 		)
 	}
-	actualIdentity, err := resolveProjectIdentity(
+	matchesExpected := func(known string) bool { return EqualProjectIdentity(known, identity) }
+	actualIdentities, err := removalProjectIdentities(
 		ctx,
 		registration,
 		credentials.ProtectedNames(snapshot.Config)...,
 	)
-	if err != nil || !EqualProjectIdentity(actualIdentity, identity) {
+	if err != nil || !slices.ContainsFunc(actualIdentities, matchesExpected) {
 		return result, projectRemovalError(
 			service.RegistrationChanged,
 			"the project registration no longer matches the expected repository",
@@ -208,12 +210,12 @@ func (s *projectRemovalService) RemoveProject(
 			true, nil, nil,
 		)
 	}
-	currentIdentity, identityErr := resolveProjectIdentity(
+	currentIdentities, identityErr := removalProjectIdentities(
 		ctx,
 		currentRegistration,
 		credentials.ProtectedNames(current.Config)...,
 	)
-	if identityErr != nil || !EqualProjectIdentity(currentIdentity, identity) {
+	if identityErr != nil || !slices.ContainsFunc(currentIdentities, matchesExpected) {
 		return result, projectRemovalError(
 			service.RegistrationChanged,
 			"the project registration no longer matches the expected repository",
@@ -226,7 +228,7 @@ func (s *projectRemovalService) RemoveProject(
 	if releaseErr := transition.Unlock(); releaseErr != nil {
 		return result, projectRemovalInternal(releaseErr)
 	}
-	endpoints, err := s.loadProtectedEndpoints(ctx, registration, identity)
+	endpoints, err := s.loadProtectedEndpoints(ctx, registration, currentIdentities)
 	if err != nil {
 		return result, err
 	}
@@ -311,7 +313,7 @@ func findExactProjectRegistration(
 func (s *projectRemovalService) loadProtectedEndpoints(
 	ctx context.Context,
 	registration config.ProjectRegistration,
-	identity string,
+	identities []string,
 ) ([]protectedEndpoint, error) {
 	records := make(map[string]pullrequest.Provenance)
 	err := pullrequest.NewFileStore(filepath.Join(s.home, "pull-requests.json")).View(
@@ -338,7 +340,9 @@ func (s *projectRemovalService) loadProtectedEndpoints(
 	for _, record := range records {
 		samePath := record.Project.Path != "" &&
 			utils.PathKey(record.Project.Path) == utils.PathKey(registration.Effective.Path)
-		if !pullrequest.ProvenanceHasRepositoryIdentity(record, identity) {
+		if !slices.ContainsFunc(identities, func(identity string) bool {
+			return pullrequest.ProvenanceHasRepositoryIdentity(record, identity)
+		}) {
 			if samePath {
 				return nil, incompleteProtectedAuthority(
 					fmt.Errorf("project identity is disconnected from its provenance"),

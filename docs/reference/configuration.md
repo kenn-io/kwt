@@ -213,12 +213,32 @@ creates a new branch and worktree:
 [[repository_settings]]
 repository = "~/code/myapp"
 basedir = "./worktrees"
-copy_files = ["templates/.env.example"]
+copy_files = ["config/local.toml", ".vscode"]
 setup_commands = [
   "npm install",
   'printf "branch=%s\npath=%s\n" "{{.Branch}}" "{{.Path}}" > .worktree-info',
 ]
 ```
+
+`basedir` overrides `worktree.basedir` for the matching repository. A relative
+`basedir` starts at the repository's main checkout, so the example always uses
+`~/code/myapp/worktrees`, even when you run `kwt add` in a subfolder or in
+another worktree. If `basedir` is inside the checkout, tell Git to ignore it. For
+the example above, add `worktrees/` to `.gitignore`.
+
+kwt refuses to create a worktree inside the repository's Git directory, such as
+`.git` or `.bare`, when any `basedir` leads there, relative or absolute. Git
+keeps its own files there and can delete worktrees placed among them.
+
+In a bare repository without a main checkout, a relative `basedir` starts at the
+repository's own folder, which is also its Git directory. There kwt refuses only
+the `worktrees` folder, in any letter case, so `./worktrees` does not work. Use
+another folder, such as `../worktrees`.
+
+kwt also refuses a `basedir` that goes through a symlink committed to the
+repository, because the repository's contents would then choose where kwt writes.
+Your own symlinks work if you do not add them to Git and they do not lead through
+a committed symlink.
 
 Template variables include `Host`, `Owner`, `Repository`, `FullPath`, `Branch`,
 `Hash`, and `Path`. Quote variables in shell commands when values may contain
@@ -235,9 +255,29 @@ The dashboard hides setup output and shows only what failed or was skipped. When
 a command fails, the message names a private log in `$KWT_HOME/cache` with the
 output of that setup run. kwt keeps the log until you delete it.
 
-`copy_files` never copies `.git` and writes only inside the new worktree. If a
-symlink in the new worktree leads a match outside it, kwt skips that file and
-prints a warning.
+`copy_files` takes paths and glob patterns from the root of the primary checkout.
+A matching folder is copied with everything in it, so `*` and `.*` also bring
+whole folders such as `node_modules` or `.venv`. Copied files keep their
+executable bits. kwt prints a warning for a pattern that matches nothing and for
+a match that is not a regular file, such as a named pipe. Wildcards and folder
+copies do not follow links to folders; name the link itself, as in
+`copy_files = ["shared-config"]`, to copy what it leads to. That works only for a
+link that Git does not track. A tracked link is already in the new worktree, so
+name the folder it leads to instead.
+
+These are never copied, and kwt prints no message for them:
+
+- Files that Git tracks in the new worktree. They keep the version from the
+  branch you started from.
+- The `.git` at the top of the primary checkout, and everything below it.
+- Other worktrees of the same repository, such as those under `./worktrees`,
+  even when a link leads into them.
+
+A bare repository has no checkout to copy from, so kwt prints a warning and
+copies nothing.
+
+kwt writes only inside the new worktree. If a symlink in the new worktree leads a
+match outside it, kwt skips that file and prints a warning.
 
 With `kwt add -b --take`, kwt copies `copy_files` from the primary checkout,
 then applies the selected changes, then runs `setup_commands`. If a copy changes

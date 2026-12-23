@@ -159,6 +159,22 @@ func inspectionJSONRequested(enabled bool) bool {
 }
 
 func runChanges(cmd *cobra.Command, args []string) error {
+	// An empty value usually comes from a failed lookup. Treating it as omitted
+	// would report on the wrong worktree or skip a requested guard.
+	empty := ""
+	switch {
+	case len(args) == 1 && args[0] == "":
+		empty = "worktree path"
+	case changesExpectedRepository == "" && commandFlagChanged(cmd, "expected-repository"):
+		empty = "expected repository"
+	case changesExpectedGeneration == "" && commandFlagChanged(cmd, "expected-generation"):
+		empty = "expected generation"
+	}
+	if empty != "" {
+		return writeChangesFailure(cmd, service.NewError(
+			service.InvalidRequest, empty+" must not be empty", false, nil, nil,
+		))
+	}
 	path, err := changesPath(args)
 	if err != nil {
 		return writeChangesFailure(cmd, err)

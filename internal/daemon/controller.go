@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -289,7 +290,8 @@ func (c *Controller) handleChildExit(
 	}
 	return Observation{}, service.NewError(
 		service.DaemonStartFailed,
-		"kwt daemon exited before becoming ready",
+		"kwt daemon exited before becoming ready; see "+
+			filepath.Join(c.options.Home, backgroundLogName),
 		true,
 		nil,
 		exitErr,

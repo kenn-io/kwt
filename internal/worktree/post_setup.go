@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"go.kenn.io/kwt/internal/command"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/filesystem"
+	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
@@ -44,23 +46,24 @@ func (m *Manager) reportSetupProblem(format string, args ...any) {
 
 // runPostWorktreeSetup runs file copy and setup commands for the new worktree.
 // branch is used as the raw value for {{.Branch}} in templated setup commands.
-func (m *Manager) runPostWorktreeSetup(branch, worktreePath string) {
-	m.runPostWorktreeSetupWithExecutor(context.Background(), command.NewStandardExecutor(), branch, worktreePath)
+func (m *Manager) runPostWorktreeSetup(ctx context.Context, branch, worktreePath string) {
+	m.runPostWorktreeSetupWithExecutor(ctx, command.NewStandardExecutor(), branch, worktreePath)
 }
 
 // runPostWorktreeSetupWithExecutor is the test seam for runPostWorktreeSetup.
 // It returns the SetupResult slice so tests can assert on per-command outcomes.
 func (m *Manager) runPostWorktreeSetupWithExecutor(ctx context.Context, executor Executor, branch, worktreePath string) []SetupResult {
-	setting := m.copySetupFiles(worktreePath)
+	setting := m.copySetupFiles(ctx, worktreePath)
 	if setting == nil {
 		return nil
 	}
-	return m.runSetupCommands(ctx, executor, branch, worktreePath, setting.SetupCommands)
+	// A canceled caller stops the copy; setup commands always run to the end.
+	return m.runSetupCommands(context.WithoutCancel(ctx), executor, branch, worktreePath, setting.SetupCommands)
 }
 
 // copySetupFiles copies the repository's copy_files matches and returns the
 // matching setting, or nil when none applies.
-func (m *Manager) copySetupFiles(worktreePath string) *models.RepositorySetting {
+func (m *Manager) copySetupFiles(ctx context.Context, worktreePath string) *models.RepositorySetting {
 	if len(m.config.RepositorySettings) == 0 {
 		return nil
 	}
@@ -76,10 +79,56 @@ func (m *Manager) copySetupFiles(worktreePath string) *models.RepositorySetting 
 		return nil
 	}
 
-	for _, err := range CopyFilesWithGlob(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, repoSetting.CopyFiles) {
-		m.reportSetupProblem("file copy error: %v", err)
+	if len(repoSetting.CopyFiles) == 0 {
+		return repoSetting
+	}
+	protected, err := copyProtection(ctx, repoRoot, worktreePath)
+	if err != nil {
+		m.reportSetupProblem("warning: skipped copy_files: %v", err)
+		return repoSetting
+	}
+	for _, err := range CopyFilesWithGlob(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, repoSetting.CopyFiles, protected) {
+		m.reportSetupProblem("warning: copy_files: %v", err)
 	}
 	return repoSetting
+}
+
+// copyProtection reads the repository's registered worktrees and the files Git
+// tracks in the new one.
+func copyProtection(ctx context.Context, repoRoot, worktreePath string) (CopyProtection, error) {
+	var protected CopyProtection
+	// Inherited variables such as GIT_INDEX_FILE could name another checkout's index.
+	source := git.NewForInventory(ctx, repoRoot, nil)
+	inside, err := source.RunWithContext(ctx, "rev-parse", "--is-inside-git-dir")
+	if err != nil {
+		return protected, err
+	}
+	if strings.TrimSpace(inside) == "true" {
+		return protected, fmt.Errorf("%s is a bare repository, so it has no local files", repoRoot)
+	}
+	// Only the primary checkout can name itself when its Git directory is elsewhere.
+	repo, err := source.WorktreeRepository(ctx, nil)
+	if err != nil {
+		return protected, err
+	}
+	inventory, err := repo.Inspect(ctx)
+	if err != nil {
+		return protected, fmt.Errorf("list worktrees: %w", err)
+	}
+	for _, entry := range inventory.Entries {
+		// Reading an unreachable checkout can hang, so ask for it only where the
+		// copy itself would go.
+		rel, relErr := filepath.Rel(repoRoot, entry.Path)
+		if !entry.Unreadable || (relErr == nil && filepath.IsLocal(rel)) {
+			protected.Worktrees = append(protected.Worktrees, entry.Path)
+		}
+	}
+	var tracked bytes.Buffer
+	if err := git.NewForInventory(ctx, worktreePath, nil).RunToWriterWithEnvironment(&tracked, nil, "ls-files", "-z"); err != nil {
+		return protected, fmt.Errorf("list tracked files: %w", err)
+	}
+	protected.Tracked = strings.FieldsFunc(tracked.String(), func(r rune) bool { return r == 0 })
+	return protected, nil
 }
 
 func (m *Manager) runSetupCommands(ctx context.Context, executor Executor, branch, worktreePath string, commands []string) []SetupResult {

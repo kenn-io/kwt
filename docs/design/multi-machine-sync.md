@@ -81,7 +81,8 @@ Each publish sends a versioned manifest:
   "host_id": "host-a",
   "host": {
     "hostname": "Host-A",
-    "platform": "darwin/arm64"
+    "platform": "darwin/arm64",
+    "machine_id": "4KZ7M2QXR5TB3WJNC6HDYVFGPA"
   },
   "observed_at": "2026-07-04T12:00:00Z",
   "projects": [
@@ -160,6 +161,8 @@ The v1 API is intentionally small:
 | `POST /api/v1/fleet/hosts/{host_id}/manifest` | Store one host manifest.            |
 | `GET /api/v1/fleet/state`                     | Return grouped multi-machine state. |
 | `DELETE /api/v1/fleet/hosts/{host_id}`        | Forget a retired host.              |
+
+Forgetting a host the hub does not know returns `404`.
 
 Manifest requests are capped at 1 MiB. The hub rejects missing bearer auth,
 unknown schema versions, host ID mismatches, invalid host IDs, invalid project
