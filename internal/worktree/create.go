@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,6 +69,9 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 	execution, err := g.WorktreeExecution(credentials.ProtectedNames(cfg), config)
 	if err != nil {
 		return result, err
+	}
+	if !isolated {
+		execution.Runner.Env = append(slices.Clip(execution.Runner.Env), git.CreatingWorktreeEnv+"=1")
 	}
 	repo, err := git.OpenWorktrees(ctx, execution)
 	if err != nil {

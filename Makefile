@@ -1,7 +1,9 @@
 # Variables
 BINARY_NAME := kwt
 PACKAGE := go.kenn.io/kwt
-VERSION = $(shell git describe --tags --always --dirty)
+# Recipes pass the version to a shell. A tag fetched from a fork can hold shell
+# syntax, so use the commit when the name has anything unusual in it.
+VERSION = $(shell git describe --tags --always --dirty | grep -xE '[0-9A-Za-z._/+-]+' || git rev-parse --short HEAD)
 LDFLAGS = -s -w -X $(PACKAGE)/internal/cmd.version=$(VERSION)
 GO_FILES := $(shell find . -name '*.go' -type f -not -path './vendor/*')
 

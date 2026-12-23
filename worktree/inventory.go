@@ -67,6 +67,9 @@ type Entry struct {
 type Inventory struct {
 	Entries  []Entry
 	Complete bool
+	// Creating is the path of a worktree whose creation is still running.
+	// Entries omits it.
+	Creating string
 }
 
 // IncompleteInventoryError prevents callers from replacing a complete snapshot
@@ -502,7 +505,7 @@ func assembleInventory(
 	excludedKey := probeKeyFor(snap.excluded, probes)
 	mainKey := probeKeyFor(snap.main, probes)
 
-	inventory := Inventory{Entries: make([]Entry, 0, len(snap.raw))}
+	inventory := Inventory{Entries: make([]Entry, 0, len(snap.raw)), Creating: snap.excluded}
 	hasUnreadable := false
 
 	for _, entry := range snap.raw {

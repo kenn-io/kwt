@@ -125,6 +125,9 @@ type workspacePartialCleanup struct {
 	run func(context.Context) error
 }
 
+// Provenance records an import. An import that has not finished has no source
+// repository or branch yet: the record already protects its workspace, but
+// ProvenanceComplete rejects it.
 type Provenance struct {
 	PullRequestID     string    `json:"pull_request_id"`
 	Provider          string    `json:"provider"`

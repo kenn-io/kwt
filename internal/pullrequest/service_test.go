@@ -136,6 +136,7 @@ type fakeWorkspaceBackend struct {
 	rollbackErr        error
 	importCalls        int
 	importedPR         PullRequest
+	duringImport       func()
 }
 
 type guardedWorkspaceBackend struct {
@@ -177,11 +178,26 @@ func (f *fakeWorkspaceBackend) ListWorkspaces(context.Context) ([]Workspace, err
 	return append([]Workspace(nil), f.workspaces...), nil
 }
 
+func (f *fakeWorkspaceBackend) PlanWorkspace(branch string) (Workspace, error) {
+	return Workspace{
+		ID:          "github.com/acme/widget:" + branch,
+		Repository:  "github.com/acme/widget",
+		Branch:      branch,
+		Path:        "/worktrees/widget/" + branch,
+		Generation:  "0123456789abcdef0123456789abcdef",
+		State:       "ready",
+		SessionName: "kwt-workspace-github-com-acme-widget-" + branch,
+	}, nil
+}
+
 func (f *fakeWorkspaceBackend) ImportPullRequest(
-	_ context.Context, pr PullRequest, branch string,
+	_ context.Context, pr PullRequest, workspace Workspace,
 ) (Workspace, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.duringImport != nil {
+		f.duringImport()
+	}
 	f.importCalls++
 	f.importedPR = pr
 	f.createCalls++
@@ -190,15 +206,6 @@ func (f *fakeWorkspaceBackend) ImportPullRequest(
 			f.workspaces = append(f.workspaces, f.createErrWorkspace)
 		}
 		return f.createErrWorkspace, f.createErr
-	}
-	workspace := Workspace{
-		ID:          "github.com/acme/widget:" + branch,
-		Repository:  "github.com/acme/widget",
-		Branch:      branch,
-		Path:        "/worktrees/widget/" + branch,
-		Generation:  "0123456789abcdef0123456789abcdef",
-		State:       "ready",
-		SessionName: "kwt-workspace-github-com-acme-widget-" + branch,
 	}
 	f.workspaces = append(f.workspaces, workspace)
 	return workspace, nil
@@ -248,8 +255,10 @@ func (s *guardObservingStore) Update(
 	return nil
 }
 
+// commitFailStore reserves an import but cannot record it.
 type commitFailStore struct {
 	*memoryStore
+	updates int
 }
 
 func (s *commitFailStore) Update(ctx context.Context, fn func(map[string]Provenance) error) error {
@@ -259,7 +268,12 @@ func (s *commitFailStore) Update(ctx context.Context, fn func(map[string]Provena
 	if err := fn(copy); err != nil {
 		return err
 	}
-	return errors.New("disk full")
+	s.updates++
+	if s.updates == 2 {
+		return errors.New("disk full")
+	}
+	s.records = copy
+	return nil
 }
 
 func newMemoryStore() *memoryStore { return &memoryStore{records: make(map[string]Provenance)} }
@@ -270,7 +284,11 @@ func (s *memoryStore) View(_ context.Context, fn func(map[string]Provenance) err
 	return fn(cloneRecords(s.records))
 }
 
-func (s *memoryStore) Update(_ context.Context, fn func(map[string]Provenance) error) error {
+func (s *memoryStore) Update(ctx context.Context, fn func(map[string]Provenance) error) error {
+	// Like the file store, refuse to lock once the context is canceled.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	copy := cloneRecords(s.records)
@@ -954,7 +972,7 @@ func TestImportRejectsExistingWorkspaceWithMissingSourceProvenance(t *testing.T)
 	_, err := service.Import(t.Context(), testProject(), "46")
 
 	assertErrorCode(t, err, CodeConflict)
-	assert.ErrorContains(t, err, "source provenance")
+	assert.ErrorContains(t, err, "/worktrees/46")
 	assert.Zero(t, backend.importCalls)
 }
 
@@ -1230,35 +1248,43 @@ func TestImportDoesNotTreatProjectAliasAsForkSource(t *testing.T) {
 	assert.Contains(t, store.records, legacyID)
 }
 
-func TestConcurrentImportConverges(t *testing.T) {
+func TestFailedImportLeavesOtherRecordsIntact(t *testing.T) {
 	pr := testPR(42, false)
-	backend := newFakeBackend()
-	service := newTestService(&fakeProvider{prs: []PullRequest{pr}}, backend, newMemoryStore())
+	removed := Provenance{
+		PullRequestID: pr.ID, Repository: pr.Repository.Identity, Number: pr.Number,
+		Project:   testProject(),
+		Workspace: Workspace{Branch: "pr-42-old", Path: "/worktrees/widget/pr-42-old", Generation: "11111111111111111111111111111111"},
+	}
+	other := removed
+	other.Project.Path = "/repos/other-clone"
+	other.Workspace.Generation = "22222222222222222222222222222222"
 
-	results := make(chan ImportResult, 2)
-	errs := make(chan error, 2)
-	var wg sync.WaitGroup
-	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			result, err := service.Import(t.Context(), testProject(), "42")
-			results <- result
-			errs <- err
-		}()
-	}
-	wg.Wait()
-	close(results)
-	close(errs)
-	for err := range errs {
-		require.NoError(t, err)
-	}
-	var statuses []ImportStatus
-	for result := range results {
-		statuses = append(statuses, result.Status)
-	}
-	assert.ElementsMatch(t, []ImportStatus{ImportCreated, ImportExisting}, statuses)
-	assert.Equal(t, 1, backend.createCalls)
+	t.Run("interrupted import restores the removed worktree's record", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		backend, store := newFakeBackend(), newMemoryStore()
+		store.records[pr.ID] = removed
+		backend.duringImport = cancel
+		backend.createErr = context.Canceled
+
+		_, err := newTestService(&fakeProvider{prs: []PullRequest{pr}}, backend, store).Import(ctx, testProject(), "42")
+
+		require.Error(t, err)
+		assert.Equal(t, map[string]Provenance{pr.ID: removed}, store.records)
+	})
+
+	t.Run("record replaced during import is kept", func(t *testing.T) {
+		backend, store := newFakeBackend(), newMemoryStore()
+		backend.duringImport = func() {
+			store.records = map[string]Provenance{pr.ID: other}
+		}
+
+		_, err := newTestService(&fakeProvider{prs: []PullRequest{pr}}, backend, store).Import(t.Context(), testProject(), "42")
+
+		assertErrorCode(t, err, CodeConflict)
+		assert.Empty(t, backend.workspaces)
+		assert.Equal(t, map[string]Provenance{pr.ID: other}, store.records)
+	})
 }
 
 func TestImportReportsNamingConflict(t *testing.T) {

@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
@@ -249,7 +252,7 @@ func runExec(cmd *cobra.Command, args []string) error {
 	}
 
 	if parsedArgs.temp {
-		return runExecTemp(commandContext(cmd), parsedArgs)
+		return reportChild(cmd, runExecTemp(commandContext(cmd), parsedArgs))
 	}
 	if err := requireConfigInitialization(); err != nil {
 		return err
@@ -276,7 +279,45 @@ func runExec(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return executeInWorktree(commandContext(cmd), target, parsedArgs, credentials.ProtectedNames(cfg))
+	err = executeInWorktree(commandContext(cmd), target, parsedArgs, credentials.ProtectedNames(cfg))
+	if parsedArgs.stay {
+		// The interrupt ended the command, not the shell opened after it.
+		return silenceChildFailure(cmd, err)
+	}
+	return reportChild(cmd, err)
+}
+
+// reportChild passes on how the command ended without a message from kwt. After
+// Ctrl+C, which can also end --temp before its command starts, kwt ends itself
+// by the interrupt: only then does a shell stop its loop or script.
+func reportChild(cmd *cobra.Command, err error) error {
+	err = silenceChildFailure(cmd, err)
+	interrupted, ok := errors.AsType[*signalExitError](err)
+	if !ok || interrupted.code != 128+int(syscall.SIGINT) || signal.Ignored(os.Interrupt) {
+		return err
+	}
+	if !cmd.SilenceErrors {
+		cmd.PrintErrln(cmd.ErrPrefix(), err)
+		cmd.SilenceErrors = true
+	}
+	// Windows cannot send the interrupt, so kwt exits normally there.
+	if self, findErr := os.FindProcess(os.Getpid()); findErr == nil && self.Signal(os.Interrupt) == nil {
+		// The signal can arrive after Signal returns. Do not exit before it.
+		time.Sleep(time.Second)
+	}
+	return err
+}
+
+// silenceChildFailure leaves the command's own failure to its exit status. An
+// error from kwt, alone or joined to that failure, is still printed.
+func silenceChildFailure(cmd *cobra.Command, err error) error {
+	switch err := err.(type) {
+	case *exec.ExitError:
+		cmd.SilenceErrors = true
+	case *signalExitError:
+		cmd.SilenceErrors = err.cause != nil
+	}
+	return err
 }
 
 func selectExecWorktree(ctx context.Context, cfg *models.Config, pattern string, global bool) (*models.Worktree, error) {
@@ -340,7 +381,8 @@ func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern s
 // is the caller's subdirectory mapped into target.
 func execDirectory(ctx context.Context, target *models.Worktree, relative bool) (string, error) {
 	if !relative {
-		return target.Path, nil
+		// Git reports forward slashes on Windows, and this also becomes PWD.
+		return filepath.FromSlash(target.Path), nil
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -400,6 +442,36 @@ func execSubdir(root, dir string) (string, string, error) {
 	return dir, rel, nil
 }
 
+// notifyUnlessIgnored leaves signals ignored at startup alone, as under nohup.
+// Listening for one would end the ignore for kwt's child processes too.
+func notifyUnlessIgnored(signals chan<- os.Signal, sigs ...os.Signal) {
+	for _, sig := range sigs {
+		if !signal.Ignored(sig) {
+			signal.Notify(signals, sig)
+		}
+	}
+}
+
+// runChild waits for child whatever arrives on signals. The terminal sends its
+// own signals to child too, so only SIGTERM is forwarded.
+func runChild(child *exec.Cmd, signals <-chan os.Signal) error {
+	if err := child.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+	for {
+		select {
+		case sig := <-signals:
+			if sig == syscall.SIGTERM {
+				_ = child.Process.Signal(sig)
+			}
+		case err := <-done:
+			return childSignalError(err)
+		}
+	}
+}
+
 func executeInWorktree(ctx context.Context, target *models.Worktree, args *execArgs, protectedNames []string) error {
 	dir, err := execDirectory(ctx, target, args.relative)
 	if err != nil {
@@ -408,14 +480,15 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 	cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 	cmd.Dir = dir
 	cmd.Env = checkoutEnvironment(protectedNames)
-	if args.relative {
-		cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
-	}
+	cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
-	err = cmd.Run()
+	signals := make(chan os.Signal, 2)
+	notifyUnlessIgnored(signals, os.Interrupt)
+	defer signal.Stop(signals)
+	err = runChild(cmd, signals)
 
 	if args.stay {
 		// Check again: the command may have replaced the checkout or its directory.
@@ -424,9 +497,7 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 			return errors.Join(err, dirErr)
 		}
 		shell := shellCommand(ctx, dir, protectedNames)
-		if args.relative {
-			shell.Env = updateEnvVar(shell.Env, "PWD", dir)
-		}
+		shell.Env = updateEnvVar(shell.Env, "PWD", dir)
 		// Run the shell regardless of the original command's exit status
 		_ = shell.Run()
 	}

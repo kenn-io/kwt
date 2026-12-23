@@ -34,12 +34,19 @@ file. They keep every setting, including ones kwt does not know, but they drop
 comments and may reorder keys. When the file has a syntax error, they stop and
 leave it unchanged.
 
+A syntax error in the file stops every command. The message names the file and
+the line, except in `kwt pr` and `kwt changes`, which report only that kwt could
+not initialize its configuration. A key that kwt does not know has no effect:
+each command prints one warning to stderr with the file and the unknown keys.
+`kwt completion` and `kwt agent-hook` leave the warning out.
+
 `kwt config set` also refuses a value that does not fit the setting, such as a
 duration without a unit or a global `layouts.default` without a matching preset.
 It does not set tables or lists, or the `projects`, `workspaces` and
 `pull_request` sections. With `--local` it refuses the global-only sections and
 a symlinked `.kwt.toml`. Changing `.kwt.toml` makes it untrusted, so
-run `kwt config trust` afterwards. `kwt config get` fails when a setting has no
+run `kwt config trust` afterwards. Inside a checkout, `--local` writes the file
+at the checkout's root. `kwt config get` fails when a setting has no
 value, and says whether the setting is unset or unknown.
 
 The global file is the source of truth for worktree naming, tmux layouts, agent
@@ -88,6 +95,13 @@ name = "stack"
 arrange = "even-vertical"
 panes = ["agent:codex", "agent:claude", "agent:roborev", ""]
 ```
+
+Write durations as text with a unit, such as `"30s"`, `"5m"` or `"2h"`. kwt
+refuses a bare number other than `0`.
+
+When kwt cannot use `naming.template`, for example because of a misspelled
+variable, it stops before creating a worktree and shows the template error.
+Listing and removing worktrees keep working.
 
 The default places newly created worktrees under `~/.kwt/worktrees`. Relative
 paths in a trusted repository-local `.kwt.toml` are resolved from that
@@ -210,12 +224,15 @@ never published over multi-machine sync. Manage entries with
 kwt ignores a repository's or directory workspace's `.kwt.toml` until you trust
 its current contents. Trust is stored by file path and SHA-256 in
 `trusted_configs.json` in the kwt config directory, so editing the file makes
-it untrusted again. In a terminal, `kwt open` shows the file and asks. Guarded
+it untrusted again. Commands that use the current repository's settings read the
+`.kwt.toml` at the root of the current checkout, from any folder inside it. They
+ignore a `.kwt.toml` in a subfolder, and one that is a symlink. In a terminal, `kwt open` shows the file and asks. Guarded
 and `--start-session` opens never ask; they skip an untrusted file.
 
 `kwt config trust [path]` shows the file and records trust if you agree. The
-path is the repository or workspace directory, or the `.kwt.toml` itself, and
-defaults to the current directory. `--yes` records trust without showing the
+path is the repository or workspace directory, or the `.kwt.toml` itself. It
+defaults to the root of the current checkout, or to the current directory outside
+a checkout. `--yes` records trust without showing the
 file. Without a terminal, the command requires `--yes`.
 
 `kwt projects --json` and `kwt workspace list --json` report each entry's
@@ -268,9 +285,23 @@ a committed symlink.
 
 Template variables include `Host`, `Owner`, `Repository`, `FullPath`, `Branch`,
 `Hash`, and `Path`. Quote variables in shell commands when values may contain
-spaces. `repository` may also be a glob such as `**/acme/widget`; trusted
-repository-local glob selectors remain repository selectors rather than being
-resolved as paths beneath that repository.
+spaces. `repository` may also be a glob such as `**/acme/widget` or `~/code/*`;
+trusted repository-local glob selectors remain repository selectors rather than
+being resolved as paths beneath that repository. In the global config, a glob may
+also start with a variable, as in `$HOME/code/*`. When the variable is not set,
+such a glob matches nothing.
+
+Only the first entry that matches a repository applies, and entries are not
+combined. When a project's trusted `.kwt.toml` has entries, kwt tries them in
+this order:
+
+1. Global entries that name one repository, without a wildcard.
+2. Entries in the project's `.kwt.toml`.
+3. Global entries with a wildcard, such as `~/code/*`.
+
+An entry in the project's file replaces a global entry for the same `repository`.
+Within each group, and in every other project, the order in the file decides, so
+put an entry for one project above a general one.
 
 Setup commands run without `KWT_GITHUB_TOKEN`, `KWT_FLEET_TOKEN`, and the
 configured fleet token variable, because tools such as package installers run
