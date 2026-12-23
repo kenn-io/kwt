@@ -40,6 +40,9 @@ type RemovalRequest struct {
 	DeferNativePreflight bool
 	Conditions           *RemovalConditions
 	Branches             []managed.BranchRemoval
+	// MergedRef is an optional extra ref that counts the observed branch as
+	// merged when it contains all of the branch's commits.
+	MergedRef string
 	// Claim wraps repeatable preflight and at-most-once removal. Both closures
 	// expire when Claim returns, even if its outer repository scope remains held.
 	Claim func(context.Context, func() error, func() (RemovalResult, error)) (bool, error)
@@ -372,7 +375,14 @@ func (s *Scope) removeWithProbes(ctx context.Context, req RemovalRequest, probes
 		}
 		branches := req.Branches
 		if req.DeleteObservedBranch && branch != "" {
-			branches = []managed.BranchRemoval{{Name: branch, ExpectedOID: check.Entry.Head, Force: req.ForceObservedBranch}}
+			force := req.ForceObservedBranch
+			if !force && req.MergedRef != "" {
+				// A missing ref fails this check and leaves the decision to Git.
+				// ExpectedOID ties the deletion to the commit checked here.
+				_, mergedErr := s.repo.run(ctx, s.repo.path, "merge-base", "--is-ancestor", check.Entry.Head, req.MergedRef)
+				force = mergedErr == nil
+			}
+			branches = []managed.BranchRemoval{{Name: branch, ExpectedOID: check.Entry.Head, Force: force}}
 		}
 		root, err := s.rootOutside(ctx, req.Path)
 		if err != nil {

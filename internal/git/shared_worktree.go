@@ -28,6 +28,9 @@ func OpenWorktrees(ctx context.Context, opts shared.RepositoryOptions) (*shared.
 	return coordinator.Open(ctx, opts)
 }
 
+// FetchedDefaultRef is the origin default branch as kwt last fetched it.
+const FetchedDefaultRef = "refs/kwt/origin/default"
+
 // WorktreeExecution translates kwt's credentials and process settings for
 // application preparation that runs before acquiring a creation reservation.
 func (g *Git) WorktreeExecution(protectedNames []string, config []gitcmd.Config) (shared.RepositoryOptions, error) {

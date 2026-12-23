@@ -187,6 +187,7 @@ func (s *removalService) Remove(
 		Conditions:           &shared.RemovalConditions{Generation: request.ExpectedGeneration, Branch: request.ExpectedBranch, Head: request.ExpectedHead},
 		DeferNativePreflight: request.Session == nil,
 		Force:                request.Force, DeleteObservedBranch: request.DeleteBranch, ForceObservedBranch: request.ForceDeleteBranch,
+		MergedRef: git.FetchedDefaultRef,
 		Claim: func(_ context.Context, preflight func() error, remove func() (shared.RemovalResult, error)) (bool, error) {
 			return reg.RemoveIfMatchAfter(request.Path, record, func() error {
 				cleanupCore, err := PrepareCoreWorkspaceRemoval(ctx, configSnapshot.Config, request.Path, request.ExpectedGeneration)

@@ -121,6 +121,36 @@ func TestRemovalServiceRemovesWorktreeAndRegistryRecord(t *testing.T) {
 	assert.False(t, registered)
 }
 
+// A teammate's push leaves local main behind the default branch kwt fetched.
+func TestRemovalServiceDeletesBranchMergedIntoFetchedDefault(t *testing.T) {
+	for _, unmerged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unmerged=%t", unmerged), func(t *testing.T) {
+			repositoryPath, worktreePath := removalRepository(t, "idea")
+			runRemovalGit(t, worktreePath, "commit", "--allow-empty", "-m", "teammate")
+			runRemovalGit(t, worktreePath, "update-ref", "refs/kwt/origin/default", "HEAD")
+			if unmerged {
+				runRemovalGit(t, worktreePath, "commit", "--allow-empty", "-m", "mine")
+			}
+			generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
+
+			result, err := newFixtureRemovalService(RemovalServiceOptions{Home: t.TempDir()}).Remove(t.Context(), RemovalRequest{
+				RepositoryPath: repositoryPath, Path: worktreePath,
+				ExpectedGeneration: generation, DeleteBranch: true,
+			})
+
+			assert.True(t, result.WorktreeRemoved)
+			assert.Equal(t, !unmerged, result.BranchDeleted)
+			if unmerged {
+				require.ErrorContains(t, err, "not fully merged")
+				runRemovalGit(t, repositoryPath, "show-ref", "--verify", "refs/heads/idea")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestRemovalServiceUsesConfiguredProcessGuard(t *testing.T) {
 	repositoryPath, worktreePath := removalRepository(t, "process-guard")
 	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
