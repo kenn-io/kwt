@@ -284,7 +284,11 @@ func (s *memoryStore) View(_ context.Context, fn func(map[string]Provenance) err
 	return fn(cloneRecords(s.records))
 }
 
-func (s *memoryStore) Update(_ context.Context, fn func(map[string]Provenance) error) error {
+func (s *memoryStore) Update(ctx context.Context, fn func(map[string]Provenance) error) error {
+	// Like the file store, refuse to lock once the context is canceled.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	copy := cloneRecords(s.records)
