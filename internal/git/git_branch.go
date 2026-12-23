@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	gitworktree "go.kenn.io/kit/git/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -188,16 +189,19 @@ func (g *Git) ListAvailableBranches() ([]models.Branch, error) {
 	if err != nil {
 		return nil, err
 	}
-	worktrees, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	if err != nil {
+	// The listing fails on a path whose owner it cannot confirm. It omits a record
+	// whose path another repository took over, but Git still refuses to check that
+	// branch out again, so read the branches from Git's own list.
+	if _, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true}); err != nil {
 		return nil, fmt.Errorf("failed to list checked out branches: %w", err)
 	}
-
-	checkedOut := make(map[string]bool, len(worktrees))
-	for _, worktree := range worktrees {
-		if worktree.Branch != "" && worktree.Branch != "HEAD" {
-			checkedOut[worktree.Branch] = true
-		}
+	output, err := g.run("worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, fmt.Errorf("failed to list branches held by worktree records: %w", err)
+	}
+	checkedOut := make(map[string]bool)
+	for _, record := range gitworktree.ParsePorcelain(output) {
+		checkedOut[record.Branch] = true
 	}
 
 	local := make(map[string]bool)

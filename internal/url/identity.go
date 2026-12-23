@@ -158,6 +158,19 @@ func FoldRepositoryIdentity(identity string) string {
 	return authority + "/" + remainder
 }
 
+// NormalizeGitHubAuthority rewrites GitHub's own SSH addresses to github.com
+// and returns every other identity unchanged. It is for deciding whether an
+// identity names a GitHub repository; stored identities keep the address the
+// clone uses, because worktree paths and registrations derive from it.
+func NormalizeGitHubAuthority(identity string) string {
+	authority, remainder, ok := strings.Cut(identity, "/")
+	if ok && (strings.EqualFold(authority, "ssh.github.com:443") ||
+		strings.EqualFold(authority, "github.com:22")) {
+		return "github.com/" + remainder
+	}
+	return identity
+}
+
 func hostWithoutPort(authority string) string {
 	if host, _, err := net.SplitHostPort(authority); err == nil {
 		return host

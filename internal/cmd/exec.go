@@ -43,6 +43,7 @@ With --temp, run in a private detached checkout of the selected commit without
 session or worktree setup. Writes are disposable. Ports and databases are shared.
 Use --keep to retain the checkout and print its path to stderr.
 
+Outside a repository, all projects are searched.
 If multiple worktrees match the pattern, an interactive fuzzy finder will be shown.
 If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 	Example: `  # Run tests in a feature branch
@@ -119,7 +120,7 @@ type execArgs struct {
 func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 	result := &execArgs{}
 	dashDashIndex := -1
-	positionals := 0
+	var selectors []string
 
 	// Parse flags manually
 	i := 0
@@ -188,10 +189,8 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 			if strings.HasPrefix(arg, "-") {
 				return nil, fmt.Errorf("unknown flag: %s", arg)
 			}
-			positionals++
-			if result.pattern == "" {
-				result.pattern = arg
-			}
+			selectors = append(selectors, arg)
+			result.pattern = selectors[0]
 			i++
 		}
 	}
@@ -208,7 +207,7 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 	}
 	if result.on != "" {
 		project, branch, _ := strings.Cut(result.pattern, ":")
-		if positionals != 1 || !validExecOnSelector(project, branch) {
+		if len(selectors) != 1 || !validExecOnSelector(project, branch) {
 			return nil, errors.New("--on requires exactly one project:branch")
 		}
 		if result.temp || result.relative || result.global || result.stay {
@@ -217,6 +216,9 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 	}
 	if result.temp && (result.pattern != "" || result.global || result.stay || result.relative) {
 		return nil, fmt.Errorf("--temp cannot be combined with a pattern, --global, --stay or --relative")
+	}
+	if err := maximumOneSelector(cmd, selectors); err != nil {
+		return nil, err
 	}
 	if !result.temp && (result.rev != "" || result.keep) {
 		return nil, fmt.Errorf("--rev and --keep require --temp")
@@ -290,9 +292,12 @@ func selectExecWorktree(ctx context.Context, cfg *models.Config, pattern string,
 	if pattern == "" {
 		matches, err = wm.ListContext(ctx)
 	} else {
-		matches, err = wm.GetMatchingWorktrees(pattern)
+		matches, err = wm.FindWorktrees(ctx, pattern)
 	}
 	if err != nil {
+		if outsideRepository(ctx, g, cwd) {
+			return selectGlobalExecWorktree(ctx, cfg, pattern)
+		}
 		return nil, err
 	}
 	if len(matches) == 0 {
@@ -304,11 +309,7 @@ func selectExecWorktree(ctx context.Context, cfg *models.Config, pattern string,
 	if len(matches) == 1 {
 		return &matches[0], nil
 	}
-	selected, err := CreateFinder(g, cfg).SelectWorktree(matches)
-	if err != nil {
-		return nil, fmt.Errorf("worktree selection cancelled")
-	}
-	return selected, nil
+	return chooseWorktree(CreateFinder(g, cfg), pattern, matches)
 }
 
 func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern string) (*models.Worktree, error) {
@@ -331,11 +332,7 @@ func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern s
 			return &selected, nil
 		}
 	}
-	selected, err := CreateGlobalFinder(cfg).SelectWorktree(discovery.ConvertToWorktreeModels(entries, true))
-	if err != nil {
-		return nil, fmt.Errorf("worktree selection cancelled")
-	}
-	return selected, nil
+	return chooseWorktree(CreateGlobalFinder(cfg), pattern, discovery.ConvertToWorktreeModels(entries, true))
 }
 
 // execDirectory returns where a command for target starts. With relative, that

@@ -23,11 +23,10 @@ func TestGlobalConfigStoreSerializesIndependentWriters(t *testing.T) {
 	firstDone := make(chan error, 1)
 
 	go func() {
-		_, err := first.mutate(func(current *viper.Viper) (bool, error) {
+		_, err := first.mutate(func(current configDocument) (bool, error) {
 			entered <- "first"
 			<-release
-			current.Set("ui.tilde_home", true)
-			return true, nil
+			return true, current.Set("ui.tilde_home", true)
 		})
 		firstDone <- err
 	}()
@@ -35,10 +34,9 @@ func TestGlobalConfigStoreSerializesIndependentWriters(t *testing.T) {
 
 	secondDone := make(chan error, 1)
 	go func() {
-		_, err := second.mutate(func(current *viper.Viper) (bool, error) {
+		_, err := second.mutate(func(current configDocument) (bool, error) {
 			entered <- "second"
-			current.Set("finder.preview", false)
-			return true, nil
+			return true, current.Set("finder.preview", false)
 		})
 		secondDone <- err
 	}()
@@ -71,9 +69,8 @@ func TestGlobalConfigStorePreservesModeAndUnrelatedSettings(t *testing.T) {
 	require.NoError(t, os.Chmod(path, 0o640))
 
 	changed, err := (globalConfigStore{path: path}).mutate(
-		func(current *viper.Viper) (bool, error) {
-			current.Set("ui.tilde_home", true)
-			return true, nil
+		func(current configDocument) (bool, error) {
+			return true, current.Set("ui.tilde_home", true)
 		},
 	)
 
@@ -97,7 +94,7 @@ func TestGlobalConfigStoreDoesNotOverwriteMalformedConfig(t *testing.T) {
 
 	called := false
 	changed, err := (globalConfigStore{path: path}).mutate(
-		func(*viper.Viper) (bool, error) {
+		func(configDocument) (bool, error) {
 			called = true
 			return true, nil
 		},
@@ -113,28 +110,36 @@ func TestGlobalConfigStoreDoesNotOverwriteMalformedConfig(t *testing.T) {
 
 func TestGlobalConfigStoreEnsurePublishesCompleteFileAtomically(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	contents := "[ui]\nicons = true\n"
-	oldHook := beforeGlobalConfigPublish
-	t.Cleanup(func() { beforeGlobalConfigPublish = oldHook })
+	oldHook := beforeConfigPublish
+	t.Cleanup(func() { beforeConfigPublish = oldHook })
 	var observed bool
-	beforeGlobalConfigPublish = func(tempPath, targetPath string) {
+	var published []byte
+	beforeConfigPublish = func(tempPath, targetPath string) {
 		assert.Equal(t, path, targetPath)
 		_, statErr := os.Stat(targetPath)
 		assert.ErrorIs(t, statErr, os.ErrNotExist)
 		data, readErr := os.ReadFile(tempPath)
 		require.NoError(t, readErr)
-		assert.Equal(t, contents, string(data))
+		published = data
 		observed = true
 	}
 
-	created, err := (globalConfigStore{path: path}).ensure(contents)
+	created, err := (globalConfigStore{path: path}).mutate(
+		func(current configDocument) (bool, error) {
+			return true, current.Set("ui.icons", false)
+		},
+	)
 
 	require.NoError(t, err)
 	assert.True(t, created)
 	assert.True(t, observed)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, contents, string(data))
+	assert.Equal(t, published, data)
+	stored, err := readGlobalViper(path)
+	require.NoError(t, err)
+	assert.False(t, stored.GetBool("ui.icons"))
+	assert.True(t, stored.IsSet("layouts.presets"), "a new file starts from the starter config")
 }
 
 func TestGlobalConfigStoreEnsurePreservesDanglingSymlink(t *testing.T) {
@@ -143,18 +148,21 @@ func TestGlobalConfigStoreEnsurePreservesDanglingSymlink(t *testing.T) {
 	targetPath := filepath.Join(dir, "managed", "config.toml")
 	require.NoError(t, os.MkdirAll(filepath.Dir(targetPath), 0o755))
 	require.NoError(t, os.Symlink(filepath.Join("managed", "config.toml"), linkPath))
-	contents := "[ui]\nicons = true\n"
 
-	created, err := (globalConfigStore{path: linkPath}).ensure(contents)
+	created, err := (globalConfigStore{path: linkPath}).mutate(
+		func(current configDocument) (bool, error) {
+			return true, current.Set("ui.icons", false)
+		},
+	)
 
 	require.NoError(t, err)
 	assert.True(t, created)
 	info, err := os.Lstat(linkPath)
 	require.NoError(t, err)
 	assert.NotZero(t, info.Mode()&os.ModeSymlink)
-	stored, err := os.ReadFile(targetPath)
+	stored, err := readGlobalViper(targetPath)
 	require.NoError(t, err)
-	assert.Equal(t, contents, string(stored))
+	assert.False(t, stored.GetBool("ui.icons"))
 }
 
 func TestGlobalConfigStoreEnsurePreservesDanglingSymlinkChain(t *testing.T) {
@@ -165,9 +173,12 @@ func TestGlobalConfigStoreEnsurePreservesDanglingSymlinkChain(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(targetPath), 0o755))
 	require.NoError(t, os.Symlink(filepath.Join("managed", "config.toml"), intermediatePath))
 	require.NoError(t, os.Symlink("current.toml", linkPath))
-	contents := "[ui]\nicons = true\n"
 
-	created, err := (globalConfigStore{path: linkPath}).ensure(contents)
+	created, err := (globalConfigStore{path: linkPath}).mutate(
+		func(current configDocument) (bool, error) {
+			return true, current.Set("ui.icons", false)
+		},
+	)
 
 	require.NoError(t, err)
 	assert.True(t, created)
@@ -176,9 +187,9 @@ func TestGlobalConfigStoreEnsurePreservesDanglingSymlinkChain(t *testing.T) {
 		require.NoError(t, statErr)
 		assert.NotZero(t, info.Mode()&os.ModeSymlink)
 	}
-	stored, err := os.ReadFile(targetPath)
+	stored, err := readGlobalViper(targetPath)
 	require.NoError(t, err)
-	assert.Equal(t, contents, string(stored))
+	assert.False(t, stored.GetBool("ui.icons"))
 }
 
 func TestGlobalConfigStorePreservesConfigSymlink(t *testing.T) {
@@ -202,9 +213,8 @@ func TestGlobalConfigStorePreservesConfigSymlink(t *testing.T) {
 			require.NoError(t, os.Symlink(targetValue, linkPath))
 
 			changed, err := (globalConfigStore{path: linkPath}).mutate(
-				func(current *viper.Viper) (bool, error) {
-					current.Set("ui.tilde_home", true)
-					return true, nil
+				func(current configDocument) (bool, error) {
+					return true, current.Set("ui.tilde_home", true)
 				},
 			)
 
@@ -232,7 +242,7 @@ func TestGlobalConfigWritersShareOneFileLock(t *testing.T) {
 		{
 			name: "set global",
 			write: func(string) error {
-				return SetGlobal("ui.tilde_home", true)
+				return SetGlobal("ui.tilde_home", "true")
 			},
 		},
 		{
@@ -270,23 +280,6 @@ func TestGlobalConfigWritersShareOneFileLock(t *testing.T) {
 			},
 			write: func(string) error { return UnregisterWorkspace("notes") },
 		},
-		{
-			name: "startup migration",
-			prepare: func(t *testing.T, path string) {
-				t.Helper()
-				require.NoError(t, os.WriteFile(path, []byte(
-					"[layouts]\nauto_launch_on_add = false\n",
-				), 0o600))
-			},
-			write: func(path string) error {
-				_, err := backfillWorkspaceConfig(path)
-				return err
-			},
-		},
-		{
-			name:  "default creation",
-			write: func(string) error { return Init() },
-		},
 	}
 
 	for _, tt := range tests {
@@ -296,9 +289,7 @@ func TestGlobalConfigWritersShareOneFileLock(t *testing.T) {
 			configHome := t.TempDir()
 			t.Setenv("KWT_HOME", configHome)
 			path := filepath.Join(configHome, "config.toml")
-			if tt.name != "default creation" {
-				require.NoError(t, os.WriteFile(path, []byte("[ui]\nicons = true\n"), 0o600))
-			}
+			require.NoError(t, os.WriteFile(path, []byte("[ui]\nicons = true\n"), 0o600))
 			if tt.prepare != nil {
 				tt.prepare(t, path)
 			}

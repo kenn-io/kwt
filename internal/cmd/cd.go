@@ -31,6 +31,7 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 
   # Change to global worktree
   kwt cd -g project:feature`,
+	Args: maximumOneSelector,
 	RunE: runCd,
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		if len(args) > 0 {
@@ -70,7 +71,7 @@ func runCd(cmd *cobra.Command, args []string) error {
 To enable shell integration, add this to your shell configuration:
 
   # bash (~/.bashrc)
-  source <(kwt completion bash)
+  eval "$(kwt completion bash)"
 
   # zsh (~/.zshrc)
   source <(kwt completion zsh)

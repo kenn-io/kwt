@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 
 	"go.kenn.io/kwt/internal/config"
@@ -60,9 +62,16 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 		var repairBacklinks bool
 		var repairBacklinksBlocked bool
 		var pruneMissing bool
+		replaced := make(map[string]bool)
 		for _, finding := range repositoryReport.Findings {
 			key := pathKey(finding.Path)
 			switch finding.Code {
+			case ReplacedWorktreeRegistration:
+				if finding.Fixable {
+					replaced[key] = true
+				} else {
+					repairBacklinksBlocked = true
+				}
 			case AmbiguousWorktreeBacklink:
 				blocked[key] = true
 				repairBacklinksBlocked = true
@@ -80,6 +89,20 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 					pruneMissing = true
 					structural[key] = finding.Code
 				}
+			}
+		}
+		// Git's repair rewrites the .git file at every recorded path, so another
+		// repository's checkout must lose its stale record before repair runs.
+		for _, inspection := range repositoryReport.Worktrees {
+			if inspection.StaleGitDir == "" || !replaced[pathKey(inspection.Path)] {
+				continue
+			}
+			pruned, err := pruneReplacedRegistration(ctx, repositoryReport.Root, inspection)
+			if err != nil {
+				return fmt.Errorf("remove replaced worktree registration for %s: %w", inspection.Path, err)
+			}
+			if !pruned {
+				repairBacklinksBlocked = true
 			}
 		}
 		if repairBacklinksBlocked {
@@ -250,6 +273,77 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 	return nil
 }
 
+// pruneReplacedRegistration removes the reviewed stale record unless it changed,
+// Git is using it, or it holds unsaved work.
+func pruneReplacedRegistration(ctx context.Context, root string, reviewed shared.Entry) (pruned bool, err error) {
+	repo, err := gitadapter.NewWithContext(ctx, root).WorktreeRepository(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	err = repo.PruneReplaced(ctx, reviewed, func(prune func() error) error {
+		unlock, locked, err := lockRecord(reviewed.StaleGitDir)
+		if err != nil || !locked {
+			return err
+		}
+		unsaved, err := unsavedRegistrationState(ctx, root, reviewed.StaleGitDir)
+		if err != nil || unsaved != "" {
+			return errors.Join(err, unlock())
+		}
+		if err := prune(); err != nil {
+			return errors.Join(err, unlock())
+		}
+		// The locks went with the record. Git can already have reused its name.
+		pruned = true
+		return nil
+	})
+	return pruned, err
+}
+
+var recordLocks = []string{"index.lock", "HEAD.lock"}
+
+// lockRecord takes the locks Git takes before it changes a worktree's index or
+// HEAD. The repository lock does not cover native Git, so without these a moved
+// worktree could stage work after the check and lose it to the deletion. It
+// reports false when Git already holds one, or when these locks do not work.
+func lockRecord(gitDir string) (unlock func() error, locked bool, err error) {
+	if usesReftable(gitDir) {
+		return nil, false, nil
+	}
+	var held []string
+	unlock = func() error {
+		var errs []error
+		for _, path := range held {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+		return errors.Join(errs...)
+	}
+	for _, name := range recordLocks {
+		path := filepath.Join(gitDir, name)
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			return nil, false, unlock()
+		}
+		if err != nil {
+			return nil, false, errors.Join(fmt.Errorf("lock worktree record: %w", err), unlock())
+		}
+		held = append(held, path)
+		// Windows cannot delete the record while the file is open.
+		if err := file.Close(); err != nil {
+			return nil, false, errors.Join(fmt.Errorf("lock worktree record: %w", err), unlock())
+		}
+	}
+	return unlock, true, nil
+}
+
+// usesReftable reports whether Git keeps the record's HEAD in the reftable
+// format, where a change of HEAD does not take HEAD.lock.
+func usesReftable(gitDir string) bool {
+	_, err := os.Lstat(filepath.Join(gitDir, "reftable"))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
 // FixProject rechecks one project finding and reports whether its guarded
 // registration replacement or removal actually changed the persisted entry.
 func (f *Fixer) FixProject(ctx context.Context, finding Finding) (bool, error) {
@@ -292,6 +386,11 @@ func (f *Fixer) FixProject(ctx context.Context, finding Finding) (bool, error) {
 			return false, fmt.Errorf("recheck project relocation target %s: %w", condition.TargetRoot, err)
 		}
 		targetIdentity, identityOK := repairableProjectIdentity(target.RepositoryIdentity)
+		// projects recover may choose a repository without a remote. Its
+		// identity is its path, so only the exact value matches.
+		if !identityOK && target.RepositoryIdentity == condition.TargetRepository {
+			targetIdentity, identityOK = target.RepositoryIdentity, target.RepositoryIdentity != ""
+		}
 		if pathKey(target.Root) != pathKey(condition.TargetRoot) ||
 			pathKey(target.CommonDir) != pathKey(condition.TargetCommonDir) ||
 			!identityOK || !repositoryIdentityMatchesAny(targetIdentity, condition.TargetRepository) {
