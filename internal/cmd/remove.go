@@ -55,6 +55,7 @@ var removeCmd = &cobra.Command{
 	Long: `Delete a worktree from the repository.
 
 If no pattern is provided, shows a fuzzy finder to select the worktree.
+An empty pattern ("") is refused.
 An exact branch name (case included) or absolute path is deleted without
 asking. Any other match on part of a branch name or path opens the fuzzy
 finder, or fails and lists the candidates when there is no terminal.
@@ -115,6 +116,9 @@ func init() {
 }
 
 func runRemove(cmd *cobra.Command, args []string) error {
+	if len(args) > 0 && args[0] == "" {
+		return fmt.Errorf("the worktree name is empty. Nothing was deleted. Pass a branch name or path, or omit the argument to pick from a list")
+	}
 	conditions, err := requestedRemovalConditions(cmd)
 	if err != nil {
 		return err
@@ -571,6 +575,12 @@ func chooseRemovalWorktrees(
 	if !stdinIsTerminal() {
 		var list strings.Builder
 		for _, candidate := range candidates {
+			// Global candidates are labeled <repository>:<branch>.
+			if candidate.Branch == "HEAD" || strings.HasSuffix(candidate.Branch, ":HEAD") {
+				fmt.Fprintf(&list, "\n  %s", candidate.Path)
+				accepted = "an absolute path"
+				continue
+			}
 			fmt.Fprintf(&list, "\n  %s (%s)", candidate.Branch, candidate.Path)
 			if candidate.Branch == pattern {
 				// The caller already passed this name, so only a path can work.
