@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -36,7 +37,7 @@ Supports various output formats and real-time monitoring.`,
 
   # Real-time monitoring
   kwt tmux list --watch`,
-	RunE: runTmuxList,
+	RunE: withGracefulSignals(runTmuxList),
 }
 
 func init() {
@@ -45,6 +46,8 @@ func init() {
 	tmuxListCmd.Flags().BoolVar(&tmuxListJSON, "json", false, "Output as JSON")
 	tmuxListCmd.Flags().BoolVar(&tmuxListCSV, "csv", false, "Output as CSV")
 	tmuxListCmd.Flags().BoolVarP(&tmuxListWatch, "watch", "w", false, "Real-time monitoring")
+	tmuxListCmd.MarkFlagsMutuallyExclusive("watch", "json")
+	tmuxListCmd.MarkFlagsMutuallyExclusive("watch", "csv")
 }
 
 func runTmuxList(cmd *cobra.Command, args []string) error {
@@ -56,7 +59,7 @@ func runTmuxList(cmd *cobra.Command, args []string) error {
 	sessionManager := tmux.NewSessionManager(nil)
 
 	if tmuxListWatch {
-		return runTmuxListWatch(sessionManager, cfg)
+		return runTmuxListWatch(commandContext(cmd), sessionManager, cfg)
 	}
 
 	return runTmuxListOnce(sessionManager, cfg)
@@ -79,18 +82,17 @@ func runTmuxListOnce(sessionManager *tmux.SessionManager, cfg *models.Config) er
 	}
 }
 
-func runTmuxListWatch(sessionManager *tmux.SessionManager, cfg *models.Config) error {
+func runTmuxListWatch(
+	parent context.Context,
+	sessionManager *tmux.SessionManager,
+	cfg *models.Config,
+) error {
 	printer := ui.New(&cfg.UI)
 
-	hideCursor := "\033[?25l"
-	showCursor := "\033[?25h"
 	clearScreen := "\033[H\033[2J"
 
-	fmt.Print(hideCursor)
-	defer fmt.Print(showCursor)
-
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
+	cleanup, ctx := setupWatchMode(parent)
+	defer cleanup()
 
 	refresh := func() error {
 		fmt.Print(clearScreen)
@@ -111,17 +113,7 @@ func runTmuxListWatch(sessionManager *tmux.SessionManager, cfg *models.Config) e
 		return nil
 	}
 
-	if err := refresh(); err != nil {
-		return err
-	}
-
-	for range ticker.C {
-		if err := refresh(); err != nil {
-			fmt.Printf("Error: %v\n", err)
-		}
-	}
-
-	return nil
+	return runWatchLoop(ctx, refresh, 5*time.Second)
 }
 
 func outputSessionsJSON(sessions []*tmux.Session) error {

@@ -311,6 +311,8 @@ func TestParseLegacySessionStillWorks(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Equal(t, "review", got.Context)
 	assert.Equal(t, "pr123", got.Identifier)
+	// The name's timestamp has no time zone, so StartTime comes from tmux.
+	assert.Equal(t, time.Unix(1700000000, 0), got.StartTime)
 }
 
 func TestNonKwtSessionIgnored(t *testing.T) {

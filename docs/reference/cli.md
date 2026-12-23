@@ -1040,8 +1040,23 @@ sessions remain distinguishable; JSON includes `tmux_socket_name` and
 `tmux_attach_mode`. New standalone sessions are created only on the dedicated
 server. Attach and kill retain the selected endpoint rather than inferring it
 from the session name.
-`kwt tmux run --context` rejects `wt` and `workspace`, which are reserved for
-managed worktree and directory-workspace session names.
+
+`kwt tmux run "command"` starts the command in the background and prints how to
+attach. Pass `--no-detach` to attach immediately, which needs a terminal. When
+the command ends, its session stays with the output and exit status until you
+run `kwt tmux kill`. Pass `--auto-cleanup` to remove the session instead.
+`kwt session snapshot` leaves finished sessions out. A folder whose path
+contains `#[` is refused, because tmux cannot start there.
+`--context` rejects `wt` and `workspace`, which are reserved for managed
+worktree and directory-workspace session names.
+
+`kwt tmux attach` and `kwt tmux kill` accept a session name, the `--id` given to
+`kwt tmux run`, the `context/id` that `kwt tmux list` prints, or part of a name.
+An exact match wins over partial matches. If several sessions still match, a
+picker opens.
+
+`kwt tmux list --watch` refreshes the table until you press Ctrl+C. It cannot be
+combined with `--json` or `--csv`.
 
 `kwt tmux kill` asks for confirmation before terminating selected sessions.
 Pass `--yes` to skip confirmation; `--force` remains supported as a compatible
