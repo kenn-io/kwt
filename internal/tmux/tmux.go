@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+
+	"go.kenn.io/kwt/internal/utils"
 )
 
 // TmuxInterface defines the contract for tmux operations
@@ -685,8 +688,24 @@ func (t *TmuxCommand) globalOptionContext(
 // predate context plumbing pass context.Background().
 func (t *TmuxCommand) newCmd(ctx context.Context, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, t.command, t.socketArgs(args)...)
+	if t.socketName != "" {
+		cmd.Dir = serverDirectory()
+	}
 	cmd.Env = t.socketEnvironment(SanitizedEnviron(os.Environ()))
 	return cmd
+}
+
+// serverDirectory is where kwt runs commands that can start one of its tmux
+// servers. A server keeps its working directory for life, so starting it in
+// the caller's worktree would keep that worktree busy.
+func serverDirectory() string {
+	home, err := filepath.Abs(utils.KWTHome())
+	if err == nil {
+		if info, statErr := os.Stat(home); statErr == nil && info.IsDir() {
+			return home
+		}
+	}
+	return string(filepath.Separator)
 }
 
 // newAttachCmd builds a new client attached to an existing server. It never
@@ -704,12 +723,15 @@ func (t *TmuxCommand) newAttachCmd(ctx context.Context, args []string) *exec.Cmd
 	return cmd
 }
 
+// socketArgs selects the server. -u makes tmux print names as UTF-8: without
+// a UTF-8 locale it prints "_" for other characters, and kwt would not
+// recognize its own sessions.
 func (t *TmuxCommand) socketArgs(args []string) []string {
-	if t.socketName == "" {
-		return args
+	prefixed := make([]string, 0, len(args)+3)
+	prefixed = append(prefixed, "-u")
+	if t.socketName != "" {
+		prefixed = append(prefixed, "-L", t.socketName)
 	}
-	prefixed := make([]string, 0, len(args)+2)
-	prefixed = append(prefixed, "-L", t.socketName)
 	return append(prefixed, args...)
 }
 

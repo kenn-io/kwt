@@ -51,6 +51,13 @@ func TestGeneratedWorkspaceSessionNamesNormalizeDollarSigns(t *testing.T) {
 	assert.NotContains(t, directory, "$")
 }
 
+func TestGeneratedSessionNamesNormalizeHashes(t *testing.T) {
+	info := &url.RepositoryInfo{Repository: "kwt#tools"}
+
+	assert.NotContains(t, WorkspaceSessionName(info, "fix/#PAY-12", "/worktrees/pay"), "#")
+	assert.NotContains(t, DirWorkspaceSessionName("notes#archive", "/workspaces/notes"), "#")
+}
+
 func TestWorkspaceSessionNameDoesNotOverlapDirectoryWorkspaceNamespace(t *testing.T) {
 	info := &url.RepositoryInfo{Repository: "workspace"}
 	path := "/worktrees/notes"
@@ -106,6 +113,22 @@ func TestMatchesWorkspaceSessionNameAcceptsPreNormalizationDollarSigns(t *testin
 		info,
 		branch,
 		path,
+	))
+}
+
+func TestMatchesWorkspaceSessionNameAcceptsPreNormalizationHashes(t *testing.T) {
+	info := &url.RepositoryInfo{Host: "github.com", Owner: "acme", Repository: "kwt"}
+	path := "/worktrees/kwt"
+	suffix := "-" + template.ShortHash(path)
+
+	assert.True(t, MatchesWorkspaceSessionName(
+		"kwt-wt-kwt-fix-#123-$HOME"+suffix, info, "fix/#123/$HOME", path,
+	))
+	assert.True(t, MatchesWorkspaceSessionName(
+		"kwt-wt-kwt-fix-#123--HOME"+suffix, info, "fix/#123/$HOME", path,
+	))
+	assert.True(t, MatchesWorkspaceSessionName(
+		"kwt-workspace-github-com-acme-kwt-fix-#123--HOME"+suffix, info, "fix/#123/$HOME", path,
 	))
 }
 

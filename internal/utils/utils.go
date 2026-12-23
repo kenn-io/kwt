@@ -58,6 +58,23 @@ func Unique[T comparable](slice []T) []T {
 	return result
 }
 
+// KWTHome returns kwt's home directory: KWT_HOME, or ~/.config/kwt.
+func KWTHome() string {
+	if kwtHome := os.Getenv("KWT_HOME"); kwtHome != "" {
+		if expanded, err := ExpandPath(kwtHome); err == nil {
+			return expanded
+		}
+		return kwtHome
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		// Fallback to current directory if home is not available
+		return filepath.Join(".", ".config", "kwt")
+	}
+	return filepath.Join(home, ".config", "kwt")
+}
+
 // ExpandPath expands environment variables, tilde (~), and converts relative paths to absolute paths.
 // It returns an error if the path cannot be expanded.
 func ExpandPath(path string) (string, error) {

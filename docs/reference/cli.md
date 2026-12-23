@@ -114,6 +114,9 @@ Both worktrees must be registered in the same Git repository, even with
 `--global`. If the directory is missing, is a file, or resolves outside the
 target worktree, the command fails before launch. Only a caller at the root
 can map to the target root. You cannot combine `--relative` with `--temp`.
+The command and the `--stay` shell run without `GIT_DIR`, `GIT_WORK_TREE`,
+`GIT_COMMON_DIR`, `GIT_INDEX_FILE` and `GIT_NAMESPACE`, so Git uses the target
+worktree even when kwt runs from a Git alias or hook.
 
 `kwt exec --on HOST project:branch -- command [args...]` runs at the root
 of one existing checkout on the SSH host. Both names must match exactly.
@@ -1879,6 +1882,10 @@ placeholder with `<resolved-shell> -l`. Only after that respawn does it create
 the remaining panes. Thus every real shell starts after launcher state has been
 masked, and the first pane's startup files run exactly once.
 
+kwt starts its tmux servers from the kwt home directory, so a server does not
+keep the worktree you opened first in use. A new session starts at 161x49 until
+a client attaches, which leaves room for the layout's panes.
+
 kwt treats a canonical set of variables as launcher state, scoped to the
 terminal, shell, or tool that launched kwt rather than the workspace session
 tmux hosts, and applies it in two places that share a single definition with
@@ -1908,6 +1915,8 @@ one documented exception so they cannot drift apart:
   itself now keeps them.
 
 The full list: exact names `__CFBundleIdentifier`, `EDITOR`,
+`GIT_COMMON_DIR`, `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_NAMESPACE`,
+`GIT_WORK_TREE`,
 `KWT_FLEET_TOKEN`, `KWT_GITHUB_TOKEN`, `KWT_TMUX_CLIENT_FEATURES`, `OLDPWD`,
 `PROMPT`, `PROMPT_COMMAND`,
 `PWD`, `RPROMPT`, `SHLVL`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `VISUAL`,

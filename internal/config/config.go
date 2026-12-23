@@ -85,19 +85,7 @@ func EnsureHome() (string, error) {
 
 // getConfigDir returns the configuration directory path.
 func getConfigDir() string {
-	if kwtHome := os.Getenv("KWT_HOME"); kwtHome != "" {
-		if expanded, err := utils.ExpandPath(kwtHome); err == nil {
-			return expanded
-		}
-		return kwtHome
-	}
-
-	home, err := os.UserHomeDir()
-	if err != nil {
-		// Fallback to current directory if home is not available
-		return filepath.Join(".", ".config", "kwt")
-	}
-	return filepath.Join(home, ".config", "kwt")
+	return utils.KWTHome()
 }
 
 // getLocalConfigPath returns the path to the local config file if it exists.
