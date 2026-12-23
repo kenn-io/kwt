@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
@@ -92,9 +93,28 @@ func runList(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	if listJSON {
+		if err := addWorktreeExpirations(worktrees); err != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "kwt list: expirations are missing: %v\n", err)
+		}
 		return ctx.Printer.PrintWorktreesJSON(worktrees)
 	}
 	ctx.Printer.PrintWorktrees(worktrees, listVerbose)
+	return nil
+}
+
+// addWorktreeExpirations fills in recorded expirations. One recorded for an
+// earlier checkout at the same path does not apply to the current one.
+func addWorktreeExpirations(worktrees []models.Worktree) error {
+	reg, err := registry.New()
+	if err != nil {
+		return err
+	}
+	for index := range worktrees {
+		worktree := &worktrees[index]
+		if entry, ok := reg.Get(worktree.Path); ok && entry.Generation == worktree.Generation {
+			worktree.ExpiresAt = entry.ExpiresAt
+		}
+	}
 	return nil
 }
 

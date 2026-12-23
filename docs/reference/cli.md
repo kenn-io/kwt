@@ -38,6 +38,7 @@ underlying tmux error.
 | `kwt open`       | Open a workspace session or split a tmux pane into it.                           |
 | `kwt list`       | List worktrees.                                                                  |
 | `kwt status`     | Show Git status, sync state, and activity.                                       |
+| `kwt expire`     | Change when a worktree expires.                                                  |
 | `kwt land`       | Check a fast-forward between two local worktrees.                                |
 | `kwt changes`    | Inspect changed files in one exact worktree.                                     |
 | `kwt diff`       | Compare a worktree or selected paths with a local commit.                        |
@@ -137,6 +138,8 @@ With a canonical network origin, `kwt add --expires <duration> <branch>` records
 these fields for a new checkout, which qualifies until its expiry. An already
 reviewed complete entry without an expiry also qualifies. For an unregistered Git worktree with an existing generation, inspect its contents
 first and explicitly open it on the host to record review without an expiry.
+For an imported pull request, `kwt pr attach <path>` on the host records the
+review the same way; `kwt open` still refuses it.
 Opening the same checkout generation again refreshes its branch and fills in a
 canonical repository identity when the origin provides one, while retaining
 other registry metadata. Opening does not replace an entry for another or
@@ -147,6 +150,8 @@ registry and open it again to retry. Only a successful, generation-guarded
 worktree open records review; opening a directory workspace does not.
 
 Missing, ambiguous, unreviewed, expired and changed checkouts are refused.
+Opening an expired checkout does not renew it; run
+[`kwt expire`](#kwt-expire) on the host.
 Reviewed pull-request workspaces can run commands directly; `kwt pr attach`
 attaches to their protected sessions separately.
 There is no file transfer, creation, setup or picker. You cannot combine
@@ -553,6 +558,29 @@ acknowledgement that opts in to its layout and pane commands.
 `name`, a source-qualified display `label`, the full source ref, and
 `is_remote` fields for interactive clients.
 
+`--expires <duration>` records when `kwt prune --expired` may remove the new
+worktree. Use Go durations such as `12h` or whole days such as `7d`. Nothing is
+removed until you run that command.
+
+## `kwt expire`
+
+```sh
+kwt expire feature/experiment 7d
+kwt expire /path/to/worktree never
+```
+
+`kwt expire <worktree> <duration|never>` sets, extends, or clears the expiration
+of an existing worktree. The duration counts from now and takes the same values
+as `kwt add --expires`. `never` keeps the worktree until you remove it.
+
+Name the worktree by its exact branch in the current repository or by its
+absolute path. Partial matches are refused, as is a branch checked out in
+several worktrees. The main worktree cannot expire. `kwt list --json` reports
+the current expiration as `expires_at`.
+
+Changing an expiration does not count as reviewing the checkout for
+`kwt exec --on`.
+
 ## `kwt open`
 
 With no argument, `kwt open` fuzzy-picks a worktree. A pattern narrows the
@@ -688,7 +716,9 @@ below), `session_name`, `tmux_socket_name`, and `tmux_attach_mode`. When a
 registered checkout or its `.git` backlink cannot be read (for example due to
 permissions, I/O errors, or a timed-out probe such as a macOS TCC prompt), the
 entry remains in the list with `unreadable: true` and `unreadable_reason`
-instead of failing the rest of the repository or global listing. `kwt status`
+instead of failing the rest of the repository or global listing. A worktree
+with an expiration also has `expires_at`, an RFC 3339 time that may be in the
+past; change it with [`kwt expire`](#kwt-expire). `kwt status`
 warns on stderr while keeping healthy sibling output valid on stdout,
 `kwt doctor` skips Git inside unreadable checkouts and flags them as
 `project_unreachable`, `kwt remove` and `kwt prune --expired` refuse unreadable
@@ -1564,6 +1594,12 @@ removed with the worktree; use `--dry-run` to preview the decision. Kwt
 rechecks the complete expiration record before removal. If another command
 extends or clears the expiration after inspection, the worktree is preserved
 with `expiration_policy_changed`.
+
+Each outcome names the branch checked out now, or `detached_commit` when there
+is none. A detached worktree whose commit no branch, tag, or other ref contains
+is kept and reports `unreachable_commit`, even with `--force`, because removal
+could lose that work. Create a branch to keep the commit, or discard the
+worktree with `kwt remove`.
 
 `--merged` inventories linked worktrees from configured projects, the global
 worktree directory, and finalized registry entries, then confirms GitHub

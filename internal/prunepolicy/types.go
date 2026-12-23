@@ -11,6 +11,7 @@ const (
 	MissingGeneration           Reason = "missing_generation"
 	DoctorRequired              Reason = "doctor_required"
 	DirtyWorktree               Reason = "dirty_worktree"
+	UnreachableCommit           Reason = "unreachable_commit"
 	EligibleMerged              Reason = "eligible_merged"
 	HeadAdvancedAfterPR         Reason = "head_advanced_after_pr"
 	NoAssociatedPR              Reason = "no_associated_pr"
@@ -40,12 +41,14 @@ const (
 )
 
 type Outcome struct {
-	Path        string            `json:"path"`
-	Branch      string            `json:"branch,omitempty"`
-	Reason      Reason            `json:"reason"`
-	Message     string            `json:"message"`
-	Remediation string            `json:"remediation,omitempty"`
-	Evidence    map[string]string `json:"evidence,omitempty"`
+	Path   string `json:"path"`
+	Branch string `json:"branch,omitempty"`
+	// DetachedCommit replaces Branch when the worktree has no branch checked out.
+	DetachedCommit string            `json:"detached_commit,omitempty"`
+	Reason         Reason            `json:"reason"`
+	Message        string            `json:"message"`
+	Remediation    string            `json:"remediation,omitempty"`
+	Evidence       map[string]string `json:"evidence,omitempty"`
 }
 
 type Summary struct {

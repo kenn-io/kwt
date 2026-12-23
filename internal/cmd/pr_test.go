@@ -94,6 +94,7 @@ func withPRCommandDeps(t *testing.T, cfg *models.Config, service prService) {
 	oldInspectProjectClone := inspectPRProjectClone
 	oldReadWorkspaceGeneration := readPRWorkspaceGeneration
 	oldWithWorkspaceGeneration := withPRWorkspaceGeneration
+	oldRecordReview := recordPRWorkspaceReview
 	t.Cleanup(func() {
 		loadPRConfig = oldLoad
 		loadPRTargetConfig = oldTargetLoad
@@ -117,7 +118,9 @@ func withPRCommandDeps(t *testing.T, cfg *models.Config, service prService) {
 		inspectPRProjectClone = oldInspectProjectClone
 		readPRWorkspaceGeneration = oldReadWorkspaceGeneration
 		withPRWorkspaceGeneration = oldWithWorkspaceGeneration
+		recordPRWorkspaceReview = oldRecordReview
 	})
+	recordPRWorkspaceReview = func(context.Context, string, string) error { return nil }
 	loadPRConfig = func() (*models.Config, error) { return cfg, nil }
 	loadPRTargetConfig = func(string, bool) (*models.Config, error) { return cfg, nil }
 	newPRService = func(

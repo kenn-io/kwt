@@ -267,6 +267,21 @@ func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entr
 	if conditions.Branch != "" && entry.Branch != conditions.Branch {
 		return &ConditionError{Reason: ReasonBranchChanged, Path: path}
 	}
+	if conditions.RequireReachableHead && entry.Detached {
+		// Git also lists refs private to the worktree it runs in, such as
+		// refs/bisect. They disappear with the target, so look from outside it.
+		root, err := s.rootOutside(ctx, path)
+		if err != nil {
+			return err
+		}
+		refs, err := s.repo.run(ctx, root, "for-each-ref", "--count=1", "--contains", entry.Head)
+		if err != nil {
+			return fmt.Errorf("find refs containing %s: %w", entry.Head, err)
+		}
+		if strings.TrimSpace(string(refs)) == "" {
+			return &ConditionError{Reason: ReasonUnreachableCommit, Path: path}
+		}
+	}
 	if conditions.RepositoryIdentity != "" {
 		remote, err := s.repo.run(ctx, path, "remote", "get-url", "origin")
 		if err != nil || !conditions.MatchRepositoryIdentity(strings.TrimSpace(string(remote)), conditions.RepositoryIdentity) {

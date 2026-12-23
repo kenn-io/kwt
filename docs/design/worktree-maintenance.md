@@ -186,7 +186,8 @@ removal:
 - canonical repository identity when the policy depends on it;
 - the linked worktree's local branch and exact upstream repository and branch
   when merged-PR evidence depends on them;
-- cleanliness when required.
+- cleanliness when required;
+- for expiration policy, a ref that contains a detached worktree's commit.
 
 The transaction also rejects active creation reservations, main worktrees, and
 worktrees that Git marks as locked. Dry-runs use the same lock-scoped inventory
@@ -290,7 +291,7 @@ summaries on stderr.
 
 Prune reports one stable outcome for every considered path. Policy and safety
 outcomes include `removed`, `would_remove`, `missing_generation`,
-`doctor_required`, `dirty_worktree`, `head_advanced_after_pr`,
+`doctor_required`, `dirty_worktree`, `unreachable_commit`, `head_advanced_after_pr`,
 `no_associated_pr`, `pr_not_merged`, `source_repository_unavailable`,
 `source_repository_mismatch`, `source_branch_mismatch`, `ambiguous_pr_match`,
 `authentication_failed`, `network_failure`, `generation_changed`,

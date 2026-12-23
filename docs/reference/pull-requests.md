@@ -37,7 +37,9 @@ kwt pr attach /path/from/import-result
 Direct `kwt open` and dashboard attachment refuse imported pull-request
 workspaces. The protected command rechecks the live worktree and its recorded
 project before it creates or repairs the isolated session: a protected tmux
-session, or with `workspace.backend = "herdr-core"` a Core terminal.
+session, or with `workspace.backend = "herdr-core"` a Core terminal. It also
+records your review, so `kwt exec --on` can then run commands in the workspace
+from another machine.
 
 ## Working with `gh stack`
 
