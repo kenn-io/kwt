@@ -2108,6 +2108,8 @@ any other match, even if only the other one is live. If several terminals have
 that exact identifier or name, the only live one wins: after you restart `dev`
 under the same identifier, `kwt herdr kill dev` stops the running one and leaves
 the finished record. Otherwise the error lists each match with its state.
+Finished terminals count as matches for `attach` too. If it selects one, it
+refuses and names the `hc read` command that shows the output.
 
 If Core reports a pending launch, `attach` and `kill` leave the terminal alone.
 The process can still start. `kwt herdr attach t7` checks `t7` directly even
