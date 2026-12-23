@@ -191,8 +191,8 @@ func TestRequiredProjectGuardAcceptsEquivalentRepository(t *testing.T) {
 
 func TestRegisterProjectIdentityMatchesPublishedCanonicalIdentity(t *testing.T) {
 	t.Setenv("KWT_TEST_FOLDER", "other")
-	for _, folder := range []string{"plain", "$KWT_TEST_FOLDER"} {
-		t.Run(folder, func(t *testing.T) {
+	for name, folder := range map[string]string{"plain": "plain", "dollar sign": "$KWT_TEST_FOLDER"} {
+		t.Run(name, func(t *testing.T) {
 			projectPath := newTUITestRepoAt(t, filepath.Join(newShortTUITestRoot(t), folder, "repo"))
 			requirePublishedIdentity(t, projectPath)
 		})
