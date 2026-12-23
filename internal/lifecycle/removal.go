@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
@@ -379,7 +380,12 @@ func classifyRemovalError(err error, result RemovalResult) error {
 			(args[0] == "worktree" && args[1] == "remove" || args[0] == "branch" && (args[1] == "-d" || args[1] == "-D"))
 	}
 	if isRemovalCommand || errors.Is(err, managed.ErrWorktreeCleanupIncomplete) {
-		return service.NewError(service.RemovalFailed, boundedDiagnostic(err), false, details, err)
+		message := boundedDiagnostic(err)
+		// Plain "git status" can hide the files that made Git refuse.
+		if strings.Contains(err.Error(), "contains modified or untracked files") {
+			message += `. Run "git status -u" in the worktree to list them.`
+		}
+		return service.NewError(service.RemovalFailed, message, false, details, err)
 	}
 	return service.NewError(service.Internal, "internal failure", false, details, err)
 }
