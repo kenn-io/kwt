@@ -351,13 +351,13 @@ func removeLocalWorktree(
 		if conditions.generation.specified {
 			generation = conditions.generation.generation
 		}
-		result, removalErr := removeDaemonWorktree(commandContext, kwt.RemovalRequest{
+		result, removalErr := removeDaemonWorktree(commandContext, bindBranchDeletion(kwt.RemovalRequest{
 			RepositoryPath: repositoryPath,
 			Path:           wt.Path, ExpectedGeneration: generation,
 			Force: removeForce, DeleteBranch: deleteBranch,
 			ForceDeleteBranch: forceDeleteBranch,
 			Session:           conditions.session,
-		})
+		}, wt.Branch, wt.CommitHash))
 		removalErr = explainCommandRefusal(commandContext, ctx.Config, removalErr, wt.Path, generation)
 		if result.WorktreeRemoved || daemonMutationRequiresRefresh(removalErr) {
 			removed++
@@ -379,6 +379,16 @@ func removeLocalWorktree(
 	}
 
 	return removed, failures.result()
+}
+
+// bindBranchDeletion makes a removal that deletes the branch apply only to the
+// branch and commit that the user selected. The checkout can switch to another
+// branch in between, and a forced deletion would lose that branch's commits.
+func bindBranchDeletion(request kwt.RemovalRequest, branch, head string) kwt.RemovalRequest {
+	if request.DeleteBranch && branch != "" && head != "" {
+		request.ExpectedBranch, request.ExpectedHead = branch, head
+	}
+	return request
 }
 
 // deepestFirst orders a selection so that a worktree inside another selected one
@@ -567,13 +577,13 @@ func removeGlobalWorktree(
 		if conditions.generation.specified {
 			generation = conditions.generation.generation
 		}
-		result, removalErr := removeDaemonWorktree(commandContext, kwt.RemovalRequest{
+		result, removalErr := removeDaemonWorktree(commandContext, bindBranchDeletion(kwt.RemovalRequest{
 			RepositoryPath: repoPath,
 			Path:           entry.Path, ExpectedGeneration: generation,
 			Force: removeForce, DeleteBranch: deleteBranch,
 			ForceDeleteBranch: forceDeleteBranch,
 			Session:           conditions.session,
-		})
+		}, entry.Branch, entry.CommitHash))
 		removalErr = explainCommandRefusal(commandContext, ctx.Config, removalErr, entry.Path, generation)
 		if result.WorktreeRemoved || daemonMutationRequiresRefresh(removalErr) {
 			removed++

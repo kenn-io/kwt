@@ -57,6 +57,35 @@ func TestRemoveLocalDelegatesMutationToDaemon(t *testing.T) {
 	assert.DirExists(t, worktreePath, "only the daemon service may perform the mutation")
 }
 
+// The branch can change between the choice and the removal, and -b must delete
+// only the one that was shown.
+func TestRemoveWithBranchDeletionNamesTheSelectedBranch(t *testing.T) {
+	resetFleetCommandDeps(t)
+	resetRemoveCommandFlags(t)
+	repoPath := newTUITestRepo(t)
+	initCommandTestConfig(t, t.TempDir())
+	t.Chdir(repoPath)
+	worktreePath := filepath.Join(t.TempDir(), "selected")
+	runTUITestGit(t, repoPath, "worktree", "add", "-b", "selected", worktreePath)
+	runRemovalInProcess := removeDaemonWorktree
+	t.Cleanup(func() { removeDaemonWorktree = runRemovalInProcess })
+	removeDaemonWorktree = func(ctx context.Context, request kwt.RemovalRequest) (kwt.RemovalResult, error) {
+		runTUITestGit(t, worktreePath, "switch", "-c", "newer")
+		return kwt.NewRemovalService(kwt.RemovalServiceOptions{
+			Home: os.Getenv("KWT_HOME"), ProcessGuard: allowTestRemovalProcesses,
+		}).Remove(ctx, request)
+	}
+	deleteBranch, forceDeleteBranch = true, true
+
+	cmd, _, _ := fleetTestCommand()
+	err := runRemove(cmd, []string{"selected"})
+
+	require.Error(t, err)
+	assert.DirExists(t, worktreePath)
+	assert.True(t, tuiTestBranchExists(t, repoPath, "newer"))
+	assert.True(t, tuiTestBranchExists(t, repoPath, "selected"))
+}
+
 func TestRemoveLocalPublishesOnceAfterSuccessfulRemoval(t *testing.T) {
 	resetFleetCommandDeps(t)
 	resetRemoveCommandFlags(t)
