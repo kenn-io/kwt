@@ -2976,7 +2976,7 @@ func TestProtectedWorkspaceOpenCoversFoldersInsideAnImport(t *testing.T) {
 func TestProtectedAncestorCheckStopsWhenCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err := rejectProtectedAncestor(ctx, newTUITestRepo(t), []pullrequest.Provenance{{Workspace: pullrequest.Workspace{
+	_, err := importedAncestor(ctx, newTUITestRepo(t), []pullrequest.Provenance{{Workspace: pullrequest.Workspace{
 		Path: "/worktrees/elsewhere", Generation: "0123456789abcdef0123456789abcdef",
 	}}})
 	require.ErrorIs(t, err, context.Canceled)

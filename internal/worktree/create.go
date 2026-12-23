@@ -59,17 +59,14 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 
 func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts CreateOptions) (result shared.CreateResult, err error) {
 	isolated := opts.Source != "" || !opts.NewBranch
-	var protected []string
 	var config []gitcmd.Config
-	if isolated {
-		protected = credentials.ProtectedNames(cfg)
-	}
 	// This is command-scoped, matching the old explicit --track behavior even
 	// when the user's default disables automatic remote tracking.
 	if opts.Source != "" {
 		config = []gitcmd.Config{{Key: "branch.autoSetupMerge", Value: "true"}}
 	}
-	execution, err := g.WorktreeExecution(protected, config)
+	// Hooks and filters can run programs from the checkout in either mode.
+	execution, err := g.WorktreeExecution(credentials.ProtectedNames(cfg), config)
 	if err != nil {
 		return result, err
 	}
