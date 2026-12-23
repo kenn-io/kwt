@@ -381,6 +381,7 @@ func TestPRConfigInitializationFailureUsesJSONContract(t *testing.T) {
 func TestRunPRListWritesStructuredOutput(t *testing.T) {
 	service := &fakePRService{prs: []pullrequest.PullRequest{{
 		ID: "github:github.com/acme/widget#17", Number: 17, Title: "Improve widgets",
+		Source: pullrequest.Branch{Repository: pullrequest.Repository{Identity: "github.com/octocat/widget"}},
 	}}}
 	withPRCommandDeps(t, testPRConfig(), service)
 	prState = "all"

@@ -201,6 +201,10 @@ that may execute worktree-selected configuration—including inventory, origin
 and upstream reads, status checks, lock-time revalidation, and removal—runs
 with kwt's GitHub and fleet credentials removed from its environment.
 
+Pruning also runs direct removal's live-process check immediately before each
+removal. Force and a confirmed prompt accept losing files, so they do not skip
+it.
+
 Generation-less or malformed-generation live worktrees are never automatically
 removed. `--force` for expiration policy can relax cleanliness only. Ignored
 artifacts do not make an expired worktree dirty. Merged-PR policy uses the
@@ -297,8 +301,10 @@ outcomes include `removed`, `would_remove`, `missing_generation`,
 `expiration_policy_changed`, `head_changed`, `repository_identity_changed`, `main_worktree`,
 `locked_worktree`, `protected_session_live`,
 `protected_endpoint_inventory_incomplete`, `registration_changed`, and
-`cleanup_incomplete`.
-`no_associated_pr` and `pr_not_merged` are normal non-candidates and do not by
+`cleanup_incomplete`. They also include `process_working_directory_live`,
+`process_working_directory_indeterminate`, `initialized_submodule`,
+`import_branch_mismatch`, and `no_remote`.
+`no_associated_pr`, `pr_not_merged`, and `no_remote` are normal non-candidates and do not by
 themselves make prune exit nonzero.
 An individually discovered path that cannot be inspected becomes a
 `doctor_required` outcome while other repositories continue. A strict discovery

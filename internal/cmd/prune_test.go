@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
+	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
 )
 
@@ -555,6 +556,51 @@ func TestPruneExpiredRefusesUnreachableConfiguredCore(t *testing.T) {
 	}
 }
 
+// Force and a confirmed prompt accept losing files, so they are the runs most
+// likely to skip the live-process check by mistake.
+func TestPruneKeepsWorktreeInUse(t *testing.T) {
+	inUse := func(context.Context, string) error {
+		return service.NewError(service.Conflict, "worktree is in use", true,
+			map[string]any{"reason": "process_working_directory_live"}, nil)
+	}
+	t.Run("expired with force", func(t *testing.T) {
+		resetFleetCommandDeps(t)
+		resetPruneCommandFlags(t)
+		repoPath := newTUITestRepo(t)
+		initCommandTestConfig(t, t.TempDir())
+		worktreePath := filepath.Join(t.TempDir(), "in-use")
+		runTUITestGit(t, repoPath, "worktree", "add", "-b", "in-use", worktreePath)
+		registerExpiredWorktree(t, worktreePath, tuiTestWorktreeGeneration(t, repoPath, worktreePath))
+		checkPruneProcesses = inUse
+		pruneExpired, pruneForce = true, true
+		cmd, stdout, _ := fleetTestCommand()
+
+		assertExitCode(t, runPrune(cmd, nil), 1)
+		assert.Contains(t, stdout.String(), string(prunepolicy.ProcessLive))
+		assert.DirExists(t, worktreePath)
+	})
+	t.Run("merged with confirmation", func(t *testing.T) {
+		resetPruneMergedCommand(t)
+		oldTerminal := stdinIsTerminal
+		stdinIsTerminal = func() bool { return true }
+		t.Cleanup(func() { stdinIsTerminal = oldTerminal })
+		candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
+		setPruneMergedInventory(candidate)
+		setPruneMergedProvider(providerForCommandCandidates(candidate))
+		inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return true, nil }
+		confirmPruneMergedDirty = func(*cobra.Command, pruneMergedCandidate) (bool, error) { return true, nil }
+		removePruneMergedWorktree = fakePruneMergedRemoval(func(pruneMergedCandidate) error {
+			t.Error("removed a worktree in use")
+			return nil
+		})
+		checkPruneProcesses = inUse
+		cmd, stdout, _ := fleetTestCommand()
+
+		assertExitCode(t, runPrune(cmd, nil), 1)
+		assert.Contains(t, stdout.String(), string(prunepolicy.ProcessLive))
+	})
+}
+
 func TestPruneExpiredNoopDoesNotPublish(t *testing.T) {
 	resetFleetCommandDeps(t)
 	resetPruneCommandFlags(t)
@@ -677,6 +723,7 @@ func resetPruneCommandFlags(t *testing.T) {
 	oldSilenceUsage := rootCmd.SilenceUsage
 	oldSilenceErrors := rootCmd.SilenceErrors
 	oldOpenExpiredRegistry := openPruneExpiredRegistry
+	oldCheckProcesses := checkPruneProcesses
 	oldValidateExpired := validatePruneExpiredWorktree
 	oldRemoveExpired := removePruneExpiredWorktree
 	oldRequireMaintenanceGitVersion := requireMaintenanceGitVersion
@@ -689,6 +736,7 @@ func resetPruneCommandFlags(t *testing.T) {
 		rootCmd.SilenceUsage = oldSilenceUsage
 		rootCmd.SilenceErrors = oldSilenceErrors
 		openPruneExpiredRegistry = oldOpenExpiredRegistry
+		checkPruneProcesses = oldCheckProcesses
 		validatePruneExpiredWorktree = oldValidateExpired
 		removePruneExpiredWorktree = oldRemoveExpired
 		requireMaintenanceGitVersion = oldRequireMaintenanceGitVersion
@@ -699,6 +747,7 @@ func resetPruneCommandFlags(t *testing.T) {
 	pruneForce = false
 	pruneJSON = false
 	requireMaintenanceGitVersion = func() error { return nil }
+	checkPruneProcesses = allowTestRemovalProcesses
 }
 
 func registerExpiredWorktree(t *testing.T, path string, generation string) {

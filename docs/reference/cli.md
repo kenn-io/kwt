@@ -1565,6 +1565,9 @@ rechecks the complete expiration record before removal. If another command
 extends or clears the expiration after inspection, the worktree is preserved
 with `expiration_policy_changed`.
 
+Both policies keep a worktree with an initialized submodule and report
+`initialized_submodule`. `--expired --force` removes it.
+
 `--merged` inventories linked worktrees from configured projects, the global
 worktree directory, and finalized registry entries, then confirms GitHub
 pull-request evidence before any removal begins. Registry entries still owned
@@ -1615,6 +1618,26 @@ Git commands run against candidate worktrees without kwt's GitHub or fleet
 credentials in their environment, including during lock-scoped validation and
 removal. This prevents worktree-selected filters, hooks, or filesystem monitors
 from receiving those tokens.
+
+If a contributor deleted the fork, an imported worktree can still be pruned when
+the pull request number and head commit match its import record.
+
+An imported worktree that is on another branch reports `import_branch_mismatch`
+and names the branch to switch back to. A repository without a remote reports
+`no_remote`: it has no pull requests to check, so it does not affect the exit
+status.
+
+### Worktrees in use
+
+Before each removal, both policies run the same live-process check as
+[`kwt remove`](#kwt-remove). A worktree that a process uses as its working
+directory stays in place and reports `process_working_directory_live` with the
+process IDs. If kwt cannot inspect a process of the current user, the worktree
+reports `process_working_directory_indeterminate`. Neither `--force` nor
+confirming the prompt skips this check. `kwt remove --force` does.
+
+On Linux, the systemd user manager and `sshd` always hide their working
+directory. Neither command counts them.
 
 ### Merged worktree confirmation
 

@@ -65,6 +65,8 @@ func NewService(
 	return service
 }
 
+// List includes pull requests whose head repository is gone. Their
+// Source.Repository is empty and they cannot be imported.
 func (s *Service) List(ctx context.Context, project Project, state string) ([]PullRequest, error) {
 	repository, err := RepositoryFromProject(project)
 	if err != nil {
@@ -126,7 +128,8 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 			false, nil)
 	}
 	if strings.TrimSpace(pr.Source.Repository.Identity) == "" || strings.TrimSpace(pr.Source.Name) == "" {
-		return result, NewError(CodeInaccessibleHead, "pull-request head repository or branch is unavailable", false, nil)
+		return result, NewError(CodeInaccessibleHead,
+			fmt.Sprintf("pull request #%d has no accessible head repository", pr.Number), false, nil)
 	}
 	pr.Source.IsFork = !EqualRepositoryIdentity(pr.Source.Repository.Identity, pr.Repository.Identity)
 	branch, err := s.importBranch(ctx, project, pr)
