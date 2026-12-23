@@ -502,6 +502,11 @@ When `kwt add -b` creates a branch, it fetches `origin` and starts from its
 default branch. If that remote base is unavailable, it falls back to local
 `main`, then `master`, then the branch checked out in the primary worktree.
 
+kwt refuses a destination path that already exists, even an empty folder, and
+`--force` does not change that. Without a terminal on standard input,
+`kwt add -b` starts the workspace, prints the `kwt open` command to attach
+later, and exits `0`. Pass `--no-launch` to create only the worktree.
+
 To start at the current checkout's `HEAD` and bring selected changes along,
 pass `--take` with `-b` (repeatable):
 
@@ -525,7 +530,9 @@ before worktree creation. A conflicting `copy_files` match removes the new
 worktree and branch and runs no setup. Disk selections reject paths marked
 assume-unchanged or skip-worktree. In a sparse checkout, kwt omits staged
 changes outside the sparse area from the new worktree without a message.
-Submodule changes are not supported. You cannot combine `--take` with `--from`
+Submodule changes are not supported. Disk selections skip untracked nested
+repositories, such as an agent's worktree inside the checkout, and name each one
+on stderr. You cannot combine `--take` with `--from`
 or `-i`. If kwt cannot establish checkout identity, it keeps the worktree
 without applying the selection or running setup.
 
@@ -533,7 +540,8 @@ without applying the selection or running setup.
 `kwt add --from <remote-ref> <branch>` when a remote candidate must become a
 local tracking branch. Shorthand such as `origin/topic` is accepted, but kwt
 verifies it against fetched refs and passes the full `refs/remotes/...` identity
-to Git. Neither existing-branch path copies files or launches a workspace;
+to Git. If `kwt add <branch>` finds no local branch but a fetched remote has it,
+the error shows the `--from` command. Neither existing-branch path copies files or launches a workspace;
 `--layout` and `--select-layout` are rejected. They run repository
 `setup_commands` only when the repository sets
 `setup_unreviewed_checkouts = true`; see
