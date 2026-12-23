@@ -702,7 +702,8 @@ request. Clients that do not recognize the mode must not attach with tmux.
 An offline Core workspace has no address until an explicit open establishes
 one. Treat the address and creation timestamp together as the exact observed
 identity. Refresh does not start Core or create a terminal; an unreachable
-configured socket produces a degraded inventory note and an offline endpoint.
+configured socket produces a degraded inventory note on stderr and an offline
+endpoint.
 When a branch is switched or renamed while its session remains live,
 `session_name` reports that verified live name even though its branch component
 is stale. Otherwise it reports the canonical name kwt will use for the next
@@ -1146,6 +1147,9 @@ and `TMUX` unset):
 | Question tool or elicitation dialog | `input <unix-seconds> <agent>`    | `state=blocked:kind=question:...`   |
 | Turn finished (`Stop`)              | `done <unix-seconds> <agent>`     | `state=done:app=<agent>`            |
 | Session start or end                | option removed                    | `id=kwt:state=clear` (root kept)    |
+
+A session start that follows context compaction leaves the state unchanged,
+because the turn may still be running.
 
 In Rex and Herdr Core, clearing only targets the `id=kwt` child record so the
 terminal's root Program Status record is never disturbed. When an agent spawns
@@ -2085,7 +2089,9 @@ exact. If `t7` disappears, `kwt herdr kill t7` fails even if another terminal
 has the identifier `build-t70`. Other text matches a case-insensitive substring
 of the identifier, context, or name. Use `kwt herdr attach --pattern t7` to
 search those fields even when an address `t7` exists. A pattern must match
-exactly one terminal.
+exactly one terminal, or exactly one that is still live: after you restart `dev`
+under the same identifier, `kwt herdr kill dev` stops the running one and leaves
+the finished record. Otherwise the error lists each match with its state.
 
 If Core reports a pending launch, `attach` and `kill` leave the terminal alone.
 The process can still start. `kwt herdr attach t7` checks `t7` directly even

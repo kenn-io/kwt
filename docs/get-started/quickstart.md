@@ -111,7 +111,7 @@ kwt herdr attach dev
 Ctrl+\. The terminal outlives the kwt process. When its command exits, Core
 retains a finished record and output; it does not start a replacement shell.
 Use `kwt herdr list --all` to include finished terminals, and use the exact
-address from the list when identifiers match more than one terminal.
+address from the list when identifiers match more than one live terminal.
 
 Stop the terminal before removing its checkout:
 

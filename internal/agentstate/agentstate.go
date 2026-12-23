@@ -5,7 +5,8 @@
 // Agent hooks installed by Install invoke `kwt agent-hook run`, which maps
 // each lifecycle event to a state and writes it to the pane user option
 // Option as "<state> <unix-seconds> <agent>". SessionStart and SessionEnd
-// clear the option. Outside tmux the hook does nothing.
+// clear the option, except that a SessionStart after compaction leaves it
+// alone. Outside tmux the hook does nothing.
 package agentstate
 
 import (
@@ -55,6 +56,10 @@ type Handler struct {
 func (h Handler) SessionStart(
 	ctx context.Context, input agenthook.SessionStartInput,
 ) (agenthook.SessionStartOutput, error) {
+	// Compaction can happen in the middle of a turn, so the state still holds.
+	if input.Source == agenthook.SessionSourceCompact {
+		return agenthook.SessionStartOutput{}, nil
+	}
 	return agenthook.SessionStartOutput{}, h.clear(ctx, input.CommonInput)
 }
 
