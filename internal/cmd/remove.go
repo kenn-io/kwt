@@ -322,6 +322,10 @@ func removeLocalWorktree(
 		return 0, fmt.Errorf("failed to resolve main repository: %w", err)
 	}
 	for _, wt := range deepestFirst(toRemove) {
+		if wt.Unreadable {
+			failures.add(ctx, unreadableRemovalError(wt.Path, wt.UnreadableReason))
+			continue
+		}
 		generation := wt.Generation
 		if conditions.generation.specified {
 			generation = conditions.generation.generation
@@ -333,6 +337,7 @@ func removeLocalWorktree(
 			ForceDeleteBranch: forceDeleteBranch,
 			Session:           conditions.session,
 		})
+		removalErr = explainCommandRefusal(commandContext, ctx.Config, removalErr, wt.Path, generation)
 		if result.WorktreeRemoved || daemonMutationRequiresRefresh(removalErr) {
 			removed++
 		}
@@ -494,15 +499,7 @@ func removeGlobalWorktree(
 			repoName = entry.RepositoryInfo.Repository
 		}
 		if entry.Unreadable {
-			reason := strings.TrimSpace(entry.UnreadableReason)
-			if reason == "" {
-				reason = "worktree path is unreadable"
-			}
-			failures.add(ctx, fmt.Errorf(
-				"cannot remove unreadable worktree %s: %s",
-				entry.Path,
-				reason,
-			))
+			failures.add(ctx, unreadableRemovalError(entry.Path, entry.UnreadableReason))
 			continue
 		}
 		repoPath, resolveErr := git.NewWithContext(commandContext, entry.Path).GetMainRepositoryPath()
@@ -526,6 +523,7 @@ func removeGlobalWorktree(
 			ForceDeleteBranch: forceDeleteBranch,
 			Session:           conditions.session,
 		})
+		removalErr = explainCommandRefusal(commandContext, ctx.Config, removalErr, entry.Path, generation)
 		if result.WorktreeRemoved || daemonMutationRequiresRefresh(removalErr) {
 			removed++
 		}

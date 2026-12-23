@@ -18,6 +18,7 @@ type fakeWorktreeProcess struct {
 	workingDirErr    error
 	statuses         []string
 	username         string
+	uids             []uint32
 }
 
 func (p fakeWorktreeProcess) pid() int32 { return p.processID }
@@ -30,8 +31,32 @@ func (p fakeWorktreeProcess) StatusWithContext(context.Context) ([]string, error
 	return p.statuses, nil
 }
 
+func (p fakeWorktreeProcess) UidsWithContext(context.Context) ([]uint32, error) {
+	if p.uids == nil {
+		return nil, errors.ErrUnsupported
+	}
+	return p.uids, nil
+}
+
 func (p fakeWorktreeProcess) UsernameWithContext(context.Context) (string, error) {
 	return p.username, nil
+}
+
+func TestProcessGuardJudgesTheEffectiveUser(t *testing.T) {
+	account := &user.User{Uid: "1000", Username: "me"}
+	for _, tc := range []struct {
+		name    string
+		process fakeWorktreeProcess
+		want    bool
+	}{
+		{"launched by the user, runs as another account", fakeWorktreeProcess{username: "me", uids: []uint32{1000, 0, 0}}, false},
+		{"launched by another account, runs as the user", fakeWorktreeProcess{username: "root", uids: []uint32{0, 1000, 0}}, true},
+		{"IDs unsupported, user name matches", fakeWorktreeProcess{username: "me"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, runsAsUser(t.Context(), tc.process, account))
+		})
+	}
 }
 
 func TestProcessGuardRejectsUninspectableCurrentUserProcess(t *testing.T) {

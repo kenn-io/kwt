@@ -475,7 +475,8 @@ private projection file on release or expiry.
 The daemon expires a lease after thirty seconds without a successful touch.
 Release and expiry cleanup are bounded; a timed-out cleanup retains the lease
 for a later retry instead of releasing its daemon reservation.
-After final release, `ssh.idle_timeout` controls how long a non-agent-forwarding
+A master runs in the kwt home directory, so it does not keep your worktree in
+use. After final release, `ssh.idle_timeout` controls how long a non-agent-forwarding
 master remains warm. Agent-forwarding masters disconnect immediately. Daemon
 replacement reports its active lease count, waits through
 `daemon.replacement_grace`, then invalidates remaining leases and terminates
@@ -1470,8 +1471,10 @@ cross-process mutation lock. It also performs generation-safe registry cleanup.
 Immediately before removal, it rejects a worktree used as the current working
 directory of a visible live process, including a process whose working
 directory is nested inside the worktree. The conflict lists the process IDs to
-stop. If the operating system refuses working-directory inspection for a live
-process owned by the current user, removal also fails closed with that PID.
+stop. If the worktree's kwt session is open, the error also gives the command
+that closes it. If the operating system refuses
+working-directory inspection for a live process whose effective user is the
+current user, removal also fails closed with that PID.
 Git then refuses a dirty worktree. Untracked files count as dirty even when
 `status.showUntrackedFiles` is `no`.
 `--force` bypasses both process checks and Git's dirty-worktree refusal.

@@ -1764,7 +1764,7 @@ func (b *tuiBackend) prepareRemoval(
 		request: kwt.RemovalRequest{
 			RepositoryPath: repoRoot,
 			Path:           row.Entry.Path, ExpectedGeneration: generation,
-			ExpectedBranch: branch, ExpectedHead: head, Force: force,
+			ExpectedBranch: branch, ExpectedHead: head, DiscardChanges: force,
 		},
 		row: row, endpointRequest: removalEndpointRequest(row), config: cfg,
 		remove: removeWorktree, liveEndpoints: liveEndpoints,
@@ -1808,6 +1808,7 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 		if dirtyConflict {
 			removalErr = errors.New("worktree has uncommitted changes")
 		}
+		removalErr = explainRemovalRefusal(ctx, removalErr, operation.endpointRequest, operation.liveEndpoints)
 		if refreshRequired {
 			return &tuiRemovalRefreshRequiredError{err: removalErr}
 		}
