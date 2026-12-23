@@ -57,6 +57,10 @@ type Entry struct {
 	// repository verifiably owns the checkout there. GitDir stays empty: the
 	// checkout must never be used or removed through this repository.
 	StaleGitDir string `json:"stale_git_dir,omitempty"`
+	// StaleInside names a registered worktree of this repository that contains
+	// Path. Removal refuses to delete that worktree only while StaleGitDir still
+	// records the checkout inside it, so StaleGitDir must then be kept.
+	StaleInside string `json:"stale_inside,omitempty"`
 }
 
 // Inventory reports whether all registered paths could be observed.
@@ -565,7 +569,25 @@ func assembleInventory(
 		inventory.Entries = append(inventory.Entries, e)
 	}
 	inventory.Complete = !hasUnreadable
+	recordStaleContainers(inventory, probes)
 	return inventory, nil
+}
+
+// recordStaleContainers uses the same nesting test as removal, so a record is
+// marked exactly when removal depends on it.
+func recordStaleContainers(inventory Inventory, probes map[string]checkoutProbe) {
+	for i := range inventory.Entries {
+		stale := &inventory.Entries[i]
+		if stale.StaleGitDir == "" {
+			continue
+		}
+		for _, container := range inventory.Entries {
+			if slices.Contains(nestedWorktrees(inventory, probes, container.Path, container), filepath.FromSlash(stale.Path)) {
+				stale.StaleInside = filepath.FromSlash(container.Path)
+				break
+			}
+		}
+	}
 }
 
 func inspectGeneration(dir string) (string, GenerationStatus) {

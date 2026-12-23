@@ -142,8 +142,10 @@ Symlink paths never authorize registration cleanup.
 
 `List` omits a linked registration whose path another repository verifiably
 owns, so no command can reach that checkout through this repository. `Inspect`
-reports it in `Entry.StaleGitDir`, and doctor prunes it. A mismatch that cannot
-be verified, or one at the primary checkout, still fails the listing.
+reports it in `Entry.StaleGitDir`, and doctor prunes it unless
+`Entry.StaleInside` names a containing worktree: removal refuses to delete a
+nested checkout only while its registration exists. A mismatch that cannot be
+verified, or one at the primary checkout, still fails the listing.
 
 Use `ObserveRegistration` for advisory repository selection before acquiring a
 scope. It reads an optional marker without creating one or taking another lock;

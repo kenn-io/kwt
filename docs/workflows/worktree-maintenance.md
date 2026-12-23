@@ -167,7 +167,8 @@ When kwt declines or cannot finish a mutation, it reports a specific outcome:
   unreadable worktree by name.
 - A worktree missing from `kwt list` can mean another clone's checkout now uses
   its path. Run `kwt doctor` to confirm it, then `kwt doctor --fix` to remove the
-  stale record. The files at the path are kept.
+  stale record. The files at the path are kept. If the path is inside another
+  worktree, move that checkout out first, as doctor advises.
 - A contended `kwt-worktree.lock` timeout or cancellation names the holding
   process's PID and command so you can find what is holding the repository lock.
 - `inventory_timeout` means a stalled daemon inventory refresh hit its time

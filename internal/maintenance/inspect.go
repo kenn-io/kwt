@@ -748,6 +748,13 @@ func classifyReplacedRegistration(
 		finding.Fixable = false
 		finding.Message = fmt.Sprintf("worktree path could not be inspected: %v", err)
 		finding.Remediation = "Restore filesystem access and rerun kwt doctor."
+	case inspection.StaleInside != "":
+		// Without the record, removing the containing worktree would delete
+		// the other repository's files.
+		finding.Fixable = false
+		finding.Message = "Git records a worktree path inside another worktree, and the path now holds another repository's checkout"
+		finding.Remediation = fmt.Sprintf("Move the checkout out of %s, then rerun kwt doctor.", inspection.StaleInside)
+		finding.Evidence["containing_worktree"] = inspection.StaleInside
 	case info.Mode()&os.ModeSymlink != 0:
 		finding.Fixable = false
 		finding.Message = "Git records a worktree path that is now a symbolic link to another repository's checkout"

@@ -1535,7 +1535,10 @@ When another repository's checkout is at a recorded worktree path, `--fix`
 removes only this repository's administrative record for that path. The files at
 the path, the other repository, and the branch are kept. The record needs manual
 review when the worktree is locked, the path is a symbolic link, or a known
-checkout elsewhere still uses the record.
+checkout elsewhere still uses the record. It also stays when the path is inside
+another worktree of this repository, because `kwt remove` needs the record to
+refuse deleting the files inside. Move that checkout out first, then rerun
+doctor.
 Doctor groups registry paths by canonical filesystem identity. Equivalent
 aliases for one live worktree appear under **Duplicate registry paths**, and `--fix`
 atomically collapses the unchanged group to the path spelling recorded by Git.

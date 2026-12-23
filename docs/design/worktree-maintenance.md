@@ -75,6 +75,9 @@ Before backlink repair, doctor removes each registration whose path another
 repository verifiably owns. It rechecks that ownership under the lock and
 deletes only the administrative directory. Git's repair rewrites the `.git` file
 at every recorded path, so repair is skipped while such a registration remains.
+A registration whose path lies inside another worktree of the repository stays
+manual. Removal finds nested checkouts through their registrations, so pruning
+that record would let a removal delete the other repository's files.
 
 Repair must precede pruning: a repaired backlink can make a moved live worktree
 usable again, while pruning first could discard the administrative record that

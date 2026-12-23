@@ -924,10 +924,11 @@ func TestDoctorDropsOnlyReplacedRegistration(t *testing.T) {
 	replace := func(name string) (path, stale string) {
 		t.Helper()
 		path = filepath.Join(baseDir, name)
-		run(first, "worktree", "add", "-b", name, path)
+		branch := filepath.Base(name)
+		run(first, "worktree", "add", "-b", branch, path)
 		stale = run(gitadapter.New(path), "rev-parse", "--absolute-git-dir")
 		require.NoError(t, os.RemoveAll(path))
-		run(second, "worktree", "add", "-b", name, path)
+		run(second, "worktree", "add", "-b", branch, path)
 		require.NoError(t, os.WriteFile(filepath.Join(path, "notes"), []byte("keep"), 0o600))
 		return path, stale
 	}
@@ -942,6 +943,9 @@ func TestDoctorDropsOnlyReplacedRegistration(t *testing.T) {
 	movedStale := run(gitadapter.New(moved), "rev-parse", "--absolute-git-dir")
 	require.NoError(t, os.Rename(moved, moved+"-aside"))
 	run(second, "worktree", "add", "-b", "moved", moved)
+	outer := filepath.Join(baseDir, "outer")
+	run(first, "worktree", "add", "-b", "outer", outer)
+	nested, nestedStale := replace(filepath.Join("outer", "nested"))
 	link := filepath.Join(baseDir, "link")
 	run(first, "worktree", "add", "-b", "link", link)
 	linkStale := run(gitadapter.New(link), "rev-parse", "--absolute-git-dir")
@@ -957,16 +961,18 @@ func TestDoctorDropsOnlyReplacedRegistration(t *testing.T) {
 	require.NotNil(t, finding)
 	assert.Equal(t, ReplacedWorktreeRegistration, finding.Code)
 	assert.True(t, finding.Fixable)
-	for _, path := range []string{locked, moved, link} {
+	for _, path := range []string{locked, moved, nested, link} {
 		finding := replacedFinding(report, path)
 		require.NotNil(t, finding, path)
 		assert.False(t, finding.Fixable, path)
 	}
 
+	assert.Contains(t, replacedFinding(report, nested).Remediation, "out of "+outer)
+
 	require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
 
 	assert.NoDirExists(t, stale)
-	for _, kept := range []string{foreign, lockedStale, movedStale, linkStale} {
+	for _, kept := range []string{foreign, lockedStale, movedStale, nestedStale, linkStale} {
 		assert.DirExists(t, kept)
 	}
 	contents, err := os.ReadFile(filepath.Join(replaced, "notes"))
@@ -1039,6 +1045,42 @@ func TestFixerKeepsRegistrationWhenReplacementChanged(t *testing.T) {
 	// The owner restores its own checkout between inspection and repair.
 	require.NoError(t, os.RemoveAll(path))
 	require.NoError(t, os.Rename(aside, path))
+	require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
+
+	assert.DirExists(t, stale)
+	assert.FileExists(t, filepath.Join(path, "README.md"))
+}
+
+// Removal refuses to delete a nested checkout only while it is registered, so
+// the containing worktree must be looked up again under the repository lock.
+func TestFixerKeepsReplacedRegistrationThatBecameNested(t *testing.T) {
+	firstPath := newMaintenanceTestRepository(t)
+	first := gitadapter.New(firstPath)
+	second := gitadapter.New(newMaintenanceTestRepository(t))
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	container, outer := filepath.Join(parent, "container"), filepath.Join(parent, "outer")
+	path := filepath.Join(container, "topic")
+	_, err = first.RunCommand("worktree", "add", "-b", "outer", outer)
+	require.NoError(t, err)
+	_, err = first.RunCommand("worktree", "add", "-b", "topic", path)
+	require.NoError(t, err)
+	stale, err := shared.ReadWorktreeBacklink(t.Context(), path)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(path))
+	_, err = second.RunCommand("worktree", "add", "-b", "topic", path)
+	require.NoError(t, err)
+	inspector := NewInspector(&models.Config{Projects: []models.Project{{Path: firstPath}}}, nil, nil)
+	report, err := inspector.Inspect(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Summary.FixableFindings)
+
+	outerGitDir, err := shared.ReadWorktreeBacklink(t.Context(), outer)
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(filepath.Join(outer, ".git"), filepath.Join(container, ".git")))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(outerGitDir, "gitdir"), []byte(filepath.Join(container, ".git")+"\n"), 0o600,
+	))
 	require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
 
 	assert.DirExists(t, stale)
