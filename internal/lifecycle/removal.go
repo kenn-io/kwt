@@ -343,6 +343,9 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		if condition.Reason == shared.ReasonGenerationChanged {
 			message = fmt.Sprintf("worktree generation changed for %s", condition.Path)
 		}
+		if condition.Reason == shared.ReasonInitializedSubmodule {
+			message = submoduleRemovalMessage(result)
+		}
 		return service.NewError(service.Conflict, message, true, details, err)
 	}
 	var sessionCondition *RemovalSessionConditionError
@@ -385,6 +388,9 @@ func classifyRemovalError(err error, result RemovalResult) error {
 			waitDetails,
 			err,
 		)
+	}
+	if isSubmoduleRefusal(err) {
+		return service.NewError(service.RemovalFailed, submoduleRemovalMessage(result), false, details, err)
 	}
 	var commandError *gitcmd.GitError
 	isRemovalCommand := false

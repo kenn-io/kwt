@@ -1834,6 +1834,16 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 		return removalErr
 	}
 
+	joinedErr := errors.Join(removalErr, operation.stopSessions(ctx))
+	publishTUIFleetBestEffort(ctx, operation.config)
+	if joinedErr != nil && result.WorktreeRemoved {
+		return &removedWorktreeCleanupError{err: joinedErr}
+	}
+	return joinedErr
+}
+
+// stopSessions stops every session that belongs to the removed worktree.
+func (operation tuiRemovalOperation) stopSessions(ctx context.Context) error {
 	endpoints, cleanupErr := removalEndpointsWith(ctx, operation.row, operation.endpointRequest, operation.liveEndpoints)
 	for _, endpoint := range endpoints {
 		var err error
@@ -1850,12 +1860,7 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 			))
 		}
 	}
-	publishTUIFleetBestEffort(ctx, operation.config)
-	joinedErr := errors.Join(removalErr, cleanupErr)
-	if joinedErr != nil && result.WorktreeRemoved {
-		return &removedWorktreeCleanupError{err: joinedErr}
-	}
-	return joinedErr
+	return cleanupErr
 }
 
 func removalEndpointRequest(row dashboard.Row) workspaceRuntime.Request {
