@@ -945,16 +945,20 @@ func rejectProtectedWorkspaceOpen(
 		}
 		return protectedWorkspaceOpenError(workspacePath)
 	}
-	return rejectProtectedAncestor(workspacePath, recorded)
+	return rejectProtectedAncestor(ctx, workspacePath, recorded)
 }
 
 // rejectProtectedAncestor covers a folder inside an import, such as a directory
 // workspace. Every checkout above the folder counts, since one can contain
 // another.
-func rejectProtectedAncestor(workspacePath string, recorded []pullrequest.Provenance) error {
+func rejectProtectedAncestor(ctx context.Context, workspacePath string, recorded []pullrequest.Provenance) error {
 	for folder := utils.CanonicalPath(workspacePath); ; folder = filepath.Dir(folder) {
 		if _, err := os.Lstat(filepath.Join(folder, ".git")); err == nil {
-			generation, err := readPRWorkspaceGeneration(folder, folder)
+			generation, err := readCheckoutGeneration(ctx, folder)
+			if ctx.Err() != nil {
+				// Another command can hold the repository lock for a while.
+				return ctx.Err()
+			}
 			for _, record := range recorded {
 				workspace := record.Workspace
 				atPath := samePRPath(workspace.Path, folder)
@@ -970,6 +974,14 @@ func rejectProtectedAncestor(workspacePath string, recorded []pullrequest.Proven
 			return nil
 		}
 	}
+}
+
+func readCheckoutGeneration(ctx context.Context, path string) (string, error) {
+	repo, err := gitadapter.NewWithContext(ctx, path).WorktreeRepository(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	return repo.ReadIdentity(ctx, path, "kwt-generation")
 }
 
 func protectedWorkspaceOpenError(path string) error {
