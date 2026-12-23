@@ -828,9 +828,16 @@ func TestListWorktreesDoesNotAdoptGenerationFromAnotherRepository(t *testing.T) 
 	require.NoError(t, err)
 	require.NotEqual(t, repoAGeneration, repoBGeneration)
 
-	_, err = openSharedWorktrees(t, New(repoA.Path)).List(t.Context(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	after, err := openSharedWorktrees(t, New(repoA.Path)).List(t.Context(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 
-	require.ErrorContains(t, err, "belongs to a different repository")
+	require.NoError(t, err)
+	require.Len(t, after, len(before)-1)
+	for _, worktree := range after {
+		require.NotEqual(t, utils.PathKey(worktreePath), utils.PathKey(worktree.Path))
+	}
+	current, err := openSharedWorktrees(t, New(repoB.Path)).ReadIdentity(t.Context(), worktreePath, "kwt-generation")
+	require.NoError(t, err)
+	require.Equal(t, repoBGeneration, current)
 }
 
 func TestReadWorktreeGenerationRejectsAnotherWorktreeAdministrativeDirectory(

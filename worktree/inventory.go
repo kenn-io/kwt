@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,6 +52,11 @@ type Entry struct {
 	UnreadableReason  string           `json:"unreadable_reason,omitempty"`
 	CreatedAt         time.Time        `json:"created_at"`
 	registrationError error
+
+	// StaleGitDir names this repository's registration for Path when another
+	// repository verifiably owns the checkout there. GitDir stays empty: the
+	// checkout must never be used or removed through this repository.
+	StaleGitDir string `json:"stale_git_dir,omitempty"`
 }
 
 // Inventory reports whether all registered paths could be observed.
@@ -250,7 +256,9 @@ func (s *Scope) Inspect(ctx context.Context) (Inventory, error) { return s.inspe
 // outside the repository mutation lock. If the repository's worktree list
 // changes between the snapshot lock and the identity-write lock, List refreshes
 // the snapshot before persisting identities so stale metadata is never paired
-// with a recreated worktree.
+// with a recreated worktree. A linked registration whose path another repository
+// now owns is omitted, so callers never receive that checkout as one of theirs;
+// Inspect reports it through StaleGitDir. Any other mismatch fails the listing.
 func (r *Repository) List(ctx context.Context, identity IdentityPolicy) ([]Entry, error) {
 	if err := identity.validate(); err != nil {
 		return nil, err
@@ -285,7 +293,7 @@ func (r *Repository) List(ctx context.Context, identity IdentityPolicy) ([]Entry
 			}
 		}
 		if !needsInit {
-			return inventory.Entries, nil
+			return withoutReplaced(inventory.Entries), nil
 		}
 
 		var (
@@ -298,7 +306,7 @@ func (r *Repository) List(ctx context.Context, identity IdentityPolicy) ([]Entry
 				if initErr := s.initializeIdentities(ctx, inventory.Entries, identity); initErr != nil {
 					return initErr
 				}
-				resultEntries = inventory.Entries
+				resultEntries = withoutReplaced(inventory.Entries)
 				return nil
 			}
 			freshSnap, snapErr := s.snapshotInventory(ctx, false)
@@ -320,7 +328,7 @@ func (r *Repository) List(ctx context.Context, identity IdentityPolicy) ([]Entry
 			if initErr := s.initializeIdentities(ctx, freshInventory.Entries, identity); initErr != nil {
 				return initErr
 			}
-			resultEntries = freshInventory.Entries
+			resultEntries = withoutReplaced(freshInventory.Entries)
 			return nil
 		})
 		if err != nil {
@@ -349,14 +357,18 @@ func (s *Scope) List(ctx context.Context, identity IdentityPolicy) ([]Entry, err
 	if err := s.initializeIdentities(ctx, inventory.Entries, identity); err != nil {
 		return nil, err
 	}
-	return inventory.Entries, nil
+	return withoutReplaced(inventory.Entries), nil
+}
+
+func withoutReplaced(entries []Entry) []Entry {
+	return slices.DeleteFunc(entries, func(e Entry) bool { return e.StaleGitDir != "" })
 }
 
 func inspectIdentityInitNeeds(entries []Entry, identity IdentityPolicy) (bool, *Entry) {
 	needsInit := false
 	for i := range entries {
 		e := &entries[i]
-		if e.Unreadable {
+		if e.Unreadable || e.StaleGitDir != "" {
 			continue
 		}
 		if identity.FileName == generationFileName && identity.Generate &&
@@ -374,7 +386,7 @@ func inspectIdentityInitNeeds(entries []Entry, identity IdentityPolicy) (bool, *
 func (s *Scope) initializeIdentities(ctx context.Context, entries []Entry, identity IdentityPolicy) error {
 	for i := range entries {
 		e := &entries[i]
-		if e.Unreadable {
+		if e.Unreadable || e.StaleGitDir != "" {
 			continue
 		}
 		// inspect already validated kwt-generation under this same scope lock.
@@ -539,6 +551,9 @@ func assembleInventory(
 		if regErr != nil {
 			e.GitDirError = regErr.Error()
 			e.registrationError = regErr
+			if !e.IsMain && errors.Is(regErr, ErrWorktreeRepositoryMismatch) {
+				e.StaleGitDir = snap.admin.replacedRegistration(e.Path, probe, probes)
+			}
 		} else {
 			e.GitDir = dir
 			if gen, ok := snap.generations[dir]; ok {

@@ -182,6 +182,58 @@ func (a *adminSnapshot) resolveWithProbe(
 	)
 }
 
+// replacedRegistration returns this repository's one registration for path when
+// another repository verifiably owns the checkout there. Anything less certain
+// returns "", so callers keep treating the mismatch as an error.
+func (a *adminSnapshot) replacedRegistration(
+	path string,
+	probe checkoutProbe,
+	probes map[string]checkoutProbe,
+) string {
+	if a.err != nil || !probe.dotGitTargetIsDir || probe.comparableKey == "" {
+		return ""
+	}
+	matches := a.matchingAdminDirs(probe.comparableKey, lexicalProbeKey(path), probes)
+	if len(matches) != 1 || !a.foreignCheckout(path, probe.dotGitTarget) {
+		return ""
+	}
+	return matches[0]
+}
+
+// foreignCheckout reports whether gitDir belongs to a different, usable
+// repository that owns path. Directories are compared by file identity because
+// one repository can be reachable at two paths, such as through a bind mount.
+func (a *adminSnapshot) foreignCheckout(path, gitDir string) bool {
+	commonDir := gitDir
+	data, err := fslink.ReadFile(filepath.Join(gitDir, "commondir"))
+	switch {
+	case err == nil:
+		registered, ok, backlinkErr := readWorktreeAdminBacklink(gitDir)
+		if backlinkErr != nil || !ok || comparableWorktreePath(registered) != comparableWorktreePath(path) {
+			return false
+		}
+		commonDir = strings.TrimSpace(string(data))
+		if !filepath.IsAbs(commonDir) {
+			commonDir = filepath.Join(gitDir, commonDir)
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return false
+	}
+	own, err := os.Stat(a.commonDir)
+	if err != nil {
+		return false
+	}
+	other, err := os.Stat(commonDir)
+	if err != nil || os.SameFile(own, other) {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(commonDir, "HEAD")); err != nil {
+		return false
+	}
+	objects, err := os.Stat(filepath.Join(commonDir, "objects"))
+	return err == nil && objects.IsDir()
+}
+
 func (r *Repository) registration(ctx context.Context, path string) (string, error) {
 	probe, err := r.probeCheckoutFresh(ctx, path)
 	if err != nil {

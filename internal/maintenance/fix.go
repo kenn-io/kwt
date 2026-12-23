@@ -60,9 +60,16 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 		var repairBacklinksBlocked bool
 		var pruneMissing bool
 		var pruneMissingBlocked bool
+		replaced := make(map[string]bool)
 		for _, finding := range repositoryReport.Findings {
 			key := pathKey(finding.Path)
 			switch finding.Code {
+			case ReplacedWorktreeRegistration:
+				if finding.Fixable {
+					replaced[key] = true
+				} else {
+					repairBacklinksBlocked = true
+				}
 			case AmbiguousWorktreeBacklink:
 				blocked[key] = true
 				repairBacklinksBlocked = true
@@ -82,6 +89,20 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 				} else {
 					pruneMissingBlocked = true
 				}
+			}
+		}
+		// Git's repair rewrites the .git file at every recorded path, so another
+		// repository's checkout must lose its stale record before repair runs.
+		for _, inspection := range repositoryReport.Worktrees {
+			if inspection.StaleGitDir == "" || !replaced[pathKey(inspection.Path)] {
+				continue
+			}
+			pruned, err := pruneReplacedRegistration(ctx, repositoryReport.Root, inspection)
+			if err != nil {
+				return fmt.Errorf("remove replaced worktree registration for %s: %w", inspection.Path, err)
+			}
+			if !pruned {
+				repairBacklinksBlocked = true
 			}
 		}
 		if repairBacklinksBlocked {
@@ -250,6 +271,30 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 		}
 	}
 	return nil
+}
+
+// pruneReplacedRegistration removes the reviewed stale record only while the
+// same foreign checkout is still at its path. It never touches that checkout.
+func pruneReplacedRegistration(ctx context.Context, root string, reviewed shared.Entry) (pruned bool, err error) {
+	repo, err := gitadapter.NewWithContext(ctx, root).WorktreeRepository(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	err = repo.WithLock(ctx, func(scope *shared.Scope) error {
+		current, err := scope.Inspect(ctx)
+		if err != nil {
+			return err
+		}
+		for _, entry := range current.Entries {
+			if entry.Path == reviewed.Path && entry.StaleGitDir == reviewed.StaleGitDir &&
+				entry.DotGitTarget == reviewed.DotGitTarget {
+				pruned, err = scope.PruneRegistration(ctx, entry.Path)
+				return err
+			}
+		}
+		return nil
+	})
+	return pruned, err
 }
 
 // FixProject rechecks one project finding and reports whether its guarded

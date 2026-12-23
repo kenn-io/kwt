@@ -46,12 +46,12 @@ layer and completes before mutation starts.
 ## Structural repair
 
 Doctor reports stable findings for broken or ambiguous backlinks, missing
-worktree directories, stale registry entries, missing generations, unreachable
-projects, repository identity mismatches, and moved or stale project
-registrations. The default is read-only.
+worktree directories, worktree paths taken over by another repository, stale
+registry entries, missing generations, unreachable projects, repository identity
+mismatches, and moved or stale project registrations. The default is read-only.
 The JSON finding codes are `broken_worktree_backlink`,
 `ambiguous_worktree_backlink`, `missing_worktree_directory`,
-`stale_registry_entry`, `missing_generation`,
+`replaced_worktree_registration`, `stale_registry_entry`, `missing_generation`,
 `registry_generation_mismatch`, `project_unreachable`, and
 `repository_identity_mismatch`, `duplicate_registry_entry`, plus
 `project_path_moved`, `stale_project_registration`, and
@@ -70,6 +70,11 @@ common directory it:
    remove is a uniquely fixable record in the expected snapshot;
 6. invokes immediate native Git metadata pruning only when that complete scope
    remains valid.
+
+Before backlink repair, doctor removes each registration whose path another
+repository verifiably owns. It rechecks that ownership under the lock and
+deletes only the administrative directory. Git's repair rewrites the `.git` file
+at every recorded path, so repair is skipped while such a registration remains.
 
 Repair must precede pruning: a repaired backlink can make a moved live worktree
 usable again, while pruning first could discard the administrative record that

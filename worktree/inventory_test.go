@@ -37,21 +37,120 @@ func TestIdentityUsesRegisteredBacklinkAfterCheckoutDamage(t *testing.T) {
 	require.Equal(t, generation, got)
 }
 
-func TestIdentityDoesNotAdoptAnotherRepositoryAtRecordedPath(t *testing.T) {
+func TestListOmitsRegistrationReplacedByAnotherRepository(t *testing.T) {
 	t.Parallel()
-	root, path := fixture(t)
+	for _, replacement := range []string{"linked worktree", "clone"} {
+		t.Run(replacement, func(t *testing.T) {
+			t.Parallel()
+			root, path := fixture(t)
+			other, _ := fixture(t)
+			healthy := filepath.Join(resolvedTempDir(t), "healthy")
+			git(t, root, "worktree", "add", "-b", "healthy", healthy)
+			stale := git(t, path, "rev-parse", "--absolute-git-dir")
+			repo := open(t, root, kwtPolicy())
+			identity := worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true}
+			_, err := repo.EnsureIdentity(t.Context(), path, identity)
+			require.NoError(t, err)
+			require.NoError(t, os.RemoveAll(path))
+			if replacement == "clone" {
+				git(t, other, "clone", other, path)
+			} else {
+				git(t, other, "worktree", "add", "-b", "replacement", path)
+			}
+			foreign := git(t, path, "rev-parse", "--absolute-git-dir")
+
+			entries, err := repo.List(t.Context(), identity)
+			require.NoError(t, err)
+			var listed []string
+			for _, entry := range entries {
+				listed = append(listed, filepath.FromSlash(entry.Path))
+			}
+			require.Equal(t, []string{root, healthy}, listed)
+
+			require.NoFileExists(t, filepath.Join(foreign, identity.FileName))
+			_, err = repo.EnsureIdentity(t.Context(), path, identity)
+			require.ErrorIs(t, err, worktree.ErrWorktreeRepositoryMismatch)
+			_, err = repo.Remove(t.Context(), worktree.RemovalRequest{
+				Path: path, Force: true, Authority: worktree.ExactRegisteredPath,
+			})
+			require.ErrorIs(t, err, worktree.ErrWorktreeRepositoryMismatch)
+			require.DirExists(t, foreign)
+
+			inventory, err := repo.Inspect(t.Context())
+			require.NoError(t, err)
+			require.Len(t, inventory.Entries, 3)
+			for _, entry := range inventory.Entries {
+				if filepath.FromSlash(entry.Path) != path {
+					require.Empty(t, entry.StaleGitDir)
+					continue
+				}
+				require.Equal(t, filepath.FromSlash(stale), entry.StaleGitDir)
+				require.Empty(t, entry.GitDir)
+				require.NotEmpty(t, entry.GitDirError)
+			}
+		})
+	}
+}
+
+// Only a checkout another repository verifiably owns may leave the listing;
+// every other mismatch must keep failing it.
+func TestListFailsOnUnverifiedRepositoryMismatch(t *testing.T) {
+	t.Parallel()
+	for _, variant := range []string{
+		"foreign registration names another path",
+		"registration shares this repository",
+		"git directory is not a repository",
+		"path registered twice",
+	} {
+		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
+			root, path := fixture(t)
+			other, otherPath := fixture(t)
+			repo := open(t, root, kwtPolicy())
+			identity := worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true}
+			dotGit := filepath.Join(path, ".git")
+			switch variant {
+			case "foreign registration names another path":
+				foreign := git(t, otherPath, "rev-parse", "--absolute-git-dir")
+				require.NoError(t, os.WriteFile(dotGit, []byte("gitdir: "+foreign+"\n"), 0o600))
+			case "registration shares this repository":
+				// The same repository can be reachable at a second path, such as a
+				// bind mount, where path comparison alone reports a mismatch.
+				alias := filepath.Join(resolvedTempDir(t), "alias")
+				require.NoError(t, os.CopyFS(alias, os.DirFS(git(t, path, "rev-parse", "--absolute-git-dir"))))
+				require.NoError(t, os.WriteFile(filepath.Join(alias, "commondir"), []byte(filepath.Join(root, ".git")+"\n"), 0o600))
+				require.NoError(t, os.WriteFile(dotGit, []byte("gitdir: "+alias+"\n"), 0o600))
+			case "git directory is not a repository":
+				require.NoError(t, os.Remove(dotGit))
+				require.NoError(t, os.Mkdir(dotGit, 0o700))
+			case "path registered twice":
+				require.NoError(t, os.RemoveAll(path))
+				git(t, other, "worktree", "add", "-b", "replacement", path)
+				duplicate := filepath.Join(root, ".git", "worktrees", "duplicate")
+				require.NoError(t, os.CopyFS(duplicate, os.DirFS(filepath.Join(root, ".git", "worktrees", "topic"))))
+			}
+
+			_, err := repo.List(t.Context(), identity)
+			require.ErrorIs(t, err, worktree.ErrWorktreeRepositoryMismatch)
+			require.True(t, worktree.IsIncompleteInventory(err))
+		})
+	}
+}
+
+func TestListFailsWhenPrimaryCheckoutWasReplaced(t *testing.T) {
+	t.Parallel()
+	source, _ := fixture(t)
 	other, _ := fixture(t)
-	repo := open(t, root, kwtPolicy())
-	identity := worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true}
-	_, err := repo.EnsureIdentity(t.Context(), path, identity)
-	require.NoError(t, err)
-	require.NoError(t, os.RemoveAll(path))
-	git(t, other, "worktree", "add", "-b", "replacement", path)
-	_, err = repo.List(t.Context(), identity)
+	container := resolvedTempDir(t)
+	bare := filepath.Join(container, ".bare")
+	git(t, source, "clone", "--bare", source, bare)
+	primary := filepath.Join(container, "main")
+	git(t, bare, "worktree", "add", primary, "main")
+	require.NoError(t, os.RemoveAll(primary))
+	git(t, other, "worktree", "add", "-b", "replacement", primary)
+
+	_, err := open(t, bare, kwtPolicy()).List(t.Context(), worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.ErrorIs(t, err, worktree.ErrWorktreeRepositoryMismatch)
-	require.True(t, worktree.IsIncompleteInventory(err))
-	registration := git(t, path, "rev-parse", "--absolute-git-dir")
-	require.NoFileExists(t, filepath.Join(registration, identity.FileName))
 }
 
 func TestIdentityRejectsAmbiguousOrIncompleteRegistration(t *testing.T) {

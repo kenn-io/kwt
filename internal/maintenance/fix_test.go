@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -881,4 +882,165 @@ func TestInventoryAndGenerationGuardsShareMutationScope(t *testing.T) {
 	discovered, err = discovery.DiscoverGlobalWorktreesContext(ctx, base, nil)
 	require.NoError(t, err)
 	require.Equal(t, replacement, discovered[0].Generation)
+}
+
+func TestDoctorDropsOnlyReplacedRegistration(t *testing.T) {
+	baseDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	first := gitadapter.New(newMaintenanceTestRepository(t))
+	second := gitadapter.New(newMaintenanceTestRepository(t))
+	run := func(g *gitadapter.Git, args ...string) string {
+		t.Helper()
+		output, err := g.RunCommand(args...)
+		require.NoError(t, err)
+		return strings.TrimSpace(output)
+	}
+	firstPath, secondPath := run(first, "rev-parse", "--show-toplevel"), run(second, "rev-parse", "--show-toplevel")
+	inspect := func() Report {
+		t.Helper()
+		inspector := NewInspector(&models.Config{
+			Projects: []models.Project{{Path: firstPath}, {Path: secondPath}},
+			Worktree: models.WorktreeConfig{BaseDir: baseDir},
+		}, nil, nil)
+		report, err := inspector.Inspect(t.Context())
+		require.NoError(t, err)
+		return report
+	}
+	replacedFinding := func(report Report, path string) *Finding {
+		t.Helper()
+		var found *Finding
+		for _, repository := range report.Repositories {
+			for _, finding := range repository.Findings {
+				if pathKey(finding.Path) == pathKey(path) && finding.Code != MissingGeneration {
+					require.Nil(t, found, "more than one finding for %s", path)
+					found = &finding
+				}
+			}
+		}
+		return found
+	}
+	// replace registers path in the first repository, deletes it, and lets the
+	// second repository take it over with an uncommitted file inside.
+	replace := func(name string) (path, stale string) {
+		t.Helper()
+		path = filepath.Join(baseDir, name)
+		run(first, "worktree", "add", "-b", name, path)
+		stale = run(gitadapter.New(path), "rev-parse", "--absolute-git-dir")
+		require.NoError(t, os.RemoveAll(path))
+		run(second, "worktree", "add", "-b", name, path)
+		require.NoError(t, os.WriteFile(filepath.Join(path, "notes"), []byte("keep"), 0o600))
+		return path, stale
+	}
+
+	replaced, stale := replace("replaced")
+	foreign := run(gitadapter.New(replaced), "rev-parse", "--absolute-git-dir")
+	locked, lockedStale := replace("locked")
+	require.NoError(t, os.WriteFile(filepath.Join(lockedStale, "locked"), nil, 0o600))
+	// The original checkout was moved aside, so it still uses its registration.
+	moved := filepath.Join(baseDir, "moved")
+	run(first, "worktree", "add", "-b", "moved", moved)
+	movedStale := run(gitadapter.New(moved), "rev-parse", "--absolute-git-dir")
+	require.NoError(t, os.Rename(moved, moved+"-aside"))
+	run(second, "worktree", "add", "-b", "moved", moved)
+	link := filepath.Join(baseDir, "link")
+	run(first, "worktree", "add", "-b", "link", link)
+	linkStale := run(gitadapter.New(link), "rev-parse", "--absolute-git-dir")
+	require.NoError(t, os.RemoveAll(link))
+	target := filepath.Join(baseDir, "target")
+	run(second, "worktree", "add", "-b", "target", target)
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symbolic links are not supported on this filesystem: %v", err)
+	}
+	report := inspect()
+
+	finding := replacedFinding(report, replaced)
+	require.NotNil(t, finding)
+	assert.Equal(t, ReplacedWorktreeRegistration, finding.Code)
+	assert.True(t, finding.Fixable)
+	for _, path := range []string{locked, moved, link} {
+		finding := replacedFinding(report, path)
+		require.NotNil(t, finding, path)
+		assert.False(t, finding.Fixable, path)
+	}
+
+	require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
+
+	assert.NoDirExists(t, stale)
+	for _, kept := range []string{foreign, lockedStale, movedStale, linkStale} {
+		assert.DirExists(t, kept)
+	}
+	contents, err := os.ReadFile(filepath.Join(replaced, "notes"))
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(contents))
+	assert.Equal(t, "replaced", run(gitadapter.New(replaced), "branch", "--show-current"))
+	assert.NotEmpty(t, run(first, "rev-parse", "refs/heads/replaced"))
+	assert.Nil(t, replacedFinding(inspect(), replaced))
+}
+
+// Git's repair rewrites the .git file at every recorded path, so it must not run
+// while a kept registration still points at another repository's checkout.
+func TestFixerSkipsBacklinkRepairWhileReplacedRegistrationRemains(t *testing.T) {
+	firstPath := newMaintenanceTestRepository(t)
+	first := gitadapter.New(firstPath)
+	second := gitadapter.New(newMaintenanceTestRepository(t))
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	path, broken := filepath.Join(parent, "topic"), filepath.Join(parent, "broken")
+	for _, args := range [][]string{
+		{"worktree", "add", "-b", "topic", path},
+		{"worktree", "add", "-b", "broken", broken},
+		{"worktree", "lock", path},
+	} {
+		_, err := first.RunCommand(args...)
+		require.NoError(t, err)
+	}
+	require.NoError(t, os.RemoveAll(path))
+	_, err = second.RunCommand("worktree", "add", "-b", "topic", path)
+	require.NoError(t, err)
+	foreign, err := os.ReadFile(filepath.Join(path, ".git"))
+	require.NoError(t, err)
+	outdated := "gitdir: " + filepath.Join(parent, "gone") + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte(outdated), 0o600))
+	inspector := NewInspector(&models.Config{Projects: []models.Project{{Path: firstPath}}}, nil, nil)
+	report, err := inspector.Inspect(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Summary.FixableFindings)
+
+	require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
+
+	current, err := os.ReadFile(filepath.Join(path, ".git"))
+	require.NoError(t, err)
+	assert.Equal(t, string(foreign), string(current))
+	current, err = os.ReadFile(filepath.Join(broken, ".git"))
+	require.NoError(t, err)
+	assert.Equal(t, outdated, string(current))
+}
+
+func TestFixerKeepsRegistrationWhenReplacementChanged(t *testing.T) {
+	firstPath := newMaintenanceTestRepository(t)
+	first := gitadapter.New(firstPath)
+	second := gitadapter.New(newMaintenanceTestRepository(t))
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	path := filepath.Join(parent, "topic")
+	_, err = first.RunCommand("worktree", "add", "-b", "topic", path)
+	require.NoError(t, err)
+	stale, err := shared.ReadWorktreeBacklink(t.Context(), path)
+	require.NoError(t, err)
+	aside := path + "-aside"
+	require.NoError(t, os.Rename(path, aside))
+	_, err = second.RunCommand("worktree", "add", "-b", "topic", path)
+	require.NoError(t, err)
+	inspector := NewInspector(&models.Config{Projects: []models.Project{{Path: firstPath}}}, nil, nil)
+	report, err := inspector.Inspect(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Summary.FixableFindings)
+
+	// The owner restores its own checkout between inspection and repair.
+	require.NoError(t, os.RemoveAll(path))
+	require.NoError(t, os.Rename(aside, path))
+	require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
+
+	assert.DirExists(t, stale)
+	assert.FileExists(t, filepath.Join(path, "README.md"))
 }

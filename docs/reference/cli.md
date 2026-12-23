@@ -695,6 +695,13 @@ warns on stderr while keeping healthy sibling output valid on stdout,
 worktrees by name while still handling healthy siblings, and
 `kwt prune --merged` fails closed when an unreadable directory under `BaseDir`
 could hold a competing backlink.
+
+When another repository's checkout has taken over the path of a registered
+worktree, such as a second clone that shares the same worktree directory, the
+listing leaves that entry out and keeps the healthy worktrees. Commands in the
+first repository cannot select the checkout by name. `kwt doctor` reports the
+stale record as `replaced_worktree_registration`.
+
 Core entries additionally report `workspace_runtime: "herdr-core"`,
 `workspace_address`, and `workspace_created_ms`; they omit `tmux_socket_name`
 and report `tmux_attach_mode: "none"`, or `"protected"` for an imported pull
@@ -1520,6 +1527,11 @@ when a full scan of the repository's worktree metadata finds exactly one
 reverse backlink to that path. Registry entries are not reported or changed
 while their creator still holds the path lock. Tokens abandoned after a creator
 exits are inspected and cleaned only after doctor acquires that same lock.
+When another repository's checkout is at a recorded worktree path, `--fix`
+removes only this repository's administrative record for that path. The files at
+the path, the other repository, and the branch are kept. The record needs manual
+review when the worktree is locked, the path is a symbolic link, or a known
+checkout elsewhere still uses the record.
 Doctor groups registry paths by canonical filesystem identity. Equivalent
 aliases for one live worktree appear under **Duplicate registry paths**, and `--fix`
 atomically collapses the unchanged group to the path spelling recorded by Git.

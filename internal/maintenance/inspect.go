@@ -649,6 +649,10 @@ func (i *Inspector) classifyRepository(
 			})
 			continue
 		}
+		if inspection.StaleGitDir != "" {
+			classifyReplacedRegistration(report, inspection, claims)
+			continue
+		}
 		if inspection.GitDirError != "" {
 			addFinding(report, Finding{
 				Code: AmbiguousWorktreeBacklink, Severity: SeverityError,
@@ -713,6 +717,49 @@ func (i *Inspector) classifyRepository(
 	}
 }
 
+// classifyReplacedRegistration handles a path another repository took over. The
+// registration is stale unless a checkout moved elsewhere still links to it.
+func classifyReplacedRegistration(
+	report *RepositoryReport,
+	inspection shared.Entry,
+	claims map[string][]string,
+) {
+	if claimants := claims[pathKey(inspection.StaleGitDir)]; len(claimants) != 0 {
+		addFinding(report, Finding{
+			Code: AmbiguousWorktreeBacklink, Severity: SeverityError, Path: inspection.Path,
+			Message:     "another repository's checkout is at the recorded path, and a different path still uses the Git worktree administrative record",
+			Remediation: "Choose where the worktree of this repository belongs, repair or remove the conflicting copy manually, then rerun kwt doctor.",
+			Evidence:    map[string]string{"claimants": strings.Join(claimants, ",")},
+		})
+		return
+	}
+	finding := Finding{
+		Code: ReplacedWorktreeRegistration, Severity: SeverityWarning, Path: inspection.Path,
+		Message:     "Git records a worktree path that now holds another repository's checkout",
+		Remediation: "Run kwt doctor --fix to remove the stale Git administrative record. The files at the path are kept.",
+		Fixable:     true,
+		Evidence: map[string]string{
+			"git_dir": inspection.StaleGitDir, "current_target": inspection.DotGitTarget,
+		},
+	}
+	info, err := os.Lstat(inspection.Path)
+	switch {
+	case err != nil:
+		finding.Fixable = false
+		finding.Message = fmt.Sprintf("worktree path could not be inspected: %v", err)
+		finding.Remediation = "Restore filesystem access and rerun kwt doctor."
+	case info.Mode()&os.ModeSymlink != 0:
+		finding.Fixable = false
+		finding.Message = "Git records a worktree path that is now a symbolic link to another repository's checkout"
+		finding.Remediation = "Remove the symbolic link if it is no longer needed, then rerun kwt doctor."
+	case inspection.Locked:
+		finding.Fixable = false
+		finding.Message = "Git records a locked worktree at a path that now holds another repository's checkout"
+		finding.Remediation = "Unlock the worktree with git worktree unlock if its record is no longer needed, then rerun kwt doctor."
+	}
+	addFinding(report, finding)
+}
+
 func (i *Inspector) classifyRegistry(
 	reports map[string]*RepositoryReport,
 	liveRepositoryIdentities map[string]string,
@@ -727,6 +774,10 @@ func (i *Inspector) classifyRegistry(
 			byIdentity[identity] = append(byIdentity[identity], report)
 		}
 		for _, inspection := range report.Worktrees {
+			// The repository that owns the checkout answers for this path.
+			if inspection.StaleGitDir != "" {
+				continue
+			}
 			key := pathKey(inspection.Path)
 			byPath[key] = report
 			inspectionByPath[key] = inspection
@@ -1184,7 +1235,7 @@ func (i *Inspector) inspectRepositoryContext(ctx context.Context, path string) (
 	}
 	liveIdentities := make(map[string]string)
 	for _, inspection := range worktrees {
-		if inspection.Unreadable || !inspection.Exists {
+		if inspection.Unreadable || !inspection.Exists || inspection.StaleGitDir != "" {
 			continue
 		}
 		remote, remoteErr := gitadapter.NewWithContext(ctx, inspection.Path).GetRepositoryURL()
