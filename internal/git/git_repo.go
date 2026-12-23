@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -98,15 +99,26 @@ func (g *Git) IsCommittedSymlink(link string) (bool, error) {
 		workDir: folder, ctx: g.ctx, executable: g.executable,
 		environment: WithoutRepositoryBindings(environment),
 	}
-	name := filepath.Base(link)
-	staged, err := inFolder.run("ls-files", "-z", "--stage", "--", ":(icase,literal)"+name)
+	linkInfo, err := os.Lstat(link)
+	if err != nil {
+		return false, fmt.Errorf("failed to check symlink: %w", err)
+	}
+	staged, err := inFolder.run("ls-files", "-z", "--stage", "--", ":(icase,literal)"+filepath.Base(link))
 	if err != nil {
 		return false, fmt.Errorf("failed to check whether Git tracks %s: %w", link, err)
 	}
 	for entry := range strings.SplitSeq(staged, "\x00") {
 		info, path, _ := strings.Cut(entry, "\t")
-		if strings.HasPrefix(info, "120000 ") && strings.EqualFold(path, name) {
+		if !strings.HasPrefix(info, "120000 ") {
+			continue
+		}
+		// Where case matters, a name that differs in case is another link.
+		tracked, err := os.Lstat(filepath.Join(folder, path))
+		if err == nil && os.SameFile(tracked, linkInfo) {
 			return true, nil
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("failed to check committed symlink: %w", err)
 		}
 	}
 	return false, nil

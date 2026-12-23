@@ -2,6 +2,7 @@
 package worktree
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
@@ -542,6 +544,9 @@ func (m *Manager) generateWorktreePathForRepository(
 	return path, ensurePathWithinBase(baseDir, path)
 }
 
+// maxSymlinks stops a loop of links. Go's filepath.EvalSymlinks has the same limit.
+const maxSymlinks = 255
+
 // checkGeneratedPath refuses two kinds of configured path. A symlink committed
 // to the repository would let its contents choose where kwt writes. In the
 // folder where Git keeps its worktree records, `git worktree prune` deletes
@@ -568,28 +573,54 @@ func (m *Manager) checkGeneratedPath(path string) error {
 	return nil
 }
 
+// refuseCommittedSymlinks follows path one name at a time, as the operating
+// system does. A user's own link can lead to a committed one, so checking only
+// the names in path would miss it.
 func (m *Manager) refuseCommittedSymlinks(path string) error {
-	for parent := filepath.Dir(path); path != parent; path, parent = parent, filepath.Dir(parent) {
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
+	separator := string(filepath.Separator)
+	split := func(path string) []string {
+		return strings.FieldsFunc(path, func(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(uint8(r)) })
+	}
+	volume := filepath.VolumeName(path)
+	current, names := volume+separator, split(path[len(volume):])
+	for links := 0; len(names) > 0; {
+		name := names[0]
+		names = names[1:]
+		if name == ".." {
+			current = filepath.Dir(current)
 			continue
 		}
-		if err != nil {
+		next := filepath.Join(current, name)
+		info, err := os.Lstat(next)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("failed to check worktree path: %w", err)
 		}
-		if info.Mode()&os.ModeSymlink == 0 {
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			current = next
 			continue
 		}
-		committed, err := m.git.IsCommittedSymlink(path)
+		if links++; links > maxSymlinks {
+			return fmt.Errorf("failed to check worktree path: too many symlinks in %s", path)
+		}
+		committed, err := m.git.IsCommittedSymlink(next)
 		if err != nil {
 			return fmt.Errorf("failed to check worktree path: %w", err)
 		}
 		if committed {
 			return &RefusedPathError{message: fmt.Sprintf(
 				"set basedir in [worktree] or [[repository_settings]] to another folder: the repository commits %s as a symlink",
-				path,
+				next,
 			)}
 		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return fmt.Errorf("failed to check worktree path: %w", err)
+		}
+		targetVolume := filepath.VolumeName(target)
+		if targetVolume != "" || os.IsPathSeparator(target[0]) {
+			current = cmp.Or(targetVolume, filepath.VolumeName(current)) + separator
+		}
+		names = append(split(target[len(targetVolume):]), names...)
 	}
 	return nil
 }

@@ -1550,6 +1550,68 @@ func TestPreparePathRefusesCommittedSymlink(t *testing.T) {
 	}
 }
 
+func TestPreparePathFollowsOwnLinksToCommittedOnes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need POSIX")
+	}
+	for name, tc := range map[string]struct {
+		target  string
+		refused bool
+	}{
+		"direct":                {target: "store", refused: true},
+		"second own link":       {target: "own", refused: true},
+		"folder below the link": {target: "store/deeper", refused: true},
+		// The parent of the link's target, so the path still follows the link.
+		"parent of the link's target": {target: "store/../sibling", refused: true},
+		"ordinary folder":             {target: "folder"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := NewTestRepository(t).Path
+			outside := filepath.Join(t.TempDir(), "outside")
+			require.NoError(t, os.MkdirAll(filepath.Join(outside, "deeper"), 0o755))
+			require.NoError(t, os.Mkdir(filepath.Join(filepath.Dir(outside), "sibling"), 0o755))
+			require.NoError(t, os.Mkdir(filepath.Join(repo, "folder"), 0o755))
+			require.NoError(t, os.Symlink(outside, filepath.Join(repo, "store")))
+			gitOutput(t, repo, "add", "store")
+			require.NoError(t, os.Symlink(filepath.Join(repo, "store"), filepath.Join(repo, "own")))
+			require.NoError(t, os.Symlink(tc.target, filepath.Join(repo, "worktrees")))
+			manager := New(git.New(repo), &models.Config{
+				Worktree: models.WorktreeConfig{BaseDir: filepath.Join(repo, "worktrees")},
+				Naming:   models.NamingConfig{Template: "{{.Branch}}"},
+			})
+
+			_, err := manager.PreparePath("", "topic")
+
+			_, refused := errors.AsType[*RefusedPathError](err)
+			assert.Equal(t, tc.refused, refused, "got %v", err)
+			if !tc.refused {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+// Names that differ only in case are one link on some file systems and two on
+// others.
+func TestPreparePathTellsLinksApartByFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need POSIX")
+	}
+	repo := NewTestRepository(t).Path
+	require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(repo, "Worktrees")))
+	gitOutput(t, repo, "add", "Worktrees")
+	sameLink := os.Symlink(t.TempDir(), filepath.Join(repo, "worktrees")) != nil
+	manager := New(git.New(repo), &models.Config{
+		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(repo, "worktrees")},
+		Naming:   models.NamingConfig{Template: "{{.Branch}}"},
+	})
+
+	_, err := manager.PreparePath("", "topic")
+
+	_, refused := errors.AsType[*RefusedPathError](err)
+	assert.Equal(t, sameLink, refused, "got %v", err)
+}
+
 // A linked worktree can hold a link that the main checkout does not have, and a
 // bare repository's own folder has no committed files.
 func TestPreparePathChecksCheckoutThatHoldsTheLink(t *testing.T) {
