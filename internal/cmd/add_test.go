@@ -919,7 +919,8 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 	t.Run("reviewed after a move", func(t *testing.T) {
 		source, _ := setup(t)
 		moved := filepath.Join(newShortTUITestRoot(t), "moved")
-		runTUITestGit(t, source, "worktree", "move", source, moved)
+		// Windows cannot move the folder that Git runs in.
+		runTUITestGit(t, ".", "worktree", "move", source, moved)
 		t.Chdir(moved)
 		require.ErrorContains(t, rejectUnreviewedTake(t.Context(), git.New(moved)), "kwt open")
 
