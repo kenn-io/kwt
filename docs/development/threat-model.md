@@ -64,7 +64,9 @@ workspace and run any trusted layout or pane commands.
 
 `kwt` bearer tokens, token-file locations, and credential-bearing remote URLs
 must not be exposed to repository-controlled processes, printed, persisted in
-shared state, or published to fleet. Fleet configuration is global-only, and
+shared state, or published to fleet. There is one exception: `kwt config get`
+and `kwt config list` show the token file's location. The owner asks for it, and
+the path is not the secret. They never show the token itself. Fleet configuration is global-only, and
 non-loopback fleet transport requires HTTPS.
 
 Only the global config can trust PR merge drivers. Git can run an allowed
