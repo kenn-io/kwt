@@ -164,7 +164,15 @@ func runFleetForget(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return client.Forget(cmd.Context(), args[0])
+	hostID, err := fleet.NormalizeHostID(args[0])
+	if err != nil {
+		return err
+	}
+	if err := client.Forget(cmd.Context(), hostID); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Removed %s from the sync hub\n", hostID)
+	return err
 }
 
 func requireFleetEnabled(cfg *models.Config) error {

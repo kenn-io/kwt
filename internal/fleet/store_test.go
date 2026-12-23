@@ -119,6 +119,19 @@ func TestStoreHostCollisionWarning(t *testing.T) {
 	require.Len(t, state.Warnings, 1)
 	assert.Equal(t, "host_id_collision", state.Warnings[0].Code)
 	assert.Equal(t, "same", state.Warnings[0].HostID)
+
+	require.NoError(t, store.Put(ctx, testManifestWithHost("other", "three", "linux/amd64")))
+	require.NoError(t, store.Put(ctx, testManifestWithHost("other", "four", "linux/amd64")))
+	require.NoError(t, store.Put(ctx, testManifestWithHost("same", "two", "linux/amd64")))
+	state, err = store.State(ctx)
+	require.NoError(t, err)
+	require.Len(t, state.Warnings, 1)
+	assert.Equal(t, "other", state.Warnings[0].HostID)
+
+	require.NoError(t, store.Put(ctx, testManifestWithHost("same", "one", "darwin/arm64")))
+	state, err = store.State(ctx)
+	require.NoError(t, err)
+	assert.Len(t, state.Warnings, 2)
 }
 
 func TestStorePutReplacesLatestManifestForHost(t *testing.T) {

@@ -161,6 +161,8 @@ The v1 API is intentionally small:
 | `GET /api/v1/fleet/state`                     | Return grouped multi-machine state. |
 | `DELETE /api/v1/fleet/hosts/{host_id}`        | Forget a retired host.              |
 
+Forgetting a host the hub does not know returns `404`.
+
 Manifest requests are capped at 1 MiB. The hub rejects missing bearer auth,
 unknown schema versions, host ID mismatches, invalid host IDs, invalid project
 identities, oversized bodies, and public or unspecified listen addresses.

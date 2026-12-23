@@ -8,12 +8,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 
 	repositoryurl "go.kenn.io/kwt/internal/url"
 )
+
+const hostIDCollisionCode = "host_id_collision"
+
+// ErrHostNotFound reports that the store has no manifest for a host ID.
+var ErrHostNotFound = errors.New("unknown host ID")
 
 // Store persists fleet manifests and returns the grouped fleet state.
 type Store interface {
@@ -58,9 +64,11 @@ func (s *FileStore) Put(ctx context.Context, manifest Manifest) error {
 	if err != nil {
 		return err
 	}
-	if existing, ok := file.Hosts[manifest.HostID]; ok && hostInfoChanged(existing, manifest) {
+	existing, known := file.Hosts[manifest.HostID]
+	switch {
+	case known && hostInfoChanged(existing, manifest):
 		file.Warnings = upsertWarning(file.Warnings, Warning{
-			Code:   "host_id_collision",
+			Code:   hostIDCollisionCode,
 			HostID: manifest.HostID,
 			Message: fmt.Sprintf(
 				"host ID %q changed host identity from %q/%q to %q/%q",
@@ -71,12 +79,19 @@ func (s *FileStore) Put(ctx context.Context, manifest Manifest) error {
 				manifest.Host.Platform,
 			),
 		})
+	case known:
+		// A machine whose hostname changed publishes the same identity again.
+		// Machines sharing the ID by mistake bring the warning back.
+		file.Warnings = slices.DeleteFunc(file.Warnings, func(warning Warning) bool {
+			return warning.Code == hostIDCollisionCode && warning.HostID == manifest.HostID
+		})
 	}
 	file.Hosts[manifest.HostID] = manifest
 	return s.write(ctx, file)
 }
 
-// Delete removes a host from the store.
+// Delete removes a host from the store. It returns ErrHostNotFound when the
+// store has nothing recorded for hostID.
 func (s *FileStore) Delete(ctx context.Context, hostID string) error {
 	ctx = storeContext(ctx)
 	if err := ctx.Err(); err != nil {
@@ -116,7 +131,7 @@ func (s *FileStore) Delete(ctx context.Context, hostID string) error {
 	}
 	file.Warnings = warnings
 	if !changed {
-		return nil
+		return fmt.Errorf("%w %q", ErrHostNotFound, hostID)
 	}
 	return s.write(ctx, file)
 }

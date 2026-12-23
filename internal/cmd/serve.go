@@ -1,6 +1,10 @@
 package cmd
 
 import (
+	"os"
+	"os/signal"
+	"syscall"
+
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
@@ -52,6 +56,11 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	options, err := loadServeOptions()
 	if err != nil {
 		return err
+	}
+	if serveDaemonChild {
+		// Stderr is a pipe to the client that started this daemon. Without this,
+		// a write after that client exits would end the daemon with SIGPIPE.
+		signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	}
 	options.Foreground = !serveDaemonChild
 	options.Stdout = cmd.OutOrStdout()

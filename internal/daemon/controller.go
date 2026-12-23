@@ -287,9 +287,13 @@ func (c *Controller) handleChildExit(
 			}
 		}
 	}
+	message := "kwt daemon exited before becoming ready"
+	if exitErr != nil {
+		message += ": " + privateDiagnostic(exitErr, nil)
+	}
 	return Observation{}, service.NewError(
 		service.DaemonStartFailed,
-		"kwt daemon exited before becoming ready",
+		message,
 		true,
 		nil,
 		exitErr,
@@ -442,6 +446,7 @@ func (c *Controller) launchDetached(ctx context.Context, exited chan<- error) er
 		return err
 	}
 	defer func() { _ = devNull.Close() }()
+	var stderr startupOutput
 	return kitdaemon.StartDetached(ctx, kitdaemon.StartDetachedOptions{
 		Executable: c.options.Executable,
 		Dir:        c.options.Home, // Do not keep the invoking worktree busy.
@@ -451,12 +456,26 @@ func (c *Controller) launchDetached(ctx context.Context, exited chan<- error) er
 			c.options.Home,
 		),
 		Stdout:          devNull,
-		Stderr:          devNull,
+		Stderr:          &stderr,
 		RefuseEphemeral: !c.options.AllowEphemeral,
 		Exited: func(err error) {
+			reason := strings.TrimSpace(strings.TrimPrefix(string(stderr.head), "Error: "))
+			if err != nil && reason != "" {
+				err = errors.New(reason)
+			}
 			exited <- err
 		},
 	})
+}
+
+// startupOutput keeps the start of a daemon's stderr and discards the rest,
+// because a dashboard can stay attached to the daemon it started for days.
+type startupOutput struct{ head []byte }
+
+func (o *startupOutput) Write(data []byte) (int, error) {
+	kept := min(len(data), maximumDiagnosticBytes-len(o.head))
+	o.head = append(o.head, data[:kept]...)
+	return len(data), nil
 }
 
 func requestShutdown(
