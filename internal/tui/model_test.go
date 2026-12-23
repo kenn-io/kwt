@@ -3206,6 +3206,16 @@ func TestDashboardLabelsEscapeStyleSequences(t *testing.T) {
 		assert.Contains(t, model.View().Content, `\x1b[8m`)
 		assert.NotContains(t, model.View().Content, "\x1b[8m")
 	}
+	for _, show := range []func(*Model){
+		func(m *Model) { m.err = errors.New("cannot open " + hidden) },
+		func(m *Model) { m.message = "opened " + hidden },
+		func(m *Model) { m.warnings = []string{"skipped " + hidden} },
+		func(m *Model) { m.rows, m.baseDir = nil, hidden },
+	} {
+		shown := model
+		show(&shown)
+		assert.NotContains(t, shown.View().Content, "\x1b[8m")
+	}
 	model.inputMode = inputProjectSwitch
 	assert.Contains(t, model.View().Content, `\x1b[8mwidget`)
 	assert.NotContains(t, model.View().Content, "\x1b[8m")

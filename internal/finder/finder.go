@@ -58,18 +58,7 @@ func (f *Finder) SelectWorktree(worktrees []models.Worktree) (*models.Worktree, 
 
 	idx, err := fuzzyfinder.Find(
 		worktrees,
-		func(i int) string {
-			wt := worktrees[i]
-			marker := ""
-			if wt.IsMain {
-				marker = "[main] "
-			}
-			path := wt.Path
-			if f.useTildeHome {
-				path = utils.TildePath(path)
-			}
-			return fmt.Sprintf("%s%s (%s)", marker, wt.Branch, path)
-		},
+		f.formatWorktreeForDisplay(worktrees),
 		opts...,
 	)
 
@@ -112,6 +101,21 @@ func (f *Finder) SelectBranch(branches []models.Branch) (*models.Branch, error) 
 	return &branches[idx], nil
 }
 
+func (f *Finder) formatWorktreeForDisplay(worktrees []models.Worktree) func(int) string {
+	return func(i int) string {
+		wt := worktrees[i]
+		marker := ""
+		if wt.IsMain {
+			marker = "[main] "
+		}
+		path := wt.Path
+		if f.useTildeHome {
+			path = utils.TildePath(path)
+		}
+		return utils.Printable(fmt.Sprintf("%s%s (%s)", marker, wt.Branch, path))
+	}
+}
+
 func (f *Finder) formatBranchForDisplay(
 	branches []models.Branch,
 ) func(int) string {
@@ -127,7 +131,7 @@ func (f *Finder) formatBranchForDisplay(
 		if label == "" {
 			label = branch.Name
 		}
-		return marker + label
+		return utils.Printable(marker + label)
 	}
 }
 
@@ -152,18 +156,7 @@ func (f *Finder) SelectMultipleWorktrees(worktrees []models.Worktree) ([]models.
 
 	indices, err := fuzzyfinder.FindMulti(
 		worktrees,
-		func(i int) string {
-			wt := worktrees[i]
-			marker := ""
-			if wt.IsMain {
-				marker = "[main] "
-			}
-			path := wt.Path
-			if f.useTildeHome {
-				path = utils.TildePath(path)
-			}
-			return fmt.Sprintf("%s%s (%s)", marker, wt.Branch, path)
-		},
+		f.formatWorktreeForDisplay(worktrees),
 		opts...,
 	)
 
@@ -268,7 +261,7 @@ func (f *Finder) generateSessionPreview(session *tmux.Session, maxLines int) str
 		preview = preview[:maxLines]
 	}
 
-	return strings.Join(preview, "\n")
+	return utils.PrintableText(strings.Join(preview, "\n"))
 }
 
 func formatDuration(d time.Duration) string {
@@ -335,7 +328,7 @@ func (f *Finder) generateWorktreePreview(wt models.Worktree, maxLines int) strin
 		}
 	}
 
-	return strings.Join(preview, "\n")
+	return utils.PrintableText(strings.Join(preview, "\n"))
 }
 
 // generateBranchPreview generates preview content for a branch.
@@ -362,7 +355,7 @@ func (f *Finder) generateBranchPreview(branch models.Branch, maxLines int) strin
 		fmt.Sprintf("Hash: %s", truncateHash(branch.LastCommit.Hash)),
 	)
 
-	return strings.Join(preview[:min(len(preview), maxLines)], "\n")
+	return utils.PrintableText(strings.Join(preview[:min(len(preview), maxLines)], "\n"))
 }
 
 // truncateHash truncates a commit hash to 8 characters.
@@ -403,12 +396,12 @@ func (f *Finder) buildSessionFinderOptions(sessions []*tmux.Session) []fuzzyfind
 func (f *Finder) formatSessionForDisplay(sessions []*tmux.Session) func(int) string {
 	return func(i int) string {
 		session := sessions[i]
-		return fmt.Sprintf(
+		return utils.Printable(fmt.Sprintf(
 			"%s/%s [%s] - %s",
 			session.Context,
 			session.Identifier,
 			tmux.SessionEndpointLabel(session),
 			session.Command,
-		)
+		))
 	}
 }

@@ -2368,7 +2368,7 @@ func (m Model) renderHeader() string {
 func (m Model) renderRows() string {
 	rows := m.filteredRows()
 	if len(m.rows) == 0 && !m.fetching {
-		return fmt.Sprintf("no worktrees under %s — create one with kwt add", m.baseDir)
+		return fmt.Sprintf("no worktrees under %s — create one with kwt add", utils.Printable(m.baseDir))
 	}
 	if len(rows) == 0 {
 		return "no matching worktrees"
@@ -2451,7 +2451,7 @@ func (m Model) renderWarnings() string {
 	if len(m.warnings) == 0 {
 		return ""
 	}
-	return m.theme.warning.Render("warning: " + strings.Join(m.warnings, "; "))
+	return m.theme.warning.Render("warning: " + utils.PrintableText(strings.Join(m.warnings, "; ")))
 }
 
 func (m Model) warningLines() int {
@@ -2486,12 +2486,12 @@ func (m Model) renderStatusLine() string {
 // first error that is too long is cut, because part of it is better than none.
 func (m Model) renderErrors(room int) string {
 	if m.height <= 0 {
-		return m.wrap(m.theme.error.Render(m.err.Error()))
+		return m.wrap(m.theme.error.Render(utils.PrintableText(m.err.Error())))
 	}
 	errs := errorList(m.err)
 	var lines []string
 	for i, err := range errs {
-		next := strings.Split(m.wrap(err.Error()), "\n")
+		next := strings.Split(m.wrap(utils.PrintableText(err.Error())), "\n")
 		left := len(errs) - i
 		fit := max(room, 1) - len(lines)
 		if left > 1 {
@@ -2548,13 +2548,13 @@ func (m Model) statusText() string {
 	projectDiagnostic := m.projectFresh[projectFreshnessKey(project)].Diagnostic
 	switch {
 	case projectDiagnostic != nil:
-		return m.theme.warning.Render(projectRefreshErrorMessage(projectDiagnostic))
+		return m.theme.warning.Render(utils.PrintableText(projectRefreshErrorMessage(projectDiagnostic)))
 	case m.globalFresh.Diagnostic != nil:
-		return m.theme.warning.Render(m.globalFreshnessDiagnostic())
+		return m.theme.warning.Render(utils.PrintableText(m.globalFreshnessDiagnostic()))
 	case m.inventoryMessage != "":
-		return m.theme.warning.Render(m.inventoryMessage)
+		return m.theme.warning.Render(utils.PrintableText(m.inventoryMessage))
 	case m.message != "":
-		return m.theme.success.Render(m.message)
+		return m.theme.success.Render(utils.PrintableText(m.message))
 	default:
 		return m.renderSelectionDetails()
 	}

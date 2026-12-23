@@ -207,7 +207,7 @@ func runWorkspaceRemove(cmd *cobra.Command, args []string) error {
 			[]models.Workspace{{Name: name, Path: livePath}},
 		)
 		if err != nil {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not check for a live session: %v\n", err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not check for a live session: %s\n", utils.PrintableText(err.Error()))
 		} else if records := directoryWorkspaceRecordsFromSessions(
 			[]models.Workspace{{Name: name, Path: livePath}},
 			sessions,
@@ -215,13 +215,20 @@ func runWorkspaceRemove(cmd *cobra.Command, args []string) error {
 			record := records[0]
 			endpoint := sessions[0].Endpoint
 			killCommand := workspaceRuntime.KillCommandHint(endpoint)
+			if utils.Printable(killCommand) != killCommand {
+				// The shown command would name another session.
+				killCommand = "kwt tmux kill"
+				if endpoint.IsCore() {
+					killCommand = "kwt herdr kill"
+				}
+			}
 			if endpoint.IsCore() {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "its Core workspace %s is still running; stop it with: %s\n", record.SessionName, killCommand)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "its Core workspace %s is still running; stop it with: %s\n", utils.Printable(record.SessionName), killCommand)
 				return nil
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 				"its tmux session %s is still running; kill it with: %s\n",
-				record.SessionName,
+				utils.Printable(record.SessionName),
 				killCommand,
 			)
 		}

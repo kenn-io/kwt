@@ -647,3 +647,24 @@ func TestLayoutItemLabel(t *testing.T) {
 		t.Errorf("layoutItemLabel(quad) = %q, expected %q", result, "quad (tiled, 2 panes)")
 	}
 }
+
+// Two names that differ only in an invisible character must look different.
+func TestPickersShowInvisibleCharacters(t *testing.T) {
+	finder := New(nil, &models.FinderConfig{Preview: true})
+	name := "dev\u200b\x1b[8m"
+	session := &tmux.Session{Context: "run", Identifier: name, SessionName: name, WorkingDir: "/w/" + name, Command: name}
+	branch := models.Branch{Name: name}
+	worktree := models.Worktree{Branch: name, Path: "/w/" + name}
+	for label, text := range map[string]string{
+		"session":          finder.formatSessionForDisplay([]*tmux.Session{session})(0),
+		"session preview":  finder.generateSessionPreview(session, 20),
+		"branch":           finder.formatBranchForDisplay([]models.Branch{branch})(0),
+		"branch preview":   finder.generateBranchPreview(branch, 20),
+		"worktree":         finder.formatWorktreeForDisplay([]models.Worktree{worktree})(0),
+		"worktree preview": finder.generateWorktreePreview(worktree, 20),
+	} {
+		if !strings.Contains(text, `dev\u200b\x1b[8m`) || strings.Contains(text, "\u200b") || strings.Contains(text, "\x1b") {
+			t.Errorf("%s = %q, want visible escapes", label, text)
+		}
+	}
+}
