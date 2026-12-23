@@ -1,15 +1,18 @@
 package worktree
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"unicode"
 
 	"go.kenn.io/kwt/internal/command"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/filesystem"
+	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
@@ -18,14 +21,14 @@ import (
 
 // runPostWorktreeSetup runs file copy and setup commands for the new worktree.
 // branch is used as the raw value for {{.Branch}} in templated setup commands.
-func (m *Manager) runPostWorktreeSetup(branch, worktreePath string) {
-	m.runPostWorktreeSetupWithExecutor(context.Background(), command.NewStandardExecutor(), branch, worktreePath)
+func (m *Manager) runPostWorktreeSetup(ctx context.Context, branch, worktreePath string) {
+	m.runPostWorktreeSetupWithExecutor(ctx, command.NewStandardExecutor(), branch, worktreePath)
 }
 
 // runPostWorktreeSetupWithExecutor is the test seam for runPostWorktreeSetup.
 // It returns the SetupResult slice so tests can assert on per-command outcomes.
 func (m *Manager) runPostWorktreeSetupWithExecutor(ctx context.Context, executor Executor, branch, worktreePath string) []SetupResult {
-	setting := m.copySetupFiles(worktreePath)
+	setting := m.copySetupFiles(ctx, worktreePath)
 	if setting == nil {
 		return nil
 	}
@@ -34,7 +37,7 @@ func (m *Manager) runPostWorktreeSetupWithExecutor(ctx context.Context, executor
 
 // copySetupFiles copies the repository's copy_files matches and returns the
 // matching setting, or nil when none applies.
-func (m *Manager) copySetupFiles(worktreePath string) *models.RepositorySetting {
+func (m *Manager) copySetupFiles(ctx context.Context, worktreePath string) *models.RepositorySetting {
 	if len(m.config.RepositorySettings) == 0 {
 		return nil
 	}
@@ -50,10 +53,48 @@ func (m *Manager) copySetupFiles(worktreePath string) *models.RepositorySetting 
 		return nil
 	}
 
-	for _, err := range CopyFilesWithGlob(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, repoSetting.CopyFiles) {
-		fmt.Fprintf(os.Stderr, "[kwt] file copy error: %v\n", err)
+	if len(repoSetting.CopyFiles) == 0 {
+		return repoSetting
+	}
+	protected, err := copyProtection(ctx, repoRoot, worktreePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped copy_files: %v\n", err)
+		return repoSetting
+	}
+	for _, err := range CopyFilesWithGlob(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, repoSetting.CopyFiles, protected) {
+		fmt.Fprintf(os.Stderr, "[kwt] warning: copy_files: %v\n", err)
 	}
 	return repoSetting
+}
+
+// copyProtection reads the repository's registered worktrees and the files Git
+// tracks in the new one.
+func copyProtection(ctx context.Context, repoRoot, worktreePath string) (CopyProtection, error) {
+	var protected CopyProtection
+	// Inherited variables such as GIT_INDEX_FILE could name another checkout's index.
+	g := git.NewForInventory(ctx, worktreePath, nil)
+	repo, err := g.WorktreeRepository(ctx, nil)
+	if err != nil {
+		return protected, err
+	}
+	inventory, err := repo.Inspect(ctx)
+	if err != nil {
+		return protected, fmt.Errorf("list worktrees: %w", err)
+	}
+	for _, entry := range inventory.Entries {
+		// Reading an unreachable checkout can hang, so ask for it only where the
+		// copy itself would go.
+		rel, relErr := filepath.Rel(repoRoot, entry.Path)
+		if !entry.Unreadable || (relErr == nil && filepath.IsLocal(rel)) {
+			protected.Worktrees = append(protected.Worktrees, entry.Path)
+		}
+	}
+	var tracked bytes.Buffer
+	if err := g.RunToWriterWithEnvironment(&tracked, nil, "ls-files", "-z"); err != nil {
+		return protected, fmt.Errorf("list tracked files: %w", err)
+	}
+	protected.Tracked = strings.FieldsFunc(tracked.String(), func(r rune) bool { return r == 0 })
+	return protected, nil
 }
 
 func (m *Manager) runSetupCommands(ctx context.Context, executor Executor, branch, worktreePath string, commands []string) []SetupResult {

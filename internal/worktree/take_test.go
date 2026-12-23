@@ -233,16 +233,17 @@ func TestTakeLargeSelection(t *testing.T) {
 }
 
 // The primary checkout and the source worktree each hold their own uncommitted
-// version, so a clash must leave both as they were.
+// version. Copies leave tracked files to the selection; only a new file can
+// clash. Either way both checkouts stay as they were.
 func TestTakeCopyConflict(t *testing.T) {
 	for _, tc := range []struct {
 		name, selector, file, source string
-		stage                        bool
+		stage, clash                 bool
 	}{
 		{name: "selected file equals HEAD", selector: ".:pkg", file: "pkg/file", source: "base"},
 		{name: "disk change", selector: ".:pkg", file: "pkg/file", source: "changed"},
 		{name: "staged change", selector: ":pkg/file", file: "pkg/file", source: "changed", stage: true},
-		{name: "new file", selector: ".:pkg/new", file: "pkg/new", source: "added"},
+		{name: "new file", selector: ".:pkg/new", file: "pkg/new", source: "added", clash: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := NewTestRepository(t)
@@ -268,11 +269,19 @@ func TestTakeCopyConflict(t *testing.T) {
 			}}})
 			dst := filepath.Join(t.TempDir(), "dst")
 			_, err = m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{tc.selector}})
-			require.ErrorContains(t, err, "copy_files")
-			require.ErrorContains(t, err, tc.file)
-			require.NoFileExists(t, marker)
-			require.NoDirExists(t, dst)
-			require.Error(t, r.run("show-ref", "--verify", "refs/heads/take"))
+			if tc.clash {
+				require.ErrorContains(t, err, "copy_files")
+				require.ErrorContains(t, err, tc.file)
+				require.NoFileExists(t, marker)
+				require.NoDirExists(t, dst)
+				require.Error(t, r.run("show-ref", "--verify", "refs/heads/take"))
+			} else {
+				require.NoError(t, err)
+				require.FileExists(t, marker)
+				got, err := os.ReadFile(filepath.Join(dst, tc.file))
+				require.NoError(t, err)
+				require.Equal(t, tc.source, string(got))
+			}
 
 			for root, want := range map[string]string{r.Path: "primary", src: tc.source} {
 				got, err := os.ReadFile(filepath.Join(root, tc.file))
@@ -301,9 +310,11 @@ func TestTakeCopyConflict(t *testing.T) {
 		m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"alias/file"}}}})
 		dst := filepath.Join(t.TempDir(), "dst")
 		_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{":dir/file"}})
-		require.ErrorContains(t, err, "dir/file")
-		require.NoDirExists(t, dst)
-		got, err := os.ReadFile(file)
+		require.NoError(t, err)
+		got, err := os.ReadFile(filepath.Join(dst, "dir", "file"))
+		require.NoError(t, err)
+		require.Equal(t, "staged", string(got))
+		got, err = os.ReadFile(file)
 		require.NoError(t, err)
 		require.Equal(t, "disk", string(got))
 	})
@@ -469,7 +480,7 @@ func TestTakeNonConflictingCopy(t *testing.T) {
 		require.NoError(t, err)
 		got, err := os.ReadFile(filepath.Join(dst, "local"))
 		require.NoError(t, err)
-		require.Equal(t, "primary", string(got))
+		require.Equal(t, "base", string(got))
 	})
 	t.Run("invalid glob skipped", func(t *testing.T) {
 		r := NewTestRepository(t)

@@ -1564,48 +1564,15 @@ func TestGenerateWorktreePathRejectsSymlinkEscapeFromBaseDir(t *testing.T) {
 }
 
 func TestManagerAdd_ConfigurableSetupIntegration(t *testing.T) {
-	repoDir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("failed to eval symlinks: %v", err)
-	}
-	worktreeDir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("failed to eval symlinks: %v", err)
-	}
+	repo := NewTestRepository(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "copyme.txt"), []byte("hello"), 0644))
+	path := filepath.Join(t.TempDir(), "wt1")
+	createWithCopyFiles(t, repo, path, models.RepositorySetting{
+		CopyFiles:     []string{"copyme.txt"},
+		SetupCommands: []string{"cat copyme.txt > setup-ran"},
+	})
 
-	srcFile := filepath.Join(repoDir, "copyme.txt")
-	if err := os.WriteFile(srcFile, []byte("hello"), 0644); err != nil {
-		t.Fatalf("failed to write src file: %v", err)
-	}
-
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{
-			BaseDir:   worktreeDir,
-			AutoMkdir: true,
-		},
-		RepositorySettings: []models.RepositorySetting{
-			{
-				Repository:    repoDir,
-				CopyFiles:     []string{"copyme.txt"},
-				SetupCommands: []string{"echo test"},
-			},
-		},
-	}
-
-	mockG := &mockGit{repoPath: repoDir}
-	m := newMockManager(mockG, cfg)
-
-	// The mock Git reports success without creating the checkout.
-	if err := os.Mkdir(filepath.Join(worktreeDir, "wt1"), 0755); err != nil {
-		t.Fatalf("failed to create checkout: %v", err)
-	}
-	_, err = m.Create(t.Context(), CreateOptions{Branch: "feature/test", Path: filepath.Join(worktreeDir, "wt1"), NewBranch: true})
-	if err != nil {
-		t.Fatalf("Add() error = %v", err)
-	}
-
-	copied := filepath.Join(worktreeDir, "wt1", "copyme.txt")
-	if _, err := os.Stat(copied); err != nil {
-		t.Errorf("expected file to be copied: %v", err)
-	}
+	got, err := os.ReadFile(filepath.Join(path, "setup-ran"))
+	require.NoError(t, err)
+	require.Equal(t, "hello", string(got))
 }

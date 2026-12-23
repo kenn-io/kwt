@@ -213,7 +213,7 @@ creates a new branch and worktree:
 [[repository_settings]]
 repository = "~/code/myapp"
 basedir = "./worktrees"
-copy_files = ["templates/.env.example"]
+copy_files = ["config/local.toml", ".vscode"]
 setup_commands = [
   "npm install",
   'printf "branch=%s\npath=%s\n" "{{.Branch}}" "{{.Path}}" > .worktree-info',
@@ -226,14 +226,26 @@ spaces. `repository` may also be a glob such as `**/acme/widget`; trusted
 repository-local glob selectors remain repository selectors rather than being
 resolved as paths beneath that repository.
 
-`copy_files` never copies `.git` and writes only inside the new worktree. If a
-symlink in the new worktree leads a match outside it, kwt skips that file and
-prints a warning.
+`copy_files` takes paths and glob patterns from the root of the primary checkout.
+A matching folder is copied with everything in it, so `*` and `.*` also bring
+whole folders such as `node_modules` or `.venv`. Copied files keep their
+executable bits. kwt prints a warning for a pattern that matches nothing and for
+a match that is not a regular file, such as a named pipe.
+
+These are never copied, and kwt prints no message for them:
+
+- Files that Git tracks in the new worktree. They keep the version from the
+  branch you started from.
+- The `.git` at the top of the primary checkout, and everything below it.
+- Other worktrees of the same repository, such as those under `./worktrees`.
+
+kwt writes only inside the new worktree. If a symlink in the new worktree leads a
+match outside it, kwt skips that file and prints a warning.
 
 With `kwt add -b --take`, kwt copies `copy_files` from the primary checkout,
-then applies the selected changes, then runs `setup_commands`. If a copy changes
-or adds a file you selected, kwt names that file, removes the new worktree and
-branch, and skips `setup_commands`.
+then applies the selected changes, then runs `setup_commands`. If a copy adds a
+new file that you also selected, kwt names that file, removes the new worktree
+and branch, and skips `setup_commands`.
 Ignored, untracked files are not selected and can still be copied.
 
 Existing local and remote branches and PR imports skip `copy_files` and

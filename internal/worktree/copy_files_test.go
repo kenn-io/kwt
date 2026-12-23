@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/filesystem"
+	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/pkg/models"
 )
 
 func TestCopyFilesWithGlob(t *testing.T) {
@@ -91,7 +93,7 @@ func TestCopyFilesWithGlob(t *testing.T) {
 			}
 
 			fs := filesystem.NewStandardFileSystem()
-			errs := CopyFilesWithGlob(fs, srcDir, dstDir, tt.patterns)
+			errs := CopyFilesWithGlob(fs, srcDir, dstDir, tt.patterns, CopyProtection{})
 			if len(errs) != 0 {
 				t.Errorf("expected no errors, got %v", errs)
 			}
@@ -143,7 +145,7 @@ func TestCopyFilesStayInsideDestination(t *testing.T) {
 			}
 			require.NoError(t, os.Symlink(target, filepath.Join(dst, tc.link)))
 
-			errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"alias/*"})
+			errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"alias/*"}, CopyProtection{})
 			if tc.inside {
 				require.Empty(t, errs)
 				got, err := os.ReadFile(filepath.Join(dst, "real", "file"))
@@ -155,6 +157,193 @@ func TestCopyFilesStayInsideDestination(t *testing.T) {
 			got, err := os.ReadFile(filepath.Join(outside, "file"))
 			require.NoError(t, err)
 			require.Equal(t, "original", string(got))
+		})
+	}
+}
+
+// writeCopyFixture writes files, named by slash paths, beneath root.
+func writeCopyFixture(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0644))
+	}
+}
+
+// copiedFiles returns the contents of every file beneath root by slash path.
+func copiedFiles(t *testing.T, root string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	require.NoError(t, filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		files[filepath.ToSlash(rel)] = string(content)
+		return err
+	}))
+	return files
+}
+
+func TestCopyFilesCopiesFolders(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	writeCopyFixture(t, src, map[string]string{
+		".vscode/settings.json": "editor",
+		"config/app.toml":       "app",
+		"config/dev/db.toml":    "db",
+		"other":                 "other",
+	})
+	errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{".vscode", "config/"}, CopyProtection{})
+	require.Empty(t, errs)
+	require.Equal(t, map[string]string{
+		".vscode/settings.json": "editor",
+		"config/app.toml":       "app",
+		"config/dev/db.toml":    "db",
+	}, copiedFiles(t, dst))
+}
+
+func TestCopyFilesFolderLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	src, dst, shared := t.TempDir(), t.TempDir(), t.TempDir()
+	writeCopyFixture(t, src, map[string]string{"config/app": "app"})
+	writeCopyFixture(t, shared, map[string]string{"settings": "shared"})
+	require.NoError(t, os.Symlink(shared, filepath.Join(src, "config", "editor")))
+	require.NoError(t, os.Symlink(".", filepath.Join(src, "config", "self")))
+	require.NoError(t, os.Symlink("..", filepath.Join(src, "config", "up")))
+
+	errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"config"}, CopyProtection{})
+	require.Empty(t, errs)
+	require.Equal(t, map[string]string{"config/app": "app", "config/editor/settings": "shared"}, copiedFiles(t, dst))
+}
+
+func TestCopyFilesWarnsWhenPatternMatchesNothing(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	writeCopyFixture(t, src, map[string]string{"local.conf": "local"})
+	errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"local.conf", "lcoal.conf", "missing/**"}, CopyProtection{})
+	require.Len(t, errs, 2)
+	require.ErrorContains(t, errs[0], "lcoal.conf")
+	require.ErrorContains(t, errs[1], "missing/**")
+	require.Equal(t, map[string]string{"local.conf": "local"}, copiedFiles(t, dst))
+}
+
+func TestCopyFilesSkipsGitDirectorySilently(t *testing.T) {
+	local := map[string]string{".git": "pointer", "local/config": "local"}
+	untouched := map[string]string{".git": "pointer"}
+	for _, tc := range []struct {
+		pattern string
+		want    map[string]string
+	}{
+		{"**/config", local},
+		{"**", local},
+		{"*", local},
+		{".", local},
+		{".*", untouched},
+		{".git", untouched},
+		{".git/config", untouched},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			src, dst := t.TempDir(), t.TempDir()
+			writeCopyFixture(t, src, map[string]string{
+				".git/config": "git", ".git/hooks/hook": "hook", "local/config": "local",
+			})
+			writeCopyFixture(t, dst, map[string]string{".git": "pointer"})
+			errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{tc.pattern}, CopyProtection{})
+			require.Empty(t, errs)
+			require.Equal(t, tc.want, copiedFiles(t, dst))
+		})
+	}
+}
+
+// A sparse checkout leaves tracked files out of the new worktree.
+func TestCopyFilesDoesNotAddMissingTrackedFile(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	writeCopyFixture(t, src, map[string]string{"cfg/app.json": "source", "cfg/local.json": "local"})
+	errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"cfg"}, CopyProtection{Tracked: []string{"cfg/app.json"}})
+	require.Empty(t, errs)
+	require.Equal(t, map[string]string{"cfg/local.json": "local"}, copiedFiles(t, dst))
+}
+
+func createWithCopyFiles(t *testing.T, repo *TestRepository, dst string, setting models.RepositorySetting) {
+	t.Helper()
+	setting.Repository = "**"
+	manager := New(git.NewWithContext(t.Context(), repo.Path), &models.Config{RepositorySettings: []models.RepositorySetting{setting}})
+	_, err := manager.Create(t.Context(), CreateOptions{Branch: "copy", Path: dst, NewBranch: true})
+	require.NoError(t, err)
+}
+
+func TestCreateRunsCopiedTool(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executable bits")
+	}
+	repo := NewTestRepository(t)
+	writeCopyFixture(t, repo.Path, map[string]string{"templates/tool": "#!/bin/sh\necho ready\n", "templates/data": "data"})
+	require.NoError(t, os.Chmod(filepath.Join(repo.Path, "templates", "tool"), 0755))
+	dst := filepath.Join(t.TempDir(), "dst")
+	createWithCopyFiles(t, repo, dst, models.RepositorySetting{
+		CopyFiles: []string{"templates/**"}, SetupCommands: []string{"./templates/tool > tool-out"},
+	})
+	require.Equal(t, "ready\n", copiedFiles(t, dst)["tool-out"])
+	info, err := os.Stat(filepath.Join(dst, "templates", "data"))
+	require.NoError(t, err)
+	require.Zero(t, info.Mode()&0111)
+}
+
+func TestCreateKeepsTrackedFiles(t *testing.T) {
+	repo := NewTestRepository(t)
+	writeCopyFixture(t, repo.Path, map[string]string{"cfg/app.json": "main", ".gitignore": "local.json\n"})
+	patterns := []string{"cfg/*.json"}
+	if runtime.GOOS != "windows" {
+		// The new worktree reaches cfg through a link; the source has a real folder.
+		require.NoError(t, os.Symlink("cfg", filepath.Join(repo.Path, "alias")))
+		patterns = append(patterns, "alias/*")
+	}
+	require.NoError(t, repo.run("add", "."))
+	require.NoError(t, repo.run("commit", "-m", "config"))
+	repo.CreateBranch(t, "experiment")
+	source := map[string]string{"cfg/app.json": "experiment", "cfg/local.json": "local"}
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Remove(filepath.Join(repo.Path, "alias")))
+		source["alias/app.json"] = "experiment"
+	}
+	writeCopyFixture(t, repo.Path, source)
+	require.NoError(t, repo.run("add", "-A"))
+	require.NoError(t, repo.run("commit", "-m", "experiment"))
+
+	dst := filepath.Join(t.TempDir(), "dst")
+	createWithCopyFiles(t, repo, dst, models.RepositorySetting{CopyFiles: patterns})
+	for name, want := range map[string]string{"app.json": "main", "local.json": "local"} {
+		got, err := os.ReadFile(filepath.Join(dst, "cfg", name))
+		require.NoError(t, err)
+		require.Equal(t, want, string(got))
+	}
+	require.Empty(t, gitOutput(t, dst, "status", "--porcelain"))
+}
+
+func TestCreateSkipsOtherWorktrees(t *testing.T) {
+	for _, pattern := range []string{"**/local.conf", "worktrees", "*"} {
+		t.Run(pattern, func(t *testing.T) {
+			repo := NewTestRepository(t)
+			first := filepath.Join(repo.Path, "worktrees", "first")
+			nested := filepath.Join(first, "worktrees", "nested")
+			require.NoError(t, repo.run("worktree", "add", "-b", "first", first))
+			require.NoError(t, repo.run("worktree", "add", "-b", "nested", nested))
+			for _, root := range []string{repo.Path, first, nested} {
+				writeCopyFixture(t, root, map[string]string{"pkg/local.conf": "local"})
+			}
+			writeCopyFixture(t, repo.Path, map[string]string{"worktrees/shared/local.conf": "shared"})
+
+			// The destination is itself a registered worktree inside the source.
+			dst := filepath.Join(repo.Path, "worktrees", "copy")
+			createWithCopyFiles(t, repo, dst, models.RepositorySetting{CopyFiles: []string{pattern}})
+			got := copiedFiles(t, filepath.Join(dst, "worktrees"))
+			require.Equal(t, map[string]string{"shared/local.conf": "shared"}, got)
 		})
 	}
 }
