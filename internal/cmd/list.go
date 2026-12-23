@@ -111,7 +111,7 @@ func addWorktreeExpirations(worktrees []models.Worktree) error {
 	}
 	for index := range worktrees {
 		worktree := &worktrees[index]
-		if entry, ok := reg.Get(worktree.Path); ok && entry.Generation == worktree.Generation {
+		if entry, ok := reg.Get(worktree.Path); ok && worktree.Generation != "" && entry.Generation == worktree.Generation {
 			worktree.ExpiresAt = entry.ExpiresAt
 		}
 	}

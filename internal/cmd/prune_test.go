@@ -563,8 +563,9 @@ func TestPruneExpiredKeepsDetachedCommitNoRefContains(t *testing.T) {
 	worktreePath := filepath.Join(t.TempDir(), "detached-expired")
 	runTUITestGit(t, repoPath, "worktree", "add", "--detach", worktreePath)
 	runTUITestGit(t, worktreePath, "commit", "--allow-empty", "-m", "draft")
-	// This ref is private to the worktree, so removal would delete it too.
+	// Removal deletes the first ref with the worktree, and kwt overwrites the second.
 	runTUITestGit(t, worktreePath, "update-ref", "refs/worktree/draft", "HEAD")
+	runTUITestGit(t, worktreePath, "update-ref", "refs/kwt/origin/default", "HEAD")
 	registerExpiredWorktree(t, worktreePath, tuiTestWorktreeGeneration(t, repoPath, worktreePath))
 	pruneExpired, pruneForce, pruneJSON = true, true, true
 	cmd, stdout, _ := fleetTestCommand()

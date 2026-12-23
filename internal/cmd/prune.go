@@ -296,7 +296,10 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 				return outcome
 			}()
 		}
-		outcome.Branch, outcome.DetachedCommit = candidate.branch, candidate.detachedCommit
+		// An unreachable commit was read under the lock and may be newer.
+		if outcome.Reason != prunepolicy.UnreachableCommit {
+			outcome.Branch, outcome.DetachedCommit = candidate.branch, candidate.detachedCommit
+		}
 		report.Outcomes = append(report.Outcomes, outcome)
 		progress.Set(index + 1)
 	}
@@ -404,7 +407,8 @@ func pruneOutcomeForError(path string, branch string, err error) prunepolicy.Out
 			outcome.Message = "worktree upstream branch changed after candidate selection"
 		case shared.ReasonUnreachableCommit:
 			outcome.Reason = prunepolicy.UnreachableCommit
-			outcome.Message = "no branch, tag, or other ref contains the detached commit"
+			outcome.Branch, outcome.DetachedCommit = "", conditionErr.Commit
+			outcome.Message = "no branch, tag, or stash contains the detached commit"
 			outcome.Remediation = "Review the commit and create a branch to keep it, or discard the worktree with kwt remove."
 		case shared.ReasonDirty:
 			outcome.Reason = prunepolicy.DirtyWorktree

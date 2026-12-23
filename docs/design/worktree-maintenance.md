@@ -187,7 +187,9 @@ removal:
 - the linked worktree's local branch and exact upstream repository and branch
   when merged-PR evidence depends on them;
 - cleanliness when required;
-- for expiration policy, a ref that contains a detached worktree's commit.
+- for expiration policy, a branch, remote-tracking branch, tag, or stash that
+  contains a detached worktree's commit. kwt's own refs do not count, because it
+  overwrites them.
 
 The transaction also rejects active creation reservations, main worktrees, and
 worktrees that Git marks as locked. Dry-runs use the same lock-scoped inventory

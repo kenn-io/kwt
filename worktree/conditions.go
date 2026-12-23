@@ -21,8 +21,10 @@ const (
 )
 
 type ConditionError struct {
-	Reason  ConditionReason
-	Path    string
+	Reason ConditionReason
+	Path   string
+	// Commit is the detached commit behind ReasonUnreachableCommit.
+	Commit  string
 	message string
 }
 
@@ -39,8 +41,9 @@ func (e *ConditionError) Error() string {
 // callers that require generation fencing must supply a validated Generation.
 // Generation compares kwt's generation marker; select another application's
 // marker with RemovalRequest.Identity and MatchingIdentity instead.
-// RequireReachableHead refuses a detached worktree whose commit no ref contains,
-// because removal would leave nothing pointing at that work.
+// RequireReachableHead refuses a detached worktree whose commit is not in any
+// branch, tag, remote-tracking branch, or the latest stash, because removal
+// could lose that work.
 type RemovalConditions struct {
 	ExpectedGitDir, Generation, Head, RepositoryIdentity string
 	Branch, UpstreamRepository, UpstreamBranch           string

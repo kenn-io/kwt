@@ -51,27 +51,50 @@ func runExpire(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("invalid expiration %q: %w; use a duration such as 7d or 12h, or never", args[1], err)
 		}
 	}
-	repo, selected, err := selectExactWorktree(ctx, args[0])
+	directory := args[0]
+	if !filepath.IsAbs(directory) {
+		var err error
+		if directory, err = os.Getwd(); err != nil {
+			return err
+		}
+	}
+	repo, err := git.NewWithContext(ctx, directory).WorktreeRepository(ctx, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("find the repository of worktree %q: %w", args[0], err)
 	}
-	if selected.IsMain {
-		return fmt.Errorf("%s is the main worktree, which never expires", selected.Path)
-	}
-	generation, err := repo.EnsureIdentity(ctx, selected.Path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	if err != nil {
-		return err
-	}
-	reg, err := registry.New()
-	if err != nil {
-		return fmt.Errorf("failed to open registry: %w", err)
-	}
+	var selected shared.Entry
 	var expiresAt *time.Time
-	if lifetime > 0 {
-		at := time.Now().Add(lifetime)
-		expiresAt = &at
-	}
-	err = repo.WithIdentity(ctx, selected.Path, shared.IdentityPolicy{FileName: "kwt-generation", Value: generation}, func(*shared.Scope) error {
+	// One lock covers the choice and the write, so a worktree replaced in
+	// between cannot receive the expiration.
+	err = repo.WithLock(ctx, func(scope *shared.Scope) error {
+		entries, err := scope.List(ctx, shared.IdentityPolicy{})
+		if err != nil {
+			return err
+		}
+		selected, err = selectExactWorktree(entries, args[0])
+		if err != nil {
+			return err
+		}
+		switch {
+		case selected.IsMain:
+			return fmt.Errorf("%s is the main worktree, which never expires", selected.Path)
+		case selected.Unreadable:
+			return fmt.Errorf("cannot read worktree %s: %s", selected.Path, selected.UnreadableReason)
+		case !selected.Exists:
+			return fmt.Errorf("worktree folder %s is missing; run kwt doctor", selected.Path)
+		}
+		generation, err := scope.EnsureIdentity(ctx, selected.Path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+		if err != nil {
+			return err
+		}
+		reg, err := registry.New()
+		if err != nil {
+			return fmt.Errorf("failed to open registry: %w", err)
+		}
+		if lifetime > 0 {
+			at := time.Now().Add(lifetime)
+			expiresAt = &at
+		}
 		return changeWorktreeExpiration(ctx, reg, selected, generation, expiresAt)
 	})
 	if err != nil {
@@ -85,48 +108,37 @@ func runExpire(cmd *cobra.Command, args []string) error {
 	return err
 }
 
-// selectExactWorktree finds a worktree by absolute path, or by branch in the
-// current repository. It never guesses, because the choice can lead to deletion.
-func selectExactWorktree(ctx context.Context, name string) (*shared.Repository, shared.Entry, error) {
-	byPath := filepath.IsAbs(name)
-	directory := name
-	if !byPath {
-		current, err := os.Getwd()
-		if err != nil {
-			return nil, shared.Entry{}, err
-		}
-		directory = current
-	}
-	repo, err := git.NewWithContext(ctx, directory).WorktreeRepository(ctx, nil)
-	if err != nil {
-		return nil, shared.Entry{}, fmt.Errorf("find the repository of worktree %q: %w", name, err)
-	}
-	inventory, err := repo.Inspect(ctx)
-	if err != nil {
-		return nil, shared.Entry{}, err
-	}
+// selectExactWorktree finds a worktree by absolute path or full branch name. It
+// never guesses, because the choice can lead to deletion.
+func selectExactWorktree(entries []shared.Entry, name string) (shared.Entry, error) {
 	var matches []shared.Entry
-	for _, entry := range inventory.Entries {
-		if entry.Bare {
-			continue
+	for _, entry := range entries {
+		var match bool
+		switch {
+		case !filepath.IsAbs(name):
+			match = !entry.Detached && entry.Branch == name
+		case entry.Unreadable:
+			// Resolving an unreadable path could hang while the lock is held.
+			match = filepath.Clean(entry.Path) == filepath.Clean(name)
+		default:
+			match = registry.PathKey(entry.Path) == registry.PathKey(name)
 		}
-		if byPath && registry.PathKey(entry.Path) == registry.PathKey(name) ||
-			!byPath && name != "" && !entry.Detached && entry.Branch == name {
+		if match {
 			matches = append(matches, entry)
 		}
 	}
 	switch len(matches) {
 	case 0:
-		return nil, shared.Entry{}, fmt.Errorf("no worktree is exactly %q; pass its full branch name from inside its repository, or its absolute path", name)
+		return shared.Entry{}, fmt.Errorf("no worktree is exactly %q; pass its full branch name from inside its repository, or its absolute path", name)
 	case 1:
-		return repo, matches[0], nil
+		return matches[0], nil
 	default:
-		return nil, shared.Entry{}, fmt.Errorf("several worktrees have %q checked out; pass an absolute path", name)
+		return shared.Entry{}, fmt.Errorf("several worktrees have %q checked out; pass an absolute path", name)
 	}
 }
 
-// changeWorktreeExpiration runs while the caller holds the worktree identity
-// guard. It leaves every other recorded field alone, so changing an expiration
+// changeWorktreeExpiration runs while the caller holds the repository lock. It
+// leaves every other recorded field alone, so changing an expiration
 // never counts as reviewing the checkout.
 func changeWorktreeExpiration(ctx context.Context, reg *registry.Registry, worktree shared.Entry, generation string, expiresAt *time.Time) error {
 	entry, registered := reg.Get(worktree.Path)

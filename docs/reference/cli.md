@@ -575,7 +575,8 @@ as `kwt add --expires`. `never` keeps the worktree until you remove it.
 
 Name the worktree by its exact branch in the current repository or by its
 absolute path. Partial matches are refused, as is a branch checked out in
-several worktrees. The main worktree cannot expire. `kwt list --json` reports
+several worktrees or one whose folder is missing or unreadable. The main
+worktree cannot expire. `kwt list --json` reports
 the current expiration as `expires_at`.
 
 Changing an expiration does not count as reviewing the checkout for
@@ -1596,9 +1597,9 @@ extends or clears the expiration after inspection, the worktree is preserved
 with `expiration_policy_changed`.
 
 Each outcome names the branch checked out now, or `detached_commit` when there
-is none. A detached worktree whose commit no branch, tag, or other ref contains
-is kept and reports `unreachable_commit`, even with `--force`, because removal
-could lose that work. Create a branch to keep the commit, or discard the
+is none. A detached worktree is kept and reports `unreachable_commit`, even with
+`--force`, when its commit is not in any branch, remote-tracking branch, tag, or
+the latest stash, because removal could lose that work. Create a branch to keep the commit, or discard the
 worktree with `kwt remove`.
 
 `--merged` inventories linked worktrees from configured projects, the global

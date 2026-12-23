@@ -114,9 +114,9 @@ kwt prune --merged
 
 Expiration pruning targets live worktrees whose configured expiration time has
 passed. `--force` allows removing a dirty expired worktree while still
-enforcing kwt's generation checks. A detached worktree whose commit is on no
-branch or other ref is kept, even with `--force`; create a branch for the commit
-first.
+enforcing kwt's generation checks. A detached worktree whose commit is in no
+branch, tag, or stash is kept, even with `--force`; create a branch for the
+commit first.
 
 Merged pruning requires a confirmed merged GitHub pull request whose head SHA
 matches the worktree's `HEAD`, and it preserves the local branch. In an
