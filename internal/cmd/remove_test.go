@@ -179,11 +179,11 @@ func TestRemoveLocalCompletesBookkeepingAfterGitDeregistersWithResidualFiles(
 	wrapperDir := t.TempDir()
 	wrapperPath := filepath.Join(wrapperDir, "git")
 	wrapper := `#!/bin/sh
-if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then
+if [ "$3" = "worktree" ] && [ "$4" = "remove" ]; then
 	"$REAL_GIT" "$@" || exit $?
-	mkdir -p "$3"
-	printf 'created during removal\n' > "$3/residual"
-	printf "error: failed to delete '%s': Directory not empty\n" "$3" >&2
+	mkdir -p "$5"
+	printf 'created during removal\n' > "$5/residual"
+	printf "error: failed to delete '%s': Directory not empty\n" "$5" >&2
 	exit 1
 fi
 exec "$REAL_GIT" "$@"
@@ -465,6 +465,23 @@ func TestRemoveGlobalPublishesOnceAfterSuccessfulRemoval(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, calls)
+}
+
+func TestDeepestFirstOrdersNestedWorktreesByResolvedPath(t *testing.T) {
+	base := t.TempDir()
+	outer := filepath.Join(base, "deep", "outer")
+	inner := filepath.Join(outer, "agents", "inner")
+	require.NoError(t, os.MkdirAll(inner, 0o755))
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(filepath.Dir(inner), alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// As written, the inner path is shorter than the outer one.
+	aliasedInner := filepath.Join(alias, "inner")
+
+	ordered := deepestFirst([]models.Worktree{{Path: outer}, {Path: aliasedInner}})
+
+	assert.Equal(t, []models.Worktree{{Path: aliasedInner}, {Path: outer}}, ordered)
 }
 
 func TestMatchGlobalRemovalEntriesPrefersExactPath(t *testing.T) {

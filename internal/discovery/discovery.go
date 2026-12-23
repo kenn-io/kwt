@@ -683,6 +683,31 @@ sendCandidates:
 	return entries, nil
 }
 
+// UnreadableRepositoryReason explains why Git failed with gitErr on a checkout
+// whose repository still exists. It returns "" when the repository is gone, which
+// kwt doctor reports as stale metadata.
+func UnreadableRepositoryReason(ctx context.Context, path string, gitErr error) string {
+	gitDir, err := shared.ReadWorktreeBacklink(ctx, path)
+	if err == nil {
+		if gitDir == "" {
+			// A bare repository keeps its Git files in the folder itself.
+			if info, statErr := os.Stat(filepath.Join(path, "objects")); statErr != nil || !info.IsDir() {
+				return ""
+			}
+			gitDir = path
+		}
+		_, err = os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	}
+	switch {
+	case err == nil:
+		return strings.TrimSpace(gitErr.Error())
+	case shared.IsBacklinkUnreadable(err):
+		return shared.BacklinkUnreadableReason(err)
+	default:
+		return ""
+	}
+}
+
 func snapshotCandidateWorktrees(
 	ctx context.Context,
 	candidates []worktreeCandidate,
@@ -694,6 +719,7 @@ func snapshotCandidateWorktrees(
 	// a readable checkout directory for each so an unreadable main checkout (for
 	// example in a .bare + main container) does not prevent snapshotting.
 	repositories := make(map[string]string)
+	snapshots := make(map[string]snapshottedWorktree)
 	for _, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -701,6 +727,11 @@ func snapshotCandidateWorktrees(
 		g := git.NewForInventory(ctx, candidate.path, protectedNames)
 		commonDir, err := g.GetCommonDir()
 		if err != nil {
+			if reason := UnreadableRepositoryReason(ctx, candidate.path, err); reason != "" {
+				snapshots[utils.PathKey(candidate.path)] = snapshottedWorktree{worktree: models.Worktree{
+					Path: candidate.path, Unreadable: true, UnreadableReason: reason,
+				}}
+			}
 			continue
 		}
 		commonKey := utils.PathKey(commonDir)
@@ -712,7 +743,6 @@ func snapshotCandidateWorktrees(
 		return nil, err
 	}
 
-	snapshots := make(map[string]snapshottedWorktree)
 	storeSnapshot := func(wt models.Worktree, execDir string) {
 		snapshots[utils.PathKey(wt.Path)] = snapshottedWorktree{worktree: wt, execDir: execDir}
 	}
@@ -1002,11 +1032,21 @@ func ConvertToWorktreeModels(entries []*GlobalWorktreeEntry, showRepoName bool) 
 	return worktrees
 }
 
-// FilterGlobalWorktrees filters worktrees by pattern matching.
+// FilterGlobalWorktrees returns the worktrees a pattern names: first by
+// worktree.ExactMatches, then by part of a branch, path or project name.
 func FilterGlobalWorktrees(entries []*GlobalWorktreeEntry, pattern string) []*GlobalWorktreeEntry {
-	pattern = strings.ToLower(pattern)
-	var matches []*GlobalWorktreeEntry
+	matches, exactOnly := worktree.ExactMatches(entries, pattern, func(entry *GlobalWorktreeEntry) (string, string, string) {
+		project := ""
+		if entry.RepositoryInfo != nil {
+			project = entry.RepositoryInfo.Repository
+		}
+		return project, entry.Branch, entry.Path
+	})
+	if exactOnly || len(matches) > 0 {
+		return matches
+	}
 
+	pattern = strings.ToLower(pattern)
 	for _, entry := range entries {
 		branchLower := strings.ToLower(entry.Branch)
 		var repoName string
@@ -1014,11 +1054,10 @@ func FilterGlobalWorktrees(entries []*GlobalWorktreeEntry, pattern string) []*Gl
 			repoName = strings.ToLower(entry.RepositoryInfo.Repository)
 		}
 
-		// Match against branch name, path, repo name, or repo:branch pattern
+		// Match against branch name, path or repo name
 		if strings.Contains(branchLower, pattern) ||
 			strings.Contains(strings.ToLower(entry.Path), pattern) ||
-			strings.Contains(repoName, pattern) ||
-			strings.Contains(repoName+":"+branchLower, pattern) {
+			strings.Contains(repoName, pattern) {
 			matches = append(matches, entry)
 		}
 	}

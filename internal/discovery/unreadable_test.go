@@ -40,7 +40,9 @@ func TestDiscoverGlobalWorktreesSurfacesUnreadableAndKeepsFallbackReadOnly(t *te
 	unrelatedProject := filepath.Join(discoveryResolvedTempDir(t), "project-unrelated")
 	lockedProject := filepath.Join(discoveryResolvedTempDir(t), "project-locked")
 
-	for _, dir := range []string{projectRoot, unrelatedProject, lockedProject} {
+	unreadableProject := filepath.Join(discoveryResolvedTempDir(t), "project-unreadable")
+
+	for _, dir := range []string{projectRoot, unrelatedProject, lockedProject, unreadableProject} {
 		require.NoError(t, os.MkdirAll(dir, 0o755))
 		runDiscoveryTestGit(t, dir, "init", "-b", "main")
 		runDiscoveryTestGit(t, dir, "config", "user.name", "Test")
@@ -66,6 +68,12 @@ func TestDiscoverGlobalWorktreesSurfacesUnreadableAndKeepsFallbackReadOnly(t *te
 	require.NoError(t, os.WriteFile(orphanDotGit, []byte("gitdir: /nonexistent/.git/worktrees/orphan\n"), 0o600))
 	require.NoError(t, os.Chmod(orphanDotGit, 0o000))
 	t.Cleanup(func() { _ = os.Chmod(orphanDotGit, 0o600) })
+
+	// A readable worktree stays visible when its repository cannot be read.
+	unreachableWT := filepath.Join(baseDir, "unreachable")
+	runDiscoveryTestGit(t, unreadableProject, "worktree", "add", "-b", "unreachable", unreachableWT)
+	require.NoError(t, os.Chmod(unreadableProject, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(unreadableProject, 0o755) })
 
 	lock := flock.New(filepath.Join(lockedProject, ".git", "kwt-worktree.lock"), flock.SetPermissions(0o600))
 	require.NoError(t, lock.Lock())
@@ -100,6 +108,10 @@ func TestDiscoverGlobalWorktreesSurfacesUnreadableAndKeepsFallbackReadOnly(t *te
 	require.Contains(t, byPath, orphanUnreadable)
 	assert.True(t, byPath[orphanUnreadable].Unreadable)
 	assert.NotEmpty(t, byPath[orphanUnreadable].UnreadableReason)
+
+	require.Contains(t, byPath, unreachableWT)
+	assert.True(t, byPath[unreachableWT].Unreadable)
+	assert.NotEmpty(t, byPath[unreachableWT].UnreadableReason)
 
 	// Unrelated configured project was inspected read-only: no kwt-generation written!
 	assert.NoFileExists(t, filepath.Join(unrelatedProject, ".git", "kwt-generation"))

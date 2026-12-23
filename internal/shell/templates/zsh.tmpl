@@ -21,7 +21,7 @@ __kwt_shim_cd() {
 }
 
 {{.CommandName}}() {
-    case "$1" in
+    case "${1-}" in
         cd)
             __kwt_shim_cd "$@"
             ;;

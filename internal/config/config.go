@@ -14,7 +14,6 @@ import (
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 	worktreetemplate "go.kenn.io/kwt/internal/template"
-	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
@@ -85,19 +84,7 @@ func EnsureHome() (string, error) {
 
 // getConfigDir returns the configuration directory path.
 func getConfigDir() string {
-	if kwtHome := os.Getenv("KWT_HOME"); kwtHome != "" {
-		if expanded, err := utils.ExpandPath(kwtHome); err == nil {
-			return expanded
-		}
-		return kwtHome
-	}
-
-	home, err := os.UserHomeDir()
-	if err != nil {
-		// Fallback to current directory if home is not available
-		return filepath.Join(".", ".config", "kwt")
-	}
-	return filepath.Join(home, ".config", "kwt")
+	return utils.KWTHome()
 }
 
 // getLocalConfigPath returns the path to the local config file if it exists.
@@ -1027,18 +1014,12 @@ func expandConfigPathsWith(
 			if resolved, err := filepath.EvalSymlinks(expandedPath); err == nil {
 				expandedPath = resolved
 			}
-			cfg.RepositorySettings[i].Repository = expandedPath
+			cfg.RepositorySettings[i].Repository = utils.StoredPath(expandedPath)
 		}
 
-		// BaseDir is a destination path (not compared against git-derived paths),
-		// so symlink resolution is not needed here.
-		if baseDir := cfg.RepositorySettings[i].BaseDir; baseDir != "" {
-			expanded, err := expandPath(baseDir)
-			if err != nil {
-				return fmt.Errorf("failed to expand repository basedir: %w", err)
-			}
-			cfg.RepositorySettings[i].BaseDir = expanded
-		}
+		// BaseDir stays as written. A relative value starts at the main
+		// checkout, which only the worktree manager knows: Repository may be a
+		// glob that matches many repositories.
 	}
 	for i := range cfg.Projects {
 		path := cfg.Projects[i].Path
@@ -1122,17 +1103,13 @@ func RegisterProjectWithIdentity(project models.Project) (RegisteredProjectIdent
 					len(persisted), len(projects),
 				)
 			}
-			updated := false
-			updatedIndex := -1
-			for i := range persisted {
-				if sameProject(persisted[i], project) {
-					projects[i] = updateRawProject(projects[i], project)
-					updated = true
-					updatedIndex = i
-					break
-				}
+			updatedIndex, err := registrationToUpdate(persisted, project)
+			if err != nil {
+				return false, err
 			}
-			if !updated {
+			if updatedIndex >= 0 {
+				projects[updatedIndex] = updateRawProject(projects[updatedIndex], project)
+			} else {
 				projects = append(projects, updateRawProject(nil, project))
 				updatedIndex = len(projects) - 1
 			}
@@ -1176,24 +1153,24 @@ func normalizeProjectPath(path string) (string, error) {
 	return expanded, nil
 }
 
-func sameProject(existing, next models.Project) bool {
-	if sameProjectPath(existing.Path, next.Path) {
-		return true
-	}
-	if existing.Repository != "" && next.Repository != "" {
-		existingIdentity, existingOK := repositoryurl.CanonicalRepositoryIdentity(
-			existing.Repository,
-		)
-		nextIdentity, nextOK := repositoryurl.CanonicalRepositoryIdentity(
-			next.Repository,
-		)
-		if existingOK && nextOK {
-			return repositoryurl.FoldRepositoryIdentity(existingIdentity) ==
-				repositoryurl.FoldRepositoryIdentity(nextIdentity)
+// registrationToUpdate returns the index of the entry at next's path, or -1 to
+// add one. An entry at another path is never reused, even when it names the same
+// repository or its folder is missing: that folder may be on an unmounted drive.
+func registrationToUpdate(existing []models.Project, next models.Project) (int, error) {
+	match := -1
+	for i := range existing {
+		if !sameProjectPath(existing[i].Path, next.Path) {
+			continue
 		}
-		return existing.Repository == next.Repository
+		if match >= 0 {
+			return -1, fmt.Errorf(
+				"projects %q and %q are both registered at %s; correct or delete one of the entries in the kwt config file",
+				existing[match].Name, existing[i].Name, next.Path,
+			)
+		}
+		match = i
 	}
-	return existing.Path == next.Path
+	return match, nil
 }
 
 func sameProjectPath(existingPath, nextPath string) bool {

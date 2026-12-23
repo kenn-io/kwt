@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"go.kenn.io/kwt/internal/utils"
 	"golang.org/x/term"
 )
 
@@ -83,7 +84,7 @@ func (s *TrustStore) IsTrusted(absPath, sha256 string) bool {
 		return false
 	}
 	for _, e := range s.entries {
-		if e.Path == absPath && e.SHA256 == sha256 {
+		if e.SHA256 == sha256 && sameTrustPath(e.Path, absPath) {
 			return true
 		}
 	}
@@ -124,7 +125,7 @@ func (s *TrustStore) add(absPath, sha256 string, now time.Time) {
 	// Update or insert entry (dedupe by path; sha256 may differ).
 	replaced := false
 	for i := range s.entries {
-		if s.entries[i].Path == absPath {
+		if sameTrustPath(s.entries[i].Path, absPath) {
 			s.entries[i].SHA256 = sha256
 			s.entries[i].TrustedAt = now
 			replaced = true
@@ -138,6 +139,11 @@ func (s *TrustStore) add(absPath, sha256 string, now time.Time) {
 			TrustedAt: now,
 		})
 	}
+}
+
+// sameTrustPath matches exact paths, plus other spellings of one path on macOS.
+func sameTrustPath(recorded, path string) bool {
+	return recorded == path || utils.StoredPath(recorded) == utils.StoredPath(path)
 }
 
 // save serializes entries and writes them atomically.

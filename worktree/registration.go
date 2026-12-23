@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"go.kenn.io/kit/fslink"
+
+	"go.kenn.io/kwt/internal/utils"
 )
 
 type adminRegistration struct {
@@ -247,22 +248,16 @@ func readWorktreeAdminBacklink(adminDir string) (string, bool, error) {
 // pathKey preserves the existing inventory identity comparison; lock recipes
 // deliberately resolve paths separately.
 func pathKey(path string) string {
-	if absolute, err := filepath.Abs(path); err == nil {
-		path = absolute
-	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
-	path = filepath.Clean(path)
-	if runtime.GOOS == "windows" {
-		return strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
-	}
-	return path
+	return utils.PathKey(path)
 }
 
+// comparableWorktreePath resolves the nearest ancestor of path that can be
+// reached and keeps the rest as written, so a missing or unreadable folder on
+// the way does not hide where a path recorded through a symlink really lies.
 func comparableWorktreePath(path string) string {
-	if _, err := os.Stat(path); err == nil {
+	parent := filepath.Dir(path)
+	if _, err := os.Stat(path); err == nil || parent == path {
 		return pathKey(path)
 	}
-	return pathKey(filepath.Join(pathKey(filepath.Dir(path)), filepath.Base(path)))
+	return pathKey(filepath.Join(comparableWorktreePath(parent), filepath.Base(path)))
 }

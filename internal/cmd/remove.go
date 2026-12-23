@@ -60,6 +60,9 @@ By default, only the worktree directory is removed and the branch is preserved.
 Use -b flag to also delete the branch after removing the worktree.
 --force also stops the worktree's kwt session.
 
+Removal is refused, even with --force, when another worktree of the repository
+is inside the one being removed. Remove the inner worktree first.
+
 When run inside a git repository, shows worktrees for the current repository.
 When run outside a git repository, shows all worktrees from the configured base directory.
 Use -g flag to always show all worktrees from the base directory.`,
@@ -339,7 +342,7 @@ func removeLocalWorktree(
 	if err != nil {
 		return 0, fmt.Errorf("failed to resolve main repository: %w", err)
 	}
-	for _, wt := range toRemove {
+	for _, wt := range deepestFirst(toRemove) {
 		generation := wt.Generation
 		if conditions.generation.specified {
 			generation = conditions.generation.generation
@@ -371,6 +374,22 @@ func removeLocalWorktree(
 	}
 
 	return removed, failures.result()
+}
+
+// deepestFirst orders a selection so that a worktree inside another selected one
+// goes first. Removal refuses the outer worktree while the inner one exists.
+// Git can record paths through symlinks, so depth comes from the resolved path.
+// Global discovery never offers nested worktrees, so only local removal needs it.
+func deepestFirst(selection []models.Worktree) []models.Worktree {
+	depth := func(wt models.Worktree) int {
+		path := wt.Path
+		// Resolving the path of a stalled worktree could hang.
+		if !wt.Unreadable {
+			path = utils.CanonicalPath(path)
+		}
+		return strings.Count(filepath.ToSlash(path), "/")
+	}
+	return slices.SortedStableFunc(slices.Values(selection), func(a, b models.Worktree) int { return depth(b) - depth(a) })
 }
 
 func filterNonMainWorktrees(worktrees []models.Worktree) []models.Worktree {

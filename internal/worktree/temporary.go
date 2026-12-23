@@ -55,6 +55,7 @@ func CreateTemporary(ctx context.Context, g *git.Git, revision string) (*Tempora
 		},
 	})
 	if err != nil {
+		err = explainIsolatedCheckout(ctx, opts, "kwt exec --temp", err)
 		if c.result.Path != "" {
 			// Interrupted acquisition still needs to release the checkout it owns.
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

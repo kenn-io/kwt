@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -644,9 +647,9 @@ func TestSSHCopyUsesStructuredSFTPBatch(t *testing.T) {
 		got = append([]string(nil), arguments...)
 		batch, err := io.ReadAll(stdin)
 		require.NoError(t, err)
-		expectedSource := strings.NewReplacer(
-			`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`,
-		).Replace(filepath.Join(workingDirectory, `-kwt *[build]?`))
+		expectedSource := strings.ReplaceAll(
+			filepath.Join(workingDirectory, `-kwt *[build]?`), `\`, `\\`,
+		)
 		assert.Equal(t, "put \""+expectedSource+"\" \"C:/staging/kwt.exe; touch /tmp/pwn\"\n", string(batch))
 		return 0, true, nil
 	}
@@ -660,6 +663,55 @@ func TestSSHCopyUsesStructuredSFTPBatch(t *testing.T) {
 		"-b", "-", "runner@[2001:db8::8]",
 	}, got)
 	assert.Equal(t, int32(1), control.releases.Load())
+}
+
+func TestSFTPPutBatchCopiesLiteralFileNames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows file names cannot contain these characters")
+	}
+	sftp, err := exec.LookPath("sftp")
+	if err != nil {
+		t.Skip("sftp is not installed")
+	}
+	server := ""
+	for _, candidate := range []string{
+		"/usr/lib/openssh/sftp-server",
+		"/usr/libexec/openssh/sftp-server",
+		"/usr/libexec/sftp-server",
+		"/usr/lib/ssh/sftp-server",
+	} {
+		if _, err := os.Stat(candidate); err == nil {
+			server = candidate
+			break
+		}
+	}
+	if server == "" {
+		t.Skip("sftp-server is not installed")
+	}
+	names := []string{"[id].tsx", "a*b", "a?b", `a\b`, `a\[b`, `quo"te`, "sp ace"}
+	source, destination := t.TempDir(), t.TempDir()
+	var batch strings.Builder
+	for _, name := range names {
+		path := filepath.Join(source, name)
+		require.NoError(t, os.WriteFile(path, []byte(name), 0o600))
+		put, err := sftpPutBatch(path, filepath.Join(destination, name))
+		require.NoError(t, err)
+		batch.WriteString(put)
+	}
+	command := exec.CommandContext(t.Context(), sftp, "-b", "-", "-D", server)
+	command.Stdin = strings.NewReader(batch.String())
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+
+	entries, err := os.ReadDir(destination)
+	require.NoError(t, err)
+	assert.Len(t, entries, len(names))
+	for _, name := range names {
+		content, err := os.ReadFile(filepath.Join(destination, name))
+		if assert.NoError(t, err) {
+			assert.Equal(t, name, string(content))
+		}
+	}
 }
 
 func TestSSHExecJSONKeepsRemoteOutputUnmodifiedWhenReleaseFails(t *testing.T) {
