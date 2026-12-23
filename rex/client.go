@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -87,6 +88,9 @@ func dial(ctx context.Context, endpoint, path, protocol string) (*websocket.Conn
 	if err != nil {
 		return nil, err
 	}
+	// The endpoint names the server. A redirect would send terminal input and
+	// commands to another one.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	conn, resp, err := websocket.Dial(ctx, target, &websocket.DialOptions{
 		HTTPClient:   client,
 		Subprotocols: []string{protocol},
