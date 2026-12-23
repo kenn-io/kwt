@@ -69,11 +69,16 @@ Git hooks may re-enter inventory. Plain checkout uses the shared creation
 reservation, releasing the mutation lock while hooks run. Existing and remote
 branches use Kit's isolated checkout through a held shared scope.
 
-PR imports hold project claim, registry path lease, provenance lock, then
-repository mutation lock, in that order. Listing uses a short scope before
-import. Creation, identity finalization, and immediate rollback share the
-import scope; a failed provenance save reacquires the repository lock for
-conservative cleanup and must respect an active plain-creation reservation.
+PR imports hold project claim, registry path lease, then repository mutation
+lock, in that order. The provenance lock is machine-wide: take it only to
+reserve the import before fetching and to record it afterwards, never while
+fetching or waiting for the repository lock. The reservation carries the
+workspace's path and generation, so readers treat the checkout as protected as
+soon as it exists; a failed import withdraws it and restores the record it
+replaced. Listing uses a short scope before import. Creation, identity
+finalization, and immediate rollback share the import scope; a failed
+provenance save reacquires the repository lock for conservative cleanup and
+must respect an active plain-creation reservation.
 
 Inventory, generation guards, removal, and maintenance use the public
 `worktree` package. `internal/git.WorktreeRepository` supplies application

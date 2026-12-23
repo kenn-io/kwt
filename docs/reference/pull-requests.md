@@ -271,7 +271,9 @@ safety-critical endpoint and attachment policy.
 registered project name, or its absolute canonical main-repository path.
 Identity and unique-name matching take precedence over path matching; relative
 and symlinked path selectors are rejected. `--project` may be omitted when the
-command runs inside the desired repository. If a display name identifies
+command runs inside the desired repository. Import also requires that repository
+to be registered; otherwise it returns `repository_mismatch` with the
+`kwt projects add <path>` command to run. If a display name identifies
 multiple projects, kwt returns `repository_mismatch`; callers must use the
 repository identity or path. `--state` accepts `open`, `closed`, or `all` and
 defaults to `open`.
@@ -566,9 +568,10 @@ A new import returns:
 Repeating the same import returns the same shape and workspace with
 `"status": "already_imported"`. Provenance is stored in
 `$KWT_HOME/pull-requests.json` (or `~/.config/kwt/pull-requests.json`) and is
-updated under a cross-process file lock. The lock covers checking, fetching,
-creating, configuring, and recording, so concurrent imports converge on one
-workspace. A stale provenance record is not reported as imported when its Git
+updated under a cross-process file lock. Kwt holds that lock only to reserve the
+workspace before fetching and to record the result, so an import does not hold up
+kwt in other repositories. The project lifecycle fence covers the whole import,
+so concurrent imports converge on one workspace. A stale provenance record is not reported as imported when its Git
 worktree no longer exists. Existing imports require complete source provenance and matching project-clone,
 live worktree path, and worktree generation identities (or matching branch for
 legacy records without a generation) before `already_imported` is returned. Importing the same PR from another clone
@@ -622,7 +625,9 @@ example:
 |   12 | `unsupported_git_version`                      | Git is too old for isolated per-worktree push configuration.                                   |
 
 GitHub primary and secondary rate limits, including HTTP 429 responses, use
-`network_failure` with `retryable: true`.
+`network_failure` with `retryable: true`. So does a GitHub API request that takes
+longer than 30 seconds, or an import fetch in which Git reports no progress for
+two minutes. A large fetch that keeps progressing has no time limit.
 
 All diagnostics go to stderr. Consumers should parse stdout and branch on
 `error.code`; they never need to scrape CLI prose.
