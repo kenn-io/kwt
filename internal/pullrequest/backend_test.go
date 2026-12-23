@@ -92,6 +92,27 @@ func TestGitBackendCoordinatesCreationForResolvedWorkspacePath(t *testing.T) {
 	assert.False(t, guard.active)
 }
 
+func TestImportExplainsRefusedBaseDir(t *testing.T) {
+	repo, _ := newBackendRepo(t)
+	g := gitadapter.New(repo)
+	folder := filepath.Join(repo, ".git", "worktrees")
+	manager := worktree.New(g, &models.Config{
+		Worktree: models.WorktreeConfig{BaseDir: folder},
+	})
+	guard := func() (WorktreeCreationGuard, error) { return &recordingCreationGuard{}, nil }
+	backend := NewGitBackend(g, manager, testProject(), guard, "", nil)
+
+	_, acquireErr := backend.AcquireWorkspaceCreation(t.Context(), "pr-17")
+	_, importErr := backend.ImportPullRequest(t.Context(), PullRequest{}, "pr-17")
+
+	for _, err := range []error{acquireErr, importErr} {
+		shown := AsError(err, CodeWorkspaceCreation, "generic message")
+		assert.Equal(t, CodeWorkspaceCreation, shown.Code)
+		assert.Contains(t, shown.Message, "basedir")
+		assert.Contains(t, filepath.ToSlash(shown.Message), ".git/worktrees")
+	}
+}
+
 func configureTestPushTracking(
 	t *testing.T,
 	repo, branch, remote, remoteURL string,

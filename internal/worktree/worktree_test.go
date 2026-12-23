@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -1426,40 +1427,63 @@ func TestPreparePathResolvesRepositoryBaseDir(t *testing.T) {
 
 // Git deletes unknown folders in a Git directory's worktrees folder when it
 // prunes, and a bare repository's root is its Git directory.
-func TestPreparePathRejectsRelativeRepositoryBaseDirInsideGitDirectory(t *testing.T) {
-	root := t.TempDir()
+func TestPreparePathRejectsFolderGitPrunes(t *testing.T) {
+	// The common directory from Git has no symlinks or Windows short names.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	repo := filepath.Join(root, "repo")
 	bare := filepath.Join(root, "bare.git")
+	link := filepath.Join(root, "link")
+	require.NoError(t, os.MkdirAll(filepath.Join(bare, "worktrees"), 0o755))
+	checkoutGit := &mockGit{repoPath: repo}
+	bareGit := &mockGit{repoPath: bare, commonDir: bare}
 	for _, tc := range []struct {
-		name, baseDir string
-		git           *mockGit
+		name, global, repository, template, want string
+		git                                      *mockGit
 	}{
-		{"bare repository", "./worktrees", &mockGit{repoPath: bare, commonDir: bare}},
-		{"bare repository root", ".", &mockGit{repoPath: bare, commonDir: bare}},
-		{"Git directory of a checkout", ".git/worktrees", &mockGit{repoPath: repo}},
+		{name: "relative", repository: "./worktrees", git: bareGit},
+		{name: "absolute", repository: filepath.Join(bare, "worktrees"), git: bareGit},
+		{name: "global basedir", global: filepath.Join(bare, "worktrees"), git: bareGit},
+		{name: "naming template", repository: ".", template: "worktrees/{{.Branch}}", git: bareGit},
+		{name: "Git directory of a checkout", repository: ".git/worktrees", git: checkoutGit},
+		{name: "bare root", repository: ".", want: filepath.Join(bare, "topic"), git: bareGit},
+		{name: "beside bare root", repository: "../wt", want: filepath.Join(root, "wt", "topic"), git: bareGit},
+		{name: "similar name", repository: "./worktrees-mine", want: filepath.Join(bare, "worktrees-mine", "topic"), git: bareGit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manager := newMockManager(tc.git, &models.Config{
-				Worktree:           models.WorktreeConfig{BaseDir: filepath.Join(root, "global"), AutoMkdir: true},
-				Naming:             models.NamingConfig{Template: "{{.Branch}}"},
-				RepositorySettings: []models.RepositorySetting{{Repository: "**", BaseDir: tc.baseDir}},
+				Worktree: models.WorktreeConfig{
+					BaseDir: cmp.Or(tc.global, filepath.Join(root, "global")), AutoMkdir: true,
+				},
+				Naming:             models.NamingConfig{Template: cmp.Or(tc.template, "{{.Branch}}")},
+				RepositorySettings: []models.RepositorySetting{{Repository: "**", BaseDir: tc.repository}},
 			})
 
-			_, err := manager.PreparePath("", "topic")
+			got, err := manager.PreparePath("", "topic")
 
-			require.ErrorContains(t, err, "inside the Git directory")
-			assert.NoDirExists(t, bare)
+			if tc.want != "" {
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, got)
+				return
+			}
+			_, refused := errors.AsType[*PrunedFolderError](err)
+			require.True(t, refused, "got %v", err)
 			assert.NoDirExists(t, repo)
 		})
 	}
 
-	manager := newMockManager(&mockGit{repoPath: bare, commonDir: bare}, &models.Config{
-		Naming:             models.NamingConfig{Template: "{{.Branch}}"},
-		RepositorySettings: []models.RepositorySetting{{Repository: "**", BaseDir: "../siblings"}},
+	t.Run("symlink", func(t *testing.T) {
+		if err := os.Symlink(bare, link); err != nil {
+			t.Skipf("symlinks: %v", err)
+		}
+		manager := newMockManager(bareGit, &models.Config{
+			Worktree: models.WorktreeConfig{BaseDir: filepath.Join(link, "worktrees")},
+			Naming:   models.NamingConfig{Template: "{{.Branch}}"},
+		})
+		_, err := manager.PreparePath("", "topic")
+		_, refused := errors.AsType[*PrunedFolderError](err)
+		assert.True(t, refused, "got %v", err)
 	})
-	got, err := manager.PreparePath("", "topic")
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(root, "siblings", "topic"), got)
 }
 
 func TestPreparePathDoesNotExpandRepositoryLocalTemplateOutput(t *testing.T) {

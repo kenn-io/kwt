@@ -395,6 +395,17 @@ func (m *Manager) PreparePathForRepository(
 	return m.preparePath(customPath, branch, repoInfo)
 }
 
+// PrunedFolderError reports a configured path in the folder where Git keeps its
+// worktree records. `git worktree prune` deletes anything there that Git does
+// not recognize, including a checkout with uncommitted files.
+type PrunedFolderError struct {
+	Folder string
+}
+
+func (e *PrunedFolderError) Error() string {
+	return "change basedir in worktree or repository_settings: Git can delete worktrees in " + e.Folder
+}
+
 // preparePath resolves and prepares the worktree path, creating parent directories if needed.
 func (m *Manager) preparePath(
 	customPath, branch string, repoInfo *url.RepositoryInfo,
@@ -405,6 +416,9 @@ func (m *Manager) preparePath(
 		generatedPath, err := m.generateWorktreePathForRepository(branch, repoInfo)
 		if err != nil {
 			return "", fmt.Errorf("failed to generate worktree path: %w", err)
+		}
+		if err := m.rejectPrunedFolder(generatedPath); err != nil {
+			return "", err
 		}
 		path = generatedPath
 	}
@@ -483,9 +497,14 @@ func (m *Manager) generateWorktreePathForRepository(
 			return "", fmt.Errorf("failed to get repository path: %w", err)
 		}
 		if setting := findRepoSetting(m.config.RepositorySettings, repoRoot); setting != nil && setting.BaseDir != "" {
-			baseDir, err = m.resolveRepositoryBaseDir(repoRoot, setting.BaseDir)
+			baseDir, err = utils.ExpandPathReferences(setting.BaseDir)
 			if err != nil {
-				return "", err
+				return "", fmt.Errorf("failed to expand repository basedir: %w", err)
+			}
+			// Start at the main checkout, so the folder kwt runs in does not
+			// change where worktrees go.
+			if !filepath.IsAbs(baseDir) {
+				baseDir = filepath.Join(repoRoot, baseDir)
 			}
 		}
 	}
@@ -525,36 +544,20 @@ func (m *Manager) generateWorktreePathForRepository(
 	return path, ensurePathWithinBase(baseDir, path)
 }
 
-// resolveRepositoryBaseDir starts a relative repository setting at repoRoot, so
-// the folder kwt runs in does not change where worktrees go. It rejects a
-// relative path inside the Git directory: a bare repository's root is its Git
-// directory, and there `git worktree prune` deletes a worktrees folder's
-// contents that it does not recognize.
-func (m *Manager) resolveRepositoryBaseDir(repoRoot, configured string) (string, error) {
-	baseDir, err := utils.ExpandPathReferences(configured)
-	if err != nil {
-		return "", fmt.Errorf("failed to expand repository basedir: %w", err)
-	}
-	if filepath.IsAbs(baseDir) {
-		return baseDir, nil
-	}
-	baseDir = filepath.Join(repoRoot, baseDir)
-
+func (m *Manager) rejectPrunedFolder(path string) error {
 	commonDir, err := m.git.GetCommonDir()
 	if err != nil {
-		return "", fmt.Errorf("failed to check repository basedir: %w", err)
+		return fmt.Errorf("failed to check worktree path: %w", err)
 	}
-	resolved, err := resolveExistingPathPrefix(baseDir)
+	resolved, err := resolveExistingPathPrefix(path)
 	if err != nil {
-		return "", fmt.Errorf("failed to resolve repository basedir: %w", err)
+		return fmt.Errorf("failed to resolve worktree path: %w", err)
 	}
-	if utils.IsSameOrChildPath(resolved, commonDir) {
-		return "", fmt.Errorf(
-			"repository basedir %q resolves to %s, inside the Git directory %s, where Git can delete worktrees; set an absolute basedir or one outside the Git directory",
-			configured, baseDir, commonDir,
-		)
+	folder := filepath.Join(commonDir, "worktrees")
+	if utils.IsSameOrChildPath(resolved, folder) {
+		return &PrunedFolderError{Folder: folder}
 	}
-	return baseDir, nil
+	return nil
 }
 
 func encodeBranchForWorktreePath(branch string) string {
