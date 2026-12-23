@@ -283,8 +283,9 @@ output of that setup run. kwt keeps the log until you delete it.
 
 `copy_files` takes paths and glob patterns from the root of the primary checkout.
 A matching folder is copied with everything in it, so `*` and `.*` also bring
-whole folders such as `node_modules` or `.venv`. Copied files keep their
-executable bits. kwt prints a warning for a pattern that matches nothing and for
+whole folders such as `node_modules` or `.venv`. New files and folders get no
+more access than the originals, so a private file stays private, and executable
+bits are kept. kwt prints a warning for a pattern that matches nothing and for
 a match that is not a regular file, such as a named pipe. Wildcards and folder
 copies do not follow links to folders; name the link itself, as in
 `copy_files = ["shared-config"]`, to copy what it leads to. That works only for a
