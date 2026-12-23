@@ -32,5 +32,5 @@ func TestBranchesJSONListsAvailableCandidates(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &branches))
 	require.Len(t, branches, 1)
 	assert.Equal(t, "feature/ready", branches[0].Name)
-	assert.Equal(t, "feature/ready", branches[0].Source)
+	assert.Equal(t, "refs/heads/feature/ready", branches[0].Source)
 }

@@ -12,7 +12,9 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/lifecycle"
 	internalssh "go.kenn.io/kwt/internal/ssh"
 	"golang.org/x/term"
 )
@@ -79,14 +81,20 @@ func Execute() {
 	// Agent hooks and the Core command helper must not initialize config.
 	// The helper runs before the repository shell and must not read checkout
 	// configuration; an agent hook has a short lifecycle timeout.
-	// Global config initialization can wait on config.toml.lock, and a hook
-	// killed while waiting loses its state change, so the hook skips it.
-	// Folder browsing is read-only and must also skip initialization and migration.
+	// Folder browsing also works without the global config.
+	// A command group, not runnable until rejectUnknownSubcommands below, only
+	// prints help or an error.
 	if cmd, _, err := rootCmd.Find(os.Args[1:]); err == nil &&
-		(cmd == agentHookRunCmd || cmd == workspaceBrowseCmd || cmd == landCmd || sessionSkipsConfig(cmd) || isHerdrRunHelper(cmd)) {
+		(!cmd.Runnable() || cmd == agentHookRunCmd || cmd == workspaceBrowseCmd || cmd == landCmd || sessionSkipsConfig(cmd) || isHerdrRunHelper(cmd)) {
 		skipConfigInit = true
 	}
-	err := rootCmd.Execute()
+	rejectUnknownSubcommands(rootCmd)
+	// Dashboard actions run under their own contexts, so this never writes over
+	// its screen.
+	ctx := lifecycle.WithWaitNotice(context.Background(), func(waitingFor string) {
+		fmt.Fprintf(os.Stderr, "kwt: waiting for %s\n", waitingFor)
+	})
+	err := rootCmd.ExecuteContext(ctx)
 	exitCode := 0
 	if err != nil {
 		exitCode = 1
@@ -97,6 +105,29 @@ func Execute() {
 	}
 	if exitCode != 0 {
 		os.Exit(exitCode)
+	}
+}
+
+// rejectUnknownSubcommands makes each command group fail on a word that names
+// no subcommand. Cobra checks arguments only for runnable commands, and shows
+// help with exit 0 for the rest. Returning ErrHelp from Args keeps a bare group
+// showing help before any configuration check or trust prompt.
+func rejectUnknownSubcommands(root *cobra.Command) {
+	for _, group := range root.Commands() {
+		if group.Runnable() || !group.HasSubCommands() {
+			continue
+		}
+		validate := group.Args
+		if validate == nil {
+			validate = cobra.NoArgs
+		}
+		group.Args = func(cmd *cobra.Command, args []string) error {
+			if err := validate(cmd, args); err != nil {
+				return err
+			}
+			return pflag.ErrHelp
+		}
+		group.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
 	}
 }
 

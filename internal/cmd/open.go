@@ -90,9 +90,17 @@ Add --pane inside tmux to split the current pane and open a shell in the worktre
 	// Isolation: open must not merge the caller's cwd .kwt.toml. Skipping the
 	// root cwd merge keeps the global config pristine while still
 	// propagating global config initialization failures.
-	PersistentPreRunE: func(cmd *cobra.Command, args []string) error { return requireConfigInitialization() },
-	Args:              cobra.MaximumNArgs(1),
-	RunE:              runOpen,
+	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		return openFailure(cmd, requireConfigInitialization())
+	},
+	Args: func(cmd *cobra.Command, args []string) error {
+		return openInvalidRequest(cmd, maximumOneSelector(cmd, args))
+	},
+	// Cobra checks flag groups after this and prints no JSON.
+	PreRunE: func(cmd *cobra.Command, args []string) error {
+		return openInvalidRequest(cmd, cmd.ValidateFlagGroups())
+	},
+	RunE: runOpen,
 }
 
 func init() {
@@ -116,6 +124,29 @@ func init() {
 	openCmd.Flags().StringVar(&openExpectedSession, "expected-session", "", "require this exact tmux session identity before opening")
 	openCmd.MarkFlagsMutuallyExclusive("layout", "select-layout")
 	openCmd.MarkFlagsMutuallyExclusive("start-session", "select-layout")
+	openCmd.SetFlagErrorFunc(openInvalidRequest)
+}
+
+// openFailure prints err in the shared JSON error form when --json was
+// requested. Every failure exits 1.
+func openFailure(cmd *cobra.Command, err error) error {
+	if err == nil || !inspectionJSONRequested(openJSON) {
+		return err
+	}
+	descriptor := service.Descriptor{Code: service.Internal, Message: err.Error()}
+	if typed, ok := errors.AsType[*service.Error](err); ok {
+		descriptor = typed.Descriptor
+	}
+	failure := writeCommandFailure(cmd, descriptor, 1, true, "open")
+	failure.cause = err
+	return failure
+}
+
+func openInvalidRequest(cmd *cobra.Command, err error) error {
+	if err == nil {
+		return nil
+	}
+	return openFailure(cmd, service.NewError(service.InvalidRequest, err.Error(), false, nil, err))
 }
 
 // openPaneWorkspaceFlags configure a workspace session, which pane mode does
@@ -123,9 +154,9 @@ func init() {
 var openPaneWorkspaceFlags = []string{"layout", "select-layout", "start-session", "json", "expected-repository", "expected-registration", "expected-generation", "expected-session"}
 
 func runOpen(cmd *cobra.Command, args []string) error {
-	return ExecuteWithContext(false, func(ctx *CommandContext) error {
+	return openFailure(cmd, ExecuteWithContext(false, func(ctx *CommandContext) error {
 		return runOpenWithContext(cmd, args, ctx)
-	})(cmd, args)
+	})(cmd, args))
 }
 
 func runOpenWithContext(
@@ -136,13 +167,14 @@ func runOpenWithContext(
 	if openPaneMode {
 		for _, flag := range openPaneWorkspaceFlags {
 			if commandFlagChanged(cmd, flag) {
-				return fmt.Errorf("--pane cannot be used with --%s", flag)
+				return service.NewError(service.InvalidRequest,
+					fmt.Sprintf("--pane cannot be used with --%s", flag), false, nil, nil)
 			}
 		}
 		return runOpenPane(commandContext(cmd), ctx, args, openAgent, commandFlagChanged(cmd, "agent"))
 	}
 	if commandFlagChanged(cmd, "agent") {
-		return fmt.Errorf("--agent requires --pane")
+		return service.NewError(service.InvalidRequest, "--agent requires --pane", false, nil, nil)
 	}
 	guardedOpen, err := validateExpectedOpenFlags(cmd, args)
 	if err != nil {
@@ -151,8 +183,13 @@ func runOpenWithContext(
 	if err := tmux.ValidateLayouts(ctx.Config.Layouts, ctx.Config.Agents); err != nil {
 		return err
 	}
+	if openLayout != "" && openLayout != tmux.BlankLayoutName {
+		if _, err := tmux.FindPreset(ctx.Config.Layouts, openLayout); err != nil {
+			return service.NewError(service.InvalidRequest, err.Error(), false, nil, err)
+		}
+	}
 	if err := validateOpenOutputMode(args, openStartSession, openJSON); err != nil {
-		return err
+		return service.NewError(service.InvalidRequest, err.Error(), false, nil, err)
 	}
 	finder := ctx.GetGlobalFinder()
 	selectLayout := func(layouts []models.Layout) (models.Layout, error) {
@@ -372,11 +409,12 @@ func resolveOpenWorktree(
 			ctx.Config.Projects,
 		)
 		if err != nil {
-			return nil, requestedPath, fmt.Errorf(
-				"could not resolve worktree %s: %w",
-				requestedPath,
-				err,
-			)
+			err = fmt.Errorf("could not resolve worktree %s: %w", requestedPath, err)
+			_, statErr := os.Stat(requestedPath)
+			if errors.Is(statErr, os.ErrNotExist) || errors.Is(err, discovery.ErrNotWorktreeRoot) || shared.IsCheckoutAbsent(err) {
+				err = service.NewError(service.NotFound, err.Error(), false, nil, err)
+			}
+			return nil, requestedPath, err
 		}
 		return entry, requestedPath, nil
 	}
@@ -423,25 +461,19 @@ func resolveOpenWorktree(
 		case 1:
 			entry = matches[0]
 		default:
-			selected, selectErr := finder.SelectWorktree(
-				discovery.ConvertToWorktreeModels(matches, true),
+			selected, selectErr := chooseWorktree(
+				finder, requestedPath, discovery.ConvertToWorktreeModels(matches, true),
 			)
 			if selectErr != nil {
-				return nil, requestedPath, fmt.Errorf(
-					"selection cancelled: %w",
-					selectErr,
-				)
+				return nil, requestedPath, selectErr
 			}
 			entry = findEntryByPath(matches, selected.Path)
 		}
 	} else {
 		worktrees := discovery.ConvertToWorktreeModels(entries, false)
-		selected, selectErr := finder.SelectWorktree(worktrees)
+		selected, selectErr := chooseWorktree(finder, "", worktrees)
 		if selectErr != nil {
-			return nil, requestedPath, fmt.Errorf(
-				"selection cancelled: %w",
-				selectErr,
-			)
+			return nil, requestedPath, selectErr
 		}
 		requestedPath = selected.Path
 		entry = findEntryByPath(entries, requestedPath)
@@ -731,22 +763,41 @@ func openSelectedDirectoryWorkspaceWithResult(
 	protectedNames := credentials.ProtectedNames(ctx.Config)
 	restoreSaved := shouldLoadTargetDefault(openLayout, openSelectLayout)
 	runner := newOpenWorkspaceRunner(ctx.Config, protectedNames, restoreSaved)
+	sessionChanged := func(cause error) error {
+		return service.NewError(service.RegistrationChanged,
+			"directory workspace session changed before it was opened",
+			true, nil, cause)
+	}
 	var endpoint workspaceRuntime.Endpoint
-	err = runDirectorySessionEstablishment(commandCtx, ctx.Config, workspace.Path, func(containingGeneration string) error {
-		var establishErr error
-		endpoint, establishErr = runner.EstablishDirectory(
-			commandCtx, tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path),
-			openExpectedSession, workspace.Path, containingGeneration, layout,
-		)
-		if errors.Is(establishErr, workspaceRuntime.ErrSessionChanged) {
-			return service.NewError(service.RegistrationChanged,
-				"directory workspace session changed before it was opened",
-				true, nil, establishErr)
+	existing, err := openWithoutDirectory(workspace.Path, func() (*workspaceRuntime.Endpoint, error) {
+		if !sessions[0].Live {
+			return nil, nil
 		}
-		return establishErr
+		if openExpectedSession != "" && sessions[0].Endpoint.SessionName != openExpectedSession {
+			return nil, sessionChanged(nil)
+		}
+		return &sessions[0].Endpoint, nil
 	})
 	if err != nil {
 		return err
+	}
+	if existing != nil {
+		endpoint = *existing
+	} else {
+		err = runDirectorySessionEstablishment(commandCtx, ctx.Config, workspace.Path, func(containingGeneration string) error {
+			var establishErr error
+			endpoint, establishErr = runner.EstablishDirectory(
+				commandCtx, tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path),
+				openExpectedSession, workspace.Path, containingGeneration, layout,
+			)
+			if errors.Is(establishErr, workspaceRuntime.ErrSessionChanged) {
+				return sessionChanged(establishErr)
+			}
+			return establishErr
+		})
+		if err != nil {
+			return err
+		}
 	}
 	if startSession {
 		if onEstablished != nil {

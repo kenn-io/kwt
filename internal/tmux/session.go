@@ -29,6 +29,9 @@ type SessionOptions struct {
 	Identifier string
 	WorkingDir string
 	Command    string
+	// KeepOnExit keeps the session, with its output and exit status, after
+	// Command ends.
+	KeepOnExit bool
 	Metadata   map[string]string
 }
 
@@ -75,6 +78,9 @@ func MatchesWorkspaceSessionName(
 	previousRaw := previousWorkspaceSessionNameRaw(info, branch, worktreePath)
 	return name == sanitizeTmuxName(currentRaw) ||
 		name == sanitizeTmuxName(previousRaw) ||
+		// compat(kag1): pre-hash tmux session names
+		name == sanitizeTmuxNameBeforeHashNormalization(currentRaw) ||
+		name == sanitizeTmuxNameBeforeHashNormalization(previousRaw) ||
 		// compat(kag1): pre-dollar tmux session names
 		name == sanitizeTmuxNameBeforeDollarNormalization(currentRaw) ||
 		name == sanitizeTmuxNameBeforeDollarNormalization(previousRaw)
@@ -124,8 +130,15 @@ func IsKWTWorktreeSessionName(name string) bool {
 // sanitizeTmuxName replaces characters that are disallowed or not preserved
 // consistently in tmux session names, plus path separators and whitespace,
 // with '-'. tmux 3.4 rewrites '$' during new-session, which makes later
-// commands unable to target the requested spelling.
+// commands unable to target the requested spelling. new-session also expands
+// '#' as format syntax, so "#P" would become a pane number.
 func sanitizeTmuxName(s string) string {
+	return strings.ReplaceAll(sanitizeTmuxNameBeforeHashNormalization(s), "#", "-")
+}
+
+// compat(kag1): pre-hash tmux session names. A protected pull-request record
+// keeps the name its session was created with, which must still verify.
+func sanitizeTmuxNameBeforeHashNormalization(s string) string {
 	return strings.NewReplacer(
 		".", "-", ":", "-", "$", "-", "/", "-", " ", "-", "\t", "-",
 	).Replace(s)

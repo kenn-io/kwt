@@ -91,7 +91,7 @@ func TestCopyFilesWithGlob(t *testing.T) {
 			}
 
 			fs := filesystem.NewStandardFileSystem()
-			errs := CopyFilesWithGlob(fs, srcDir, dstDir, tt.patterns)
+			errs := CopyFilesWithGlob(fs, srcDir, dstDir, tt.patterns, CopyProtection{})
 			if len(errs) != 0 {
 				t.Errorf("expected no errors, got %v", errs)
 			}
@@ -143,7 +143,7 @@ func TestCopyFilesStayInsideDestination(t *testing.T) {
 			}
 			require.NoError(t, os.Symlink(target, filepath.Join(dst, tc.link)))
 
-			errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"alias/*"})
+			errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"alias/*"}, CopyProtection{})
 			if tc.inside {
 				require.Empty(t, errs)
 				got, err := os.ReadFile(filepath.Join(dst, "real", "file"))

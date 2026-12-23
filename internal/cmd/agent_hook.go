@@ -44,9 +44,6 @@ Herdr Core.`,
 	// working directory, so skip the root config check and project merge.
 	// Execute also skips config initialization for the run subcommand.
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		return cmd.Help()
-	},
 }
 
 var agentHookInstallCmd = &cobra.Command{

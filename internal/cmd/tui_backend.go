@@ -106,6 +106,20 @@ func (*tuiRemovalRefreshRequiredError) RefreshRequired() bool {
 	return true
 }
 
+type createdWithSetupProblemsError struct {
+	branch   string
+	problems []string
+}
+
+func (e *createdWithSetupProblemsError) Error() string {
+	// The dashboard shows errors on one line; setup commands can span several.
+	return fmt.Sprintf(
+		"created %s, but its setup had problems: %s",
+		e.branch, strings.Join(strings.Fields(strings.Join(e.problems, "; ")), " "),
+	)
+}
+func (*createdWithSetupProblemsError) RefreshRequired() bool { return true }
+
 func newTUIBackend(cfg *models.Config) *tuiBackend {
 	launchDir, _ := os.Getwd()
 	return newTUIBackendWithLaunchDir(cfg, launchDir)
@@ -1001,24 +1015,14 @@ func (b *tuiBackend) upsertProject(project models.Project) {
 		return
 	}
 	for i := range b.cfg.Projects {
-		if sameRegisteredProject(b.cfg.Projects[i], project) {
+		// A project row represents one local checkout. Matching paths share a
+		// registry slot so path-fallback identities can be upgraded to remotes.
+		if existing := b.cfg.Projects[i].Path; existing != "" && samePath(existing, project.Path) {
 			b.cfg.Projects[i] = project
 			return
 		}
 	}
 	b.cfg.Projects = append(b.cfg.Projects, project)
-}
-
-func sameRegisteredProject(a, b models.Project) bool {
-	// A project row represents one local checkout. Matching paths should share
-	// a registry slot so path-fallback identities can be upgraded to remotes.
-	if a.Path != "" && b.Path != "" && samePath(a.Path, b.Path) {
-		return true
-	}
-	if a.Repository != "" && b.Repository != "" {
-		return equalRepositoryIdentity(a.Repository, b.Repository)
-	}
-	return false
 }
 
 func reusableExistingProject(existing, discovered models.Project) (models.Project, bool) {
@@ -1425,6 +1429,8 @@ func (b *tuiBackend) CreateWorktree(
 	if err != nil {
 		return "", err
 	}
+	var setupProblems []string
+	manager.QuietSetup(func(message string) { setupProblems = append(setupProblems, message) })
 	var path string
 	err = b.runProjectOperation(ctx, row.Entry.Path, false, nil, func() error {
 		opts := worktree.CreateOptions{Branch: branch, NewBranch: source == ""}
@@ -1439,6 +1445,9 @@ func (b *tuiBackend) CreateWorktree(
 		return "", err
 	}
 	publishTUIFleetBestEffort(ctx, b.cfg)
+	if len(setupProblems) > 0 {
+		return path, &createdWithSetupProblemsError{branch: branch, problems: setupProblems}
+	}
 	return path, nil
 }
 
@@ -1774,7 +1783,7 @@ func (b *tuiBackend) prepareRemoval(
 		request: kwt.RemovalRequest{
 			RepositoryPath: repoRoot,
 			Path:           row.Entry.Path, ExpectedGeneration: generation,
-			ExpectedBranch: branch, ExpectedHead: head, Force: force,
+			ExpectedBranch: branch, ExpectedHead: head, DiscardChanges: force,
 		},
 		row: row, endpointRequest: removalEndpointRequest(row), config: cfg,
 		remove: removeWorktree, liveEndpoints: liveEndpoints,
@@ -1818,14 +1827,23 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 		if dirtyConflict {
 			removalErr = errors.New("worktree has uncommitted changes")
 		}
+		removalErr = explainRemovalRefusal(ctx, removalErr, operation.endpointRequest, operation.liveEndpoints)
 		if refreshRequired {
 			return &tuiRemovalRefreshRequiredError{err: removalErr}
 		}
 		return removalErr
 	}
 
+	joinedErr := errors.Join(removalErr, operation.stopSessions(ctx))
 	publishTUIFleetBestEffort(ctx, operation.config)
+	if joinedErr != nil && result.WorktreeRemoved {
+		return &removedWorktreeCleanupError{err: joinedErr}
+	}
+	return joinedErr
+}
 
+// stopSessions stops every session that belongs to the removed worktree.
+func (operation tuiRemovalOperation) stopSessions(ctx context.Context) error {
 	endpoints, cleanupErr := removalEndpointsWith(ctx, operation.row, operation.endpointRequest, operation.liveEndpoints)
 	for _, endpoint := range endpoints {
 		var err error
@@ -1842,11 +1860,7 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 			))
 		}
 	}
-	joinedErr := errors.Join(removalErr, cleanupErr)
-	if joinedErr != nil && result.WorktreeRemoved {
-		return &removedWorktreeCleanupError{err: joinedErr}
-	}
-	return joinedErr
+	return cleanupErr
 }
 
 func removalEndpointRequest(row dashboard.Row) workspaceRuntime.Request {
@@ -2063,6 +2077,7 @@ func (b *tuiBackend) KillSession(row dashboard.Row) error {
 	b.mu.Lock()
 	cleanupEndpoint := b.cleanupEndpoint
 	killProtectedEndpoint := b.killProtectedEndpoint
+	sessions := b.workspaceSessions
 	b.mu.Unlock()
 	request, err := killEndpointRequest(row)
 	if err != nil {
@@ -2075,7 +2090,14 @@ func (b *tuiBackend) KillSession(row dashboard.Row) error {
 	if row.Entry != nil && row.Entry.Protected && endpoint.SocketName != "" {
 		return killProtectedEndpoint(context.Background(), endpoint, request)
 	}
-	return cleanupEndpoint(context.Background(), endpoint, request)
+	kill := func() error { return cleanupEndpoint(context.Background(), endpoint, request) }
+	if endpoint.IsCore() {
+		return kill()
+	}
+	inspect := func() (tmux.SessionInstance, error) {
+		return sessions.InspectTmuxSession(context.Background(), endpoint)
+	}
+	return killAndForgetSession(context.Background(), endpoint.SocketName, inspect, kill, b.reportTmuxDiagnostic)
 }
 
 func killEndpointRequest(row dashboard.Row) (workspaceRuntime.Request, error) {
@@ -2254,6 +2276,19 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 			return workspaceRuntime.Endpoint{}, err
 		}
 		var endpoint workspaceRuntime.Endpoint
+		existing, err := openWithoutDirectory(rowPaneRoot(row), func() (*workspaceRuntime.Endpoint, error) {
+			live, err := b.resolveLive(ctx, workspaceRuntime.Request{SessionName: sessionName, WorkspacePath: rowPaneRoot(row)})
+			if err != nil {
+				return nil, nil
+			}
+			return &live, nil
+		})
+		if err != nil {
+			return workspaceRuntime.Endpoint{}, err
+		}
+		if existing != nil {
+			return *existing, nil
+		}
 		err = runDirectorySessionEstablishment(ctx, b.cfg, rowPaneRoot(row), func(containingGeneration string) error {
 			var establishErr error
 			endpoint, establishErr = b.ensureDirectory(ctx, sessionName, rowPaneRoot(row), containingGeneration, layout)

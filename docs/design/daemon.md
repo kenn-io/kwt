@@ -51,7 +51,7 @@ enforce the refresh timeout even when an underlying source load ignores context
 cancellation, so a stalled refresh fails with `inventory_timeout` and lets later
 requests start fresh.
 
-The API schema is `1.12.0`. It exposes authenticated status, graceful shutdown,
+The API schema is `1.13.0`. It exposes authenticated status, graceful shutdown,
 worktree inventory, repository-config approval, guarded worktree and project
 removal, operation events, and SSH route and lease lifecycle under `/api/v1`.
 It exposes proof-capable liveness at `/api/ping` and credential-free OpenAPI at

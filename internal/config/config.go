@@ -14,7 +14,6 @@ import (
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 	worktreetemplate "go.kenn.io/kwt/internal/template"
-	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
@@ -29,6 +28,9 @@ const (
 
 	// DefaultNamingTemplate is the starter naming template used for new global configs.
 	DefaultNamingTemplate = "{{.FullPath}}/{{.Branch}}"
+
+	// encodedEmptyList is an empty registry as an older kwt could store it.
+	encodedEmptyList = "[]"
 
 	legacyDefaultNamingTemplate = "{{.Host}}/{{.Owner}}/{{.Repository}}/{{.Branch}}"
 )
@@ -54,10 +56,14 @@ func applyGlobalDefaults(target *viper.Viper) {
 	target.SetDefault("ui.icons", true)
 	target.SetDefault("ui.tilde_home", true)
 	target.SetDefault("naming.template", DefaultNamingTemplate)
-	target.SetDefault("naming.sanitize_chars", map[string]string{
+	target.SetDefault(sanitizeCharsKey, map[string]string{
 		"/": "-",
 		":": "-",
 	})
+	for name, command := range defaultAgents() {
+		target.SetDefault("agents."+name, command)
+	}
+	target.SetDefault("layouts.auto_launch_on_add", true)
 }
 
 // CanonicalHome returns the absolute, symlink-resolved kwt home. Init must
@@ -85,19 +91,7 @@ func EnsureHome() (string, error) {
 
 // getConfigDir returns the configuration directory path.
 func getConfigDir() string {
-	if kwtHome := os.Getenv("KWT_HOME"); kwtHome != "" {
-		if expanded, err := utils.ExpandPath(kwtHome); err == nil {
-			return expanded
-		}
-		return kwtHome
-	}
-
-	home, err := os.UserHomeDir()
-	if err != nil {
-		// Fallback to current directory if home is not available
-		return filepath.Join(".", ".config", "kwt")
-	}
-	return filepath.Join(home, ".config", "kwt")
+	return utils.KWTHome()
 }
 
 // getLocalConfigPath returns the path to the local config file if it exists.
@@ -175,9 +169,8 @@ func mergeLocalConfig(store *TrustStore, prompter TrustPrompter, interactive boo
 		}
 	}
 
-	localViper := viper.New()
-	localViper.SetConfigType(configType)
-	if err := localViper.ReadConfig(bytes.NewReader(data)); err != nil {
+	localViper, err := newLocalViper(data)
+	if err != nil {
 		return fmt.Errorf("parse local config %s: %w", absPath, err)
 	}
 	if err := resolveTargetLocalPaths(
@@ -215,7 +208,7 @@ func mergeLocalConfig(store *TrustStore, prompter TrustPrompter, interactive boo
 		case key == "ssh" || strings.HasPrefix(key, "ssh."):
 			fmt.Fprintf(os.Stderr, "kwt: ignoring %q in %s: SSH settings are global-only\n", key, absPath)
 		default:
-			viper.Set(key, localViper.Get(key))
+			viper.Set(key, localSetting(viper.GetViper(), localViper, key))
 		}
 	}
 
@@ -284,80 +277,15 @@ func repositorySettingMergeKey(repository string) string {
 	return utils.CanonicalPath(expanded)
 }
 
-// Init initializes the configuration system, creating default config if needed.
+// Init loads the global configuration. It never writes config.toml: defaults
+// apply in memory, and a missing file reads as the starter config.
 func Init() error {
 	configDir := getConfigDir()
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
-	configPath := filepath.Join(configDir, configName+"."+configType)
-
-	viper.SetConfigName(configName)
-	viper.SetConfigType(configType)
-	viper.AddConfigPath(configDir)
-
 	applyGlobalDefaults(viper.GetViper())
-
-	if err := viper.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
-			if _, err := (globalConfigStore{path: configPath}).ensure(defaultConfigTOML()); err != nil {
-				return fmt.Errorf("failed to create config file: %w", err)
-			}
-			if err := viper.ReadInConfig(); err != nil {
-				return fmt.Errorf("failed to read created config: %w", err)
-			}
-		} else {
-			return fmt.Errorf("failed to read config: %w", err)
-		}
-	}
-
-	migrated, err := backfillWorkspaceConfig(configPath)
-	if err != nil {
-		return fmt.Errorf("failed to migrate workspace config: %w", err)
-	}
-	if migrated {
-		if err := viper.ReadInConfig(); err != nil {
-			return fmt.Errorf("failed to read migrated config: %w", err)
-		}
-	}
-
-	return nil
-}
-
-func backfillWorkspaceConfig(configPath string) (bool, error) {
-	return (globalConfigStore{path: configPath}).mutate(
-		func(globalViper *viper.Viper) (bool, error) {
-			migrated := false
-			if projects, ok := globalViper.Get("projects").(string); ok && projects == "[]" {
-				globalViper.Set("projects", []map[string]any{})
-				migrated = true
-			}
-			agents := globalViper.GetStringMapString("agents")
-			if agents == nil {
-				agents = make(map[string]string)
-			}
-			for name, command := range defaultAgents() {
-				if strings.TrimSpace(agents[name]) == "" {
-					agents[name] = command
-					migrated = true
-				}
-			}
-			if migrated {
-				globalViper.Set("agents", agents)
-			}
-
-			if strings.TrimSpace(globalViper.GetString("naming.template")) == legacyDefaultNamingTemplate {
-				globalViper.Set("naming.template", DefaultNamingTemplate)
-				migrated = true
-			}
-
-			if !globalViper.IsSet("layouts.auto_launch_on_add") {
-				globalViper.Set("layouts.auto_launch_on_add", true)
-				migrated = true
-			}
-			return migrated, nil
-		},
-	)
+	return readGlobalInto(viper.GetViper(), filepath.Join(configDir, configName+"."+configType))
 }
 
 func defaultConfigTOML() string {
@@ -396,9 +324,6 @@ claude = "claude"
 roborev = "roborev tui"
 
 [layouts]
-# Unset (or "none") launches a blank single-pane session.
-# Set to a preset name below to launch that layout by default.
-# default = "quad"
 auto_launch_on_add = true
 
 [[layouts.presets]]
@@ -560,9 +485,8 @@ func loadForTarget(
 			if !trusted {
 				fmt.Fprintf(os.Stderr, "kwt: skipping untrusted target config %s (non-interactive)\n", absPath)
 			} else {
-				local := viper.New()
-				local.SetConfigType(configType)
-				if parseErr := local.ReadConfig(bytes.NewReader(data)); parseErr != nil {
+				local, parseErr := newLocalViper(data)
+				if parseErr != nil {
 					return nil, fmt.Errorf("parse target config %s: %w", absPath, parseErr)
 				}
 				if pathErr := resolveTargetLocalPaths(local, repoRoot); pathErr != nil {
@@ -583,7 +507,7 @@ func loadForTarget(
 						key == "ssh" || strings.HasPrefix(key, "ssh."):
 						continue
 					default:
-						target.Set(key, local.Get(key))
+						target.Set(key, localSetting(target, local, key))
 					}
 				}
 			}
@@ -829,9 +753,13 @@ func LoadGlobalSnapshotAtWithExpansion(
 	expandPath func(string) (string, error),
 ) (*GlobalSnapshot, error) {
 	configPath := filepath.Join(home, configName+"."+configType)
-	globalViper, err := readGlobalViper(configPath)
+	data, err := readGlobalData(configPath)
 	if err != nil {
 		return nil, err
+	}
+	globalViper := viper.New()
+	if err := loadGlobalSettings(globalViper, data); err != nil {
+		return nil, fmt.Errorf("failed to read config %s: %w", configPath, err)
 	}
 	applyGlobalDefaults(globalViper)
 
@@ -854,7 +782,11 @@ func LoadGlobalSnapshotAtWithExpansion(
 	}
 
 	projects := make([]ProjectRegistration, len(persisted.Projects))
-	rawProjects, err := rawProjectEntries(globalViper)
+	document, err := parseConfigDocument(data)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read config %s: %w", configPath, err)
+	}
+	rawProjects, err := document.entries("projects")
 	if err != nil {
 		return nil, err
 	}
@@ -908,22 +840,15 @@ func compareAndSwapProjectAt(
 	var projects []map[string]any
 	configPath := filepath.Join(home, configName+"."+configType)
 	changed, err := (globalConfigStore{path: configPath}).mutate(
-		func(globalViper *viper.Viper) (bool, error) {
+		func(document configDocument) (bool, error) {
 			var err error
-			projects, err = rawProjectEntries(globalViper)
+			projects, err = document.entries("projects")
 			if err != nil {
 				return false, err
 			}
 			var persisted []models.Project
-			if err := globalViper.UnmarshalKey("projects", &persisted); err != nil {
+			if err := mapstructure.WeakDecode(projects, &persisted); err != nil {
 				return false, fmt.Errorf("failed to read projects: %w", err)
-			}
-			if len(persisted) != len(projects) {
-				return false, fmt.Errorf(
-					"global project representations disagree: %d typed, %d raw",
-					len(persisted),
-					len(projects),
-				)
 			}
 			match := -1
 			matches := 0
@@ -949,8 +874,7 @@ func compareAndSwapProjectAt(
 				}
 				projects[match] = updateRawProject(projects[match], *copiedReplacement)
 			}
-			globalViper.Set("projects", projects)
-			return true, nil
+			return true, document.Set("projects", projects)
 		},
 	)
 	if err != nil {
@@ -960,14 +884,6 @@ func compareAndSwapProjectAt(
 		viper.Set("projects", projects)
 	}
 	return changed, nil
-}
-
-func rawProjectEntries(source *viper.Viper) ([]map[string]any, error) {
-	var projects []map[string]any
-	if err := source.UnmarshalKey("projects", &projects); err != nil {
-		return nil, fmt.Errorf("failed to read raw projects: %w", err)
-	}
-	return projects, nil
 }
 
 func cloneStringMap(source map[string]any) map[string]any {
@@ -1027,18 +943,12 @@ func expandConfigPathsWith(
 			if resolved, err := filepath.EvalSymlinks(expandedPath); err == nil {
 				expandedPath = resolved
 			}
-			cfg.RepositorySettings[i].Repository = expandedPath
+			cfg.RepositorySettings[i].Repository = utils.StoredPath(expandedPath)
 		}
 
-		// BaseDir is a destination path (not compared against git-derived paths),
-		// so symlink resolution is not needed here.
-		if baseDir := cfg.RepositorySettings[i].BaseDir; baseDir != "" {
-			expanded, err := expandPath(baseDir)
-			if err != nil {
-				return fmt.Errorf("failed to expand repository basedir: %w", err)
-			}
-			cfg.RepositorySettings[i].BaseDir = expanded
-		}
+		// BaseDir stays as written. A relative value starts at the main
+		// checkout, which only the worktree manager knows: Repository may be a
+		// glob that matches many repositories.
 	}
 	for i := range cfg.Projects {
 		path := cfg.Projects[i].Path
@@ -1106,33 +1016,23 @@ func RegisterProjectWithIdentity(project models.Project) (RegisteredProjectIdent
 	var registered RegisteredProjectIdentity
 	configPath := filepath.Join(getConfigDir(), configName+"."+configType)
 	if _, err := (globalConfigStore{path: configPath}).mutate(
-		func(globalViper *viper.Viper) (bool, error) {
-			var persisted []models.Project
-			if err := globalViper.UnmarshalKey("projects", &persisted); err != nil {
-				return false, fmt.Errorf("failed to read projects: %w", err)
-			}
+		func(document configDocument) (bool, error) {
 			var err error
-			projects, err = rawProjectEntries(globalViper)
+			projects, err = document.entries("projects")
 			if err != nil {
 				return false, err
 			}
-			if len(projects) != len(persisted) {
-				return false, fmt.Errorf(
-					"project representations disagree: %d typed, %d raw",
-					len(persisted), len(projects),
-				)
+			var persisted []models.Project
+			if err := mapstructure.WeakDecode(projects, &persisted); err != nil {
+				return false, fmt.Errorf("failed to read projects: %w", err)
 			}
-			updated := false
-			updatedIndex := -1
-			for i := range persisted {
-				if sameProject(persisted[i], project) {
-					projects[i] = updateRawProject(projects[i], project)
-					updated = true
-					updatedIndex = i
-					break
-				}
+			updatedIndex, err := registrationToUpdate(persisted, project)
+			if err != nil {
+				return false, err
 			}
-			if !updated {
+			if updatedIndex >= 0 {
+				projects[updatedIndex] = updateRawProject(projects[updatedIndex], project)
+			} else {
 				projects = append(projects, updateRawProject(nil, project))
 				updatedIndex = len(projects) - 1
 			}
@@ -1145,8 +1045,7 @@ func RegisterProjectWithIdentity(project models.Project) (RegisteredProjectIdent
 				return false, fingerprintErr
 			}
 			registered = RegisteredProjectIdentity{Project: project, Fingerprint: fingerprint}
-			globalViper.Set("projects", projects)
-			return true, nil
+			return true, document.Set("projects", projects)
 		},
 	); err != nil {
 		return RegisteredProjectIdentity{}, err
@@ -1158,10 +1057,10 @@ func RegisterProjectWithIdentity(project models.Project) (RegisteredProjectIdent
 
 func updateRawProject(raw map[string]any, project models.Project) map[string]any {
 	updated := cloneStringMap(raw)
-	updated["repository"] = project.Repository
-	updated["name"] = project.Name
-	updated["path"] = project.Path
-	updated["last_touched"] = project.LastTouched
+	updated[spelling(updated, "repository")] = project.Repository
+	updated[spelling(updated, "name")] = project.Name
+	updated[spelling(updated, "path")] = project.Path
+	updated[spelling(updated, "last_touched")] = project.LastTouched
 	return updated
 }
 
@@ -1176,24 +1075,24 @@ func normalizeProjectPath(path string) (string, error) {
 	return expanded, nil
 }
 
-func sameProject(existing, next models.Project) bool {
-	if sameProjectPath(existing.Path, next.Path) {
-		return true
-	}
-	if existing.Repository != "" && next.Repository != "" {
-		existingIdentity, existingOK := repositoryurl.CanonicalRepositoryIdentity(
-			existing.Repository,
-		)
-		nextIdentity, nextOK := repositoryurl.CanonicalRepositoryIdentity(
-			next.Repository,
-		)
-		if existingOK && nextOK {
-			return repositoryurl.FoldRepositoryIdentity(existingIdentity) ==
-				repositoryurl.FoldRepositoryIdentity(nextIdentity)
+// registrationToUpdate returns the index of the entry at next's path, or -1 to
+// add one. An entry at another path is never reused, even when it names the same
+// repository or its folder is missing: that folder may be on an unmounted drive.
+func registrationToUpdate(existing []models.Project, next models.Project) (int, error) {
+	match := -1
+	for i := range existing {
+		if !sameProjectPath(existing[i].Path, next.Path) {
+			continue
 		}
-		return existing.Repository == next.Repository
+		if match >= 0 {
+			return -1, fmt.Errorf(
+				"projects %q and %q are both registered at %s; correct or delete one of the entries in the kwt config file",
+				existing[match].Name, existing[i].Name, next.Path,
+			)
+		}
+		match = i
 	}
-	return existing.Path == next.Path
+	return match, nil
 }
 
 func sameProjectPath(existingPath, nextPath string) bool {
@@ -1209,64 +1108,6 @@ func sameProjectPath(existingPath, nextPath string) bool {
 		nextNormalized = filepath.Clean(nextPath)
 	}
 	return utils.PathKey(existingNormalized) == utils.PathKey(nextNormalized)
-}
-
-// SetGlobal sets a configuration value and writes to the global config file only.
-// This uses a separate viper instance to avoid writing merged local settings.
-func SetGlobal(key string, value any) error {
-	configPath := filepath.Join(getConfigDir(), configName+"."+configType)
-	if _, err := (globalConfigStore{path: configPath}).mutate(
-		func(globalViper *viper.Viper) (bool, error) {
-			globalViper.Set(key, value)
-			return true, nil
-		},
-	); err != nil {
-		return err
-	}
-
-	// Update main viper instance as well
-	viper.Set(key, value)
-	return nil
-}
-
-// SetLocal sets a configuration value and writes to the local config file (.kwt.toml).
-func SetLocal(key string, value any) error {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return fmt.Errorf("failed to get current directory: %w", err)
-	}
-
-	localConfigPath := filepath.Join(cwd, localConfigName+"."+configType)
-
-	localViper := viper.New()
-	localViper.SetConfigFile(localConfigPath)
-	localViper.SetConfigType(configType)
-
-	_ = localViper.ReadInConfig()
-	localViper.Set(key, value)
-
-	if err := localViper.WriteConfigAs(localConfigPath); err != nil {
-		return fmt.Errorf("failed to write local config: %w", err)
-	}
-
-	// Update main viper instance as well
-	viper.Set(key, value)
-	return nil
-}
-
-// Set sets a configuration value (defaults to global).
-func Set(key string, value any) error {
-	return SetGlobal(key, value)
-}
-
-// GetValue retrieves a configuration value by key.
-func GetValue(key string) any {
-	return viper.Get(key)
-}
-
-// AllSettings returns all configuration settings.
-func AllSettings() map[string]any {
-	return viper.AllSettings()
 }
 
 // Get returns the current loaded configuration, loading it if necessary.
