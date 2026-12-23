@@ -3,7 +3,11 @@ package worktree
 import (
 	"context"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"go.kenn.io/kwt/internal/command"
@@ -119,5 +123,34 @@ func TestRunSetupCommands_IndexAlignment(t *testing.T) {
 	}
 	if results[2].Err != nil || results[2].Command != "c" {
 		t.Errorf("result 2 = %+v; want {Command: c, Err: nil}", results[2])
+	}
+}
+
+func TestRunSetupCommands_LeavesBackgroundProcessRunning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup commands use a POSIX shell")
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	run := setupRunIn(t.TempDir())
+	run.output = writer
+
+	// The background process keeps the output open until the gate is written,
+	// which happens only after RunSetupCommands returns.
+	results := RunSetupCommands(t.Context(), command.NewStandardExecutor(), run,
+		[]string{"mkfifo gate; { read line < gate; echo $line; } &"})
+
+	if len(results) != 1 || results[0].Err != nil {
+		t.Fatalf("results = %+v", results)
+	}
+	_ = writer.Close()
+	if err := os.WriteFile(filepath.Join(run.dir, "gate"), []byte("still running\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := io.ReadAll(reader); err != nil || string(output) != "still running\n" {
+		t.Fatalf("background output = %q, %v", output, err)
 	}
 }

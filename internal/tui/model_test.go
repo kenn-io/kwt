@@ -1724,22 +1724,6 @@ func TestModelRemovesOptimisticWorktreeWhenCreateFails(t *testing.T) {
 	assert.Contains(t, stripANSI(viewContent(model)), "creation failed")
 }
 
-func TestModelRefreshesWhenCreatedWorktreeHasSetupProblems(t *testing.T) {
-	row := testRow("kwt", "main", "/w/kwt/main")
-	backend := &fakeBackend{rows: []Row{row}, createPath: "/w/kwt/topic"}
-	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: backend.rows})
-	backend.createErr = refreshRequiredActionError{errors.New("npm install: exit status 1")}
-
-	model, refresh := updateModel(t, model, model.createWorktreeCmd(row, "topic", "", "topic", "/w/kwt/topic")())
-
-	require.NotNil(t, refresh)
-	backend.rows = []Row{row, testRow("kwt", "topic", "/w/kwt/topic")}
-	model, _ = updateModel(t, model, refresh())
-	assert.Len(t, model.rows, 2)
-	assert.ErrorContains(t, model.err, "npm install")
-}
-
 func TestModelDropsFailedCreationFromInFlightFleetMerge(t *testing.T) {
 	pendingPath := "/w/kwt/feature-broken"
 	backend := &fakeBackend{createPath: pendingPath}

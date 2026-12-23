@@ -37,9 +37,19 @@ func TestProjectFenceWaitHonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
 
-	_, err = acquireProjectFence(ctx, home, "github.com/acme/widget")
+	transition, err := acquireProjectTransitionFence(ctx, home)
+	require.NoError(t, err)
+
+	_, err = acquireProjectIdentitySet(ctx, home, transition, "widget",
+		[]string{"github.com/acme/free", "github.com/acme/widget"})
 
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	// The canceled wait keeps neither the free project nor the project list.
+	after, cancelAfter := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancelAfter()
+	releaseFree, err := acquireProjectFence(after, home, "github.com/acme/free")
+	require.NoError(t, err)
+	require.NoError(t, releaseFree())
 }
 
 func TestProjectFenceRepositoryCaseVariantsContend(t *testing.T) {
