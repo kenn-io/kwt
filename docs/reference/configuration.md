@@ -38,6 +38,7 @@ A syntax error in the file stops every command. The message names the file and
 the line, except in `kwt pr` and `kwt changes`, which report only that kwt could
 not initialize its configuration. A key that kwt does not know has no effect:
 each command prints one warning to stderr with the file and the unknown keys.
+`kwt completion` and `kwt agent-hook` leave the warning out.
 
 `kwt config set` also refuses a value that does not fit the setting, such as a
 duration without a unit or a global `layouts.default` without a matching preset.
@@ -225,7 +226,7 @@ its current contents. Trust is stored by file path and SHA-256 in
 `trusted_configs.json` in the kwt config directory, so editing the file makes
 it untrusted again. Commands that use the current repository's settings read the
 `.kwt.toml` at the root of the current checkout, from any folder inside it. They
-ignore a `.kwt.toml` in a subfolder. In a terminal, `kwt open` shows the file and asks. Guarded
+ignore a `.kwt.toml` in a subfolder, and one that is a symlink. In a terminal, `kwt open` shows the file and asks. Guarded
 and `--start-session` opens never ask; they skip an untrusted file.
 
 `kwt config trust [path]` shows the file and records trust if you agree. The
@@ -287,12 +288,19 @@ Template variables include `Host`, `Owner`, `Repository`, `FullPath`, `Branch`,
 spaces. `repository` may also be a glob such as `**/acme/widget` or `~/code/*`;
 trusted repository-local glob selectors remain repository selectors rather than
 being resolved as paths beneath that repository. In the global config, a glob may
-also start with a variable, as in `$HOME/code/*`.
+also start with a variable, as in `$HOME/code/*`. When the variable is not set,
+such a glob matches nothing.
 
 Only the first entry that matches a repository applies, and entries are not
-combined. kwt tries the entries in the project's trusted `.kwt.toml` first, then
-those in the global config, each in file order. In the global config, put an
-entry for one project above a general one such as `~/code/*`.
+combined. In a project with a trusted `.kwt.toml`, kwt tries them in this order:
+
+1. Global entries that name one repository, without a wildcard.
+2. Entries in the project's `.kwt.toml`.
+3. Global entries with a wildcard, such as `~/code/*`.
+
+An entry in the project's file replaces a global entry for the same `repository`.
+Within each group, and in a project without a trusted file, the order in the file
+decides, so put an entry for one project above a general one.
 
 kwt prints each setup command when it starts and streams its output to stderr. A
 failing command is a warning, and the remaining commands still run. kwt goes on

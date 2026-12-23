@@ -62,7 +62,7 @@ func TestWorkspaceBackendCannotBeChangedByTrustedTarget(t *testing.T) {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	normalized, err := normalizeConfigPath(path)
+	normalized, err := normalizeTargetConfigPath(path)
 	if err != nil {
 		t.Fatal(err)
 	}

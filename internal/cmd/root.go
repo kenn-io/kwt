@@ -30,6 +30,8 @@ var (
 	mergeCwdLocal  = config.MergeCwdLocal
 	configInitErr  error
 	skipConfigInit bool
+	// quietConfigInit leaves out the warning about unknown settings.
+	quietConfigInit bool
 
 	stdinIsTerminal = func() bool {
 		return term.IsTerminal(int(os.Stdin.Fd()))
@@ -78,6 +80,7 @@ func Execute() {
 		}
 		return
 	}
+	quietConfigInit = hidesConfigWarnings(os.Args[1:])
 	// Agent hooks and the Core command helper must not initialize config.
 	// The helper runs before the repository shell and must not read checkout
 	// configuration; an agent hook has a short lifecycle timeout.
@@ -106,6 +109,17 @@ func Execute() {
 	if exitCode != 0 {
 		os.Exit(exitCode)
 	}
+}
+
+// hidesConfigWarnings reports whether args run a completion command, which each
+// new shell or Tab press starts, or an agent-hook command, which does not use
+// config.toml.
+func hidesConfigWarnings(args []string) bool {
+	if len(args) > 0 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd) {
+		return true
+	}
+	cmd, _, err := rootCmd.Find(args)
+	return err == nil && (cmd.Parent() == completionCmd || cmd.Parent() == agentHookCmd)
 }
 
 // rejectUnknownSubcommands makes each command group fail on a word that names
@@ -210,6 +224,9 @@ func initConfig() {
 		return
 	}
 	configInitErr = config.Init()
+	if !quietConfigInit {
+		config.WarnUnknownSettings()
+	}
 }
 
 func requireConfigInitialization() error {

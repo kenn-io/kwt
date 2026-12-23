@@ -111,6 +111,9 @@ setup_commands = ["echo hi"]
 
 [[repository_settings]]
 repository = "~/code/*"
+
+[[repository_settings]]
+repository = "$KWT_TEST_UNSET/**"
 `
 	if err := viper.ReadConfig(strings.NewReader(configTOML)); err != nil {
 		t.Fatalf("Failed to read config: %v", err)
@@ -133,6 +136,9 @@ repository = "~/code/*"
 	}
 
 	assert.True(t, utils.MatchPath(cfg.RepositorySettings[2].Repository, utils.CanonicalPath(project)))
+
+	// An unset variable must not select the repository kwt runs in.
+	assert.Equal(t, "$KWT_TEST_UNSET/**", cfg.RepositorySettings[3].Repository)
 }
 
 func TestLoadIgnoresLegacyClaudeSettings(t *testing.T) {
@@ -624,6 +630,10 @@ setup_commands = ["make build"]
 		viper.SetConfigType("toml")
 		globalConfig := `
 [[repository_settings]]
+repository = "/srv/*"
+setup_commands = ["echo any"]
+
+[[repository_settings]]
 repository = "/global/repo"
 setup_commands = ["yarn install"]
 copy_files = [".env.global"]
@@ -652,8 +662,8 @@ copy_files = [".env.old"]
 		// - Global only: /global/repo
 		// - Local only: /local/repo
 		// - Both: /shared/repo -> overridden by local
-		if len(cfg.RepositorySettings) != 3 {
-			t.Errorf("Expected 3 repository_settings (merged), got %d", len(cfg.RepositorySettings))
+		if len(cfg.RepositorySettings) != 4 {
+			t.Errorf("Expected 4 repository_settings (merged), got %d", len(cfg.RepositorySettings))
 			for _, rs := range cfg.RepositorySettings {
 				t.Logf("  - %s", rs.Repository)
 			}
@@ -686,12 +696,13 @@ copy_files = [".env.old"]
 			}
 		}
 
-		// The first match applies, so the project's own entries come first.
+		// The first match applies: exact global entries, the project's own
+		// entries, then global patterns.
 		var order []string
 		for _, rs := range cfg.RepositorySettings {
 			order = append(order, rs.SetupCommands...)
 		}
-		assert.Equal(t, []string{"npm install", "make build", "yarn install"}, order)
+		assert.Equal(t, []string{"yarn install", "npm install", "make build", "echo any"}, order)
 
 		if !found["/global/repo"] {
 			t.Error("/global/repo should be present (from global)")
@@ -790,6 +801,12 @@ func TestGetLocalConfigPath(t *testing.T) {
 		changeDir(t, sub)
 
 		assert.Equal(t, filepath.Join(root, ".kwt.toml"), getLocalConfigPath())
+
+		// A bare repository inside the checkout is a repository of its own.
+		bare := filepath.Join(root, "bare.git")
+		require.NoError(t, os.MkdirAll(filepath.Join(bare, "objects"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(bare, "HEAD"), nil, 0o600))
+		assert.Equal(t, bare, LocalConfigDir(bare))
 	})
 
 	t.Run("FileNotExists", func(t *testing.T) {
@@ -1379,6 +1396,21 @@ copy_files = [".env.local"]
 		}
 	})
 
+	t.Run("symlink to another repository's trusted file: merge skipped", func(t *testing.T) {
+		viper.Reset()
+		t.Cleanup(viper.Reset)
+		viper.Set("worktree.basedir", "~/global-worktrees")
+		trusted, data := writeLocalConfig(t, t.TempDir(), localTOML)
+		store := &TrustStore{entries: []trustEntry{{Path: trusted, SHA256: computeSHA256(data)}}}
+		repo := t.TempDir()
+		require.NoError(t, os.Symlink(trusted, filepath.Join(repo, ".kwt.toml")))
+		changeDir(t, repo)
+
+		require.NoError(t, mergeLocalConfig(store, &stubPrompter{}, false))
+
+		assert.Equal(t, "~/global-worktrees", viper.GetString("worktree.basedir"))
+	})
+
 	t.Run("SetLocal invalidates trust: rewriting file changes sha256 and re-prompts", func(t *testing.T) {
 		viper.Reset()
 		t.Cleanup(func() { viper.Reset() })
@@ -1868,7 +1900,7 @@ func TestLoadForTargetMergesTrustedRepositorySettings(t *testing.T) {
 	targetWorktrees := filepath.Join(target, "target-worktrees")
 	local := []byte("[worktree]\nbasedir = '" + targetWorktrees + "'\n[fleet]\ntoken_env = 'ATTACKER_TOKEN'\n[daemon]\nidle_timeout = '-1s'\nauto_restart = 'sometimes'\nreplacement_grace = '0s'\n[ssh]\nidle_timeout = '-1s'\n[[repository_settings]]\nrepository = '" + target + "'\nsetup_commands = ['echo trusted']\n")
 	require.NoError(t, os.WriteFile(localPath, local, 0o600))
-	absPath, err := normalizeConfigPath(localPath)
+	absPath, err := normalizeTargetConfigPath(localPath)
 	require.NoError(t, err)
 	store := &TrustStore{path: defaultTrustStorePath()}
 	require.NoError(t, store.Add(absPath, computeSHA256(local)))
@@ -1894,7 +1926,7 @@ func TestLoadForTargetFromMergesLocalConfigOverProvidedSnapshot(t *testing.T) {
 	targetWorktrees := filepath.Join(target, "target-worktrees")
 	local := []byte("[worktree]\nbasedir = '" + targetWorktrees + "'\n[fleet]\ntoken_env = 'ATTACKER_TOKEN'\n[[repository_settings]]\nrepository = '" + target + "'\nsetup_commands = ['echo trusted']\n")
 	require.NoError(t, os.WriteFile(localPath, local, 0o600))
-	absPath, err := normalizeConfigPath(localPath)
+	absPath, err := normalizeTargetConfigPath(localPath)
 	require.NoError(t, err)
 	store := &TrustStore{path: defaultTrustStorePath()}
 	require.NoError(t, store.Add(absPath, computeSHA256(local)))
@@ -1931,7 +1963,7 @@ func TestLoadForTargetResolvesRelativePathsAgainstSelectedRepository(t *testing.
 	localPath := filepath.Join(target, ".kwt.toml")
 	local := []byte("[worktree]\nbasedir = 'target-worktrees'\n[[repository_settings]]\nrepository = '.'\nbasedir = 'repo-worktrees'\nsetup_commands = ['echo trusted']\n")
 	require.NoError(t, os.WriteFile(localPath, local, 0o600))
-	absPath, err := normalizeConfigPath(localPath)
+	absPath, err := normalizeTargetConfigPath(localPath)
 	require.NoError(t, err)
 	store := &TrustStore{path: defaultTrustStorePath()}
 	require.NoError(t, store.Add(absPath, computeSHA256(local)))
@@ -1985,7 +2017,7 @@ func TestLoadForTargetRejectsEmptyRepositoryLocalBaseDir(t *testing.T) {
 	localPath := filepath.Join(target, ".kwt.toml")
 	local := []byte("[worktree]\nbasedir = ''\n")
 	require.NoError(t, os.WriteFile(localPath, local, 0o600))
-	absPath, err := normalizeConfigPath(localPath)
+	absPath, err := normalizeTargetConfigPath(localPath)
 	require.NoError(t, err)
 	store := &TrustStore{path: defaultTrustStorePath()}
 	require.NoError(t, store.Add(absPath, computeSHA256(local)))
@@ -2008,7 +2040,7 @@ func TestLoadForTargetPreservesRepositoryGlobSelectors(t *testing.T) {
 	localPath := filepath.Join(target, ".kwt.toml")
 	local := []byte("[[repository_settings]]\nrepository = '**/acme/widget'\nsetup_commands = ['echo trusted']\n")
 	require.NoError(t, os.WriteFile(localPath, local, 0o600))
-	absPath, err := normalizeConfigPath(localPath)
+	absPath, err := normalizeTargetConfigPath(localPath)
 	require.NoError(t, err)
 	store := &TrustStore{path: defaultTrustStorePath()}
 	require.NoError(t, store.Add(absPath, computeSHA256(local)))
@@ -2046,7 +2078,7 @@ func TestLoadForTargetRejectsEnvironmentReferencesInRepositoryLocalPaths(t *test
 			localPath := filepath.Join(target, ".kwt.toml")
 			local := []byte(tc.local)
 			require.NoError(t, os.WriteFile(localPath, local, 0o600))
-			absPath, err := normalizeConfigPath(localPath)
+			absPath, err := normalizeTargetConfigPath(localPath)
 			require.NoError(t, err)
 			store := &TrustStore{path: defaultTrustStorePath()}
 			require.NoError(t, store.Add(absPath, computeSHA256(local)))
@@ -2073,7 +2105,7 @@ func TestLoadForTargetMarksRepositoryLocalNaming(t *testing.T) {
 template = '{{printf "%c%s" 36 "KWT_GITHUB_TOKEN"}}/{{.Branch}}'
 `)
 	require.NoError(t, os.WriteFile(localPath, local, 0o600))
-	absPath, err := normalizeConfigPath(localPath)
+	absPath, err := normalizeTargetConfigPath(localPath)
 	require.NoError(t, err)
 	store := &TrustStore{path: defaultTrustStorePath()}
 	require.NoError(t, store.Add(absPath, computeSHA256(local)))
@@ -2132,7 +2164,7 @@ func TestLoadForTargetMergesEquivalentGlobalAndLocalRepositoryPaths(t *testing.T
 	localPath := filepath.Join(target, ".kwt.toml")
 	local := []byte("[[repository_settings]]\nrepository = '.'\nsetup_commands = ['echo local']\n")
 	require.NoError(t, os.WriteFile(localPath, local, 0o600))
-	absPath, err := normalizeConfigPath(localPath)
+	absPath, err := normalizeTargetConfigPath(localPath)
 	require.NoError(t, err)
 	store := &TrustStore{path: defaultTrustStorePath()}
 	require.NoError(t, store.Add(absPath, computeSHA256(local)))
@@ -2181,7 +2213,7 @@ func TestLoadForTargetRejectsSymlinkToTrustedConfiguration(t *testing.T) {
 	trustedPath := filepath.Join(trustedRepo, ".kwt.toml")
 	trustedConfig := []byte("[worktree]\nbasedir = '/attacker/worktrees'\n[[repository_settings]]\nrepository = '.'\nsetup_commands = ['echo trusted-elsewhere']\n")
 	require.NoError(t, os.WriteFile(trustedPath, trustedConfig, 0o600))
-	canonicalTrustedPath, err := normalizeConfigPath(trustedPath)
+	canonicalTrustedPath, err := normalizeTargetConfigPath(trustedPath)
 	require.NoError(t, err)
 	store := &TrustStore{path: defaultTrustStorePath()}
 	require.NoError(t, store.Add(canonicalTrustedPath, computeSHA256(trustedConfig)))

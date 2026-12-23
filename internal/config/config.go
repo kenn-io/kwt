@@ -94,7 +94,8 @@ func getConfigDir() string {
 }
 
 // LocalConfigDir returns the folder whose .kwt.toml applies in dir: the root of
-// the checkout that contains dir, or dir itself outside a checkout.
+// the checkout that contains dir, or dir itself outside a checkout. A bare
+// repository does not belong to a checkout around it.
 func LocalConfigDir(dir string) string {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -105,11 +106,15 @@ func LocalConfigDir(dir string) string {
 		return dir
 	}
 	for {
-		if _, err := os.Lstat(filepath.Join(current, ".git")); err == nil {
+		exists := func(name string) bool {
+			_, err := os.Lstat(filepath.Join(current, name))
+			return err == nil
+		}
+		if exists(".git") {
 			return current
 		}
 		parent := filepath.Dir(current)
-		if parent == current {
+		if parent == current || exists("HEAD") && exists("objects") {
 			return dir
 		}
 		current = parent
@@ -136,7 +141,8 @@ func getLocalConfigPath() string {
 // Local config is treated as untrusted: it is only merged after the trust store confirms
 // (absolute path, sha256) match, or the user explicitly grants trust via the prompter.
 //
-//   - Non-regular files (directory / FIFO / socket / device) are skipped with a stderr warning.
+//   - Symlinks and non-regular files (directory / FIFO / socket / device) are skipped with a
+//     stderr warning. A symlink could borrow the trust of another repository's file.
 //   - If interactive is false (non-TTY), unknown files are skipped with a stderr warning.
 //   - On user rejection, the file is skipped (command continues, global config only).
 //   - Trust store write failures are non-fatal (merge proceeds with a stderr warning).
@@ -152,7 +158,7 @@ func mergeLocalConfig(store *TrustStore, prompter TrustPrompter, interactive boo
 		return nil
 	}
 
-	absPath, err := normalizeConfigPath(rawPath)
+	absPath, err := normalizeTargetConfigPath(rawPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "kwt: skipping local config: %v\n", err)
 		return nil
@@ -238,8 +244,10 @@ func mergeLocalConfig(store *TrustStore, prompter TrustPrompter, interactive boo
 }
 
 // mergeRepositorySettings merges repository_settings from local config into global config.
-// Only the first entry that matches a repository applies, so local entries come
-// first. A global entry with the same "repository" as a local one is dropped.
+// Only the first entry that matches a repository applies, so the order is: global
+// entries that name one repository, then local entries, then global patterns. A
+// user can thus override a trusted project, and a general rule cannot disable
+// one. A global entry with the same "repository" as a local one is dropped.
 func mergeRepositorySettings(localViper *viper.Viper) {
 	mergeRepositorySettingsInto(viper.GetViper(), localViper)
 }
@@ -255,18 +263,22 @@ func mergeRepositorySettingsInto(targetViper, localViper *viper.Viper) {
 		return
 	}
 
-	merged := slices.Clone(localSettings)
+	var exact, patterns []models.RepositorySetting
 	overridden := make(map[string]bool, len(localSettings))
 	for _, ls := range localSettings {
 		overridden[repositorySettingMergeKey(ls.Repository)] = true
 	}
 	for _, gs := range globalSettings {
-		if !overridden[repositorySettingMergeKey(gs.Repository)] {
-			merged = append(merged, gs)
+		switch {
+		case overridden[repositorySettingMergeKey(gs.Repository)]:
+		case strings.ContainsAny(gs.Repository, "*?["):
+			patterns = append(patterns, gs)
+		default:
+			exact = append(exact, gs)
 		}
 	}
 
-	targetViper.Set("repository_settings", merged)
+	targetViper.Set("repository_settings", slices.Concat(exact, localSettings, patterns))
 }
 
 func repositorySettingMergeKey(repository string) string {
@@ -281,20 +293,27 @@ func repositorySettingMergeKey(repository string) string {
 	return utils.CanonicalPath(expanded)
 }
 
-// Init loads the global configuration and warns on stderr about keys that kwt
-// does not know. It never writes config.toml: defaults apply in memory, and a
-// missing file reads as the starter config.
+var unknownSettings []string
+
+// WarnUnknownSettings prints one warning on stderr about the keys that Init
+// found in the global config file and kwt does not know.
+func WarnUnknownSettings() {
+	if len(unknownSettings) > 0 {
+		path := filepath.Join(getConfigDir(), configName+"."+configType)
+		fmt.Fprintf(os.Stderr, "kwt: ignoring unknown settings in %s: %s\n", path, strings.Join(unknownSettings, ", "))
+	}
+}
+
+// Init loads the global configuration. It never writes config.toml: defaults
+// apply in memory, and a missing file reads as the starter config.
 func Init() error {
 	configDir := getConfigDir()
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
 	applyGlobalDefaults(viper.GetViper())
-	path := filepath.Join(configDir, configName+"."+configType)
-	unknown, err := readGlobalInto(viper.GetViper(), path)
-	if len(unknown) > 0 {
-		fmt.Fprintf(os.Stderr, "kwt: ignoring unknown settings in %s: %s\n", path, strings.Join(unknown, ", "))
-	}
+	var err error
+	unknownSettings, err = readGlobalInto(viper.GetViper(), filepath.Join(configDir, configName+"."+configType))
 	return err
 }
 
@@ -944,14 +963,25 @@ func expandConfigPathsWith(
 			// Expand only a leading ~ or variable, up to the last folder before
 			// the pattern. ExpandPath would prepend the CWD to relative globs
 			// like "**/owner/repo", breaking matching.
-			folder := strings.LastIndex(repo[:glob], "/")
-			if folder > 0 && (repo[0] == '~' || repo[0] == '$') {
-				expandedPath, err = expandPath(repo[:folder])
+			slash := strings.LastIndex(repo[:glob], "/")
+			folder := strings.TrimRight(repo[:max(slash, 0)], "/")
+			if strings.HasPrefix(folder, "~") || strings.HasPrefix(folder, "$") {
+				expandedPath, err = expandPath(folder)
 				if err != nil {
 					return fmt.Errorf("failed to expand repository setting path: %w", err)
 				}
-				expandedPath = strings.TrimSuffix(utils.CanonicalPath(expandedPath), string(filepath.Separator))
-				cfg.RepositorySettings[i].Repository = expandedPath + repo[folder:]
+				// "./" keeps an absolute path below the working directory, so the
+				// results are equal only when the folder is empty or relative, as
+				// with an unset variable. The pattern would then select whatever
+				// repository kwt runs in, so leave it to match nothing.
+				relative, err := expandPath("./" + folder)
+				if err != nil {
+					return fmt.Errorf("failed to expand repository setting path: %w", err)
+				}
+				if expandedPath != relative {
+					expandedPath = strings.TrimSuffix(utils.CanonicalPath(expandedPath), string(filepath.Separator))
+					cfg.RepositorySettings[i].Repository = expandedPath + repo[slash:]
+				}
 			}
 		} else {
 			expandedPath, err = expandPath(repo)
