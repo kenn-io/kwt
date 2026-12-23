@@ -679,3 +679,25 @@ func findBranch(t *testing.T, manifest *Manifest, branch string) WorktreeManifes
 	require.Failf(t, "worktree not found", "branch %q not found in %#v", branch, manifest.Worktrees)
 	return WorktreeManifest{}
 }
+
+// Git accepts these commits, and one of them must not stop the whole report.
+func TestBuildManifestWithImpossibleCommitDate(t *testing.T) {
+	for _, date := range []string{"1700000000 +2400", "1700000000 +9900", "99999999999999 +0000"} {
+		t.Run(date, func(t *testing.T) {
+			repo := initFleetTestRepo(t, "https://github.com/kenn-io/kwt.git")
+			tree := strings.TrimSpace(runGitOutput(t, repo, "rev-parse", "HEAD^{tree}"))
+			object := filepath.Join(t.TempDir(), "commit")
+			identity := "Test User <test@example.com> " + date
+			require.NoError(t, os.WriteFile(object, []byte("tree "+tree+"\nauthor "+identity+"\ncommitter "+identity+"\n\nodd date\n"), 0o600))
+			commit := strings.TrimSpace(runGitOutput(t, repo, "hash-object", "-t", "commit", "--literally", "-w", object))
+			runGit(t, repo, "reset", "--hard", commit)
+
+			manifest, err := buildTestManifestForRepo(t, repo)
+
+			require.NoError(t, err)
+			assert.Equal(t, commit, findBranch(t, manifest, "main").Head)
+			_, err = json.Marshal(manifest)
+			require.NoError(t, err)
+		})
+	}
+}

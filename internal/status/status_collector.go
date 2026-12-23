@@ -400,7 +400,7 @@ func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed
 	if err == nil {
 		seconds, parseErr := strconv.ParseInt(strings.TrimSpace(head), 10, 64)
 		if parseErr == nil {
-			headTime := time.Unix(seconds, 0)
+			headTime := utils.JSONTime(time.Unix(seconds, 0))
 			if headTime.After(latest) {
 				latest = headTime
 			}

@@ -420,3 +420,17 @@ func newStatusTestRepositoryAt(t *testing.T, commitTime time.Time) string {
 	require.NoError(t, err, "git commit failed: %s", output)
 	return repo
 }
+
+// Git accepts such a commit, and JSON output cannot hold its year.
+func TestStatusWithImpossibleCommitDateCanBeWrittenAsJSON(t *testing.T) {
+	collector := NewStatusCollectorWithOptions(StatusCollectorOptions{Workers: 1})
+	collector.runHead = func(context.Context, string) (string, error) { return "99999999999999", nil }
+	root := t.TempDir()
+	info, err := os.Stat(root)
+	require.NoError(t, err)
+
+	got, _, err := collector.lastActivity(t.Context(), root, porcelainStatus{})
+
+	require.NoError(t, err)
+	assert.Equal(t, info.ModTime().UTC(), got)
+}
