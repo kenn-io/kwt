@@ -162,7 +162,9 @@ result is `operation_outcome_unknown`, never a safely retryable capacity
 rejection. A new operation has five seconds to gain its first subscriber.
 Afterward, losing the final subscriber starts the same five-second reconnect
 grace before the worker is canceled. A client retries one interrupted stream
-against the same proof-verified daemon. Daemon loss, retention loss, or
+against the same proof-verified daemon. The client repeats that proof for every
+new connection, so another process that takes the port of a stopped daemon
+receives neither the bearer nor the request. Daemon loss, retention loss, or
 replacement of the runtime owner returns
 `operation_outcome_unknown`; the client never repeats the domain mutation to
 guess its result. Every unknown-outcome descriptor is non-retryable because the

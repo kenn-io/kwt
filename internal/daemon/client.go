@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -117,41 +118,75 @@ func NewVerifiedClient(
 	if err != nil {
 		return nil, err
 	}
-	info, err := proof.Probe(ctx, rec, kitdaemon.ProbeOptions{
-		ExpectedService: ServiceName,
-		Timeout:         time.Second,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("prove kwt daemon endpoint: %w", err)
+	prove := func(ctx context.Context) error {
+		info, err := proof.Probe(ctx, rec, kitdaemon.ProbeOptions{
+			ExpectedService: ServiceName,
+			Timeout:         time.Second,
+		})
+		if err != nil {
+			return fmt.Errorf("prove kwt daemon endpoint: %w", err)
+		}
+		if info.PID != rec.PID {
+			return errors.New("daemon PID does not match runtime record")
+		}
+		return nil
 	}
-	if info.PID != rec.PID {
-		return nil, errors.New("daemon PID does not match runtime record")
+	if err := prove(ctx); err != nil {
+		return nil, err
 	}
 	ep := rec.Endpoint()
 	return &Client{
 		endpoint: ep,
 		token:    token,
-		controlHTTP: ep.HTTPClient(kitdaemon.HTTPClientOptions{
+		controlHTTP: provenHTTPClient(ep, prove, kitdaemon.HTTPClientOptions{
 			Timeout:               controlRequestTimeout,
 			ResponseHeaderTimeout: controlRequestTimeout,
 		}),
-		inventoryHTTP: ep.HTTPClient(kitdaemon.HTTPClientOptions{
+		inventoryHTTP: provenHTTPClient(ep, prove, kitdaemon.HTTPClientOptions{
 			Timeout:               inventoryRequestTimeout,
 			ResponseHeaderTimeout: inventoryRequestTimeout,
 		}),
-		mutationHTTP: ep.HTTPClient(kitdaemon.HTTPClientOptions{}),
-		sshHTTP: ep.HTTPClient(kitdaemon.HTTPClientOptions{
+		mutationHTTP: provenHTTPClient(ep, prove, kitdaemon.HTTPClientOptions{}),
+		sshHTTP: provenHTTPClient(ep, prove, kitdaemon.HTTPClientOptions{
 			Timeout:               sshResolveRequestTimeout,
 			ResponseHeaderTimeout: sshResolveRequestTimeout,
 		}),
-		streamHTTP: ep.HTTPClient(kitdaemon.HTTPClientOptions{
+		streamHTTP: provenHTTPClient(ep, prove, kitdaemon.HTTPClientOptions{
 			ResponseHeaderTimeout: operationStreamHeaderTimeout,
 		}),
-		operationHTTP: ep.HTTPClient(kitdaemon.HTTPClientOptions{
+		operationHTTP: provenHTTPClient(ep, prove, kitdaemon.HTTPClientOptions{
 			Timeout:               operationResponseTimeout,
 			ResponseHeaderTimeout: operationResponseTimeout,
 		}),
 	}, nil
+}
+
+// provenHTTPClient proves the daemon for each new connection before any request
+// uses it. The daemon can stop after the first proof, and another account can
+// then take its port. The proof runs after the connection is made: a daemon that
+// answers it still holds the port, so the connection reached that daemon.
+func provenHTTPClient(ep kitdaemon.Endpoint, prove func(context.Context) error, opts kitdaemon.HTTPClientOptions) *http.Client {
+	client := ep.HTTPClient(opts)
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		transport = &http.Transport{ResponseHeaderTimeout: opts.ResponseHeaderTimeout}
+		client.Transport = transport
+	}
+	dial := transport.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		connection, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		if err := prove(ctx); err != nil {
+			return nil, errors.Join(err, connection.Close())
+		}
+		return connection, nil
+	}
+	return client
 }
 
 func (c *Client) Inventory(ctx context.Context, request kwt.Request) (kwt.Result, error) {
