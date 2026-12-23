@@ -2,7 +2,7 @@ package cmd
 
 import (
 	"fmt"
-	"strconv"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -119,29 +119,24 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("projects is managed by kwt projects add and kwt projects remove")
 	}
 
+	if normalizedKey == "workspaces" || strings.HasPrefix(normalizedKey, "workspaces.") {
+		return fmt.Errorf("workspaces is managed by kwt workspace add and kwt workspace remove")
+	}
+
 	if normalizedKey == "pull_request" || strings.HasPrefix(normalizedKey, "pull_request.") {
 		return fmt.Errorf("to set %s, edit [pull_request] in the global config.toml", key)
 	}
 
-	// Convert string values to appropriate types
-	var typedValue any = value
-	switch value {
-	case "true":
-		typedValue = true
-	case "false":
-		typedValue = false
-	default:
-		// Try to convert to integer
-		if intVal, err := strconv.Atoi(value); err == nil {
-			typedValue = intVal
-		}
+	if section, _, _ := strings.Cut(normalizedKey, "."); configSetLocal &&
+		slices.Contains([]string{"daemon", "fleet", "ssh", "workspace"}, section) {
+		return fmt.Errorf("kwt reads %s only from the global config; run the command without --local", key)
 	}
 
 	var err error
 	if configSetLocal {
-		err = config.SetLocal(key, typedValue)
+		err = config.SetLocal(key, value)
 	} else {
-		err = config.SetGlobal(key, typedValue)
+		err = config.SetGlobal(key, value)
 	}
 
 	if err != nil {
@@ -152,7 +147,11 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	if configSetLocal {
 		target = "local (.kwt.toml)"
 	}
-	fmt.Printf("Set %s = %v (%s)\n", key, typedValue, target)
+	fmt.Printf("Set %s = %s (%s)\n", key, value, target)
+	if configSetLocal &&
+		config.TargetConfigTrust(config.DefaultTrustStorePath(), ".") == config.ConfigUntrusted {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Run 'kwt config trust' for this to take effect.")
+	}
 
 	if key == "cd.launch_shell" {
 		w := cmd.ErrOrStderr()
@@ -170,6 +169,9 @@ func runConfigGet(cmd *cobra.Command, args []string) error {
 	key := args[0]
 	value := config.GetValue(key)
 
+	if value == nil && config.KnownSetting(key) {
+		return fmt.Errorf("%s is not set", key)
+	}
 	if value == nil {
 		return fmt.Errorf("configuration key '%s' not found - use 'kwt config list' to see available keys", key)
 	}

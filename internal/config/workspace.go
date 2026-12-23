@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/pkg/models"
@@ -40,14 +41,20 @@ func RegisterWorkspace(workspace models.Workspace) (models.Workspace, error) {
 	var workspaces []models.Workspace
 	configPath := filepath.Join(getConfigDir(), configName+"."+configType)
 	if _, err := (globalConfigStore{path: configPath}).mutate(
-		func(globalViper *viper.Viper) (bool, error) {
-			if err := globalViper.UnmarshalKey("workspaces", &workspaces); err != nil {
+		func(document configDocument) (bool, error) {
+			entries, err := document.entries("workspaces")
+			if err != nil {
+				return false, err
+			}
+			if err := mapstructure.WeakDecode(entries, &workspaces); err != nil {
 				return false, fmt.Errorf("failed to read workspaces: %w", err)
 			}
 			updated := false
 			for i := range workspaces {
 				if sameProjectPath(workspaces[i].Path, workspace.Path) {
 					workspaces[i] = workspace
+					setEntryField(entries[i], "name", workspace.Name)
+					setEntryField(entries[i], "path", workspace.Path)
 					updated = true
 					continue
 				}
@@ -60,9 +67,12 @@ func RegisterWorkspace(workspace models.Workspace) (models.Workspace, error) {
 			}
 			if !updated {
 				workspaces = append(workspaces, workspace)
+				entries = append(entries, map[string]any{
+					"name": workspace.Name,
+					"path": workspace.Path,
+				})
 			}
-			globalViper.Set("workspaces", workspaces)
-			return true, nil
+			return true, document.Set("workspaces", entries)
 		},
 	); err != nil {
 		return models.Workspace{}, err
@@ -89,13 +99,18 @@ func unregisterWorkspace(name, expectedPath string) error {
 	var workspaces []models.Workspace
 	configPath := filepath.Join(getConfigDir(), configName+"."+configType)
 	if _, err := (globalConfigStore{path: configPath}).mutate(
-		func(globalViper *viper.Viper) (bool, error) {
-			if err := globalViper.UnmarshalKey("workspaces", &workspaces); err != nil {
+		func(document configDocument) (bool, error) {
+			entries, err := document.entries("workspaces")
+			if err != nil {
+				return false, err
+			}
+			if err := mapstructure.WeakDecode(entries, &workspaces); err != nil {
 				return false, fmt.Errorf("failed to read workspaces: %w", err)
 			}
-			kept := workspaces[:0]
+			var kept []models.Workspace
+			keptEntries := []map[string]any{}
 			removed := false
-			for _, workspace := range workspaces {
+			for i, workspace := range workspaces {
 				matches := workspace.Name == name
 				if expectedPath == "" {
 					matches = strings.EqualFold(workspace.Name, name)
@@ -111,6 +126,7 @@ func unregisterWorkspace(name, expectedPath string) error {
 					continue
 				}
 				kept = append(kept, workspace)
+				keptEntries = append(keptEntries, entries[i])
 			}
 			if !removed {
 				if expectedPath != "" {
@@ -127,8 +143,7 @@ func unregisterWorkspace(name, expectedPath string) error {
 				return false, fmt.Errorf("no workspace named %q; registered: %s", name, strings.Join(names, ", "))
 			}
 			workspaces = kept
-			globalViper.Set("workspaces", workspaces)
-			return true, nil
+			return true, document.Set("workspaces", keptEntries)
 		},
 	); err != nil {
 		return err

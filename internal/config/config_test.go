@@ -836,7 +836,7 @@ preview = false
 	}
 
 	// Call SetGlobal with a new value (writes to isolated HOME, not real user config)
-	if err := SetGlobal("ui.tilde_home", true); err != nil {
+	if err := SetGlobal("ui.tilde_home", "true"); err != nil {
 		t.Fatalf("SetGlobal() error = %v", err)
 	}
 
@@ -960,15 +960,23 @@ future_policy = "untouched"
 	wantReplacementPath, err := filepath.EvalSymlinks(replacementPath)
 	require.NoError(t, err)
 
-	stored, err := readGlobalViper(configPath)
-	require.NoError(t, err)
-	projects, err := rawProjectEntries(stored)
-	require.NoError(t, err)
+	projects := storedProjects(t, configPath)
 	require.Len(t, projects, 2)
 	assert.Equal(t, "retain", projects[0]["future_policy"])
 	assert.Equal(t, "widget-renamed", projects[0]["name"])
 	assert.Equal(t, wantReplacementPath, projects[0]["path"])
 	assert.Equal(t, "untouched", projects[1]["future_policy"])
+}
+
+func storedProjects(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	document, err := parseConfigDocument(data)
+	require.NoError(t, err)
+	projects, err := document.entries("projects")
+	require.NoError(t, err)
+	return projects
 }
 
 func TestRegisterProjectWithIdentityReturnsCommittedFingerprint(t *testing.T) {
@@ -1030,10 +1038,7 @@ future_policy = "retain"
 		Path:       newPath,
 	}))
 
-	stored, err := readGlobalViper(configPath)
-	require.NoError(t, err)
-	projects, err := rawProjectEntries(stored)
-	require.NoError(t, err)
+	projects := storedProjects(t, configPath)
 	require.Len(t, projects, 2)
 	assert.Equal(t, "retain", projects[0]["future_policy"])
 	assert.Equal(t, "github.com/example/new", projects[1]["repository"])
@@ -1167,7 +1172,7 @@ func TestSetLocal(t *testing.T) {
 	changeDir(t, tmpDir)
 
 	// Call SetLocal to create local config
-	if err := SetLocal("finder.preview", false); err != nil {
+	if err := SetLocal("finder.preview", "false"); err != nil {
 		t.Fatalf("SetLocal() error = %v", err)
 	}
 
@@ -1587,8 +1592,8 @@ func TestMergeLocalConfigTracksSanitizationProvenanceSeparately(t *testing.T) {
 }
 
 func TestDefaultLayoutsConfig(t *testing.T) {
-	// Isolate HOME so Init() reads and writes a throwaway config dir,
-	// never the real ~/.config/kwt (Init calls viper.SafeWriteConfig).
+	// Isolate HOME so Init() reads a throwaway config dir,
+	// never the real ~/.config/kwt.
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	t.Setenv("KWT_HOME", "")
@@ -1625,21 +1630,9 @@ func TestDefaultLayoutsConfig(t *testing.T) {
 		assert.Equal(t, arrange, p.Arrange, "preset %q arrange", name)
 		assert.Equal(t, wantPanes, p.Panes, "preset %q panes", name)
 	}
-
-	data, err := os.ReadFile(filepath.Join(tmpDir, ".config", "kwt", "config.toml"))
-	require.NoError(t, err)
-	text := string(data)
-	assert.Contains(t, text, "template = \"{{.FullPath}}/{{.Branch}}\"")
-	assert.Contains(t, text, "[agents]")
-	assert.Contains(t, text, "codex = \"codex\"")
-	assert.Contains(t, text, "claude = \"claude\"")
-	assert.NotContains(t, text, "dangerously-bypass-approvals-and-sandbox")
-	assert.NotContains(t, text, "dangerously-skip-permissions")
-	assert.Contains(t, text, "[[layouts.presets]]")
-	assert.Contains(t, text, "panes = [\"agent:codex\", \"agent:claude\", \"agent:roborev\", \"\"]")
 }
 
-func TestInitBackfillsWorkspaceConfigIntoExistingConfig(t *testing.T) {
+func TestLoadDefaultsWorkspaceConfigMissingFromExistingConfig(t *testing.T) {
 	kwtHome := t.TempDir()
 	t.Setenv("KWT_HOME", kwtHome)
 	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(`
@@ -1657,58 +1650,9 @@ auto_mkdir = true
 	assert.Equal(t, "codex", cfg.Agents["codex"])
 	assert.Equal(t, "claude", cfg.Agents["claude"])
 	assert.Equal(t, "roborev tui", cfg.Agents["roborev"])
-	assert.Empty(t, cfg.Layouts.Default, "migration must not write a default layout")
-	assert.True(t, cfg.Layouts.AutoLaunchOnAdd, "auto_launch_on_add backfill stays")
-	assert.Empty(t, cfg.Layouts.Presets, "migration must not seed presets")
-
-	data, err := os.ReadFile(filepath.Join(kwtHome, "config.toml"))
-	require.NoError(t, err)
-	text := string(data)
-	assert.Contains(t, text, "[agents]")
-	assert.NotContains(t, text, "[[layouts.presets]]")
-	assert.Contains(t, text, "codex")
-	assert.NotContains(t, text, "dangerously-bypass-approvals-and-sandbox")
-	assert.NotContains(t, text, "dangerously-skip-permissions")
-}
-
-func TestInitRepairsStringEncodedEmptyProjectRegistry(t *testing.T) {
-	kwtHome := t.TempDir()
-	t.Setenv("KWT_HOME", kwtHome)
-	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(`
-projects = '[]'
-
-[agents]
-codex = "codex"
-claude = "claude"
-roborev = "roborev tui"
-
-[layouts]
-auto_launch_on_add = true
-
-[naming]
-template = "{{.FullPath}}/{{.Branch}}"
-
-[custom]
-sentinel = "preserved"
-`), 0o600))
-
-	viper.Reset()
-	t.Cleanup(viper.Reset)
-	require.NoError(t, Init())
-
-	cfg, err := Load()
-	require.NoError(t, err)
-	assert.Empty(t, cfg.Projects)
-	stored, err := readGlobalViper(filepath.Join(kwtHome, "config.toml"))
-	require.NoError(t, err)
-	assert.IsType(t, []any{}, stored.Get("projects"))
-	assert.Equal(t, "preserved", stored.GetString("custom.sentinel"))
-	projects, err := rawProjectEntries(stored)
-	require.NoError(t, err)
-	assert.Empty(t, projects)
-	migrated, err := backfillWorkspaceConfig(filepath.Join(kwtHome, "config.toml"))
-	require.NoError(t, err)
-	assert.False(t, migrated)
+	assert.Empty(t, cfg.Layouts.Default, "a missing default means a blank session")
+	assert.True(t, cfg.Layouts.AutoLaunchOnAdd, "auto_launch_on_add defaults to true")
+	assert.Empty(t, cfg.Layouts.Presets, "starter presets belong to a missing file only")
 }
 
 func TestInitDoesNotRepairOtherMalformedProjectRegistries(t *testing.T) {
@@ -1756,33 +1700,6 @@ panes = [""]
 	assert.False(t, cfg.Layouts.AutoLaunchOnAdd)
 	require.Len(t, cfg.Layouts.Presets, 1)
 	assert.Equal(t, "quad", cfg.Layouts.Presets[0].Name)
-}
-
-func TestInitMigratesLegacyDefaultNamingTemplate(t *testing.T) {
-	kwtHome := t.TempDir()
-	t.Setenv("KWT_HOME", kwtHome)
-	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(`
-[worktree]
-basedir = "~/worktrees"
-auto_mkdir = true
-
-[naming]
-template = "{{.Host}}/{{.Owner}}/{{.Repository}}/{{.Branch}}"
-`), 0o600))
-
-	viper.Reset()
-	t.Cleanup(viper.Reset)
-	require.NoError(t, Init())
-
-	cfg, err := Load()
-	require.NoError(t, err)
-	assert.Equal(t, DefaultNamingTemplate, cfg.Naming.Template)
-
-	data, err := os.ReadFile(filepath.Join(kwtHome, "config.toml"))
-	require.NoError(t, err)
-	text := string(data)
-	assert.Contains(t, text, DefaultNamingTemplate)
-	assert.NotContains(t, text, legacyDefaultNamingTemplate)
 }
 
 func TestInitIsGlobalOnly(t *testing.T) {
