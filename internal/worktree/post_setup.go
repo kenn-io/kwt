@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
+	"go.kenn.io/kit/safefileio"
 	"go.kenn.io/kwt/internal/command"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/filesystem"
@@ -17,8 +20,8 @@ import (
 )
 
 // QuietSetup is for a caller that owns the terminal, such as the dashboard.
-// Setup then prints nothing and discards command output, and problem receives
-// each step that failed or was skipped.
+// Setup then prints nothing, and problem receives each step that failed or was
+// skipped. When a command fails, its output stays in a file that problem names.
 func (m *Manager) QuietSetup(problem func(message string)) {
 	m.setupProblem = problem
 }
@@ -223,12 +226,49 @@ func (m *Manager) runRenderedSetup(ctx context.Context, executor Executor, run s
 		toRun = append(toRun, rc.Rendered)
 	}
 
-	if m.setupProblem == nil {
-		run.output = os.Stderr
+	run.output = os.Stderr
+	var logErr error
+	if m.setupProblem != nil {
+		// Without a log, setup still runs and its output is discarded.
+		run.output, logErr = createSetupLog()
 	}
 	run.started = func(command string) { m.noteSetup("running setup command: %s", command) }
 	run.failed = func(command string, err error) {
 		m.reportSetupProblem("setup command error: %s: %v", command, err)
 	}
-	return RunSetupCommands(ctx, executor, run, toRun)
+	results := RunSetupCommands(ctx, executor, run, toRun)
+	if m.setupProblem != nil {
+		m.finishSetupLog(run.output, logErr, results)
+	}
+	return results
+}
+
+// createSetupLog opens a private file for the output of quiet setup.
+func createSetupLog() (*os.File, error) {
+	home, err := filepath.Abs(utils.KWTHome())
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(home, "cache")
+	if err := safefileio.EnsurePrivateDir(dir); err != nil {
+		return nil, err
+	}
+	return os.CreateTemp(dir, "setup-*.log")
+}
+
+// finishSetupLog keeps the output of a failed setup and says where it is.
+func (m *Manager) finishSetupLog(log *os.File, logErr error, results []SetupResult) {
+	failed := slices.ContainsFunc(results, func(r SetupResult) bool { return r.Err != nil })
+	if logErr != nil {
+		if failed {
+			m.reportSetupProblem("could not save its output: %v", logErr)
+		}
+		return
+	}
+	_ = log.Close()
+	if failed {
+		m.reportSetupProblem("output saved in %s", log.Name())
+		return
+	}
+	_ = os.Remove(log.Name())
 }

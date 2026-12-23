@@ -231,7 +231,9 @@ failing command is a warning, and the remaining commands still run. kwt goes on
 as soon as the command itself exits, so a server started with `&` keeps running
 and does not hold up `kwt add`. If a script captures kwt's stderr through a pipe,
 redirect that server's output, or the pipe stays open until the server stops.
-The dashboard hides setup output and shows only what failed or was skipped.
+The dashboard hides setup output and shows only what failed or was skipped. When
+a command fails, the message names a private log in `$KWT_HOME/cache` with the
+output of that setup run. kwt keeps the log until you delete it.
 
 `copy_files` never copies `.git` and writes only inside the new worktree. If a
 symlink in the new worktree leads a match outside it, kwt skips that file and
