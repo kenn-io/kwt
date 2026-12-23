@@ -155,8 +155,8 @@ When kwt declines or cannot finish a mutation, it reports a specific outcome:
   before retrying unless you intend to use the force or confirmation path.
 - A live-process stop protects a shell, agent, or tool whose working directory
   is inside the checkout. Stop the listed PIDs before retrying.
-- An `unreadable` worktree means its `.git` file timed out or failed with a
-  permission or I/O error. Read-only commands keep working for healthy siblings,
+- An `unreadable` worktree means its `.git` file or its repository timed out or
+  failed with a permission or I/O error. Read-only commands keep working for healthy siblings,
   and mutating commands (`remove`, `prune`, `doctor --fix`) refuse the
   unreadable worktree by name.
 - A contended `kwt-worktree.lock` timeout or cancellation names the holding

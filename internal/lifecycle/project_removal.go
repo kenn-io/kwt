@@ -171,7 +171,7 @@ func (s *projectRemovalService) RemoveProject(
 			true, nil, nil,
 		)
 	}
-	actualIdentity, err := resolveProjectIdentity(
+	actualIdentity, err := publishedProjectIdentity(
 		ctx,
 		registration,
 		credentials.ProtectedNames(snapshot.Config)...,
@@ -211,7 +211,7 @@ func (s *projectRemovalService) RemoveProject(
 			true, nil, nil,
 		)
 	}
-	currentIdentity, identityErr := resolveProjectIdentity(
+	currentIdentity, identityErr := publishedProjectIdentity(
 		ctx,
 		currentRegistration,
 		credentials.ProtectedNames(current.Config)...,

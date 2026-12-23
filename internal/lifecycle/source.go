@@ -447,7 +447,13 @@ func (s *currentSource) loadDashboard(
 		ctx context.Context,
 		path string,
 	) ([]Entry, error) {
-		return entriesForRepository(ctx, path, cfg.Projects, protectedNames)
+		entries, err := entriesForRepository(ctx, path, cfg.Projects, protectedNames)
+		if err != nil && ctx.Err() == nil && !shared.IsIncompleteInventory(err) {
+			if entry, ok := unreadableProjectEntry(ctx, path, cfg.Projects, err); ok {
+				return []Entry{entry}, nil
+			}
+		}
+		return entries, err
 	})
 	if err != nil {
 		return nil, nil, err
@@ -484,6 +490,38 @@ func (s *currentSource) loadDashboard(
 		return nil, nil, err
 	}
 	return entries, launchEntries, nil
+}
+
+// unreadableProjectEntry keeps a registered repository that kwt cannot read in
+// the dashboard. It returns false when no repository is left at path.
+func unreadableProjectEntry(
+	ctx context.Context,
+	path string,
+	projects []models.Project,
+	scanErr error,
+) (Entry, bool) {
+	reason := ""
+	if shared.IsBacklinkUnreadable(scanErr) {
+		reason = shared.BacklinkUnreadableReason(scanErr)
+	} else {
+		reason = discovery.UnreadableRepositoryReason(ctx, path, scanErr)
+	}
+	if reason == "" {
+		return Entry{}, false
+	}
+	info, _ := internalworktree.RepositoryInfoFromLocalPath(path)
+	for _, project := range projects {
+		if project.Path != path {
+			continue
+		}
+		if stored, ok := repositoryurl.CanonicalRepositoryInfo(project.Repository); ok {
+			info = stored
+		}
+		break
+	}
+	return modelEntry(models.Worktree{
+		Path: path, IsMain: true, Unreadable: true, UnreadableReason: reason,
+	}, "", info), true
 }
 
 func scanRepositories(
@@ -536,8 +574,18 @@ func entriesForRepository(
 		return nil, nil
 	}
 	g := git.NewForInventory(ctx, path, protectedNames)
-	repo, err := g.WorktreeRepository(ctx, nil)
+	// Opening takes no lock, so a long wait means the storage does not respond.
+	openCtx, cancel := context.WithTimeout(ctx, shared.DefaultBacklinkProbeTimeout)
+	defer cancel()
+	repo, err := g.WorktreeRepository(openCtx, nil)
 	if err != nil {
+		if ctx.Err() == nil && openCtx.Err() != nil {
+			return nil, &shared.BacklinkUnreadableError{
+				Path:   path,
+				Reason: fmt.Sprintf("Git did not respond within %s", shared.DefaultBacklinkProbeTimeout),
+				Err:    err,
+			}
+		}
 		return nil, err
 	}
 	listed, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
@@ -612,7 +660,7 @@ func publishedProjectRegistrations(
 		if registration.Persisted.Path == "" || registration.Effective.Path == "" {
 			continue
 		}
-		identity, err := resolveProjectIdentity(ctx, registration, protectedNames...)
+		identity, err := publishedProjectIdentity(ctx, registration, protectedNames...)
 		if err != nil {
 			continue
 		}

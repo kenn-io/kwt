@@ -216,3 +216,26 @@ func TestProjectsRecoverRenamedRepository(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectsRecoverWithoutRemoteRequiresTheSameRepository(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	oldPath := newTUITestRepoAt(t, filepath.Join(root, "original"))
+	runTUITestGit(t, oldPath, "worktree", "add", "-b", "feature", filepath.Join(root, "feature"))
+	project, err := resolveProjectForRegistration(oldPath)
+	require.NoError(t, err)
+	require.NoError(t, config.RegisterProject(project))
+	other := newTUITestRepoAt(t, filepath.Join(root, "other"))
+	runTUITestGit(t, other, "worktree", "add", "-b", "feature", filepath.Join(root, "other-feature"))
+	newPath := filepath.Join(root, "moved")
+	require.NoError(t, os.Rename(oldPath, newPath))
+
+	_, err = recoverProject(t.Context(), project.Path, other, "", "", false)
+	assert.True(t, service.IsCode(err, service.InvalidRequest), "%v", err)
+
+	result, err := recoverProject(t.Context(), project.Path, newPath, "", "", false)
+	require.NoError(t, err)
+	assert.Equal(t, "recovered", result.Status)
+	assert.Equal(t, newPath, result.Project.Path)
+}

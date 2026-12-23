@@ -1198,16 +1198,27 @@ func prepareGuardedPRImportProject(
 		*expected,
 		credentials.ProtectedNames(snapshot.Config)...,
 	)
-	if err != nil || !lifecycle.EqualProjectIdentity(
-		expectedIdentity,
-		prImportExpectedRepository,
-	) {
+	if err != nil {
 		return pullrequest.Project{}, changedPRImportRegistration(err)
+	}
+	expectationMatches := lifecycle.EqualProjectIdentity(expectedIdentity, prImportExpectedRepository)
+	upgradable := urlutil.IsLocalFallbackIdentity(expectedIdentity)
+	if !expectationMatches && !upgradable {
+		return pullrequest.Project{}, changedPRImportRegistration(nil)
 	}
 
 	selected, err := resolvePRProject(snapshot.Config, prProject)
 	if err != nil {
 		return pullrequest.Project{}, err
+	}
+	// The checkout may have gained a remote since it was registered. Importing
+	// needs that live identity, and callers may have observed either one.
+	if upgradable {
+		expectedIdentity = selected.Identity
+		if !expectationMatches &&
+			!lifecycle.EqualProjectIdentity(expectedIdentity, prImportExpectedRepository) {
+			return pullrequest.Project{}, changedPRImportRegistration(nil)
+		}
 	}
 	if !samePRPath(selected.Path, expected.Effective.Path) ||
 		!lifecycle.EqualProjectIdentity(selected.Identity, expectedIdentity) {

@@ -685,7 +685,7 @@ conventional `.bare/` plus `main/` layout, the `main/` checkout retains
 identity for conditional removal), `repository` (the `host/owner/name` slug,
 or a `local/<path>` fallback for a repository without a usable remote, described
 below), `session_name`, `tmux_socket_name`, and `tmux_attach_mode`. When a
-registered checkout or its `.git` backlink cannot be read (for example due to
+registered checkout, its `.git` backlink, or its repository cannot be read (for example due to
 permissions, I/O errors, or a timed-out probe such as a macOS TCC prompt), the
 entry remains in the list with `unreadable: true` and `unreadable_reason`
 instead of failing the rest of the repository or global listing. `kwt status`
@@ -1679,9 +1679,15 @@ to authorize metadata removal without inspecting the checkout. Pathless
 entries are omitted. An absent folder has `path_issue: "missing"`; a path that
 cannot be inspected or is not a directory has `path_issue: "unavailable"`.
 Accessible directories omit `path_issue`; worktree inventory still verifies
-their Git contents. Listing does not relocate projects. Running kwt in the
-checkout's new location, or using `kwt projects add <new-path>`, updates the
-existing record by repository identity.
+their Git contents. Listing does not relocate projects. Once the old folder is
+gone, running kwt in the checkout's new location, or using
+`kwt projects add <new-path>`, updates the existing record by repository
+identity. While the old folder exists, another checkout of the same repository
+gets its own entry.
+
+A project registered without a remote keeps its `local/<path>` identity in this
+list, and listing does not run Git for it. If you add a remote later, run
+`kwt projects add <path>` again to update the identity.
 
 A project whose root has a `.kwt.toml` carries `config_trust`: `trusted`,
 `untrusted`, or `unsafe`. Projects without the file omit it. See
@@ -1697,7 +1703,10 @@ terminal sessions.
 Use `--to /new/checkout` to select the new main checkout explicitly. Kwt
 verifies its repository identity and preserves the project's name, last
 touched time, and other registration settings. The old path must still be
-missing; an inaccessible or restored path is left unchanged.
+missing; an inaccessible or restored path is left unchanged. For a repository
+registered without a remote, kwt accepts the new folder only when a linked
+worktree still points to the old one. Otherwise, run `kwt projects add` for the
+new folder and `kwt projects remove` for the old entry.
 
 Machine callers pass `--json --expected-repository <identity>
 --expected-registration <fingerprint>` from the observed project. Success
@@ -1722,7 +1731,8 @@ the dashboard. A linked-worktree path resolves to its main repository before
 registration. For a bare-container layout, callers may pass the container
 directory itself; Kwt registers its checked-out `main/` worktree and excludes
 the `.bare/` control directory from worktree inventory. Repeating the command
-updates the existing entry rather than adding a duplicate. Registration changes
+updates the existing entry rather than adding a duplicate. If two entries already
+use the same path, the command fails without changing either. Registration changes
 serialize with protected project operations across both the old and new
 repository identities.
 

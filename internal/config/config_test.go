@@ -911,6 +911,7 @@ func TestRegisterProjectUpdatesExistingProject(t *testing.T) {
 		Name:       "kwt",
 		Path:       firstPath,
 	}))
+	require.NoError(t, os.Remove(firstPath))
 	require.NoError(t, RegisterProject(models.Project{
 		Repository: "github.com/example/kwt",
 		Name:       "kwt-renamed",
@@ -924,6 +925,41 @@ func TestRegisterProjectUpdatesExistingProject(t *testing.T) {
 	require.Len(t, cfg.Projects, 1)
 	assert.Equal(t, "kwt-renamed", cfg.Projects[0].Name)
 	assert.Equal(t, wantSecondPath, cfg.Projects[0].Path)
+}
+
+func TestRegisterProjectKeepsOtherLiveCheckoutsOfTheRepository(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(func() { viper.Reset() })
+
+	t.Setenv("KWT_HOME", t.TempDir())
+	require.NoError(t, Init())
+
+	first, second, third := t.TempDir(), t.TempDir(), t.TempDir()
+	const shared = "github.com/example/widget"
+	registeredPaths := func() []string {
+		cfg, err := Load()
+		require.NoError(t, err)
+		var paths []string
+		for _, project := range cfg.Projects {
+			paths = append(paths, project.Path)
+		}
+		return paths
+	}
+	var want []string
+	for _, path := range []string{first, second, third} {
+		resolved, err := filepath.EvalSymlinks(path)
+		require.NoError(t, err)
+		want = append(want, resolved)
+	}
+
+	require.NoError(t, RegisterProject(models.Project{Repository: shared, Path: first}))
+	require.NoError(t, RegisterProject(models.Project{Repository: "local/second", Path: second}))
+	// The second checkout gains the first one's origin.
+	require.NoError(t, RegisterProject(models.Project{Repository: shared, Path: second}))
+	assert.Equal(t, want[:2], registeredPaths())
+	// Another clone is new, not a move, while the registered folders exist.
+	require.NoError(t, RegisterProject(models.Project{Repository: shared, Path: third}))
+	assert.Equal(t, want, registeredPaths())
 }
 
 func TestRegisterProjectPreservesUnknownProjectFields(t *testing.T) {
@@ -951,6 +987,7 @@ last_touched = "2026-08-01T00:00:00Z"
 future_policy = "untouched"
 `, firstPath, secondPath)
 	require.NoError(t, os.WriteFile(configPath, []byte(contents), 0o600))
+	require.NoError(t, os.Remove(firstPath))
 
 	require.NoError(t, RegisterProject(models.Project{
 		Repository: "github.com/example/widget",
@@ -988,6 +1025,7 @@ last_touched = "2026-08-01T00:00:00Z"
 future_policy = "retain"
 `, originalPath)
 	require.NoError(t, os.WriteFile(configPath, []byte(contents), 0o600))
+	require.NoError(t, os.Remove(originalPath))
 
 	receipt, err := RegisterProjectWithIdentity(models.Project{
 		Repository: "github.com/example/widget",
@@ -1053,6 +1091,7 @@ func TestRegisterProjectMatchesCaseInsensitiveRepositoryIdentity(t *testing.T) {
 		Name:       "widget",
 		Path:       firstPath,
 	}))
+	require.NoError(t, os.Remove(firstPath))
 	require.NoError(t, RegisterProject(models.Project{
 		Repository: "github.com/acme/widget",
 		Name:       "widget",

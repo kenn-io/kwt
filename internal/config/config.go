@@ -1122,17 +1122,13 @@ func RegisterProjectWithIdentity(project models.Project) (RegisteredProjectIdent
 					len(persisted), len(projects),
 				)
 			}
-			updated := false
-			updatedIndex := -1
-			for i := range persisted {
-				if sameProject(persisted[i], project) {
-					projects[i] = updateRawProject(projects[i], project)
-					updated = true
-					updatedIndex = i
-					break
-				}
+			updatedIndex, err := registrationToUpdate(persisted, project)
+			if err != nil {
+				return false, err
 			}
-			if !updated {
+			if updatedIndex >= 0 {
+				projects[updatedIndex] = updateRawProject(projects[updatedIndex], project)
+			} else {
 				projects = append(projects, updateRawProject(nil, project))
 				updatedIndex = len(projects) - 1
 			}
@@ -1176,10 +1172,46 @@ func normalizeProjectPath(path string) (string, error) {
 	return expanded, nil
 }
 
-func sameProject(existing, next models.Project) bool {
-	if sameProjectPath(existing.Path, next.Path) {
-		return true
+// registrationToUpdate returns the index of the entry that registering next
+// replaces, or -1 to add one. The entry at next's own path always wins. An entry
+// for the same repository at another path is a separate checkout, so it is reused
+// only when that folder is gone or another entry still records it.
+func registrationToUpdate(existing []models.Project, next models.Project) (int, error) {
+	match := -1
+	for i := range existing {
+		if !sameProjectPath(existing[i].Path, next.Path) {
+			continue
+		}
+		if match >= 0 {
+			return -1, fmt.Errorf(
+				"projects %q and %q are both registered at %s; if one of them belongs to another folder, run kwt projects add for that folder, otherwise delete one of the entries from the kwt config file",
+				existing[match].Name, existing[i].Name, next.Path,
+			)
+		}
+		match = i
 	}
+	if match >= 0 {
+		return match, nil
+	}
+	for i := range existing {
+		if !sameProjectRepository(existing[i], next) {
+			continue
+		}
+		if path, err := normalizeProjectPath(existing[i].Path); err == nil {
+			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+				return i, nil
+			}
+		}
+		for j := range existing {
+			if j != i && sameProjectPath(existing[i].Path, existing[j].Path) {
+				return i, nil
+			}
+		}
+	}
+	return -1, nil
+}
+
+func sameProjectRepository(existing, next models.Project) bool {
 	if existing.Repository != "" && next.Repository != "" {
 		existingIdentity, existingOK := repositoryurl.CanonicalRepositoryIdentity(
 			existing.Repository,
@@ -1193,7 +1225,7 @@ func sameProject(existing, next models.Project) bool {
 		}
 		return existing.Repository == next.Repository
 	}
-	return existing.Path == next.Path
+	return false
 }
 
 func sameProjectPath(existingPath, nextPath string) bool {

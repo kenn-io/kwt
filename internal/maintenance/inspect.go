@@ -1126,13 +1126,9 @@ func (i *Inspector) inspectRepositoryContext(ctx context.Context, path string) (
 	if err != nil {
 		return RepositorySnapshot{}, err
 	}
-	commonDir, err := g.RunCommand("rev-parse", "--git-common-dir")
+	commonDir, err := g.GetCommonDir()
 	if err != nil {
 		return RepositorySnapshot{}, err
-	}
-	commonDir = strings.TrimSpace(commonDir)
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(path, commonDir)
 	}
 	repo, err := g.WorktreeRepository(ctx, nil)
 	if err != nil {
@@ -1197,7 +1193,7 @@ func (i *Inspector) inspectRepositoryContext(ctx context.Context, path string) (
 		}
 	}
 	return RepositorySnapshot{
-		Root: root, CommonDir: utils.CanonicalPath(commonDir),
+		Root: root, CommonDir: commonDir,
 		RepositoryIdentity: identity, LiveRepositoryIdentities: liveIdentities,
 		Worktrees: worktrees,
 	}, nil
