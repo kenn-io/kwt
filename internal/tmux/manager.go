@@ -120,6 +120,13 @@ func (sm *SessionManager) CreateSession(ctx context.Context, opts SessionOptions
 		)
 	}
 
+	// tmux keeps "##[" as it is, so LiteralDirectory cannot protect "#[".
+	if strings.Contains(opts.WorkingDir, "#[") {
+		if err := ValidateStartDirectory(opts.WorkingDir); err != nil {
+			return nil, err
+		}
+	}
+
 	stripNames, err := deriveSessionStripNames(
 		ctx, sm.kwtServer, sessionName, false, sm.stripNames,
 	)
@@ -127,11 +134,8 @@ func (sm *SessionManager) CreateSession(ctx context.Context, opts SessionOptions
 		return nil, fmt.Errorf("cannot inspect tmux bootstrap environment: %w", err)
 	}
 
-	// tmux expands formats in both the new session's name and its directory.
 	workingDir := LiteralDirectory(opts.WorkingDir)
-	createCmd := BuildSessionCreateCommand(
-		strings.ReplaceAll(sessionName, "#", "##"), workingDir,
-	)
+	createCmd := BuildSessionCreateCommand(sessionName, workingDir)
 	firstPaneOut, err := sm.kwtServer.RunCommandOutputContext(ctx, createCmd...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create tmux session: %w", wrapTmuxErr(createCmd, err))

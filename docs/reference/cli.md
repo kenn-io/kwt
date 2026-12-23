@@ -962,12 +962,15 @@ from the session name.
 attach. Pass `--no-detach` to attach immediately, which needs a terminal. When
 the command ends, its session stays with the output and exit status until you
 run `kwt tmux kill`. Pass `--auto-cleanup` to remove the session instead.
+`kwt session snapshot` leaves finished sessions out. A folder whose path
+contains `#[` is refused, because tmux cannot start there.
 `--context` rejects `wt` and `workspace`, which are reserved for managed
 worktree and directory-workspace session names.
 
 `kwt tmux attach` and `kwt tmux kill` accept a session name, the `--id` given to
-`kwt tmux run`, or part of either. An exact ID or name wins over partial
-matches. If several sessions still match, a picker opens.
+`kwt tmux run`, the `context/id` that `kwt tmux list` prints, or part of a name.
+An exact match wins over partial matches. If several sessions still match, a
+picker opens.
 
 `kwt tmux list --watch` refreshes the table until you press Ctrl+C. It cannot be
 combined with `--json` or `--csv`.

@@ -37,6 +37,8 @@ type Pane struct {
 	// Closed marks the conversation last ended on purpose in this pane; see
 	// closedMarker.
 	Closed string `json:"-"`
+	// Dead is set once the pane's command ended and tmux kept the pane.
+	Dead bool `json:"-"`
 }
 
 // Activity is an agent's lifecycle state as its hook recorded it in the
@@ -117,7 +119,8 @@ var paneFields = []string{
 	"#{pane_index}", "#{pane_left}", "#{pane_top}", "#{pane_width}", "#{pane_height}",
 	"#{pane_active}", "#{pane_current_path}", "#{pane_id}",
 	"#{pane_pid}", "#{pane_current_command}", "#{" + ClosedOption + "}",
-	"#{" + kwttmux.PaneAgentOption + "}", "#{" + agentstate.Option + "}", "#{" + ResumeOption + "}",
+	"#{" + kwttmux.PaneAgentOption + "}", "#{" + agentstate.Option + "}",
+	"#{pane_dead}", "#{" + ResumeOption + "}",
 }
 
 var paneFormat = strings.Join(paneFields, "\t")
@@ -214,13 +217,13 @@ func parsePanes(server ServerID, output string) (Snapshot, error) {
 			pane := Pane{
 				Index: ints[3], Left: ints[4], Top: ints[5], Width: ints[6], Height: ints[7],
 				Active: f[20] == "1", Dir: f[21], ID: f[22], Command: f[24], Closed: f[25], PresetAgent: f[26],
-				Activity: parseActivity(f[27]),
+				Activity: parseActivity(f[27]), Dead: f[28] == "1",
 			}
 			if pid, err := strconv.ParseInt(f[23], 10, 32); err == nil {
 				pane.PID = int32(pid)
 			}
-			if f[28] != "" {
-				if record, err := DecodeRecord(f[28]); err == nil {
+			if f[29] != "" {
+				if record, err := DecodeRecord(f[29]); err == nil {
 					pane.Resume = record
 				}
 			}
