@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"testing"
 
 	"github.com/gofrs/flock"
@@ -23,7 +22,7 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 			t.Setenv("TMPDIR", t.TempDir())
 			t.Setenv("TMP", os.Getenv("TMPDIR"))
 			t.Setenv("TEMP", os.Getenv("TMPDIR"))
-			checkout, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD")
+			checkout, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD", nil)
 			require.NoError(t, err)
 			path := checkout.Path()
 			local := &TestRepository{Path: path, t: t}
@@ -45,7 +44,7 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 					require.NoError(t, os.Rename(filepath.Join(path+".old", ".git"), filepath.Join(path, ".git")))
 				}
 			}
-			err = checkout.Discard(t.Context())
+			err = checkout.Discard(t.Context(), nil)
 			require.Error(t, err)
 			if action == "parent" {
 				require.Contains(t, err.Error(), "left temporary directory: "+filepath.Dir(path))
@@ -81,46 +80,36 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 	}
 }
 
-func TestExecTempDiscardWaitsForConcurrentCreation(t *testing.T) {
+func TestExecTempWaitsForConcurrentCreation(t *testing.T) {
 	repo := NewTestRepository(t)
 	t.Setenv("TMPDIR", t.TempDir())
 	t.Setenv("TMP", os.Getenv("TMPDIR"))
 	t.Setenv("TEMP", os.Getenv("TMPDIR"))
-	checkout, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD")
-	require.NoError(t, err)
-	path := checkout.Path()
 
 	gitDir := filepath.Join(repo.Path, ".git")
 	lock := flock.New(filepath.Join(gitDir, "kwt-worktree-create.lock"), flock.SetPermissions(0o600))
-	require.NoError(t, lock.Lock())
 	record := filepath.Join(gitDir, "kwt-worktree-create.path")
-	require.NoError(t, os.WriteFile(record, []byte(filepath.Join(t.TempDir(), "other")), 0o600))
-	t.Cleanup(func() {
-		_ = os.Remove(record)
-		_ = lock.Unlock()
-	})
-
-	sawWait := make(chan struct{})
-	released := make(chan struct{})
-	var once sync.Once
-	checkout.onCreationWait = func() {
-		once.Do(func() {
-			close(sawWait)
-			<-released
-		})
+	startCreation := func() {
+		require.NoError(t, lock.Lock())
+		require.NoError(t, os.WriteFile(record, []byte(filepath.Join(t.TempDir(), "other")), 0o600))
 	}
+	waits := 0
+	finishCreation := func() {
+		waits++
+		require.NoError(t, os.Remove(record))
+		require.NoError(t, lock.Unlock())
+	}
+	t.Cleanup(func() { _ = lock.Unlock() })
 
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- checkout.Discard(t.Context())
-	}()
+	startCreation()
+	checkout, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD", finishCreation)
+	require.NoError(t, err)
+	path := checkout.Path()
+	require.DirExists(t, path)
 
-	<-sawWait
-	require.NoError(t, os.Remove(record))
-	require.NoError(t, lock.Unlock())
-	close(released)
-
-	require.NoError(t, <-errCh)
+	startCreation()
+	require.NoError(t, checkout.Discard(t.Context(), finishCreation))
+	require.Equal(t, 2, waits)
 	require.NoDirExists(t, path)
 	require.NoDirExists(t, filepath.Dir(path))
 }

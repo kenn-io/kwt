@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
@@ -248,7 +251,7 @@ func runExec(cmd *cobra.Command, args []string) error {
 	}
 
 	if parsedArgs.temp {
-		return runExecTemp(commandContext(cmd), parsedArgs)
+		return reportChild(cmd, runExecTemp(commandContext(cmd), parsedArgs))
 	}
 	if err := requireConfigInitialization(); err != nil {
 		return err
@@ -275,7 +278,37 @@ func runExec(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return executeInWorktree(commandContext(cmd), target, parsedArgs)
+	err = executeInWorktree(commandContext(cmd), target, parsedArgs)
+	if parsedArgs.stay {
+		// The interrupt ended the command, not the shell opened after it.
+		return silenceChildFailure(cmd, err)
+	}
+	return reportChild(cmd, err)
+}
+
+// reportChild passes on how the command ended without a message from kwt.
+func reportChild(cmd *cobra.Command, err error) error {
+	if interrupted, ok := errors.AsType[*signalExitError](err); ok && interrupted.cause != nil && interrupted.code == 128+int(syscall.SIGINT) {
+		// A shell stops its loop or script on Ctrl+C only if the program it ran
+		// was ended by the interrupt. Windows cannot do this and exits normally.
+		if self, findErr := os.FindProcess(os.Getpid()); findErr == nil && self.Signal(os.Interrupt) == nil {
+			// The signal can arrive after Signal returns. Do not exit before it.
+			time.Sleep(time.Second)
+		}
+	}
+	return silenceChildFailure(cmd, err)
+}
+
+// silenceChildFailure leaves the command's own failure to its exit status. An
+// error from kwt, alone or joined to that failure, is still printed.
+func silenceChildFailure(cmd *cobra.Command, err error) error {
+	switch err := err.(type) {
+	case *exec.ExitError:
+		cmd.SilenceErrors = true
+	case *signalExitError:
+		cmd.SilenceErrors = err.cause != nil
+	}
+	return err
 }
 
 func selectExecWorktree(ctx context.Context, cfg *models.Config, pattern string, global bool) (*models.Worktree, error) {
@@ -399,6 +432,36 @@ func execSubdir(root, dir string) (string, string, error) {
 	return dir, rel, nil
 }
 
+// notifyUnlessIgnored leaves signals ignored at startup alone, as under nohup.
+// Listening for one would end the ignore for kwt's child processes too.
+func notifyUnlessIgnored(signals chan<- os.Signal, sigs ...os.Signal) {
+	for _, sig := range sigs {
+		if !signal.Ignored(sig) {
+			signal.Notify(signals, sig)
+		}
+	}
+}
+
+// runChild waits for child whatever arrives on signals. The terminal sends its
+// own signals to child too, so only SIGTERM is forwarded.
+func runChild(child *exec.Cmd, signals <-chan os.Signal) error {
+	if err := child.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+	for {
+		select {
+		case sig := <-signals:
+			if sig == syscall.SIGTERM {
+				_ = child.Process.Signal(sig)
+			}
+		case err := <-done:
+			return childSignalError(err)
+		}
+	}
+}
+
 func executeInWorktree(ctx context.Context, target *models.Worktree, args *execArgs) error {
 	dir, err := execDirectory(ctx, target, args.relative)
 	if err != nil {
@@ -407,14 +470,15 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 	cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 	cmd.Dir = dir
 	cmd.Env = git.WithoutRepositoryBindings(os.Environ())
-	if args.relative {
-		cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
-	}
+	cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
-	err = cmd.Run()
+	signals := make(chan os.Signal, 2)
+	notifyUnlessIgnored(signals, os.Interrupt)
+	defer signal.Stop(signals)
+	err = runChild(cmd, signals)
 
 	if args.stay {
 		// Check again: the command may have replaced the checkout or its directory.
@@ -423,9 +487,7 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 			return errors.Join(err, dirErr)
 		}
 		shell := shellCommand(ctx, dir)
-		if args.relative {
-			shell.Env = updateEnvVar(shell.Env, "PWD", dir)
-		}
+		shell.Env = updateEnvVar(shell.Env, "PWD", dir)
 		// Run the shell regardless of the original command's exit status
 		_ = shell.Run()
 	}
