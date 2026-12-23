@@ -1424,6 +1424,23 @@ When several worktrees are selected, kwt attempts each one and prints each
 failure as it happens. It exits `1` if any selected worktree was refused or not
 fully removed, including a removed worktree whose `-b` branch deletion failed
 and an indeterminate removal outcome.
+
+`--force` also stops the worktree's own kwt session after the removal,
+including the private session of an imported pull request. Other
+sessions keep running. If the session cannot be stopped, kwt says so and exits
+`1`; the worktree is still removed. Removal does not stop a live Herdr Core
+workspace; it refuses instead.
+
+A worktree with initialized submodules needs `--force`, because Git does not
+remove it otherwise. The refusal prints the `kwt remove -f` command. Git does
+not check such a worktree for local changes first, so look before you use it.
+
+`--dry-run` shows the reason under a worktree that removal would refuse even
+with `--force`, such as one that Git has locked. It does not check for local
+changes or running processes. `--force-delete-branch` without `-b` is an error,
+and nothing is removed. A pattern that matches only the primary checkout is also
+an error, because kwt never removes that checkout.
+
 Automation that has confirmed terminal-session state can add
 `--if-session-name` with `--if-session-absent`.
 `--if-session-socket-directory` selects an explicit `TMUX_TMPDIR`.

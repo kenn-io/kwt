@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"strings"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
@@ -337,6 +339,9 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		if condition.Reason == shared.ReasonGenerationChanged {
 			message = fmt.Sprintf("worktree generation changed for %s", condition.Path)
 		}
+		if condition.Reason == shared.ReasonInitializedSubmodule {
+			message = submoduleRemovalMessage(result)
+		}
 		return service.NewError(service.Conflict, message, true, details, err)
 	}
 	var sessionCondition *RemovalSessionConditionError
@@ -368,6 +373,9 @@ func classifyRemovalError(err error, result RemovalResult) error {
 			err,
 		)
 	}
+	if strings.Contains(err.Error(), "working trees containing submodules cannot be") {
+		return service.NewError(service.RemovalFailed, submoduleRemovalMessage(result), false, details, err)
+	}
 	var commandError *gitcmd.GitError
 	isRemovalCommand := errors.As(err, &commandError) && len(commandError.Args) >= 2 &&
 		(commandError.Args[0] == "worktree" && commandError.Args[1] == "remove" || commandError.Args[0] == "branch" && (commandError.Args[1] == "-d" || commandError.Args[1] == "-D"))
@@ -375,6 +383,23 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		return service.NewError(service.RemovalFailed, boundedDiagnostic(err), false, details, err)
 	}
 	return service.NewError(service.Internal, "internal failure", false, details, err)
+}
+
+var plainShellWord = regexp.MustCompile(`^[A-Za-z0-9_./@+-]+$`)
+
+// submoduleRemovalMessage names the command that removes a worktree with
+// initialized submodules. Git refuses those before it checks for local changes,
+// so the message warns about them. It is short because the dashboard cuts long
+// lines.
+func submoduleRemovalMessage(result RemovalResult) string {
+	target := result.Branch
+	if target == "" || target == "HEAD" {
+		target = result.Path
+	}
+	if !plainShellWord.MatchString(target) {
+		target = "'" + strings.ReplaceAll(target, "'", `'\''`) + "'"
+	}
+	return "worktree has submodules; delete it and any local changes with: kwt remove -f " + target
 }
 
 func requestSafePath(path string) string {

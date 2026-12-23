@@ -132,6 +132,10 @@ those two checks; inspect the files and stop running processes before using it.
 Deleting an unmerged branch is separate and requires `--force-delete-branch`
 alongside `-b`.
 
+`--force` also stops the worktree's own kwt session. A worktree with initialized
+submodules can only be removed with `--force`. Git does not report its local
+changes first, so check them yourself.
+
 A Git-locked worktree stays intact even with `--force`. The error prints Git's
 lock reason when recorded and gives you the quoted `git worktree unlock`
 command. Check why the worktree was locked before unlocking it from its

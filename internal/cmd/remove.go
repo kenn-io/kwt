@@ -57,6 +57,7 @@ The pattern can match against branch name or path.
 
 By default, only the worktree directory is removed and the branch is preserved.
 Use -b flag to also delete the branch after removing the worktree.
+--force also stops the worktree's kwt session.
 
 When run inside a git repository, shows worktrees for the current repository.
 When run outside a git repository, shows all worktrees from the configured base directory.
@@ -93,7 +94,7 @@ Use -g flag to always show all worktrees from the base directory.`,
 func init() {
 	rootCmd.AddCommand(removeCmd)
 
-	removeCmd.Flags().BoolVarP(&removeForce, "force", "f", false, "Force delete even if dirty or in use by a process")
+	removeCmd.Flags().BoolVarP(&removeForce, "force", "f", false, "Force delete even if dirty or in use by a process, and stop its kwt session")
 	removeCmd.Flags().BoolVarP(&removeDryRun, "dry-run", "d", false, "Show deletion targets only")
 	removeCmd.Flags().BoolVarP(&removeGlobal, "global", "g", false, "Remove from any worktree in the configured base directory")
 	removeCmd.Flags().StringVar(&removeIfGeneration, "if-generation", "", "Remove only if the worktree generation matches")
@@ -105,10 +106,13 @@ func init() {
 	removeCmd.Flags().StringVar(&removeIfSessionSocketDirectory, "if-session-socket-directory", "", "Explicit TMUX_TMPDIR for guarded removal")
 	removeCmd.Flags().StringVar(&removeIfSessionSocketName, "if-session-socket-name", "", "Explicit named tmux socket for guarded removal")
 	removeCmd.Flags().BoolVarP(&deleteBranch, "delete-branch", "b", false, "Also delete the branch after removing worktree")
-	removeCmd.Flags().BoolVar(&forceDeleteBranch, "force-delete-branch", false, "Force delete the branch even if not merged")
+	removeCmd.Flags().BoolVar(&forceDeleteBranch, "force-delete-branch", false, "With -b, delete the branch even if not merged")
 }
 
 func runRemove(cmd *cobra.Command, args []string) error {
+	if forceDeleteBranch && !deleteBranch {
+		return errors.New("--force-delete-branch only applies with -b (--delete-branch)")
+	}
 	conditions, err := requestedRemovalConditions(cmd)
 	if err != nil {
 		return err
@@ -127,28 +131,32 @@ func runRemove(cmd *cobra.Command, args []string) error {
 		return ctx.WithGlobalLocalSupport(
 			removeGlobal,
 			func(ctx *CommandContext) error {
+				var sessions []removedWorktree
 				removed, err := removeLocalWorktree(
 					commandContext,
 					ctx,
 					args,
 					conditions,
+					&sessions,
 				)
 				if removed > 0 {
 					publishFleetBestEffortForCommand(cmd, ctx.Config)
 				}
-				return err
+				return stopRemovedSessions(commandContext, ctx, sessions, err)
 			},
 			func(ctx *CommandContext) error {
+				var sessions []removedWorktree
 				removed, err := removeGlobalWorktree(
 					commandContext,
 					ctx,
 					args,
 					conditions,
+					&sessions,
 				)
 				if removed > 0 {
 					publishFleetBestEffortForCommand(cmd, ctx.Config)
 				}
-				return err
+				return stopRemovedSessions(commandContext, ctx, sessions, err)
 			},
 		)
 	})(cmd, args)
@@ -247,6 +255,7 @@ func removeLocalWorktree(
 	ctx *CommandContext,
 	args []string,
 	conditions removalConditions,
+	sessions *[]removedWorktree,
 ) (int, error) {
 	worktrees, err := ctx.WorktreeManager.ListContext(commandContext)
 	if err != nil {
@@ -254,7 +263,7 @@ func removeLocalWorktree(
 	}
 
 	nonMainWorktrees := filterNonMainWorktrees(worktrees)
-	if len(nonMainWorktrees) == 0 {
+	if len(nonMainWorktrees) == 0 && len(args) == 0 {
 		return 0, fmt.Errorf("no removable worktrees found")
 	}
 
@@ -273,6 +282,9 @@ func removeLocalWorktree(
 			if !wt.IsMain {
 				nonMainMatches = append(nonMainMatches, wt)
 			}
+		}
+		if len(matches) > 0 && len(nonMainMatches) == 0 {
+			return 0, primaryCheckoutRemovalError(args[0], matches[0].Path)
 		}
 
 		if len(nonMainMatches) == 0 {
@@ -299,6 +311,9 @@ func removeLocalWorktree(
 		fmt.Println("Would remove the following worktrees:")
 		for _, wt := range toRemove {
 			fmt.Printf("  %s (%s)\n", wt.Branch, wt.Path)
+			if printRemovalRefusal(commandContext, ctx.Git, wt.Path) {
+				continue
+			}
 			if deleteBranch {
 				fmt.Printf("    - Would delete branch: %s\n", wt.Branch)
 			}
@@ -332,6 +347,9 @@ func removeLocalWorktree(
 		if result.WorktreeRemoved || daemonMutationRequiresRefresh(removalErr) {
 			removed++
 		}
+		if result.WorktreeRemoved {
+			*sessions = append(*sessions, removedWorktree{path: wt.Path, generation: generation})
+		}
 		if removalErr != nil {
 			if conditions.generation.specified {
 				return removed, removalErr
@@ -346,6 +364,21 @@ func removeLocalWorktree(
 	}
 
 	return removed, failures.result()
+}
+
+func primaryCheckoutRemovalError(pattern, path string) error {
+	return fmt.Errorf("%q matches only the primary checkout at %s, which cannot be removed", pattern, path)
+}
+
+// printRemovalRefusal reports whether removal would refuse the worktree even
+// with --force, such as when Git has it locked, and prints the reason.
+func printRemovalRefusal(ctx context.Context, g *git.Git, path string) bool {
+	var refusal *shared.ConditionError
+	if !errors.As(inspectPruneRemoval(ctx, g, path, shared.RemovalConditions{}), &refusal) {
+		return false
+	}
+	fmt.Printf("    - Would be refused: %v\n", refusal)
+	return true
 }
 
 func filterNonMainWorktrees(worktrees []models.Worktree) []models.Worktree {
@@ -363,6 +396,7 @@ func removeGlobalWorktree(
 	ctx *CommandContext,
 	args []string,
 	conditions removalConditions,
+	sessions *[]removedWorktree,
 ) (int, error) {
 	entries, err := discovery.DiscoverGlobalWorktreesContext(commandContext, ctx.Config.Worktree.BaseDir, ctx.Config.Projects)
 	if err != nil {
@@ -381,7 +415,7 @@ func removeGlobalWorktree(
 		}
 	}
 
-	if len(nonMainEntries) == 0 {
+	if len(nonMainEntries) == 0 && len(args) == 0 {
 		return 0, fmt.Errorf("no removable worktrees found")
 	}
 
@@ -389,6 +423,9 @@ func removeGlobalWorktree(
 
 	if len(args) > 0 {
 		matches := matchGlobalRemovalEntries(nonMainEntries, args[0])
+		if primary := matchGlobalRemovalEntries(entries, args[0]); len(matches) == 0 && len(primary) > 0 {
+			return 0, primaryCheckoutRemovalError(args[0], primary[0].Path)
+		}
 
 		if len(matches) == 0 {
 			return 0, fmt.Errorf("no worktree matches pattern: %s", args[0])
@@ -454,6 +491,9 @@ func removeGlobalWorktree(
 				repoName = entry.RepositoryInfo.Repository
 			}
 			fmt.Printf("  %s:%s (%s)\n", repoName, entry.Branch, entry.Path)
+			if printRemovalRefusal(commandContext, git.NewWithContext(commandContext, entry.Path), entry.Path) {
+				continue
+			}
 			if deleteBranch {
 				fmt.Printf("    - Would delete branch: %s\n", entry.Branch)
 			}
@@ -508,6 +548,9 @@ func removeGlobalWorktree(
 		})
 		if result.WorktreeRemoved || daemonMutationRequiresRefresh(removalErr) {
 			removed++
+		}
+		if result.WorktreeRemoved {
+			*sessions = append(*sessions, removedWorktree{path: entry.Path, generation: generation})
 		}
 		if removalErr != nil {
 			if conditions.generation.specified {
