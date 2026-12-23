@@ -725,6 +725,10 @@ attach-only client, or use `kwt pr attach <path>` when
 without a client creating it bare or bypassing protected attach policy. See
 [Attaching from other tools](#attaching-from-other-tools) before using
 `new-session`.
+
+On macOS, a path in another letter case or Unicode form matches when the volume
+treats it as the same directory. A case-sensitive volume keeps them distinct.
+
 Automation clients that pass `--expected-session` supply the worktree's
 `session_name` from inventory. A live session keeps the name of the branch it
 was created on, so kwt compares the flag to the resolved live endpoint rather

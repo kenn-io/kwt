@@ -1027,8 +1027,9 @@ func expandConfigPathsWith(
 			if resolved, err := filepath.EvalSymlinks(expandedPath); err == nil {
 				expandedPath = resolved
 			}
-			cfg.RepositorySettings[i].Repository = expandedPath
+			repo = expandedPath
 		}
+		cfg.RepositorySettings[i].Repository = utils.StoredPath(repo)
 
 		// BaseDir is a destination path (not compared against git-derived paths),
 		// so symlink resolution is not needed here.
