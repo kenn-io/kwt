@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -837,55 +838,40 @@ func TestProbeTrackerUsesSingleDeadlineAcrossSlotWaitAndExecution(t *testing.T) 
 	})
 }
 
-// The owner of a replaced path can sit on storage that stalls after the first
-// checkout probe, so confirming ownership must not outlast the probe timeout.
-func TestListBoundsStalledOwnershipCheck(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		timeout time.Duration
-		cancel  bool
-		want    error
-	}{
-		{name: "timeout", timeout: 60 * time.Millisecond, want: ErrWorktreeRepositoryMismatch},
-		{name: "cancellation", timeout: time.Hour, cancel: true, want: context.Canceled},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root, repo := newProbeTestRepo(t)
-			other, _ := newProbeTestRepo(t)
-			path := filepath.Join(probeTestResolvedDir(t), "topic")
-			runProbeTestGit(t, root, "worktree", "add", "-b", "topic", path)
-			require.NoError(t, os.RemoveAll(path))
-			runProbeTestGit(t, other, "worktree", "add", "-b", "topic", path)
+// A stalled checkout elsewhere in the repository must not hold the repository
+// lock while a replaced record is removed.
+func TestPruneReplacedProbesOtherCheckoutsBeforeLocking(t *testing.T) {
+	root, repo := newProbeTestRepo(t)
+	other, _ := newProbeTestRepo(t)
+	base := probeTestResolvedDir(t)
+	topic, sibling := filepath.Join(base, "topic"), filepath.Join(base, "sibling")
+	runProbeTestGit(t, root, "worktree", "add", "-b", "topic", topic)
+	runProbeTestGit(t, root, "worktree", "add", "-b", "sibling", sibling)
+	require.NoError(t, os.RemoveAll(topic))
+	runProbeTestGit(t, other, "worktree", "add", "-b", "topic", topic)
+	inventory, err := repo.Inspect(t.Context())
+	require.NoError(t, err)
+	i := slices.IndexFunc(inventory.Entries, func(entry Entry) bool { return entry.StaleGitDir != "" })
+	require.GreaterOrEqual(t, i, 0)
+	reviewed := inventory.Entries[i]
 
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			release := make(chan struct{})
-			t.Cleanup(func() { close(release) })
-			repo.probeTimeout = tc.timeout
-			repo.ownerTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
-				if tc.cancel {
-					cancel()
-				}
-				<-release
-				return probeCheckoutOwner(path)
-			})
-
-			_, err := repo.List(ctx, IdentityPolicy{FileName: generationFileName, Generate: true})
-
-			require.ErrorIs(t, err, tc.want)
-			if tc.cancel {
-				return
+	lock := repo.coordinator.lock(filepath.Join(repo.lockDir, repo.coordinator.policy.FileName))
+	var probedUnderLock atomic.Bool
+	repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+		if lexicalProbeKey(path) == lexicalProbeKey(sibling) {
+			if lock.local.TryAcquire(1) {
+				lock.local.Release(1)
+			} else {
+				probedUnderLock.Store(true)
 			}
-			require.ErrorContains(t, err, "timed out")
-			_, err = repo.List(ctx, IdentityPolicy{})
-			require.ErrorIs(t, err, tc.want)
-			require.ErrorIs(t, repo.WithLock(ctx, func(scope *Scope) error {
-				_, err := scope.List(ctx, IdentityPolicy{})
-				return err
-			}), tc.want)
-			inventory, err := repo.Inspect(ctx)
-			require.NoError(t, err)
-			require.Contains(t, inventory.Entries[1].UnreadableReason, "timed out")
-		})
-	}
+		}
+		return doProbeCheckout(path)
+	})
+
+	require.NoError(t, repo.PruneReplaced(t.Context(), reviewed, func(prune func() error) error { return prune() }))
+
+	require.False(t, probedUnderLock.Load())
+	require.NoDirExists(t, reviewed.StaleGitDir)
+	require.DirExists(t, filepath.Join(root, ".git", "worktrees", "sibling"))
+	require.FileExists(t, filepath.Join(topic, ".git"))
 }

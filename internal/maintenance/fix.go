@@ -275,34 +275,27 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 	return nil
 }
 
-// pruneReplacedRegistration removes the reviewed stale record only while the
-// same foreign checkout is still at its path, outside every other worktree of
-// this repository, and the record holds no unsaved work. It never touches that
-// checkout.
+// pruneReplacedRegistration removes the reviewed stale record unless it changed,
+// Git is using it, or it holds unsaved work.
 func pruneReplacedRegistration(ctx context.Context, root string, reviewed shared.Entry) (pruned bool, err error) {
 	repo, err := gitadapter.NewWithContext(ctx, root).WorktreeRepository(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	err = repo.WithLock(ctx, func(scope *shared.Scope) error {
-		current, err := scope.Inspect(ctx)
-		if err != nil {
+	err = repo.PruneReplaced(ctx, reviewed, func(prune func() error) error {
+		unlock, locked, err := lockRecord(reviewed.StaleGitDir)
+		if err != nil || !locked {
 			return err
 		}
-		for _, entry := range current.Entries {
-			if entry.Path == reviewed.Path && entry.StaleGitDir == reviewed.StaleGitDir &&
-				entry.DotGitTarget == reviewed.DotGitTarget && entry.StaleInside == "" {
-				unlock, locked, err := lockRecord(entry.StaleGitDir)
-				if err != nil || !locked {
-					return err
-				}
-				unsaved, err := unsavedRegistrationState(ctx, root, entry.StaleGitDir)
-				if err == nil && unsaved == "" {
-					pruned, err = scope.PruneRegistration(ctx, entry.Path)
-				}
-				return errors.Join(err, unlock())
-			}
+		unsaved, err := unsavedRegistrationState(ctx, root, reviewed.StaleGitDir)
+		if err != nil || unsaved != "" {
+			return errors.Join(err, unlock())
 		}
+		if err := prune(); err != nil {
+			return errors.Join(err, unlock())
+		}
+		// The locks went with the record. Git can already have reused its name.
+		pruned = true
 		return nil
 	})
 	return pruned, err
@@ -313,8 +306,11 @@ var recordLocks = []string{"index.lock", "HEAD.lock"}
 // lockRecord takes the locks Git takes before it changes a worktree's index or
 // HEAD. The repository lock does not cover native Git, so without these a moved
 // worktree could stage work after the check and lose it to the deletion. It
-// reports false when Git already holds one.
+// reports false when Git already holds one, or when these locks do not work.
 func lockRecord(gitDir string) (unlock func() error, locked bool, err error) {
+	if usesReftable(gitDir) {
+		return nil, false, nil
+	}
 	var held []string
 	unlock = func() error {
 		var errs []error
@@ -341,6 +337,13 @@ func lockRecord(gitDir string) (unlock func() error, locked bool, err error) {
 		}
 	}
 	return unlock, true, nil
+}
+
+// usesReftable reports whether Git keeps the record's HEAD in the reftable
+// format, where a change of HEAD does not take HEAD.lock.
+func usesReftable(gitDir string) bool {
+	_, err := os.Lstat(filepath.Join(gitDir, "reftable"))
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 // FixProject rechecks one project finding and reports whether its guarded

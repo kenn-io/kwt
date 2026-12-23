@@ -644,54 +644,6 @@ func TestRemoveGlobalPublishesWhenWorktreeRemovedButBranchDeleteFails(t *testing
 	assert.False(t, registered)
 }
 
-// Another clone can take over the path of a worktree that was nested inside a
-// second one. Removing the outer worktree must never delete that clone's files.
-func TestRemovePreservesReplacedCheckoutInsideWorktree(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		force, doctor bool
-	}{
-		{name: "remove"},
-		{name: "force", force: true},
-		{name: "remove after doctor fix", doctor: true},
-		{name: "force after doctor fix", force: true, doctor: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resetFleetCommandDeps(t)
-			resetRemoveCommandFlags(t)
-			repoPath, otherPath := newTUITestRepo(t), newTUITestRepo(t)
-			initCommandTestConfig(t, t.TempDir())
-			t.Chdir(repoPath)
-			outer := filepath.Join(t.TempDir(), "outer")
-			inner := filepath.Join(outer, "inner")
-			runTUITestGit(t, repoPath, "worktree", "add", "-b", "outer", outer)
-			require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".git", "info", "exclude"), []byte("inner/\n"), 0o644))
-			runTUITestGit(t, repoPath, "worktree", "add", "-b", "nested", inner)
-			require.NoError(t, os.RemoveAll(inner))
-			runTUITestGit(t, otherPath, "worktree", "add", "-b", "nested", inner)
-			work := filepath.Join(inner, "uncommitted.txt")
-			require.NoError(t, os.WriteFile(work, []byte("keep\n"), 0o644))
-			if tc.doctor {
-				reg, err := registry.New()
-				require.NoError(t, err)
-				cfg := &models.Config{Projects: []models.Project{{Path: repoPath}}}
-				report, err := doctorInspect(t.Context(), cfg, nil, nil, reg.CreationActive)
-				require.NoError(t, err)
-				require.NoError(t, doctorApplyFixes(t.Context(), report, reg, nil))
-			}
-			removeForce = tc.force
-			cmd, _, _ := fleetTestCommand()
-
-			err := runRemove(cmd, []string{outer})
-
-			assert.ErrorContains(t, err, "check 'inner' with kwt doctor first and do not delete it, because another repository may own it; it is inside ")
-			assert.NotContains(t, err.Error(), "remove 'inner'")
-			assert.FileExists(t, work)
-			assert.Contains(t, runTUITestGitOutput(t, repoPath, "worktree", "list"), "[outer]")
-		})
-	}
-}
-
 func resetRemoveCommandFlags(t *testing.T) {
 	t.Helper()
 

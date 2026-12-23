@@ -189,52 +189,51 @@ func (a *adminSnapshot) resolveWithProbe(
 func (a *adminSnapshot) replacedRegistration(
 	path string,
 	probe checkoutProbe,
-	owner checkoutProbe,
 	probes map[string]checkoutProbe,
 ) string {
-	if a.err != nil || !probe.dotGitTargetIsDir || probe.comparableKey == "" {
+	if a.err != nil || probe.owner == nil {
 		return ""
 	}
 	matches := a.matchingAdminDirs(probe.comparableKey, lexicalProbeKey(path), probes)
-	if len(matches) != 1 || owner.owner == nil || owner.dotGitTarget != probe.dotGitTarget {
+	if len(matches) != 1 {
 		return ""
 	}
 	// Directories are compared by file identity because one repository can be
 	// reachable at two paths, such as through a bind mount.
 	own, err := os.Stat(a.commonDir)
-	if err != nil || os.SameFile(own, owner.owner) {
+	if err != nil || os.SameFile(own, probe.owner) {
 		return ""
 	}
 	return matches[0]
 }
 
-// probeCheckoutOwner probes path and records the common directory of the usable
-// repository that owns it. It reads that repository's files, which can stall, so
-// call it only through a probe tracker.
-func probeCheckoutOwner(path string) checkoutProbe {
-	probe := doProbeCheckout(path)
-	if !probe.unreadable && probe.err == nil && probe.dotGitTargetIsDir {
-		probe.owner = usableOwner(path, probe.dotGitTarget)
-	}
-	return probe
-}
-
-// usableOwner returns nil unless gitDir is a repository, or a registration in
-// one, that also names path as its checkout.
-func usableOwner(path, gitDir string) os.FileInfo {
-	commonDir := gitDir
+// checkoutOwner returns the common directory of the repository that owns the
+// probed checkout. A .git file alone proves nothing, because a damaged one can
+// name any repository. The result is nil unless .git is itself the repository,
+// or names a registration that names the checkout in return. It reads that
+// repository's files, which can stall, so only a bounded probe may call it.
+func checkoutOwner(probe checkoutProbe) os.FileInfo {
+	gitDir, commonDir := probe.dotGitTarget, probe.dotGitTarget
 	data, err := fslink.ReadFile(filepath.Join(gitDir, "commondir"))
 	switch {
 	case err == nil:
 		registered, ok, backlinkErr := readWorktreeAdminBacklink(gitDir)
-		if backlinkErr != nil || !ok || comparableWorktreePath(registered) != comparableWorktreePath(path) {
+		if backlinkErr != nil || !ok || comparableWorktreePath(registered) != probe.comparableKey {
 			return nil
 		}
 		commonDir = strings.TrimSpace(string(data))
 		if !filepath.IsAbs(commonDir) {
 			commonDir = filepath.Join(gitDir, commonDir)
 		}
-	case !errors.Is(err, os.ErrNotExist):
+		if probe.dotGitTargetParentKey != pathKey(filepath.Join(commonDir, "worktrees")) {
+			return nil
+		}
+	case errors.Is(err, os.ErrNotExist):
+		info, statErr := os.Lstat(filepath.Join(probe.path, ".git"))
+		if statErr != nil || !info.IsDir() {
+			return nil
+		}
+	default:
 		return nil
 	}
 	owner, err := os.Stat(commonDir)

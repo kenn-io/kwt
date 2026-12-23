@@ -72,16 +72,22 @@ common directory it:
    remains valid.
 
 Before backlink repair, doctor removes each registration whose path another
-repository verifiably owns. It rechecks that ownership under the lock and
-deletes only the administrative directory. Git's repair rewrites the `.git` file
-at every recorded path, so repair is skipped while such a registration remains.
-A registration whose path lies inside another worktree of the repository stays
-manual. Removal finds nested checkouts through their registrations, so pruning
-that record would let a removal delete the other repository's files. A record
-with staged changes or a detached commit also stays manual: its checkout may have
-been moved where the claim scan cannot find it, and that state exists nowhere
-else. Doctor holds Git's own `index.lock` and `HEAD.lock` for the record while it
-checks and deletes, because native Git ignores the repository lock.
+repository verifiably owns. A damaged `.git` file can name any repository, so
+ownership counts only when `.git` is itself the repository, or when the other
+repository's registration names this path in return. Doctor inspects the
+repository again before it takes the lock. Under the lock it rechecks the
+registrations and this one path, moves the administrative directory out of Git's
+sight, and deletes it. Git's repair rewrites the `.git` file at every recorded
+path, so repair is skipped while such a registration remains. A registration
+whose path lies inside another worktree of the repository stays manual. Removal
+finds nested checkouts through their registrations, so pruning that record would
+let a removal delete the other repository's files. A record with staged changes,
+or with a detached commit that no branch, tag, or remote ref contains, also
+stays manual: its checkout may have been moved where the claim scan cannot find
+it, and that state exists nowhere else. Doctor holds Git's own `index.lock` and
+`HEAD.lock` for the record while it checks and deletes, because native Git
+ignores the repository lock. In a reftable repository `HEAD.lock` does not stop
+Git, so doctor keeps the record.
 
 Repair must precede pruning: a repaired backlink can make a moved live worktree
 usable again, while pruning first could discard the administrative record that

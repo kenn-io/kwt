@@ -661,30 +661,6 @@ func TestDiscoverGlobalWorktreesReportsRepositorySnapshotFailure(t *testing.T) {
 	}
 }
 
-func TestDiscoverGlobalWorktreesAttributesReplacedCheckoutToItsOwner(t *testing.T) {
-	baseDir, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	first := initRepoAt(t, filepath.Join(baseDir, "first"), "https://github.com/user/first.git")
-	second := initRepoAt(t, filepath.Join(baseDir, "second"), "https://github.com/user/second.git")
-	replaced := filepath.Join(baseDir, "worktrees", "topic")
-	require.NoError(t, first.run("worktree", "add", "-b", "first-topic", replaced))
-	require.NoError(t, os.RemoveAll(replaced))
-	require.NoError(t, second.run("worktree", "add", "-b", "second-topic", replaced))
-
-	entries, err := DiscoverGlobalWorktrees(baseDir, nil)
-
-	require.NoError(t, err)
-	branches := make(map[string]string)
-	for _, entry := range entries {
-		branches[entry.RepositoryURL+" "+filepath.FromSlash(entry.Path)] = entry.Branch
-	}
-	require.Equal(t, map[string]string{
-		"https://github.com/user/first.git " + first.Path:   "main",
-		"https://github.com/user/second.git " + second.Path: "main",
-		"https://github.com/user/second.git " + replaced:    "second-topic",
-	}, branches)
-}
-
 func TestDiscoverGlobalWorktreesListsEachRepositoryOnce(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses a POSIX shell wrapper")

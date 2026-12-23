@@ -662,7 +662,7 @@ func (i *Inspector) classifyRepository(
 			continue
 		}
 		if inspection.GitDirError != "" {
-			finding := Finding{
+			addFinding(report, Finding{
 				Code: AmbiguousWorktreeBacklink, Severity: SeverityError,
 				Path:        inspection.Path,
 				Message:     "Git worktree administrative ownership could not be determined",
@@ -670,13 +670,7 @@ func (i *Inspector) classifyRepository(
 				Evidence: map[string]string{
 					"git_dir_error": inspection.GitDirError,
 				},
-			}
-			// The code stays the same because it keeps backlink repair blocked.
-			if inspection.UnreadableReason != "" {
-				finding.Message = "the repository that owns this checkout could not be read: " + inspection.UnreadableReason
-				finding.Remediation = "Restore access to the storage that holds that repository, then rerun kwt doctor."
-			}
-			addFinding(report, finding)
+			})
 			continue
 		}
 		claimants := claimantPaths(claims, inspection)
@@ -771,27 +765,19 @@ func classifyReplacedRegistration(
 		},
 	}
 	info, err := os.Lstat(inspection.Path)
-	symlink := err == nil && info.Mode()&os.ModeSymlink != 0
-	container := inspection.StaleInside
-	if symlink && container != "" {
-		container = containingWorktree(report, inspection.Path)
-	}
 	switch {
 	case err != nil:
 		finding.Fixable = false
 		finding.Message = fmt.Sprintf("worktree path could not be inspected: %v", err)
 		finding.Remediation = "Restore filesystem access and rerun kwt doctor."
-	case container != "":
+	case inspection.StaleInside != "":
 		// Without the record, removing the containing worktree would delete
 		// the other repository's files.
 		finding.Fixable = false
 		finding.Message = "Git records a worktree path that now holds another repository's checkout inside another worktree. kwt keeps the record because it protects the checkout's files from removal"
-		finding.Remediation = fmt.Sprintf("Move the clone out of %s, then rerun kwt doctor.", container)
-		if filepath.Base(filepath.Dir(inspection.DotGitTarget)) == "worktrees" {
-			finding.Remediation = fmt.Sprintf("From the repository that owns the checkout, move it out of %s with git worktree move, then rerun kwt doctor.", container)
-		}
-		finding.Evidence["containing_worktree"] = container
-	case symlink:
+		finding.Remediation = fmt.Sprintf("Move the other repository's checkout out of %s, with git worktree move if it is a linked worktree, then rerun kwt doctor.", inspection.StaleInside)
+		finding.Evidence["containing_worktree"] = inspection.StaleInside
+	case info.Mode()&os.ModeSymlink != 0:
 		finding.Fixable = false
 		finding.Message = "Git records a worktree path that is now a symbolic link to another repository's checkout"
 		finding.Remediation = "Remove the symbolic link if it is no longer needed, then rerun kwt doctor."
@@ -812,6 +798,12 @@ func classifyReplacedRegistration(
 // gives, because that advice can empty the recorded path, and a later repair then
 // deletes the record as an ordinary missing worktree.
 func keepUnsavedRecord(ctx context.Context, root, gitDir string, finding *Finding) {
+	deleteRecord := fmt.Sprintf("delete the record directory %s and rerun kwt doctor. Do not delete the worktree path, because it belongs to the other repository.", gitDir)
+	if finding.Fixable && usesReftable(gitDir) {
+		finding.Fixable = false
+		finding.Message += ". The repository uses the reftable format, where kwt cannot lock the record"
+		finding.Remediation = "If no moved worktree uses the record, " + deleteRecord
+	}
 	for _, name := range recordLocks {
 		lock := filepath.Join(gitDir, name)
 		if _, err := os.Lstat(lock); finding.Fixable && !errors.Is(err, os.ErrNotExist) {
@@ -833,7 +825,7 @@ func keepUnsavedRecord(ctx context.Context, root, gitDir string, finding *Findin
 	}
 	discard := "follow this step. " + finding.Remediation
 	if finding.Fixable {
-		discard = fmt.Sprintf("delete the record directory %s and rerun kwt doctor. Do not delete the worktree path, because it belongs to the other repository.", gitDir)
+		discard = deleteRecord
 	}
 	finding.Fixable = false
 	finding.Message += ". The record has " + unsaved
@@ -847,7 +839,7 @@ func keepUnsavedRecord(ctx context.Context, root, gitDir string, finding *Findin
 // unsavedRegistrationState names work that exists nowhere outside the stale
 // record at gitDir. Its checkout may have been moved where doctor cannot find it,
 // and the index and a detached HEAD live only in the record. The result is empty
-// when a branch can rebuild both.
+// when a branch, tag, or remote ref can rebuild both.
 func unsavedRegistrationState(ctx context.Context, root, gitDir string) (string, error) {
 	git := gitadapter.NewForInventory(ctx, root, nil)
 	head, err := git.RunCommand("--git-dir="+gitDir, "rev-parse", "--symbolic-full-name", "HEAD")
@@ -855,7 +847,7 @@ func unsavedRegistrationState(ctx context.Context, root, gitDir string) (string,
 		return "", err
 	}
 	staged, err := git.RunCommand(
-		"--git-dir="+gitDir, "diff-index", "--cached", "--name-only", "--ignore-submodules=none", "HEAD",
+		"--git-dir="+gitDir, "diff-index", "--cached", "--name-only", "--ignore-submodules=none", "HEAD", "--",
 	)
 	if err != nil {
 		return "", err
@@ -864,31 +856,18 @@ func unsavedRegistrationState(ctx context.Context, root, gitDir string) (string,
 	if staged != "" {
 		unsaved = append(unsaved, "staged changes")
 	}
-	if strings.TrimSpace(head) == "HEAD" {
-		unsaved = append(unsaved, "a detached commit")
+	if !strings.HasPrefix(head, "refs/heads/") {
+		holder, err := git.RunCommand(
+			"--git-dir="+gitDir, "for-each-ref", "--count=1", "--contains=HEAD", "refs/heads", "refs/tags", "refs/remotes",
+		)
+		if err != nil {
+			return "", err
+		}
+		if holder == "" {
+			unsaved = append(unsaved, "a detached commit")
+		}
 	}
 	return strings.Join(unsaved, " and "), nil
-}
-
-// containingWorktree returns the worktree of report's repository that holds the
-// target of the symbolic link at path, or "" when no worktree does.
-func containingWorktree(report *RepositoryReport, path string) string {
-	target, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return ""
-	}
-	for dir := filepath.Dir(target); ; dir = filepath.Dir(dir) {
-		if info, err := os.Stat(dir); err == nil {
-			for _, entry := range report.Worktrees {
-				if other, err := os.Stat(entry.Path); err == nil && os.SameFile(info, other) {
-					return filepath.FromSlash(entry.Path)
-				}
-			}
-		}
-		if dir == filepath.Dir(dir) {
-			return ""
-		}
-	}
 }
 
 func (i *Inspector) classifyRegistry(

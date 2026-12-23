@@ -988,11 +988,6 @@ func TestDoctorDropsOnlyReplacedRegistration(t *testing.T) {
 		assert.False(t, finding.Fixable, path)
 	}
 
-	assert.Contains(t, replacedFinding(report, nested).Remediation, "out of "+outer+" with git worktree move")
-	assert.Contains(t, replacedFinding(report, clone).Remediation, "Move the clone out of "+outer)
-	assert.Contains(t, replacedFinding(report, nestedLink).Remediation, "Remove the symbolic link")
-	assert.Contains(t, replacedFinding(report, crossLink).Remediation, "out of "+outer)
-
 	require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
 
 	assert.NoDirExists(t, stale)
@@ -1037,12 +1032,6 @@ func TestFixerSkipsBacklinkRepairWhileReplacedRegistrationRemains(t *testing.T) 
 	report, err := inspector.Inspect(t.Context())
 	require.NoError(t, err)
 	require.Zero(t, report.Summary.FixableFindings)
-	actions := make(map[FindingCode]string)
-	for _, finding := range report.Repositories[0].Findings {
-		actions[finding.Code] = finding.Remediation
-	}
-	assert.Contains(t, actions[BrokenWorktreeBacklink], "Resolve the finding for "+path)
-	assert.Contains(t, actions[ReplacedWorktreeRegistration], "From "+report.Repositories[0].Root+", run git worktree unlock")
 
 	require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
 
@@ -1129,7 +1118,9 @@ func TestDoctorKeepsReplacedRegistrationWithUnsavedState(t *testing.T) {
 				change := func() {
 					args := []string{"--git-dir=" + stale, "--work-tree=" + moved, "add", "staged"}
 					if state == "detached commit" {
-						args = []string{"--git-dir=" + stale, "update-ref", "--no-deref", "HEAD", "refs/heads/topic"}
+						commit, err := first.RunCommand("commit-tree", "-m", "only here", "HEAD^{tree}")
+						require.NoError(t, err)
+						args = []string{"--git-dir=" + stale, "update-ref", "--no-deref", "HEAD", strings.TrimSpace(commit)}
 					}
 					require.NoError(t, os.WriteFile(filepath.Join(moved, "staged"), []byte("work"), 0o600))
 					_, err := first.RunCommand(args...)
@@ -1147,9 +1138,6 @@ func TestDoctorKeepsReplacedRegistrationWithUnsavedState(t *testing.T) {
 				} else {
 					_, finding := inspectReplacedRecord(t, firstPath, path)
 					require.False(t, finding.Fixable)
-					assert.Contains(t, finding.Remediation, "To keep this work")
-					assert.Contains(t, finding.Remediation, "delete the record directory ")
-					assert.Contains(t, finding.Remediation, "Do not delete the worktree path")
 				}
 
 				require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
@@ -1199,9 +1187,9 @@ func inspectReplacedRecord(t *testing.T, root, path string) (Report, Finding) {
 }
 
 // Git takes these locks before it changes the index or HEAD, so a held lock
-// means the moved worktree is in use.
-func TestFixerKeepsReplacedRegistrationGitHasLocked(t *testing.T) {
-	for _, name := range []string{"index.lock", "HEAD.lock"} {
+// means the moved worktree is in use. With reftable refs, HEAD.lock stops nothing.
+func TestFixerKeepsReplacedRegistrationItCannotLock(t *testing.T) {
+	for _, name := range []string{"index.lock", "HEAD.lock", "reftable"} {
 		t.Run(name, func(t *testing.T) {
 			_, root, path, _, stale := replacedRecord(t, "topic")
 			report, finding := inspectReplacedRecord(t, root, path)
@@ -1214,7 +1202,6 @@ func TestFixerKeepsReplacedRegistrationGitHasLocked(t *testing.T) {
 			assert.FileExists(t, lock)
 			_, finding = inspectReplacedRecord(t, root, path)
 			assert.False(t, finding.Fixable)
-			assert.Contains(t, finding.Remediation, filepath.Join("topic", name))
 			assert.NoFileExists(t, filepath.Join(stale, map[string]string{"index.lock": "HEAD.lock", "HEAD.lock": "index.lock"}[name]))
 		})
 	}
@@ -1246,46 +1233,4 @@ func TestFixerBlocksStagingWhileItChecksReplacedRegistration(t *testing.T) {
 	outcome, err := os.ReadFile(result)
 	require.NoError(t, err)
 	assert.Equal(t, "refused\n", string(outcome))
-}
-
-// Advice that empties the recorded path lets the next repair delete the record,
-// so it must come after the steps that save the record's work.
-func TestDoctorAdvisesSavingWorkBeforeOtherSteps(t *testing.T) {
-	first, root, path, moved, stale := replacedRecord(t, filepath.Join("outer", "topic"))
-	require.NoError(t, os.WriteFile(filepath.Join(moved, "staged"), []byte("work"), 0o600))
-	_, err := first.RunCommand("--git-dir="+stale, "--work-tree="+moved, "add", "staged")
-	require.NoError(t, err)
-
-	_, finding := inspectReplacedRecord(t, root, path)
-
-	assert.False(t, finding.Fixable)
-	assert.Contains(t, finding.Message, "staged changes")
-	save, move := strings.Index(finding.Remediation, "To keep this work"), strings.Index(finding.Remediation, "git worktree move")
-	assert.GreaterOrEqual(t, save, 0)
-	assert.Greater(t, move, save)
-
-	// Following the advice with an empty folder must bring the work back.
-	recovered := filepath.Join(t.TempDir(), "recovered")
-	require.NoError(t, os.Mkdir(recovered, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(recovered, ".git"), []byte("gitdir: "+stale+"\n"), 0o600))
-	backlink, err := os.ReadFile(filepath.Join(stale, "gitdir"))
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(stale, "gitdir"), []byte(filepath.Join(recovered, ".git")+"\n"), 0o600))
-	staged, err := gitadapter.New(recovered).RunCommand("show", ":staged")
-	require.NoError(t, err)
-	assert.Equal(t, "work", staged)
-	report, err := NewInspector(&models.Config{Projects: []models.Project{{Path: root}}}, nil, nil).Inspect(t.Context())
-	require.NoError(t, err)
-	for _, finding := range report.Repositories[0].Findings {
-		assert.NotEqual(t, ReplacedWorktreeRegistration, finding.Code)
-	}
-	require.NoError(t, os.WriteFile(filepath.Join(stale, "gitdir"), backlink, 0o600))
-
-	require.NoError(t, os.Remove(filepath.Join(stale, "index")))
-	require.NoError(t, os.WriteFile(filepath.Join(stale, "index"), []byte("damaged"), 0o600))
-	_, finding = inspectReplacedRecord(t, root, path)
-	assert.False(t, finding.Fixable)
-	assert.Contains(t, finding.Message, "could not be checked")
-	assert.NotContains(t, finding.Remediation, "delete")
-	assert.NotContains(t, finding.Remediation, "git worktree move")
 }

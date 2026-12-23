@@ -299,52 +299,32 @@ func keyInside(key, root string) bool {
 	return strings.HasPrefix(key, strings.TrimSuffix(root, "/")+"/")
 }
 
-// nestedRemovalError names every short inner path before the outer path, because
-// the dashboard cuts long lines. It names git worktree move because a plain mv
-// leaves Git's registration pointing at the old path. An inner path recorded
-// through a symlink stays absolute. It suggests removal only for a checkout that
-// links back to its registration in this repository.
+// nestedRemovalError puts the short inner paths first because the dashboard cuts
+// long lines. It names git worktree move because a plain mv leaves Git's
+// registration pointing at the old path. An inner path recorded through a
+// symlink stays absolute. It suggests removal only when this repository owns
+// every inner checkout.
 func nestedRemovalError(path string, target Entry, nested []Entry) *ConditionError {
-	var own, other []string
-	for _, entry := range nested {
+	shown := make([]string, len(nested))
+	unowned := false
+	for i, entry := range nested {
 		inner := filepath.FromSlash(entry.Path)
 		if relative, err := filepath.Rel(filepath.FromSlash(target.Path), inner); err == nil && filepath.IsLocal(relative) {
 			inner = relative
 		}
-		inner = "'" + inner + "'"
-		if entry.GitDir != "" && entry.DotGitTarget != "" && pathKey(entry.DotGitTarget) == pathKey(entry.GitDir) {
-			own = append(own, inner)
-		} else {
-			other = append(other, inner)
-		}
+		shown[i] = "'" + inner + "'"
+		unowned = unowned || entry.registrationError != nil || entry.Unreadable
 	}
-	pronoun := func(paths []string) string {
-		if len(paths) == 1 {
-			return "it"
-		}
-		return "them"
+	names := strings.Join(shown, ", ")
+	pronoun, relation := "it", "it is another worktree"
+	if len(nested) > 1 {
+		pronoun, relation = "them", "they are other worktrees"
 	}
-	var steps []string
-	if len(other) > 0 {
-		steps = append(steps, fmt.Sprintf("check %s with kwt doctor first and do not delete %s, because another repository may own %[2]s",
-			strings.Join(other, ", "), pronoun(other)))
+	message := fmt.Sprintf("remove %s first, or move %s with git worktree move; %s inside %s", names, pronoun, relation, path)
+	if unowned {
+		message = fmt.Sprintf("check %s with kwt doctor first and delete nothing there, because another repository may own files inside %s", names, path)
 	}
-	if len(own) > 0 {
-		steps = append(steps, fmt.Sprintf("remove %s first, or move %s with git worktree move", strings.Join(own, ", "), pronoun(own)))
-	}
-	relation := "all are"
-	switch {
-	case len(other) == 0 && len(own) == 1:
-		relation = "it is another worktree"
-	case len(other) == 0:
-		relation = "they are other worktrees"
-	case len(nested) == 1:
-		relation = "it is"
-	}
-	return &ConditionError{
-		Reason: ReasonNestedWorktree, Path: path,
-		message: fmt.Sprintf("%s; %s inside %s", strings.Join(steps, "; "), relation, path),
-	}
+	return &ConditionError{Reason: ReasonNestedWorktree, Path: path, message: message}
 }
 
 func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entry Entry, conditions RemovalConditions) error {

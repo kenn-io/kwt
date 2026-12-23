@@ -1135,33 +1135,3 @@ func findingCodes(report Report) []FindingCode {
 	sort.Slice(codes, func(i, j int) bool { return codes[i] < codes[j] })
 	return codes
 }
-
-func TestInspectorReportsTimedOutOwnershipCheck(t *testing.T) {
-	root := newMaintenanceTestRepository(t)
-	path := filepath.Join(t.TempDir(), "topic")
-	require.NoError(t, os.Mkdir(path, 0o700))
-	inspector := NewInspector(&models.Config{Projects: []models.Project{{Path: root}}}, nil, nil)
-	inspector.InspectRepository = func(string) (RepositorySnapshot, error) {
-		return RepositorySnapshot{Root: root, CommonDir: filepath.Join(root, ".git"), Worktrees: []shared.Entry{
-			{Path: root, IsMain: true, Exists: true, GenerationStatus: shared.GenerationValid},
-			{
-				Path: path, Exists: true, GitDirError: "worktree belongs to a different repository",
-				UnreadableReason: "timed out after 5s inspecting checkout",
-			},
-		}}, nil
-	}
-
-	report, err := inspector.Inspect(t.Context())
-
-	require.NoError(t, err)
-	var finding Finding
-	for _, candidate := range report.Repositories[0].Findings {
-		if candidate.Path == path {
-			finding = candidate
-		}
-	}
-	// Backlink repair stays blocked only for this code.
-	assert.Equal(t, AmbiguousWorktreeBacklink, finding.Code)
-	assert.Contains(t, finding.Message, "timed out after 5s")
-	assert.Contains(t, finding.Remediation, "Restore access")
-}

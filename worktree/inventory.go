@@ -239,19 +239,25 @@ func sameInventorySnapshot(left, right inventorySnapshot) bool {
 // Checkout probes run outside the repository mutation lock so an inaccessible
 // or hung checkout cannot block concurrent operations on healthy worktrees.
 func (r *Repository) Inspect(ctx context.Context) (Inventory, error) {
+	inventory, _, err := r.inspect(ctx)
+	return inventory, err
+}
+
+func (r *Repository) inspect(ctx context.Context) (Inventory, *adminSnapshot, error) {
 	var snap inventorySnapshot
 	if err := r.WithLock(ctx, func(s *Scope) error {
 		var err error
 		snap, err = s.snapshotInventory(ctx, true)
 		return err
 	}); err != nil {
-		return Inventory{}, err
+		return Inventory{}, nil, err
 	}
 	probes, err := r.probeCheckouts(ctx, snap.probePaths())
 	if err != nil {
-		return Inventory{}, err
+		return Inventory{}, nil, err
 	}
-	return assembleInventory(ctx, r, snap, probes)
+	inventory, err := assembleInventory(ctx, r, snap, probes)
+	return inventory, snap.admin, err
 }
 
 func (s *Scope) Inspect(ctx context.Context) (Inventory, error) { return s.inspect(ctx, true) }
@@ -567,6 +573,9 @@ func assembleInventory(
 		if regErr != nil {
 			e.GitDirError = regErr.Error()
 			e.registrationError = regErr
+			if !e.IsMain && errors.Is(regErr, ErrWorktreeRepositoryMismatch) {
+				e.StaleGitDir = snap.admin.replacedRegistration(e.Path, probe, probes)
+			}
 		} else {
 			e.GitDir = dir
 			if gen, ok := snap.generations[dir]; ok {
@@ -578,47 +587,8 @@ func assembleInventory(
 		inventory.Entries = append(inventory.Entries, e)
 	}
 	inventory.Complete = !hasUnreadable
-	if err := recordReplaced(ctx, r, snap.admin, inventory, probes); err != nil {
-		return inventory, err
-	}
 	recordStaleContainers(inventory, probes)
 	return inventory, nil
-}
-
-// recordReplaced marks linked registrations whose path another repository
-// verifiably owns. An ownership check that stalls leaves the entry unmarked, so
-// callers keep treating its mismatch as an error, which then names the stall.
-func recordReplaced(
-	ctx context.Context,
-	r *Repository,
-	admin *adminSnapshot,
-	inventory Inventory,
-	probes map[string]checkoutProbe,
-) error {
-	var mismatched []*Entry
-	var paths []string
-	for i := range inventory.Entries {
-		e := &inventory.Entries[i]
-		if !e.IsMain && errors.Is(e.registrationError, ErrWorktreeRepositoryMismatch) {
-			mismatched = append(mismatched, e)
-			paths = append(paths, e.Path)
-		}
-	}
-	owners, err := r.probeOwnersFresh(ctx, paths)
-	if err != nil {
-		return err
-	}
-	for _, e := range mismatched {
-		key := lexicalProbeKey(e.Path)
-		if owner := owners[key]; owner.unreadable {
-			e.UnreadableReason = owner.unreadableReason
-			e.registrationError = fmt.Errorf("%w: could not check its owner: %s", e.registrationError, owner.unreadableReason)
-			e.GitDirError = e.registrationError.Error()
-			continue
-		}
-		e.StaleGitDir = admin.replacedRegistration(e.Path, probes[key], owners[key], probes)
-	}
-	return nil
 }
 
 // recordStaleContainers uses the same nesting test as rejectNestedWorktrees, so

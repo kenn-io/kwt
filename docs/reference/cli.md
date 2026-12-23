@@ -704,7 +704,9 @@ When another repository's checkout has taken over the path of a registered
 worktree, such as a second clone that shares the same worktree directory, the
 listing leaves that entry out and keeps the healthy worktrees. Commands in the
 first repository cannot select the checkout by name. `kwt doctor` reports the
-stale record as `replaced_worktree_registration`.
+stale record as `replaced_worktree_registration`. When the `.git` file names
+another repository that does not record this path, the file can simply be damaged.
+The listing then fails, and `kwt doctor` keeps the record for manual review.
 
 Core entries additionally report `workspace_runtime: "herdr-core"`,
 `workspace_address`, and `workspace_created_ms`; they omit `tmux_socket_name`
@@ -1549,8 +1551,10 @@ review when the worktree is locked, the path is a symbolic link, or a known
 checkout elsewhere still uses the record. It also stays when the path is inside
 another worktree of this repository, because `kwt remove` needs the record to
 refuse deleting the files inside. Move that checkout out first, then rerun
-doctor. A record with staged changes or a detached commit stays too, because the
-original worktree may have been moved where kwt cannot find it. While any such
+doctor. A record with staged changes, or with a detached commit that no branch,
+tag, or remote ref contains, stays too, because the original worktree may have
+been moved where kwt cannot find it. So does every record in a repository that
+uses the reftable format, which kwt cannot lock against Git. While any such
 record remains, doctor also reports the repository's outdated backlinks as
 needing review.
 Doctor groups registry paths by canonical filesystem identity. Equivalent

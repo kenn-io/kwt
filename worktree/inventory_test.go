@@ -106,7 +106,9 @@ func TestListFailsOnUnverifiedRepositoryMismatch(t *testing.T) {
 	t.Parallel()
 	for _, variant := range []string{
 		"foreign registration names another path",
-		"registration shares this repository",
+		"registration outside its repository",
+		"git file names another clone",
+		"symbolic link to another clone",
 		"git directory is not a repository",
 		"path registered twice",
 	} {
@@ -121,13 +123,16 @@ func TestListFailsOnUnverifiedRepositoryMismatch(t *testing.T) {
 			case "foreign registration names another path":
 				foreign := git(t, otherPath, "rev-parse", "--absolute-git-dir")
 				require.NoError(t, os.WriteFile(dotGit, []byte("gitdir: "+foreign+"\n"), 0o600))
-			case "registration shares this repository":
-				// The same repository can be reachable at a second path, such as a
-				// bind mount, where path comparison alone reports a mismatch.
-				alias := filepath.Join(resolvedTempDir(t), "alias")
-				require.NoError(t, os.CopyFS(alias, os.DirFS(git(t, path, "rev-parse", "--absolute-git-dir"))))
-				require.NoError(t, os.WriteFile(filepath.Join(alias, "commondir"), []byte(filepath.Join(root, ".git")+"\n"), 0o600))
-				require.NoError(t, os.WriteFile(dotGit, []byte("gitdir: "+alias+"\n"), 0o600))
+			case "registration outside its repository":
+				copied := filepath.Join(resolvedTempDir(t), "copied")
+				require.NoError(t, os.CopyFS(copied, os.DirFS(git(t, path, "rev-parse", "--absolute-git-dir"))))
+				require.NoError(t, os.WriteFile(filepath.Join(copied, "commondir"), []byte(filepath.Join(other, ".git")+"\n"), 0o600))
+				require.NoError(t, os.WriteFile(dotGit, []byte("gitdir: "+copied+"\n"), 0o600))
+			case "git file names another clone":
+				require.NoError(t, os.WriteFile(dotGit, []byte("gitdir: "+filepath.Join(other, ".git")+"\n"), 0o600))
+			case "symbolic link to another clone":
+				require.NoError(t, os.Remove(dotGit))
+				symlink(t, filepath.Join(other, ".git"), dotGit)
 			case "git directory is not a repository":
 				require.NoError(t, os.Remove(dotGit))
 				require.NoError(t, os.Mkdir(dotGit, 0o700))
