@@ -11,8 +11,13 @@ import (
 func TestNewWithoutPromptsAsksSSHNotToPrompt(t *testing.T) {
 	for _, tt := range []struct{ name, environment, program, config, want string }{
 		{name: "default", want: "ssh -o BatchMode=yes"},
-		{name: "environment", environment: "ssh -i key", config: "ssh -i other", want: "ssh -i key -o BatchMode=yes"},
-		{name: "config", config: `"/usr/bin/ssh" -i key`, want: `"/usr/bin/ssh" -i key -o BatchMode=yes`},
+		{name: "environment", environment: "ssh -i key", config: "ssh -i other", want: "ssh -o BatchMode=yes -i key"},
+		{name: "config", config: `"/usr/bin/ssh" -i key`, want: `"/usr/bin/ssh" -o BatchMode=yes -i key`},
+		{name: "path with spaces", environment: `'/opt/my tools/ssh' -4`, want: `'/opt/my tools/ssh' -o BatchMode=yes -4`},
+		{name: "escaped space", environment: `/opt/my\ tools/ssh -4`, want: `/opt/my\ tools/ssh -o BatchMode=yes -4`},
+		{name: "prompts allowed", environment: "ssh -o BatchMode=no", want: "ssh -o BatchMode=yes -o BatchMode=no"},
+		{name: "OpenSSH in GIT_SSH", program: "/opt/my tools/ssh", want: `'/opt/my tools/ssh' -o BatchMode=yes`},
+		{name: "blank", environment: "  ", want: "  "},
 		{name: "other program", config: "plink -i key"},
 		{name: "other program in GIT_SSH", program: "plink"},
 	} {

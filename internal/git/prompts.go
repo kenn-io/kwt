@@ -34,16 +34,39 @@ func sshCommandWithoutPrompts(workDir string, environment []string) string {
 		configured, _ := New(workDir).RunCommand("config", "--get", "core.sshCommand")
 		command = strings.TrimSpace(configured)
 	}
+	if program := value("GIT_SSH"); command == "" && program != "" {
+		// Git runs this one directly, so its path is not quoted.
+		command = "'" + strings.ReplaceAll(program, "'", `'\''`) + "'"
+	}
 	if command == "" {
-		if value("GIT_SSH") != "" {
-			return ""
-		}
 		command = "ssh"
 	}
-	program := strings.Trim(strings.Fields(command)[0], `"'`)
+	end := firstShellWord(command)
+	program := strings.NewReplacer(`"`, "", "'", "", `\ `, " ").Replace(command[:end])
 	name := strings.ToLower(filepath.Base(filepath.FromSlash(program)))
 	if strings.TrimSuffix(name, ".exe") != "ssh" {
 		return ""
 	}
-	return command + " -o BatchMode=yes"
+	// OpenSSH keeps the first value of an option, so this one comes first.
+	return command[:end] + " -o BatchMode=yes" + command[end:]
+}
+
+// firstShellWord returns where the program ends in a shell command.
+func firstShellWord(command string) int {
+	var quote byte
+	for i := 0; i < len(command); i++ {
+		switch c := command[i]; {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '\\':
+			i++
+		case c == ' ' || c == '\t':
+			return i
+		}
+	}
+	return len(command)
 }
