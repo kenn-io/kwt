@@ -17,6 +17,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"go.kenn.io/kwt/internal/url"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
@@ -1844,7 +1845,7 @@ func (m Model) startDelete() (Model, tea.Cmd) {
 		m.confirm = confirmState{
 			kind: confirmUnregister,
 			row:  row,
-			text: fmt.Sprintf("unregister workspace %s? (directory is kept) [y/N]", row.Workspace.Name),
+			text: fmt.Sprintf("unregister workspace %s? (directory is kept) [y/N]", utils.Printable(row.Workspace.Name)),
 		}
 		return m, nil
 	}
@@ -1855,7 +1856,7 @@ func (m Model) startDelete() (Model, tea.Cmd) {
 	if row.Entry.IsMain {
 		m.message = fmt.Sprintf(
 			"cannot delete the primary checkout: %s",
-			abbreviateHome(row.Entry.Path),
+			utils.Printable(abbreviateHome(row.Entry.Path)),
 		)
 		return m, nil
 	}

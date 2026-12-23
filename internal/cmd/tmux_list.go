@@ -198,8 +198,8 @@ func outputSessionsTable(sessions []*tmux.Session, printer *ui.Printer) error {
 func formatTmuxSessionLabel(session *tmux.Session) string {
 	return fmt.Sprintf(
 		"%s/%s [%s]",
-		session.Context,
-		session.Identifier,
+		utils.Printable(session.Context),
+		utils.Printable(session.Identifier),
 		tmux.SessionEndpointLabel(session),
 	)
 }

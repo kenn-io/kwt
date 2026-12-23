@@ -11,6 +11,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/table"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 // Builder provides a convenient interface for creating styled tables using lipgloss/table
@@ -153,7 +154,11 @@ func (b *Builder) Build() string {
 
 	// Add all rows
 	for _, row := range b.rows {
-		t.Row(row...)
+		cells := make([]string, len(row))
+		for i, cell := range row {
+			cells[i] = utils.Printable(cell)
+		}
+		t.Row(cells...)
 	}
 
 	// Render the table and apply margin styling

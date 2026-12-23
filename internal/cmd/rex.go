@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/rex"
 	"golang.org/x/term"
 )
@@ -113,7 +114,8 @@ var rexListCmd = &cobra.Command{
 		default:
 			for _, t := range listing.Terminals {
 				if _, err = fmt.Fprintf(out, "%s\t%s\t%s\t%s %s\n",
-					t.SessionLabel, t.WindowLabel, t.Name, t.SessionID, t.BlockID); err != nil {
+					utils.Printable(t.SessionLabel), utils.Printable(t.WindowLabel), utils.Printable(t.Name),
+					utils.Printable(t.SessionID), utils.Printable(t.BlockID)); err != nil {
 					return err
 				}
 			}

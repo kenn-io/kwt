@@ -75,7 +75,7 @@ func shortCommitHash(hash string) string {
 const primaryBranchSuffix = " [primary]"
 
 func rowDisplayBranch(row Row) string {
-	branch := rowBranch(row)
+	branch := utils.Printable(rowBranch(row))
 	detached := false
 	commit := ""
 	primary := false
@@ -171,7 +171,7 @@ func rowPath(row Row) string {
 }
 
 func rowLabel(row Row) string {
-	return rowRepoName(row) + ":" + rowDisplayBranch(row)
+	return utils.Printable(rowRepoName(row)) + ":" + rowDisplayBranch(row)
 }
 
 // repositoryNames maps a folded project key to the name the dashboard shows
@@ -861,9 +861,9 @@ func renderDashboardHeader(columns []tableColumn) string {
 
 func dashboardCellValues(row Row, now time.Time) map[string]string {
 	return map[string]string{
-		dashboardColumnRepo:      rowRepoName(row),
+		dashboardColumnRepo:      utils.Printable(rowRepoName(row)),
 		dashboardColumnBranch:    rowDisplayBranch(row),
-		dashboardColumnMachines:  formatMachines(row),
+		dashboardColumnMachines:  utils.Printable(formatMachines(row)),
 		dashboardColumnChanges:   formatRowChanges(row),
 		dashboardColumnHeads:     formatRowSync(row),
 		dashboardColumnActivity:  formatRowActivity(row, now),

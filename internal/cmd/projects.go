@@ -233,8 +233,8 @@ func runProjectsAdd(cmd *cobra.Command, args []string) error {
 	_, err = fmt.Fprintf(
 		cmd.OutOrStdout(),
 		"registered project %s at %s\n",
-		project.Name,
-		project.Path,
+		utils.Printable(project.Name),
+		utils.Printable(project.Path),
 	)
 	return err
 }
@@ -299,8 +299,8 @@ func runProjectsRemove(cmd *cobra.Command, args []string) error {
 	_, err = fmt.Fprintf(
 		cmd.OutOrStdout(),
 		"unregistered project %s at %s\n",
-		project.Name,
-		project.Path,
+		utils.Printable(project.Name),
+		utils.Printable(project.Path),
 	)
 	return err
 }

@@ -14,6 +14,7 @@ import (
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/service"
 )
 
@@ -636,15 +637,15 @@ func detailInt(details map[string]any, key string) int {
 func writeConfigNotes(stderr io.Writer, notes []kwt.Note, interactive, declined bool) {
 	for _, note := range notes {
 		if note.Code == "tmux_lookup_degraded" {
-			_, _ = fmt.Fprintf(stderr, "kwt: tmux lookup degraded: %s\n", note.Message)
+			_, _ = fmt.Fprintf(stderr, "kwt: tmux lookup degraded: %s\n", utils.Printable(note.Message))
 			continue
 		}
 		if note.Code == "tmux_endpoint_degraded" {
 			_, _ = fmt.Fprintf(
 				stderr,
 				"kwt: could not verify tmux endpoint for %s: %s (using the dedicated kwt server)\n",
-				note.Path,
-				note.Message,
+				utils.Printable(note.Path),
+				utils.Printable(note.Message),
 			)
 			continue
 		}
@@ -652,21 +653,21 @@ func writeConfigNotes(stderr io.Writer, notes []kwt.Note, interactive, declined 
 			_, _ = fmt.Fprintf(
 				stderr,
 				"kwt: failed to load trust store %s (continuing empty)\n",
-				note.Path,
+				utils.Printable(note.Path),
 			)
 			continue
 		}
 		if note.Code == "unsafe_config_skipped" {
-			_, _ = fmt.Fprintf(stderr, "kwt: skipping unsafe local config %s\n", note.Path)
+			_, _ = fmt.Fprintf(stderr, "kwt: skipping unsafe local config %s\n", utils.Printable(note.Path))
 			continue
 		}
 		if note.Code != "untrusted_config_skipped" {
 			continue
 		}
 		if interactive && declined {
-			_, _ = fmt.Fprintf(stderr, "kwt: local config %s not trusted, skipping\n", note.Path)
+			_, _ = fmt.Fprintf(stderr, "kwt: local config %s not trusted, skipping\n", utils.Printable(note.Path))
 			continue
 		}
-		_, _ = fmt.Fprintf(stderr, "kwt: skipping untrusted local config %s (non-interactive session)\n", note.Path)
+		_, _ = fmt.Fprintf(stderr, "kwt: skipping untrusted local config %s (non-interactive session)\n", utils.Printable(note.Path))
 	}
 }

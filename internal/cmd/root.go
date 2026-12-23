@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/lifecycle"
 	internalssh "go.kenn.io/kwt/internal/ssh"
+	"go.kenn.io/kwt/internal/utils"
 	"golang.org/x/term"
 )
 
@@ -92,6 +93,7 @@ func Execute() {
 		skipConfigInit = true
 	}
 	rejectUnknownSubcommands(rootCmd)
+	printErrorsSafely(rootCmd)
 	// Dashboard actions run under their own contexts, so this never writes over
 	// its screen.
 	ctx := lifecycle.WithWaitNotice(context.Background(), func(waitingFor string) {
@@ -121,6 +123,27 @@ func hidesConfigWarnings(args []string) bool {
 	cmd, _, err := rootCmd.Find(args)
 	return err == nil && (cmd.Parent() == completionCmd || cmd.Parent() == agentHookCmd)
 }
+
+// printErrorsSafely escapes what a command's error prints. Errors quote branch
+// names, paths, and text from Git and servers.
+func printErrorsSafely(command *cobra.Command) {
+	if run := command.RunE; run != nil {
+		command.RunE = func(cmd *cobra.Command, args []string) error {
+			if err := run(cmd, args); err != nil {
+				return &printableError{err}
+			}
+			return nil
+		}
+	}
+	for _, child := range command.Commands() {
+		printErrorsSafely(child)
+	}
+}
+
+type printableError struct{ error }
+
+func (e *printableError) Error() string { return utils.PrintableText(e.error.Error()) }
+func (e *printableError) Unwrap() error { return e.error }
 
 // rejectUnknownSubcommands makes each command group fail on a word that names
 // no subcommand. Cobra checks arguments only for runnable commands, and shows
