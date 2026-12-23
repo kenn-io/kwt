@@ -45,6 +45,32 @@ func TestExecuteInWorktreeStopsWhenCommandContextIsCanceled(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+// Git sets GIT_DIR for an alias such as "!kwt" run in a linked worktree.
+func TestExecUsesTargetRepositoryFromGitAlias(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell as the stay shell")
+	}
+	base := newShortTUITestRoot(t)
+	initCommandTestConfig(t, base)
+	source := newTUITestRepo(t)
+	target := filepath.Join(base, "two")
+	runTUITestGit(t, source, "worktree", "add", "-b", "two", target)
+	log := filepath.Join(base, "log")
+	probe := filepath.Join(base, "probe")
+	require.NoError(t, os.WriteFile(probe, []byte("#!/bin/sh\ngit symbolic-ref --short HEAD >> \"$KWT_EXEC_LOG\"\n"), 0o700))
+	t.Setenv("KWT_EXEC_LOG", log)
+	t.Setenv("SHELL", probe)
+	t.Setenv("GIT_DIR", filepath.Join(source, ".git"))
+
+	require.NoError(t, executeInWorktree(t.Context(), &models.Worktree{Path: target}, &execArgs{
+		stay: true, commandArgs: []string{probe},
+	}))
+
+	got, err := os.ReadFile(log)
+	require.NoError(t, err)
+	require.Equal(t, "two\ntwo\n", string(got))
+}
+
 func TestExecRelativePortable(t *testing.T) {
 	base := newShortTUITestRoot(t)
 	initCommandTestConfig(t, base)
