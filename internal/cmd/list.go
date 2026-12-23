@@ -109,9 +109,20 @@ func addWorktreeExpirations(worktrees []models.Worktree) error {
 	if err != nil {
 		return err
 	}
+	// Match generations before paths: resolving the path of a stalled folder has
+	// no timeout, and a lookup by path resolves every registered one.
+	expiring := make(map[string]*registry.WorktreeEntry)
+	for _, entry := range reg.List() {
+		if entry.ExpiresAt != nil && entry.Generation != "" {
+			expiring[entry.Generation] = entry
+		}
+	}
 	for index := range worktrees {
 		worktree := &worktrees[index]
-		if entry, ok := reg.Get(worktree.Path); ok && worktree.Generation != "" && entry.Generation == worktree.Generation {
+		if worktree.Unreadable {
+			continue
+		}
+		if entry, ok := expiring[worktree.Generation]; ok && registry.PathKey(entry.Path) == registry.PathKey(worktree.Path) {
 			worktree.ExpiresAt = entry.ExpiresAt
 		}
 	}

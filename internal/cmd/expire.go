@@ -62,42 +62,32 @@ func runExpire(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("find the repository of worktree %q: %w", args[0], err)
 	}
-	var selected shared.Entry
-	var expiresAt *time.Time
-	// One lock covers the choice and the write, so a worktree replaced in
-	// between cannot receive the expiration.
-	err = repo.WithLock(ctx, func(scope *shared.Scope) error {
-		entries, err := scope.List(ctx, shared.IdentityPolicy{})
-		if err != nil {
-			return err
-		}
-		selected, err = selectExactWorktree(entries, args[0])
-		if err != nil {
-			return err
-		}
-		switch {
-		case selected.IsMain:
-			return fmt.Errorf("%s is the main worktree, which never expires", selected.Path)
-		case selected.Unreadable:
-			return fmt.Errorf("cannot read worktree %s: %s", selected.Path, selected.UnreadableReason)
-		case !selected.Exists:
-			return fmt.Errorf("worktree folder %s is missing; run kwt doctor", selected.Path)
-		}
-		generation, err := scope.EnsureIdentity(ctx, selected.Path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-		if err != nil {
-			return err
-		}
-		reg, err := registry.New()
-		if err != nil {
-			return fmt.Errorf("failed to open registry: %w", err)
-		}
-		if lifetime > 0 {
-			at := time.Now().Add(lifetime)
-			expiresAt = &at
-		}
-		return changeWorktreeExpiration(ctx, reg, selected, generation, expiresAt)
-	})
+	// Listing probes checkouts, so it must not hold the repository lock: one
+	// stalled folder would block work on every other worktree.
+	entries, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	if err != nil {
+		return err
+	}
+	selected, err := selectExactWorktree(entries, args[0])
+	if err != nil {
+		return err
+	}
+	switch {
+	case selected.IsMain:
+		return fmt.Errorf("%s is the main worktree, which never expires", selected.Path)
+	case selected.Unreadable:
+		return fmt.Errorf("cannot read worktree %s: %s", selected.Path, selected.UnreadableReason)
+	case !selected.Exists:
+		return fmt.Errorf("worktree folder %s is missing; run kwt doctor", selected.Path)
+	case selected.Generation == "":
+		return fmt.Errorf("worktree %s has no generation; run kwt doctor", selected.Path)
+	}
+	var expiresAt *time.Time
+	if lifetime > 0 {
+		at := time.Now().Add(lifetime)
+		expiresAt = &at
+	}
+	if err := changeWorktreeExpiration(ctx, repo, selected, expiresAt); err != nil {
 		return err
 	}
 	if expiresAt == nil {
@@ -118,7 +108,7 @@ func selectExactWorktree(entries []shared.Entry, name string) (shared.Entry, err
 		case !filepath.IsAbs(name):
 			match = !entry.Detached && entry.Branch == name
 		case entry.Unreadable:
-			// Resolving an unreadable path could hang while the lock is held.
+			// Resolving an unreadable path could hang.
 			match = filepath.Clean(entry.Path) == filepath.Clean(name)
 		default:
 			match = registry.PathKey(entry.Path) == registry.PathKey(name)
@@ -137,10 +127,14 @@ func selectExactWorktree(entries []shared.Entry, name string) (shared.Entry, err
 	}
 }
 
-// changeWorktreeExpiration runs while the caller holds the repository lock. It
-// leaves every other recorded field alone, so changing an expiration
-// never counts as reviewing the checkout.
-func changeWorktreeExpiration(ctx context.Context, reg *registry.Registry, worktree shared.Entry, generation string, expiresAt *time.Time) error {
+// changeWorktreeExpiration records expiresAt for the listed worktree, or clears
+// the expiration when it is nil. It leaves every other recorded field alone, so
+// changing an expiration never counts as reviewing the checkout.
+func changeWorktreeExpiration(ctx context.Context, repo *shared.Repository, worktree shared.Entry, expiresAt *time.Time) error {
+	reg, err := registry.New()
+	if err != nil {
+		return fmt.Errorf("failed to open registry: %w", err)
+	}
 	entry, registered := reg.Get(worktree.Path)
 	var replacement registry.WorktreeEntry
 	switch {
@@ -151,22 +145,28 @@ func changeWorktreeExpiration(ctx context.Context, reg *registry.Registry, workt
 		repository, _ := url.CanonicalRepositoryIdentityFromRemote(remote)
 		replacement = registry.WorktreeEntry{
 			Repository: repository, Branch: worktree.Branch, Path: worktree.Path,
-			Generation: generation, UnreviewedRemoteSource: true,
+			Generation: worktree.Generation, UnreviewedRemoteSource: true,
 		}
 	case entry.CreationToken != "":
 		return fmt.Errorf("worktree creation in progress for %s", worktree.Path)
-	case entry.Generation != generation:
+	case entry.Generation != worktree.Generation:
 		return fmt.Errorf("the registry entry for %s belongs to another checkout; run kwt doctor to see the repair, then retry", worktree.Path)
 	default:
 		replacement = *entry
 	}
 	replacement.ExpiresAt = expiresAt
-	replaced, err := reg.CompareAndSwap(worktree.Path, entry, &replacement)
-	if err != nil {
-		return err
-	}
-	if !replaced {
-		return fmt.Errorf("the registry entry for %s changed; retry, and run kwt doctor if this repeats", worktree.Path)
-	}
-	return nil
+	return repo.WithLock(ctx, func(scope *shared.Scope) error {
+		// The worktree may have been removed, moved, or replaced since listing.
+		if err := scope.ConfirmEntry(ctx, worktree); err != nil {
+			return err
+		}
+		replaced, err := reg.CompareAndSwap(worktree.Path, entry, &replacement)
+		if err != nil {
+			return err
+		}
+		if !replaced {
+			return fmt.Errorf("the registry entry for %s changed; retry, and run kwt doctor if this repeats", worktree.Path)
+		}
+		return nil
+	})
 }
