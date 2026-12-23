@@ -515,6 +515,21 @@ func TestStdioPrompter_PromptTrust(t *testing.T) {
 		}
 	})
 
+	t.Run("long runs of spaces cannot push settings out of sight", func(t *testing.T) {
+		var out strings.Builder
+		p := &stdioPrompter{in: strings.NewReader("n\n"), out: &out}
+		content := "    first = 1\nsecond = \"a" + strings.Repeat(" ", 2000) + "b\"\n" + strings.Repeat("\t", 1500) + "\n"
+		if _, err := p.PromptTrust("/abs/.kwt.toml", []byte(content)); err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		want := "   1 |     first = 1\n" +
+			"   2 | second = \"a(2000 spaces)b\"\n" +
+			"   3 | (1500 spaces)\n"
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("got:\n%s\nwant:\n%s", out.String(), want)
+		}
+	})
+
 	t.Run("blank lines cannot push settings out of sight", func(t *testing.T) {
 		var out strings.Builder
 		p := &stdioPrompter{in: strings.NewReader("n\n"), out: &out}

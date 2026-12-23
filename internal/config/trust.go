@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -280,9 +281,12 @@ func (p *stdioPrompter) PromptTrustPreview(
 	return response == "y" || response == "yes", nil
 }
 
+// longSpaces is more than indentation or alignment needs.
+var longSpaces = regexp.MustCompile(`[ \t]{41,}`)
+
 // writeNumberedLines writes text with line numbers and returns the number of
-// lines. It folds long runs of blank lines, which could otherwise move the
-// settings above them off the screen.
+// lines. It folds long runs of blank lines and of spaces, which could otherwise
+// move the settings above them off the screen.
 func writeNumberedLines(b *strings.Builder, text string) int {
 	lines := strings.Split(text, "\n")
 	for i := 0; i < len(lines); i++ {
@@ -295,7 +299,9 @@ func writeNumberedLines(b *strings.Builder, text string) int {
 			i = end - 1
 			continue
 		}
-		fmt.Fprintf(b, "%4d | %s\n", i+1, lines[i])
+		fmt.Fprintf(b, "%4d | %s\n", i+1, longSpaces.ReplaceAllStringFunc(lines[i], func(run string) string {
+			return fmt.Sprintf("(%d spaces)", len(run))
+		}))
 	}
 	return len(lines)
 }

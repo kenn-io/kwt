@@ -235,7 +235,7 @@ defaults to the root of the current checkout, or to the current directory outsid
 a checkout. Without a terminal, the command requires `--yes`, which records trust
 without showing the file.
 
-The prompt numbers the lines, folds long runs of blank lines, and shows invisible
+The prompt numbers the lines, folds long runs of blank lines and spaces, and shows invisible
 characters as codes such as `\u202e`. It cannot show a whole file over 4 KiB, so it
 does not offer to trust one. Read such a file yourself, then use `--yes`.
 
