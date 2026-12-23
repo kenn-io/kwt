@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
@@ -552,9 +551,6 @@ const maxSymlinks = 255
 // folder where Git keeps its worktree records, `git worktree prune` deletes
 // anything that Git does not recognize, including uncommitted files.
 func (m *Manager) checkGeneratedPath(path string) error {
-	if err := m.refuseCommittedSymlinks(path); err != nil {
-		return err
-	}
 	commonDir, err := m.git.GetCommonDir()
 	if err != nil {
 		return fmt.Errorf("failed to check worktree path: %w", err)
@@ -562,6 +558,9 @@ func (m *Manager) checkGeneratedPath(path string) error {
 	resolved, err := resolveExistingPathPrefix(path)
 	if err != nil {
 		return fmt.Errorf("failed to resolve worktree path: %w", err)
+	}
+	if err := m.refuseCommittedSymlinks(path); err != nil {
+		return err
 	}
 	folder := filepath.Join(commonDir, "worktrees")
 	if utils.IsSameOrChildPath(resolved, folder) {
@@ -577,10 +576,12 @@ func (m *Manager) checkGeneratedPath(path string) error {
 // system does. A user's own link can lead to a committed one, so checking only
 // the names in path would miss it.
 func (m *Manager) refuseCommittedSymlinks(path string) error {
-	separator := string(filepath.Separator)
-	split := func(path string) []string {
-		return strings.FieldsFunc(path, func(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(uint8(r)) })
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("failed to check worktree path: %w", err)
 	}
+	separator := string(filepath.Separator)
+	split := func(path string) []string { return strings.Split(filepath.ToSlash(path), "/") }
 	volume := filepath.VolumeName(path)
 	current, names := volume+separator, split(path[len(volume):])
 	for links := 0; len(names) > 0; {

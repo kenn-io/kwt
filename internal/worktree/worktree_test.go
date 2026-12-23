@@ -29,6 +29,7 @@ type mockGit struct {
 	repoPath          string
 	bareContainerPath string
 	commonDir         string
+	symlinkChecks     int
 	repoURL           string
 	repoURLError      error
 	addError          error
@@ -242,6 +243,7 @@ func (m *mockGit) GetCommonDir() (string, error) {
 }
 
 func (m *mockGit) IsCommittedSymlink(string) (bool, error) {
+	m.symlinkChecks++
 	return false, nil
 }
 
@@ -1592,6 +1594,46 @@ func TestPreparePathFollowsOwnLinksToCommittedOnes(t *testing.T) {
 	}
 }
 
+// An empty basedir makes the generated path relative to the current folder.
+func TestPreparePathChecksRelativePath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need POSIX")
+	}
+	repo := NewTestRepository(t).Path
+	require.NoError(t, os.Symlink(".git/refs/tags", filepath.Join(repo, "named")))
+	gitOutput(t, repo, "add", "named")
+	t.Chdir(repo)
+	manager := New(git.New(repo), &models.Config{
+		Worktree: models.WorktreeConfig{BaseDir: "", AutoMkdir: true},
+		Naming:   models.NamingConfig{Template: "named/folder/{{.Branch}}"},
+	})
+
+	_, err := manager.PreparePath("", "topic")
+
+	_, refused := errors.AsType[*RefusedPathError](err)
+	assert.True(t, refused, "got %v", err)
+	assert.NoDirExists(t, filepath.Join(repo, ".git/refs/tags/folder"))
+}
+
+func TestPreparePathStopsAtSymlinkLoop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need POSIX")
+	}
+	repo := t.TempDir()
+	require.NoError(t, os.Symlink("loop", filepath.Join(repo, "loop")))
+	mock := &mockGit{repoPath: repo}
+	manager := newMockManager(mock, &models.Config{
+		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(repo, "loop")},
+		// kwt does not check the base folder when the template is invalid.
+		Naming: models.NamingConfig{Template: "{{"},
+	})
+
+	_, err := manager.PreparePath("", "topic")
+
+	require.Error(t, err)
+	assert.LessOrEqual(t, mock.symlinkChecks, 1, "each check starts Git processes")
+}
+
 // A repository can commit the files of a bare repository. If Git runs in that
 // folder, it reads the committed index and runs commands from the committed
 // config.
@@ -1663,6 +1705,9 @@ func TestPreparePathTellsLinksApartByFile(t *testing.T) {
 
 	_, refused := errors.AsType[*RefusedPathError](err)
 	assert.Equal(t, sameLink, refused, "got %v", err)
+	if !sameLink {
+		assert.NoError(t, err)
+	}
 }
 
 // A linked worktree can hold a link that the main checkout does not have, and a
