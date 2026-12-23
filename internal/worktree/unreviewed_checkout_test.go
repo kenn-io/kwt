@@ -14,7 +14,7 @@ import (
 
 // newFilteredCheckout creates a worktree for an existing branch in a repository
 // that stores secrets/ through a filter, as encryption tools do.
-func newFilteredCheckout(t *testing.T, config ...string) string {
+func newFilteredCheckout(t *testing.T, attributes string, config ...string) string {
 	t.Helper()
 	r := NewTestRepository(t)
 	for _, entry := range [][2]string{
@@ -34,6 +34,11 @@ func newFilteredCheckout(t *testing.T, config ...string) string {
 	for i := 0; i+1 < len(config); i += 2 {
 		require.NoError(t, r.run("config", config[i], config[i+1]))
 	}
+	if attributes != "" {
+		require.NoError(t, os.WriteFile(filepath.Join(r.Path, ".gitattributes"), []byte("secrets/* filter=crypt"+attributes+"\n"), 0o644))
+		require.NoError(t, r.run("add", ".gitattributes"))
+		require.NoError(t, r.run("commit", "-m", "attributes"))
+	}
 	require.NoError(t, r.run("branch", "topic"))
 	path := filepath.Join(t.TempDir(), "topic")
 	require.NoError(t, createForTest(t, git.New(r.Path), CreateOptions{Path: path, Branch: "topic"}))
@@ -50,14 +55,16 @@ func tryGit(t *testing.T, dir string, args ...string) (string, error) {
 
 func TestUnreviewedCheckoutRefusesToStoreFilteredFilesRaw(t *testing.T) {
 	for _, tt := range []struct {
-		name   string
-		config []string
+		name       string
+		attributes string
+		config     []string
 	}{
 		{name: "default"},
 		{name: "line ending conversion", config: []string{"core.autocrlf", "true"}},
+		{name: "encoding conversion", attributes: " working-tree-encoding=UTF-16LE"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			path := newFilteredCheckout(t, tt.config...)
+			path := newFilteredCheckout(t, tt.attributes, tt.config...)
 
 			// A new time makes Git read the file through the filter again.
 			later := time.Now().Add(time.Hour)
@@ -88,14 +95,14 @@ func TestUnreviewedCheckoutRefusesToStoreFilteredFilesRaw(t *testing.T) {
 // Git runs a process command in place of clean, so kwt cannot refuse changes
 // there. Reading unchanged files must still work.
 func TestUnreviewedCheckoutKeepsProcessFiltersOff(t *testing.T) {
-	path := newFilteredCheckout(t, "filter.crypt.process", "false", "filter.crypt.required", "false")
+	path := newFilteredCheckout(t, "", "filter.crypt.process", "false", "filter.crypt.required", "false")
 	later := time.Now().Add(time.Hour)
 	require.NoError(t, os.Chtimes(filepath.Join(path, "secrets", "old name"), later, later))
 	assert.Empty(t, gitOutput(t, path, "status", "--porcelain"))
 }
 
 func TestRestoreReviewedCheckoutTurnsFiltersBackOn(t *testing.T) {
-	path := newFilteredCheckout(t)
+	path := newFilteredCheckout(t, "")
 	require.NoError(t, os.WriteFile(filepath.Join(path, "secrets", "edited"), []byte("my edit\n"), 0o644))
 
 	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil))
@@ -114,17 +121,37 @@ func TestRestoreReviewedCheckoutTurnsFiltersBackOn(t *testing.T) {
 }
 
 func TestRestoreReviewedCheckoutKeepsFilesWhenTheFilterFails(t *testing.T) {
-	path := newFilteredCheckout(t)
+	path := newFilteredCheckout(t, "")
 	gitOutput(t, path, "config", "--local", "filter.crypt.smudge", "false")
 
 	err := git.RestoreReviewedCheckout(t.Context(), path, nil)
 
 	require.ErrorContains(t, err, "crypt")
+	require.ErrorContains(t, err, "secrets/old name", "the user must know which files to restore")
 	contents, readErr := os.ReadFile(filepath.Join(path, "secrets", "old name"))
 	require.NoError(t, readErr, "a failed filter must not leave the file missing")
 	assert.Equal(t, "ENC:first\n", string(contents))
 	assert.NotContains(t, gitOutput(t, path, "config", "--worktree", "--list"), "filter.")
 	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil), "the next open continues")
+}
+
+// A filter can take minutes, for example while it downloads. The smudge command
+// here saves an edit to one file while it converts another.
+func TestRestoreReviewedCheckoutKeepsAnEditSavedDuringConversion(t *testing.T) {
+	path := newFilteredCheckout(t, "")
+	edited := filepath.Join(path, "secrets", "old name")
+	gitOutput(t, path, "config", "--local", "filter.crypt.smudge",
+		"if [ %f = secrets/edited ]; then printf 'my edit' > '"+filepath.ToSlash(edited)+"'; fi; sed s/^ENC://")
+
+	err := git.RestoreReviewedCheckout(t.Context(), path, nil)
+
+	require.ErrorContains(t, err, "secrets/old name")
+	contents, readErr := os.ReadFile(edited)
+	require.NoError(t, readErr)
+	assert.Equal(t, "my edit", string(contents))
+	leftovers, globErr := filepath.Glob(filepath.Join(path, ".merge_file*"))
+	require.NoError(t, globErr)
+	assert.Empty(t, leftovers)
 }
 
 func TestRestoreReviewedCheckoutLeavesOrdinaryWorktreesAlone(t *testing.T) {

@@ -576,7 +576,9 @@ after acknowledgement.
 
 Hooks and filters stay off in the checkout until you open it with `kwt open`,
 `kwt open --pane`, or the dashboard. Opening turns them on and converts the
-unchanged files that skipped a filter, which can download Git LFS files. Until
+unchanged files that skipped a filter, which can download Git LFS files. A file
+that you save during the conversion keeps your version. If kwt cannot convert a
+file, it names the file and leaves it as it was. Until
 then, Git refuses to store a changed or new file that needs a filter with a
 `clean` command, so an encrypted file cannot be committed as plain text.
 `git diff` and sometimes `git status` report the same error for such a file.

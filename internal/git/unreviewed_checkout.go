@@ -3,12 +3,13 @@ package git
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
@@ -22,15 +23,18 @@ const passThroughFilter = "cat"
 // passes content that matches the index, so status, reset, and switch work, and
 // refuses other content, which Git would otherwise store without the filter.
 func refusingCleanFilter(driver string) string {
-	off := func(variable, value string) string {
-		return "-c " + shellSingleQuote("filter."+driver+"."+variable+"="+value)
+	unfiltered := "git"
+	for _, entry := range []string{"clean=", "smudge=", "process=", "required=false"} {
+		unfiltered += " -c " + shellSingleQuote("filter."+driver+"."+entry)
 	}
 	message := "kwt: the " + driver + " filter is off in this checkout, so this file would be stored without it. " +
 		"Review the checkout, then turn the filter on with kwt open, or in a pull request import with: " +
 		"git config --worktree --remove-section filter." + driver
-	command := `f() { oid=$(git ` + off("clean", "") + " " + off("process", "") + " " + off("required", "false") +
+	// Git converts line endings and encodings after this command, so it must
+	// return the file as it is in the checkout, not as it is stored.
+	command := `f() { oid=$(` + unfiltered +
 		` hash-object --stdin --path="$1") && [ "$oid" = "$(git rev-parse --verify --quiet ":0:$1")" ] && ` +
-		`git cat-file blob "$oid" && return 0; ` +
+		unfiltered + ` cat-file --filters ":0:$1" && return 0; ` +
 		`echo ` + shellSingleQuote(message) + ` >&2; return 1; }; f `
 	// Git expands percent signs in filter commands.
 	return strings.ReplaceAll(command, "%", "%%") + "%f"
@@ -102,7 +106,7 @@ func RestoreReviewedCheckout(ctx context.Context, path string, protectedNames []
 	if err := managed.RestoreTrustedCheckout(ctx, managed.RestoreTrustedCheckoutOptions{Path: path, Runner: runner}); err != nil {
 		return fmt.Errorf("turn on hooks and filters: %w", err)
 	}
-	return convertFiles(ctx, runner, path, drivers, files)
+	return convertFiles(ctx, runner, path, files)
 }
 
 // configuresProcess reports whether the filter has a process command apart from
@@ -204,9 +208,16 @@ func withoutFilters(runner gitcmd.Runner, drivers []string) gitcmd.Runner {
 	return runner
 }
 
+// unconvertedFile is a tracked file that still has its stored contents, as it was
+// when kwt looked at it.
+type unconvertedFile struct {
+	name string
+	info os.FileInfo
+}
+
 // unconvertedFiles lists unchanged tracked files that one of the drivers should
 // have converted at checkout.
-func unconvertedFiles(ctx context.Context, runner gitcmd.Runner, path string, drivers []string) ([]string, error) {
+func unconvertedFiles(ctx context.Context, runner gitcmd.Runner, path string, drivers []string) ([]unconvertedFile, error) {
 	if len(drivers) == 0 {
 		return nil, nil
 	}
@@ -229,25 +240,29 @@ func unconvertedFiles(ctx context.Context, runner gitcmd.Runner, path string, dr
 	if err != nil {
 		return nil, err
 	}
-	var candidates []string
+	var candidates []unconvertedFile
 	fields := strings.Split(string(attributes), "\x00")
 	for i := 0; i+2 < len(fields); i += 3 {
 		if !slices.Contains(drivers, fields[i+2]) {
 			continue
 		}
 		if info, err := os.Lstat(filepath.Join(path, filepath.FromSlash(fields[i]))); err == nil && info.Mode().IsRegular() {
-			candidates = append(candidates, fields[i])
+			candidates = append(candidates, unconvertedFile{fields[i], info})
 		}
 	}
 	plain := withoutFilters(runner, drivers)
-	var files []string
+	var files []unconvertedFile
 	for batch := range slices.Chunk(candidates, 100) {
-		output, err := plain.Output(ctx, path, append([]string{"hash-object", "--"}, batch...)...)
+		args := []string{"hash-object", "--"}
+		for _, file := range batch {
+			args = append(args, file.name)
+		}
+		output, err := plain.Output(ctx, path, args...)
 		if err != nil {
 			return nil, err
 		}
 		for i, oid := range strings.Fields(string(output)) {
-			if i < len(batch) && oids[batch[i]] == oid {
+			if i < len(batch) && oids[batch[i].name] == oid {
 				files = append(files, batch[i])
 			}
 		}
@@ -255,47 +270,82 @@ func unconvertedFiles(ctx context.Context, runner gitcmd.Runner, path string, dr
 	return files, nil
 }
 
-// convertFiles checks the files out again through their filters. Git skips
-// files whose recorded time matches, so it changes the time first. If a filter
-// fails, files that Git already removed return in their stored form.
-func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, drivers, files []string) error {
+// convertFiles replaces the files with their filtered contents. A filter can
+// take minutes or fail, so Git writes the contents to temporary files first, and
+// a file that changed in the meantime keeps its new contents.
+func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, files []unconvertedFile) error {
 	if len(files) == 0 {
 		return nil
 	}
+	remaining, converted := map[string]os.FileInfo{}, map[string]bool{}
 	var names bytes.Buffer
-	for _, name := range files {
-		full := filepath.Join(path, filepath.FromSlash(name))
-		info, err := os.Lstat(full)
-		if err != nil {
-			return err
-		}
-		changed := info.ModTime().Add(-time.Hour)
-		if err := os.Chtimes(full, changed, changed); err != nil {
-			return err
-		}
-		names.WriteString(name + "\x00")
+	for _, file := range files {
+		remaining[file.name] = file.info
+		names.WriteString(file.name + "\x00")
 	}
-	checkout := func(ctx context.Context, runner gitcmd.Runner, names *bytes.Buffer) error {
-		_, _, err := runner.Run(ctx, path, names, "checkout-index", "--force", "--index", "-z", "--stdin")
+	// The output pairs each temporary file with its name, also after a failure.
+	output, _, failure := runner.Run(ctx, path, &names, "checkout-index", "--temp", "-z", "--stdin")
+	for record := range strings.SplitSeq(string(output), "\x00") {
+		temporary, name, found := strings.Cut(record, "\t")
+		if !found || temporary == "." {
+			continue
+		}
+		temporary = filepath.Join(path, temporary)
+		if err := replaceUnchanged(temporary, filepath.Join(path, filepath.FromSlash(name)), remaining[name]); err != nil {
+			failure = errors.Join(failure, err, os.Remove(temporary))
+			continue
+		}
+		delete(remaining, name)
+		converted[name] = true
+	}
+	failure = errors.Join(failure, refreshConverted(ctx, runner, path, converted))
+	if len(remaining) == 0 {
+		return failure
+	}
+	left := slices.Sorted(maps.Keys(remaining))
+	list := strings.Join(left[:min(5, len(left))], ", ")
+	if len(left) > 5 {
+		list += fmt.Sprintf(" and %d more", len(left)-5)
+	}
+	return fmt.Errorf("filters are on, but kwt did not convert these files: %s; "+
+		"to convert one, delete it and run git checkout -- <file>: %w", list, failure)
+}
+
+// refreshConverted makes Git compare the converted files with the index again.
+// Git takes a file whose size changed for a modified one without reading it, so
+// their index entries are written anew, without a size.
+func refreshConverted(ctx context.Context, runner gitcmd.Runner, path string, converted map[string]bool) error {
+	index, err := runner.Output(ctx, path, "ls-files", "--stage", "-z")
+	if err != nil {
 		return err
 	}
-	err := checkout(ctx, runner, &names)
-	if err == nil {
-		return nil
-	}
-	var missing bytes.Buffer
-	for _, name := range files {
-		if _, statErr := os.Lstat(filepath.Join(path, filepath.FromSlash(name))); os.IsNotExist(statErr) {
-			missing.WriteString(name + "\x00")
+	var entries bytes.Buffer
+	for record := range strings.SplitSeq(string(index), "\x00") {
+		if _, name, found := strings.Cut(record, "\t"); found && converted[name] {
+			entries.WriteString(record + "\x00")
 		}
 	}
-	if missing.Len() > 0 {
-		// The files must return even if the caller canceled the filter.
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if restoreErr := checkout(cleanupCtx, withoutFilters(runner, drivers), &missing); restoreErr != nil {
-			return fmt.Errorf("filters are on, but some files are missing; run git checkout -- . in %s: %w", path, restoreErr)
-		}
+	if _, _, err := runner.Run(ctx, path, &entries, "update-index", "-z", "--index-info"); err != nil {
+		return err
 	}
-	return fmt.Errorf("filters are on, but some files still have their stored contents: %w", err)
+	// This fails when any file differs from the index, which can be the user's
+	// own change.
+	_, _ = runner.Output(ctx, path, "update-index", "-q", "--refresh")
+	return nil
+}
+
+// replaceUnchanged moves the converted file into place unless the destination
+// is no longer the file that was converted.
+func replaceUnchanged(converted, destination string, expected os.FileInfo) error {
+	current, err := os.Lstat(destination)
+	if err != nil {
+		return err
+	}
+	if expected == nil || !os.SameFile(expected, current) || !current.ModTime().Equal(expected.ModTime()) || current.Size() != expected.Size() {
+		return fmt.Errorf("%s changed during the conversion", destination)
+	}
+	if err := os.Chmod(converted, current.Mode().Perm()); err != nil {
+		return err
+	}
+	return os.Rename(converted, destination)
 }
