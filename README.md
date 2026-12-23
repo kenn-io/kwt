@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="docs/website/favicon.svg" width="160" height="160" alt="kwt logo">
+  <img src="https://kwt.sh/favicon.svg" width="160" height="160" alt="kwt logo">
 </p>
 
 <h1 align="center">kwt</h1>
 
 <p align="center">
-  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/kenn-io/kwt" alt="Go version"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-yellow.svg" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/kenn-io/kwt/blob/main/go.mod"><img src="https://img.shields.io/github/go-mod/go-version/kenn-io/kwt" alt="Go version"></a>
+  <a href="https://github.com/kenn-io/kwt/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-yellow.svg" alt="License: Apache-2.0"></a>
   <a href="https://kwt.sh"><img src="https://img.shields.io/badge/Docs-kwt.sh-blue" alt="Docs"></a>
   <a href="https://discord.gg/fDnmxB8Wkq"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
 </p>
@@ -26,7 +26,7 @@ SSH connections. Use the built-in terminal dashboard and JSON CLI directly, or
 embed its Go packages and daemon in front ends and tools.
 
 <p align="center">
-  <img src="docs/website/assets/dashboard.svg" alt="The kwt dashboard listing six worktrees across two repositories, with columns for repo, branch, changes, heads, activity, and workspace.">
+  <img src="https://kwt.sh/assets/dashboard.svg" alt="The kwt dashboard listing six worktrees across two repositories, with columns for repo, branch, changes, heads, activity, and workspace.">
 </p>
 
 ## What you can do
