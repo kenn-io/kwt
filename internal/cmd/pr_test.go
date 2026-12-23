@@ -1188,19 +1188,33 @@ func TestRunPRAttachPreservesLegacyGenerationForUnguardedSession(t *testing.T) {
 		}
 		return tmux.ProtectedWorkspaceSocketName(got.SessionName, got.Path), nil
 	}
+	attaches := 0
 	attachExistingPRWorkspaceSession = func(
 		context.Context,
 		pullrequest.Workspace,
 		*models.Config,
 		string,
 	) error {
+		attaches++
 		return nil
+	}
+	// The review permits remote commands, so it must name the verified checkout.
+	var reviewErr error
+	recordPRWorkspaceReview = func(_ context.Context, path, generation string) error {
+		assert.Equal(t, live.Path, path)
+		assert.Equal(t, live.Generation, generation)
+		return reviewErr
 	}
 	cmd, _, _ := prTestCommand()
 
 	err := runPRAttach(cmd, []string{recorded.Path})
 
 	require.NoError(t, err)
+	require.Equal(t, 1, attaches)
+
+	reviewErr = errors.New("registry unavailable")
+	require.Error(t, runPRAttach(cmd, []string{recorded.Path}))
+	assert.Equal(t, 1, attaches, "an unrecorded review must stop the attach")
 }
 
 func TestRunPRAttachGuardUsesVerifiedLiveWorkspaceIdentity(t *testing.T) {
