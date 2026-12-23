@@ -49,19 +49,28 @@ func shellSingleQuote(value string) string {
 // off, and Git then stores changed files as they are, so files that a filter
 // encrypts would be committed as plain text. Filters with a process command,
 // such as Git LFS, stay plainly off: Git ignores clean for them, so requiring
-// it would also fail for unchanged files.
+// it would also fail for unchanged files. A filter without a clean command
+// stores files as they are, so it needs no protection.
 func RefuseUnfilteredChanges(ctx context.Context, runner gitcmd.Runner, path string) error {
 	entries, err := isolatedConfig(ctx, runner, path)
 	if err != nil {
 		return err
 	}
 	for _, driver := range heldFilters(entries) {
-		usesProcess, err := configuresProcess(ctx, runner, path, driver, entries)
+		process, err := inheritedValues(ctx, runner, path, "filter."+driver+".process", entries)
 		if err != nil {
 			return fmt.Errorf("inspect the %s filter: %w", driver, err)
 		}
-		if usesProcess {
+		clean, err := inheritedValues(ctx, runner, path, "filter."+driver+".clean", entries)
+		if err != nil {
+			return fmt.Errorf("inspect the %s filter: %w", driver, err)
+		}
+		// Git ignores clean as soon as process is set, even to nothing.
+		if len(process) > 0 || len(clean) == 0 || clean[len(clean)-1] == "" {
 			continue
+		}
+		if _, err := runner.Output(ctx, path, "config", "--worktree", "--unset-all", "filter."+driver+".process"); err != nil && !gitcmd.IsExitCode(err, 5) {
+			return fmt.Errorf("protect files that use the %s filter: %w", driver, err)
 		}
 		for _, entry := range [][2]string{
 			{"smudge", passThroughFilter},
@@ -110,25 +119,21 @@ func RestoreReviewedCheckout(ctx context.Context, path string, protectedNames []
 	return convertFiles(ctx, runner, path, files)
 }
 
-// configuresProcess reports whether the filter has a process command apart from
-// the empty one in the worktree's own configuration, which it removes when the
-// filter has none.
-func configuresProcess(ctx context.Context, runner gitcmd.Runner, path, driver string, entries []gitcmd.Config) (bool, error) {
-	key := "filter." + driver + ".process"
+// inheritedValues returns the values that the checkout would have for key
+// without its own configuration, which Git lists last.
+func inheritedValues(ctx context.Context, runner gitcmd.Runner, path, key string, own []gitcmd.Config) ([]string, error) {
 	output, err := runner.Output(ctx, path, "config", "--null", "--includes", "--get-all", key)
 	if err != nil && !gitcmd.IsExitCode(err, 1) {
-		return false, err
+		return nil, err
 	}
-	for value := range strings.SplitSeq(string(output), "\x00") {
-		if value != "" {
-			return true, nil
+	values := strings.Split(string(output), "\x00")
+	values = values[:len(values)-1]
+	for _, entry := range own {
+		if entry.Key == key && len(values) > 0 {
+			values = values[:len(values)-1]
 		}
 	}
-	if !slices.Contains(entries, gitcmd.Config{Key: key, Value: ""}) {
-		return false, nil
-	}
-	_, err = runner.Output(ctx, path, "config", "--worktree", "--unset-all", key)
-	return false, err
+	return values, nil
 }
 
 // isolatedConfig returns the worktree's own Git configuration, or nothing when

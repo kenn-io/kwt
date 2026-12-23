@@ -101,6 +101,25 @@ func TestUnreviewedCheckoutKeepsProcessFiltersOff(t *testing.T) {
 	assert.Empty(t, gitOutput(t, path, "status", "--porcelain"))
 }
 
+// These filters store files as they are, or are ones where Git ignores clean, so
+// there is nothing to protect.
+func TestUnreviewedCheckoutAcceptsChangesWithoutAStoringFilter(t *testing.T) {
+	for name, config := range map[string][]string{
+		"checkout only": {"filter.crypt.clean", "", "filter.crypt.required", "false"},
+		"empty process": {"filter.crypt.process", "", "filter.crypt.required", "false"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := newFilteredCheckout(t, "", config...)
+			later := time.Now().Add(time.Hour)
+			require.NoError(t, os.Chtimes(filepath.Join(path, "secrets", "old name"), later, later))
+			assert.Empty(t, gitOutput(t, path, "status", "--porcelain"))
+			require.NoError(t, os.WriteFile(filepath.Join(path, "secrets", "new"), []byte("new\n"), 0o644))
+			gitOutput(t, path, "add", "-A")
+			assert.Equal(t, "new", gitOutput(t, path, "show", ":secrets/new"))
+		})
+	}
+}
+
 func TestRestoreReviewedCheckoutTurnsFiltersBackOn(t *testing.T) {
 	path := newFilteredCheckout(t, "")
 	require.NoError(t, os.WriteFile(filepath.Join(path, "secrets", "edited"), []byte("my edit\n"), 0o644))
