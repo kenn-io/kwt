@@ -326,6 +326,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			created, mutationErr := ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{
 				Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
 				RequireGeneration: addExpires != "" || launch,
+				Notice:            func(message string) { fmt.Fprintf(os.Stderr, "[kwt] %s\n", message) },
 			})
 			worktreePath, worktreeGeneration = created.Path, created.IdentityValue
 			if mutationErr != nil {

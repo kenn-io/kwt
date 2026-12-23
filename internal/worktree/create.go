@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -25,6 +24,9 @@ type CreateOptions struct {
 	Takes                                   []string
 	baseRef                                 string
 	NewBranch, RequireGeneration, SkipSetup bool
+	// Notice receives progress and warnings about the default-branch fetch. Nil
+	// keeps it silent for callers that own the terminal, such as the dashboard.
+	Notice func(message string)
 }
 
 // Create keeps naming, registry provenance, and warning-only setup in kwt.
@@ -83,10 +85,18 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 		req.Git.BaseRef = opts.baseRef
 		if req.Git.BaseRef == "" {
 			// An occupied name fails here, before the fetch can wait on a remote.
-			if _, refErr := execution.Runner.Output(ctx, execution.Path, "show-ref", "--verify", "--quiet", "refs/heads/"+opts.Branch); refErr == nil {
-				return result, fmt.Errorf("%w: %s", managed.ErrBranchAlreadyExists, opts.Branch)
+			available, err := repo.BranchNameAvailable(ctx, opts.Branch)
+			if err != nil {
+				return result, err
 			}
-			req.Git.BaseRef, err = defaultWorktreeBase(ctx, repo, execution)
+			if !available {
+				return result, fmt.Errorf("%w or conflicts with an existing branch: %s", managed.ErrBranchAlreadyExists, opts.Branch)
+			}
+			notice := opts.Notice
+			if notice == nil {
+				notice = func(string) {}
+			}
+			req.Git.BaseRef, err = defaultWorktreeBase(ctx, repo, execution, notice)
 			if err != nil {
 				return result, err
 			}
@@ -129,16 +139,17 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 }
 
 // defaultFetchTimeout bounds the wait for an origin that accepts the
-// connection but never answers.
-const defaultFetchTimeout = 30 * time.Second
+// connection but never answers. It leaves time for a slow transfer or a
+// passphrase prompt.
+const defaultFetchTimeout = 2 * time.Minute
 
 type gitRun func(ctx context.Context, args ...string) ([]byte, error)
 
-func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions) (string, error) {
+func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions, notice func(string)) (string, error) {
 	run := func(ctx context.Context, args ...string) ([]byte, error) {
 		return execution.Runner.Output(ctx, execution.Path, args...)
 	}
-	fetched, remoteErr := fetchDefaultBranch(ctx, run)
+	fetched, remoteErr := fetchDefaultBranch(ctx, run, notice)
 	if fetched != "" {
 		return fetched, nil
 	}
@@ -159,7 +170,7 @@ func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution
 		return "", fmt.Errorf("could not resolve default worktree base: remote default unavailable (%w); no local main, master, or primary worktree branch (%w)", remoteErr, localErr)
 	}
 	if remoteErr != nil {
-		fmt.Fprintf(os.Stderr, "[kwt] warning: could not fetch origin's default branch (%s); starting from local %s\n", fetchFailure(remoteErr), strings.TrimPrefix(local, "refs/heads/"))
+		notice(fmt.Sprintf("warning: could not fetch origin's default branch (%s); starting from local %s", fetchFailure(remoteErr), strings.TrimPrefix(local, "refs/heads/")))
 	}
 	return local, nil
 }
@@ -167,7 +178,7 @@ func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution
 // fetchDefaultBranch returns the commit that origin's default branch names, or
 // "" when no origin is configured. It leaves FETCH_HEAD and tags alone, and
 // fetches into a private ref so a concurrent call cannot replace the commit.
-func fetchDefaultBranch(ctx context.Context, run gitRun) (string, error) {
+func fetchDefaultBranch(ctx context.Context, run gitRun, notice func(string)) (string, error) {
 	// Without this check Git would read a directory named origin as a repository.
 	if _, err := run(ctx, "config", "--get", "remote.origin.url"); err != nil {
 		if gitcmd.IsExitCode(err, 1) {
@@ -175,6 +186,7 @@ func fetchDefaultBranch(ctx context.Context, run gitRun) (string, error) {
 		}
 		return "", err
 	}
+	notice("fetching origin's default branch")
 	fetchCtx, cancel := context.WithTimeoutCause(ctx, defaultFetchTimeout, fmt.Errorf("no result after %s", defaultFetchTimeout))
 	defer cancel()
 	privateRef := "refs/kwt/origin/fetch-" + rand.Text()

@@ -500,10 +500,11 @@ control-path quoting or the SSH/SFTP `-p` versus `-P` distinction.
 
 When `kwt add -b` creates a branch, it fetches `origin` and starts from its
 default branch. The fetch does not change your `FETCH_HEAD` or import tags. If
-no `origin` is configured, or the fetch fails or takes longer than 30 seconds,
+no `origin` is configured, or the fetch fails or takes longer than two minutes,
 kwt starts from local `main`, then `master`, then the branch checked out in the
-primary worktree. After a failed fetch, it prints one line to stderr with the
-reason and the branch it used. If the branch name already exists, `kwt add -b`
+primary worktree. After a failed fetch, `kwt add` prints one line to stderr with
+the reason and the branch it used; the dashboard falls back without a message.
+If the branch name already exists or conflicts with an existing branch, creation
 stops before fetching.
 
 To start at the current checkout's `HEAD` and bring selected changes along,
@@ -1424,9 +1425,10 @@ process owned by the current user, removal also fails closed with that PID.
 `--force` bypasses both process checks and Git's dirty-worktree refusal.
 The CLI and TUI retain selection, output, fleet publication, and tmux-session
 cleanup; stale inventory alone never authorizes deletion.
-`-b` deletes the branch when Git considers it merged, or when all its commits
-are in the `origin` default branch as `kwt add -b` last fetched it, even if your
-local default branch is behind. `--force-delete-branch` skips this check.
+`-b` deletes the branch when Git considers it merged. It also deletes a new
+branch that nobody committed to, even if your local default branch is behind the
+`origin` commit where `kwt add -b` started it. This needs the branch's reflog;
+without one, Git decides. `--force-delete-branch` skips these checks.
 When several worktrees are selected, kwt attempts each one and prints each
 failure as it happens. It exits `1` if any selected worktree was refused or not
 fully removed, including a removed worktree whose `-b` branch deletion failed
