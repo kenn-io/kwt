@@ -838,6 +838,7 @@ func TestManagerFindWorktreesMatchingRules(t *testing.T) {
 		{"Fix", []string{"Fix"}},
 		{"FIX", []string{"fix", "Fix"}},
 		{"api:fix", []string{"fix"}},
+		{"API:fix", []string{"fix"}},
 		{"api:fi", nil},
 		{"web:fix", nil},
 		{"fi", []string{"fix", "fix-2", "Fix"}},

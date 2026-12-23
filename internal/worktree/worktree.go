@@ -301,7 +301,8 @@ func (m *Manager) GetWorktreePath(pattern string) (string, error) {
 // ExactMatches returns the items that pattern names exactly. An absolute path or
 // a project:branch can only match exactly, so exactOnly tells the caller not to
 // try partial matches: a name saved by a script must not drift to a similar
-// worktree after removal. A branch in its exact case wins over other cases.
+// worktree after removal. A branch in its exact case wins over other cases; the
+// case of the project does not matter.
 func ExactMatches[T any](
 	items []T,
 	pattern string,
@@ -317,24 +318,23 @@ func ExactMatches[T any](
 		return matches, true
 	}
 
-	// Branch names cannot contain a colon.
-	exactOnly = strings.Contains(pattern, ":")
+	// Branch names cannot contain a colon, so the last one ends the project.
+	colon := strings.LastIndex(pattern, ":")
+	exactOnly = colon >= 0
+	wantBranch := pattern[colon+1:]
 	var folded []T
 	for _, item := range items {
-		project, name, _ := identify(item)
+		project, branch, _ := identify(item)
 		// Inventory labels a detached worktree HEAD. That names no branch.
-		if name == "" || name == "HEAD" {
+		if branch == "" || branch == "HEAD" {
 			continue
 		}
-		if exactOnly {
-			if project == "" {
-				continue
-			}
-			name = project + ":" + name
+		if exactOnly && (project == "" || !strings.EqualFold(project, pattern[:colon])) {
+			continue
 		}
-		if name == pattern {
+		if branch == wantBranch {
 			matches = append(matches, item)
-		} else if strings.EqualFold(name, pattern) {
+		} else if strings.EqualFold(branch, wantBranch) {
 			folded = append(folded, item)
 		}
 	}
