@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -97,7 +98,8 @@ func (c *Coordinator) Open(ctx context.Context, opts RepositoryOptions) (*Reposi
 	}
 	r := &Repository{coordinator: c, path: opts.Path, runner: opts.Runner, runGit: opts.RunGit}
 	// One rev-parse answers both questions; Git prints them in option order.
-	out, err := r.run(ctx, opts.Path, "rev-parse", "--git-common-dir", "--is-bare-repository")
+	// Callers classify its error with IsCheckoutAbsent.
+	out, err := r.withEnglishErrors().run(ctx, opts.Path, "rev-parse", "--git-common-dir", "--is-bare-repository")
 	if err != nil {
 		if _, statErr := os.Stat(opts.Path); os.IsNotExist(statErr) {
 			return nil, errors.Join(ErrWorktreeNotFound, err)
@@ -163,6 +165,18 @@ func (r *Repository) revParseAbsolute(ctx context.Context, dir string, options .
 		}
 	}
 	return paths, nil
+}
+
+// withEnglishErrors returns a copy whose Git calls report untranslated errors,
+// as IsCheckoutAbsent needs.
+func (r *Repository) withEnglishErrors() *Repository {
+	english := *r
+	environment := english.runner.Env
+	if environment == nil {
+		environment = os.Environ()
+	}
+	english.runner = english.runner.WithEnv(append(slices.Clone(environment), "LC_ALL=C"))
+	return &english
 }
 
 func (r *Repository) run(ctx context.Context, dir string, args ...string) ([]byte, error) {

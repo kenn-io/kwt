@@ -70,7 +70,7 @@ func runCd(cmd *cobra.Command, args []string) error {
 To enable shell integration, add this to your shell configuration:
 
   # bash (~/.bashrc)
-  source <(kwt completion bash)
+  eval "$(kwt completion bash)"
 
   # zsh (~/.zshrc)
   source <(kwt completion zsh)
