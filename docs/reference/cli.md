@@ -1641,8 +1641,8 @@ For a merged worktree with local files, kwt checks before it asks for
 confirmation and again before removal, so interactive, JSON, and dry runs report
 the same reason.
 
-On Linux, the systemd user manager, the system's SSH server, and `ssh-agent`
-always hide their working directory. Neither command counts them.
+On Linux, the systemd user manager, the system's SSH server, `ssh-agent`, and
+`gpg-agent` always hide their working directory. Neither command counts them.
 
 ### Merged worktree confirmation
 

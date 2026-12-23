@@ -82,10 +82,11 @@ func rejectProcessesUsingWorktree(ctx context.Context, path string) error {
 	return rejectProcessCandidatesUsingWorktree(ctx, path, candidates)
 }
 
-// isLoginProcess recognizes the processes that serve a Linux login. They run as
-// the user for the whole login and always hide their working directory, so
-// counting them would refuse every removal. A coding agent can hide its
-// directory the same way, so every process not listed here must still count.
+// isLoginProcess recognizes the Linux processes that serve a login and the key
+// agents that usually stay for the rest of it. They run as the user and always
+// hide their working directory, so counting them would refuse every removal. A
+// coding agent can hide its directory the same way, so every process not listed
+// here must still count.
 func isLoginProcess(ctx context.Context, candidate worktreeProcess, processes []worktreeProcess) bool {
 	if runtime.GOOS != "linux" {
 		return false
@@ -95,7 +96,7 @@ func isLoginProcess(ctx context.Context, candidate worktreeProcess, processes []
 		return false
 	}
 	switch name {
-	case "systemd", "(sd-pam)", "ssh-agent":
+	case "systemd", "(sd-pam)", "ssh-agent", "gpg-agent":
 		return true
 	case "sshd", "sshd-session":
 		// The system's SSH server keeps a root parent for each login. One that a
