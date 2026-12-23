@@ -653,6 +653,8 @@ func (r restorer) plan(ctx context.Context, ref WindowRef, w Window, built Built
 		case !hasProgram:
 		case r.protected.dir(ctx, pane.Dir):
 			l.Note = "pull-request directory"
+		case pane.Generation != "" && checkoutGeneration(ctx, pane.Dir) != pane.Generation:
+			l.Note = "another checkout is in this directory"
 		case pane.Resume != nil:
 			l.Agent = pane.Resume.Agent
 			if !Resumable(pane.Resume.Agent) {
@@ -665,7 +667,16 @@ func (r restorer) plan(ctx context.Context, ref WindowRef, w Window, built Built
 				break
 			}
 			args := BuildLaunch(*pane.Resume, r.deps.Agents[pane.Resume.Agent], turn)
-			l.Status, l.Argv, l.Dropped = LaunchWaiting, args.Argv, args.Dropped
+			l.Dropped = args.Dropped
+			if args.Unsafe {
+				l.Note = "runs without asking, and kwt does not know all of its launch flags; resume it yourself"
+				break
+			}
+			if slices.ContainsFunc(args.Paths, func(path string) bool { return r.protected.path(ctx, pane.Dir, path) }) {
+				l.Note = "launch flags name a pull-request directory"
+				break
+			}
+			l.Status, l.Argv = LaunchWaiting, args.Argv
 			if r.deps.Continue && cutShort(pane, turn) {
 				// Both agents take a prompt after the conversation to resume.
 				l.Argv = append(l.Argv, ContinuePrompt)

@@ -28,6 +28,14 @@ func checkSocketOwner(path string) error {
 		}
 		return stat.Uid, true
 	}
+	// Another account can put a link in a shared folder such as /tmp before
+	// tmux creates its directory there. Only a link of this account or of root
+	// is one the user chose.
+	if link, err := os.Lstat(filepath.Dir(path)); err == nil && link.Mode()&fs.ModeSymlink != 0 {
+		if got, ok := owner(link); ok && got != uid && got != 0 {
+			return fmt.Errorf("tmux socket directory %s is a link that belongs to another account", filepath.Dir(path))
+		}
+	}
 	dir, err := os.Stat(filepath.Dir(path))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil

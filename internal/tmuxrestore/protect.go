@@ -118,6 +118,47 @@ func (p protectedSet) dir(ctx context.Context, dir string) bool {
 	return p.generations[generation]
 }
 
+// path reports whether a file or folder that a launch flag names is in a
+// pull-request workspace. Relative names start at dir.
+func (p protectedSet) path(ctx context.Context, dir, name string) bool {
+	if !filepath.IsAbs(name) {
+		name = filepath.Join(dir, name)
+	}
+	if info, err := os.Stat(name); err == nil && !info.IsDir() {
+		name = filepath.Dir(name)
+	}
+	return p.dir(ctx, name)
+}
+
+// recordGenerations names the checkout of each pane that has a program to
+// restart. A pane keeps the one an earlier save found, so saves run Git once
+// per pane and directory.
+func recordGenerations(ctx context.Context, snap, earlier *Snapshot) {
+	known := map[string]string{}
+	if earlier != nil && earlier.Server == snap.Server {
+		for _, window := range earlier.Windows {
+			for _, pane := range window.Panes {
+				if pane.Generation != "" {
+					known[pane.ID+"\x00"+pane.Dir] = pane.Generation
+				}
+			}
+		}
+	}
+	for _, window := range snap.Windows {
+		for i := range window.Panes {
+			pane := &window.Panes[i]
+			if pane.Resume == nil && pane.PresetAgent == "" {
+				continue
+			}
+			key := pane.ID + "\x00" + pane.Dir
+			if _, ok := known[key]; !ok {
+				known[key] = checkoutGeneration(ctx, pane.Dir)
+			}
+			pane.Generation = known[key]
+		}
+	}
+}
+
 // checkoutGeneration returns the kwt generation of the Git checkout holding
 // dir, or "" when dir is in no checkout or the checkout has none. kwt keeps
 // the generation in the checkout's Git directory, which moves with it.

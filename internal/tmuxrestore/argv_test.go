@@ -298,3 +298,45 @@ func TestCodexValueFlagsMatchTheAgentHookList(t *testing.T) {
 
 	assert.Equal(t, takingValue, agentstate.CodexFlagsTakingValue())
 }
+
+func TestBuildLaunchKeepsWhatLimitsTheAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, argv, want string
+		unsafe                  bool
+	}{
+		{name: "attached value", agent: "codex", argv: "codex -sread-only -mgpt-5 -ca=b", want: "codex -sread-only -mgpt-5 -ca=b resume x"},
+		{name: "tool limits", agent: "claude", argv: "claude --tools Read Grep --restricted hi", want: "claude --tools Read Grep --restricted --resume x"},
+		{name: "unknown flag on an agent that asks", agent: "claude", argv: "claude --only-read", want: "claude --resume x"},
+		{name: "unknown flag beside a bypass", agent: "claude", argv: "claude --only-read --dangerously-skip-permissions", want: "claude --dangerously-skip-permissions --resume x", unsafe: true},
+		{name: "unknown flag beside bypass mode", agent: "claude", argv: "claude --only-read --permission-mode=bypassPermissions", want: "claude --permission-mode=bypassPermissions --resume x", unsafe: true},
+		{name: "unknown flag beside no approvals", agent: "codex", argv: "codex --only-read -anever", want: "codex -anever resume x", unsafe: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := BuildLaunch(Record{Agent: tc.agent, ConversationID: "x", Argv: strings.Fields(tc.argv)}, "", Turn{})
+			assert.Equal(t, tc.want, strings.Join(got.Argv, " "))
+			assert.Equal(t, tc.unsafe, got.Unsafe)
+		})
+	}
+}
+
+func TestBuildLaunchCodexUsesTheLatestPolicy(t *testing.T) {
+	readOnly := Turn{Sandbox: "read-only", Approval: "on-request"}
+	for _, tc := range []struct {
+		name, argv string
+		turn       Turn
+		want       string
+	}{
+		{"bypass turned off", "codex --yolo --search", readOnly, "codex --search -s read-only -a on-request resume x"},
+		{"bypass still on", "codex --yolo", Turn{Sandbox: "danger-full-access", Approval: "never"}, "codex --yolo resume x"},
+		{"flags replaced in every form", "codex -sdanger-full-access --ask-for-approval=never", readOnly, "codex -s read-only -a on-request resume x"},
+		{"policy without a flag value", "codex --yolo", Turn{Sandbox: "workspace-write"}, "codex -s workspace-write -a on-request resume x"},
+		{"approval kept when unknown", "codex -s danger-full-access -a untrusted", Turn{Sandbox: "read-only"}, "codex -a untrusted -s read-only resume x"},
+		{"the config decides", "codex --search", readOnly, "codex --search resume x"},
+		{"unknown turn", "codex --yolo", Turn{}, "codex --yolo resume x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := BuildLaunch(Record{Agent: "codex", ConversationID: "x", Argv: strings.Fields(tc.argv)}, "", tc.turn)
+			assert.Equal(t, tc.want, strings.Join(got.Argv, " "))
+		})
+	}
+}

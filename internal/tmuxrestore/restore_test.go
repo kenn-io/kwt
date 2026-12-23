@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -495,4 +496,60 @@ func TestRestoreReportsUnknownIDs(t *testing.T) {
 	reports := f.restore(t, f.deps(), "nope")
 	require.Len(t, reports, 1)
 	assert.Equal(t, EntryReport{ID: "nope", Outcome: OutcomeNotFound}, reports[0])
+}
+
+func TestRestoreKeepsNamesLiteral(t *testing.T) {
+	f := newRestoreFixture(t)
+	startServer(t, f.tm, "-s", "work", "-c", f.dir)
+	name := "#{session_id} #S"
+	mustRun(t, f.tm, "set-option", "-g", "allow-rename", "off")
+	mustRun(t, f.tm, "rename-window", "-t", "work:0", kwttmux.LiteralName(name))
+	mustRun(t, f.tm, "new-window", "-t", "work", "-n", kwttmux.LiteralName(name))
+	require.Equal(t, name+"\n"+name, strings.TrimSpace(mustRun(t, f.tm, "list-windows", "-t", "work", "-F", "#{window_name}")))
+	f.lose(t)
+
+	f.restore(t, f.deps())
+
+	assert.Equal(t, name+"\n"+name, strings.TrimSpace(mustRun(t, f.tm, "list-windows", "-t", "work", "-F", "#{window_name}")))
+}
+
+func TestRestoreDoesNotStartAnAgentItCannotLimit(t *testing.T) {
+	f := newRestoreFixture(t)
+	startServer(t, f.tm, "-s", "work", "-c", f.dir)
+	mustRun(t, f.tm, "split-window", "-t", "work", "-c", f.dir)
+	setResume(t, f.tm, "work.0", claudeRecord("c-1", "claude", "--only-read", "--dangerously-skip-permissions"))
+	pullRequest := t.TempDir()
+	setResume(t, f.tm, "work.1", claudeRecord("c-1", "claude", "--add-dir", pullRequest))
+	f.lose(t)
+	deps := f.deps()
+	deps.Protection = func(context.Context) ([]ProtectedWorkspace, error) {
+		return []ProtectedWorkspace{{Path: pullRequest}}, nil
+	}
+
+	reports := f.restore(t, deps)
+
+	require.Len(t, reports[0].Panes, 2)
+	assert.Equal(t, LaunchNone, reports[0].Panes[0].Status)
+	assert.Equal(t, []string{"--only-read"}, reports[0].Panes[0].Dropped)
+	assert.Contains(t, reports[0].Panes[0].Note, "resume it yourself")
+	assert.Equal(t, LaunchNone, reports[0].Panes[1].Status)
+	assert.Contains(t, reports[0].Panes[1].Note, "pull-request directory")
+}
+
+func TestRestoreDoesNotStartAnAgentInAnotherCheckout(t *testing.T) {
+	f := newRestoreFixture(t)
+	command := exec.CommandContext(t.Context(), "git", "init", "-q", f.dir)
+	require.NoError(t, command.Run())
+	generation := filepath.Join(f.dir, ".git", "kwt-generation")
+	require.NoError(t, os.WriteFile(generation, []byte(worktreeGeneration+"\n"), 0o600))
+	startServer(t, f.tm, "-s", "work", "-c", f.dir)
+	setResume(t, f.tm, "work.0", claudeRecord("c-1", "claude"))
+	f.lose(t)
+	require.NoError(t, os.WriteFile(generation, []byte(strings.Repeat("9", 32)+"\n"), 0o600))
+
+	reports := f.restore(t, f.deps())
+
+	require.Len(t, reports[0].Panes, 1)
+	assert.Equal(t, LaunchNone, reports[0].Panes[0].Status)
+	assert.Contains(t, reports[0].Panes[0].Note, "another checkout")
 }

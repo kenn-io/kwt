@@ -12,6 +12,12 @@ type LaunchArgs struct {
 	// Dropped names launch flags kwt did not recognize. It never holds
 	// their values, which can be secrets.
 	Dropped []string
+	// Unsafe reports that Dropped is not empty and the rest of the command
+	// lets the agent act without asking. A dropped flag can be what limited
+	// it, so restore must not start the command.
+	Unsafe bool
+	// Paths holds the folders and files that the kept flags name.
+	Paths []string
 	// Fallback reports that the recorded arguments were missing, so the
 	// configured agent command was used.
 	Fallback bool
@@ -56,20 +62,46 @@ var claudeFlags = map[string]flagSpec{
 	"--ide":                                {argNone, true},
 	"--verbose":                            {argNone, true},
 	"--debug":                              {argNone, true},
-	"-w":                                   {argOptional, false},
-	"--worktree":                           {argOptional, false},
-	"--tmux":                               {argNone, false},
-	"-p":                                   {argNone, false},
-	"--print":                              {argNone, false},
-	"-r":                                   {argOptional, false},
-	"--resume":                             {argOptional, false},
-	"-c":                                   {argNone, false},
-	"--continue":                           {argNone, false},
-	"--session-id":                         {argOne, false},
-	"--fork-session":                       {argNone, false},
-	"--from-pr":                            {argOne, false},
-	"--output-format":                      {argOne, false},
-	"--input-format":                       {argOne, false},
+	"-d":                                   {argOptional, true},
+	"--tools":                              {argVariadic, true},
+	"--restricted":                         {argNone, true},
+	"--safe-mode":                          {argNone, true},
+	"--bare":                               {argNone, true},
+	"--effort":                             {argOne, true},
+	"--betas":                              {argVariadic, true},
+	"--brief":                              {argNone, true},
+	"--chrome":                             {argNone, true},
+	"--no-chrome":                          {argNone, true},
+	"--autocompact":                        {argOne, true},
+	"--ax-screen-reader":                   {argNone, true},
+	"--allow-account-switch":               {argNone, true},
+	"--disable-slash-commands":             {argNone, true},
+	"--exclude-dynamic-system-prompt-sections": {argNone, true},
+	"--append-system-prompt-file":              {argOne, true},
+	"--system-prompt-file":                     {argOne, true},
+	"--system-prompt-snapshot":                 {argOne, true},
+	"--permission-prompts":                     {argOne, true},
+	"--permission-prompt-tool":                 {argOne, true},
+	"--plugin-url":                             {argOne, true},
+	"--debug-file":                             {argOne, false},
+	"--name":                                   {argOne, false},
+	"-n":                                       {argOne, false},
+	"--remote-control":                         {argOptional, false},
+	"--remote-control-session-name-prefix":     {argOne, false},
+	"-w":                                       {argOptional, false},
+	"--worktree":                               {argOptional, false},
+	"--tmux":                                   {argNone, false},
+	"-p":                                       {argNone, false},
+	"--print":                                  {argNone, false},
+	"-r":                                       {argOptional, false},
+	"--resume":                                 {argOptional, false},
+	"-c":                                       {argNone, false},
+	"--continue":                               {argNone, false},
+	"--session-id":                             {argOne, false},
+	"--fork-session":                           {argNone, false},
+	"--from-pr":                                {argOne, false},
+	"--output-format":                          {argOne, false},
+	"--input-format":                           {argOne, false},
 }
 
 // codexFlags lists the Codex launch flags kwt understands.
@@ -98,10 +130,14 @@ var codexFlags = map[string]flagSpec{
 	"--no-alt-screen":  {argNone, true},
 	// Without it, a resumed session can join Codex's shared background
 	// server, where kwt's hooks cannot record it.
-	"--no-daemon": {argNone, true},
-	"-i":          {argOne, false},
-	"--image":     {argOne, false},
-	"--last":      {argNone, false},
+	"--no-daemon":                     {argNone, true},
+	"--strict-config":                 {argNone, true},
+	"--approve-for-me":                {argNone, true},
+	"--dangerously-bypass-hook-trust": {argNone, true},
+	"--worktree":                      {argNone, false},
+	"-i":                              {argOne, false},
+	"--image":                         {argOne, false},
+	"--last":                          {argNone, false},
 }
 
 // agyFlags lists the Antigravity CLI (agy) launch flags kwt understands.
@@ -237,14 +273,64 @@ func BuildLaunch(rec Record, configured string, turn Turn) LaunchArgs {
 	result.Argv = head
 	for _, group := range groups {
 		result.Argv = append(result.Argv, group.tokens...)
+		if slices.Contains(pathFlags, group.name) {
+			result.Paths = append(result.Paths, group.values()...)
+		}
 	}
+	result.Unsafe = len(result.Dropped) > 0 && slices.ContainsFunc(groups, flagGroup.permissive)
 	result.Argv = append(result.Argv, resumeArgs[rec.Agent](rec.ConversationID)...)
 	return result
+}
+
+// pathFlags name a folder the agent works in or files it loads.
+var pathFlags = []string{"-C", "--cd", "--add-dir", "--plugin-dir", "--settings", "--mcp-config"}
+
+// bypassFlags let an agent act without asking and without a sandbox.
+var bypassFlags = []string{
+	"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions",
+	"--dangerously-bypass-approvals-and-sandbox", "--yolo",
+}
+
+// permissive reports whether the flag lets the agent act without asking.
+func (g flagGroup) permissive() bool {
+	if slices.Contains(bypassFlags, g.name) {
+		return true
+	}
+	switch g.name {
+	case "--full-auto", "--approve-for-me", "--dangerously-bypass-hook-trust":
+		return true
+	case "--permission-mode", "--ask-for-approval", "-a", "--sandbox", "-s":
+		values := g.values()
+		return len(values) == 1 && slices.Contains([]string{"bypassPermissions", "never", "danger-full-access"}, values[0])
+	}
+	return false
+}
+
+// values returns the flag's values from each form: "-s x", "-s=x", and "-sx".
+func (g flagGroup) values() []string {
+	if len(g.tokens) > 1 {
+		return g.tokens[1:]
+	}
+	value := strings.TrimPrefix(g.tokens[0], g.name)
+	if value == "" {
+		return nil
+	}
+	return []string{strings.TrimPrefix(value, "=")}
+}
+
+// attachedShortFlag returns the short flag whose value arg holds without a
+// space, as in -sread-only, or "" when arg is something else.
+func attachedShortFlag(arg string, flags map[string]flagSpec) string {
+	if len(arg) < 3 || arg[1] == '-' || flags[arg[:2]].arity != argOne {
+		return ""
+	}
+	return arg[:2]
 }
 
 // applyCodexTurn replaces the launch's model and reasoning effort with the
 // ones the conversation last used.
 func applyCodexTurn(groups []flagGroup, turn Turn) []flagGroup {
+	groups = applyCodexPolicy(groups, turn)
 	if turn.Model != "" {
 		groups = slices.DeleteFunc(groups, func(g flagGroup) bool {
 			return g.name == "-m" || g.name == "--model"
@@ -262,6 +348,35 @@ func applyCodexTurn(groups []flagGroup, turn Turn) []flagGroup {
 	return groups
 }
 
+// applyCodexPolicy replaces the launch's sandbox and approval flags with the
+// policy of the latest turn, which the person can change with /permissions. A
+// launch without such flags follows the Codex config, so it stays as it was.
+func applyCodexPolicy(groups []flagGroup, turn Turn) []flagGroup {
+	bypass := func(g flagGroup) bool { return slices.Contains(bypassFlags, g.name) || g.name == "--full-auto" }
+	sandbox := func(g flagGroup) bool { return g.name == "-s" || g.name == "--sandbox" }
+	approval := func(g flagGroup) bool { return g.name == "-a" || g.name == "--ask-for-approval" }
+	bypassed := slices.ContainsFunc(groups, bypass)
+	if turn.Sandbox == "" || !bypassed && !slices.ContainsFunc(groups, sandbox) && !slices.ContainsFunc(groups, approval) {
+		return groups
+	}
+	if bypassed && turn.Sandbox == "danger-full-access" && (turn.Approval == "" || turn.Approval == "never") {
+		return groups
+	}
+	groups = slices.DeleteFunc(groups, func(g flagGroup) bool { return bypass(g) || sandbox(g) })
+	groups = append(groups, flagGroup{name: "-s", tokens: []string{"-s", turn.Sandbox}})
+	ask := turn.Approval
+	if ask == "" && bypassed {
+		// The turn had a policy that no flag can express, such as one that
+		// depends on the action.
+		ask = "on-request"
+	}
+	if ask != "" {
+		groups = slices.DeleteFunc(groups, approval)
+		groups = append(groups, flagGroup{name: "-a", tokens: []string{"-a", ask}})
+	}
+	return groups
+}
+
 // applyClaudeTurn replaces the launch's model with the one the conversation
 // last used.
 func applyClaudeTurn(groups []flagGroup, turn Turn) []flagGroup {
@@ -273,11 +388,11 @@ func applyClaudeTurn(groups []flagGroup, turn Turn) []flagGroup {
 }
 
 // configKey returns the key a Codex -c override sets, given as
-// "-c key=value" or "-c=key=value".
+// "-c key=value", "-c=key=value", or "-ckey=value".
 func configKey(tokens []string) string {
 	value := tokens[len(tokens)-1]
 	if len(tokens) == 1 {
-		_, value, _ = strings.Cut(value, "=")
+		value = strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(value, "--config"), "-c"), "=")
 	}
 	key, _, _ := strings.Cut(value, "=")
 	return strings.TrimSpace(key)
@@ -298,6 +413,12 @@ func parseFlags(args []string, flags map[string]flagSpec) ([]flagGroup, []string
 		}
 		name, _, inline := strings.Cut(arg, "=")
 		spec, known := flags[name]
+		if short := attachedShortFlag(arg, flags); !known && short != "" {
+			if flags[short].keep {
+				groups = append(groups, flagGroup{name: short, tokens: []string{arg}})
+			}
+			continue
+		}
 		if !known {
 			if !strings.HasPrefix(name, "--") && len(name) > 2 {
 				name = name[:2]

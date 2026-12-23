@@ -1,6 +1,8 @@
 package tmuxrestore
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,18 +12,18 @@ import (
 	kwttmux "go.kenn.io/kwt/internal/tmux"
 )
 
-func paneLine(fields ...string) string { return strings.Join(fields, "\t") }
+func paneLine(fields ...string) []string { return fields }
 
 func TestParsePanesGroupsSessionsWindowsAndPanes(t *testing.T) {
 	record := `{"agent":"claude","conversation_id":"c-1","recorded_at":5}`
-	output := strings.Join([]string{
+	output := [][]string{
 		// session, window @1 with two panes listed out of index order
 		paneLine("$1", "work", "100", "/src/a", "", "", "@1", "0", "edit", "0", "120", "40", "abcd,120x40,0,0{60x40,0,0,1,59x40,61,0,2}", "1", "0", "1", "61", "0", "59", "40", "0", "/src/a/sub", "%2", "301", "zsh", "", "", "", "0", ""),
 		paneLine("$1", "work", "100", "/src/a", "", "", "@1", "0", "edit", "0", "120", "40", "abcd,120x40,0,0{60x40,0,0,1,59x40,61,0,2}", "1", "0", "0", "0", "0", "60", "40", "1", "/src/a", "%1", "300", "claude", "", "roborev", "working 1795000000 claude", "0", record),
 		// window @2 is linked into both sessions; its pane has an unreadable record
 		paneLine("$1", "work", "100", "/src/a", "", "", "@2", "1", "logs", "1", "120", "40", "ef01,120x40,0,0,3", "0", "1", "0", "0", "0", "120", "40", "1", "/var/log", "%3", "302", "tail", "", "", "", "0", "not json"),
 		paneLine("$2", "ops", "200", "/src/b", "id-b", "7", "@2", "4", "logs", "1", "120", "40", "ef01,120x40,0,0,3", "1", "1", "0", "0", "0", "120", "40", "1", "/var/log", "%3", "302", "tail", "", "", "", "0", "not json"),
-	}, "\n") + "\n"
+	}
 
 	snap, err := parsePanes(ServerID{PID: "77", StartTime: "9"}, output)
 	require.NoError(t, err)
@@ -61,7 +63,7 @@ func TestParsePanesGroupsSessionsWindowsAndPanes(t *testing.T) {
 }
 
 func TestParsePanesRejectsShortLines(t *testing.T) {
-	_, err := parsePanes(ServerID{PID: "1"}, "$1\twork\n")
+	_, err := parsePanes(ServerID{PID: "1"}, [][]string{{"$1", "work"}})
 	assert.Error(t, err)
 }
 
@@ -134,4 +136,25 @@ func TestReadSnapshotWithoutAUTF8Locale(t *testing.T) {
 // directories under /var, so paths can be compared.
 func resolvedDir(dir string) string {
 	return strings.TrimPrefix(dir, "/private")
+}
+
+// A checked-out folder can have any name. It must not end the saved pane early
+// or pass as other fields.
+func TestReadSnapshotWithSeparatorsInADirectoryName(t *testing.T) {
+	tm := privateSocket(t)
+	dir := filepath.Join(t.TempDir(), "a\t0\t{}\n$9\tforged")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	startServer(t, tm, "-s", "work", "-c", dir)
+	_, err := tm.Run(t.Context(), "new-session", "-d", "-s", "other")
+	require.NoError(t, err)
+
+	snap, err := ReadSnapshot(t.Context(), tm)
+
+	require.NoError(t, err)
+	names := []string{snap.Sessions[0].Name, snap.Sessions[1].Name}
+	assert.ElementsMatch(t, []string{"work", "other"}, names)
+	for _, window := range snap.Windows {
+		require.Len(t, window.Panes, 1)
+		assert.Nil(t, window.Panes[0].Resume)
+	}
 }

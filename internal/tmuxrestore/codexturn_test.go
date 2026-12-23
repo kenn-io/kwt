@@ -100,3 +100,18 @@ func TestCodexTurnUnknown(t *testing.T) {
 	require.NoError(t, os.WriteFile(compressed, []byte(turnContext("gpt-b", "low")), 0o600))
 	assert.Equal(t, Turn{}, CodexTurn(compressed), "a compressed rollout is not read")
 }
+
+func TestCodexTurnReadsThePolicy(t *testing.T) {
+	line := func(policy string) string {
+		return `{"type":"turn_context","payload":{"model":"m",` + policy + `}}` + "\n"
+	}
+	for _, tc := range []struct{ policy, sandbox, approval string }{
+		{`"approval_policy":"on-request","sandbox_policy":{"type":"read-only"}`, "read-only", "on-request"},
+		{`"approval_policy":{"granular":{"rules":false}},"sandbox_policy":{"type":"danger-full-access"}`, "danger-full-access", ""},
+		{`"approval_policy":"--yolo","sandbox_policy":{"type":"future"}`, "", ""},
+	} {
+		turn := CodexTurn(writeRollout(t, line(tc.policy)))
+		assert.Equal(t, tc.sandbox, turn.Sandbox)
+		assert.Equal(t, tc.approval, turn.Approval)
+	}
+}
