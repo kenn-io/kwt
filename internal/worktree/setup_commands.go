@@ -22,12 +22,12 @@ type SetupResult struct {
 
 // RunSetupCommands runs each non-empty command string via `sh -c` in the
 // given directory. It returns one SetupResult per command actually executed
-// (empty or whitespace-only commands are skipped silently).
+// (empty or whitespace-only commands, and all after ctx ends, are skipped silently).
 func RunSetupCommands(ctx context.Context, executor Executor, dir string, commands []string) []SetupResult {
 	results := make([]SetupResult, 0, len(commands))
 	for _, cmd := range commands {
 		trimmed := strings.TrimSpace(cmd)
-		if trimmed == "" {
+		if trimmed == "" || ctx.Err() != nil {
 			continue
 		}
 		output, err := executor.ExecuteInDirWithOutput(ctx, dir, "sh", "-c", trimmed)

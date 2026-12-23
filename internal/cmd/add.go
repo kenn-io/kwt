@@ -339,6 +339,9 @@ func runAdd(cmd *cobra.Command, args []string) error {
 				}
 				return mutationErr
 			}
+			if ctxErr := commandContext.Err(); ctxErr != nil {
+				return fmt.Errorf("interrupted during setup; the new worktree remains at %s: %w", worktreePath, ctxErr)
+			}
 
 			if addExpires != "" {
 				reg, registryErr := registry.New()
@@ -400,7 +403,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		}
 
 		if launch {
-			if !stdinIsTerminal() {
+			if !stdinIsTerminal() || !stdoutIsTerminal() {
 				_, _ = fmt.Fprintf(os.Stdout, "Workspace started. To attach from a terminal: kwt open %s\n", shellArgument(worktreePath))
 				return nil
 			}
@@ -509,12 +512,16 @@ func suggestRemoteBranch(g *git.Git, notFound error, branch, path string) error 
 			continue
 		}
 		source := strings.TrimPrefix(candidate.Source, "refs/remotes/")
-		fmt.Fprintf(&commands, "\n  kwt add --from %s %s", shellArgument(source), shellArgument(branch))
-		if path != "" {
-			fmt.Fprintf(&commands, " %s", shellArgument(path))
-		}
+		fmt.Fprintf(&commands, "\n  kwt add --from %s", shellArgument(source))
 		if addExpires != "" {
 			fmt.Fprintf(&commands, " --expires %s", shellArgument(addExpires))
+		}
+		if strings.HasPrefix(path, "-") {
+			commands.WriteString(" --")
+		}
+		fmt.Fprintf(&commands, " %s", shellArgument(branch))
+		if path != "" {
+			fmt.Fprintf(&commands, " %s", shellArgument(path))
 		}
 	}
 	if commands.Len() == 0 {

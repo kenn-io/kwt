@@ -607,9 +607,10 @@ func TestAddLaunchPassesConfiguredCredentialName(t *testing.T) {
 	addBranch = true
 	addLayout = "shell"
 	viper.Set("fleet.token_env", "Custom_Fleet_Token")
-	oldTerminal := stdinIsTerminal
+	oldStdin, oldStdout := stdinIsTerminal, stdoutIsTerminal
 	stdinIsTerminal = func() bool { return true }
-	t.Cleanup(func() { stdinIsTerminal = oldTerminal })
+	stdoutIsTerminal = stdinIsTerminal
+	t.Cleanup(func() { stdinIsTerminal, stdoutIsTerminal = oldStdin, oldStdout })
 	runner := &recordingOpenWorkspaceRunner{}
 	var protectedNames []string
 	oldNewRunner := newAddWorkspaceRunner
@@ -650,9 +651,10 @@ func TestAddLaunchUsesBranchAfterRepositorySetup(t *testing.T) {
 		Repository:    repoPath,
 		SetupCommands: []string{"git switch -c feature/current"},
 	}})
-	oldTerminal := stdinIsTerminal
+	oldStdin, oldStdout := stdinIsTerminal, stdoutIsTerminal
 	stdinIsTerminal = func() bool { return true }
-	t.Cleanup(func() { stdinIsTerminal = oldTerminal })
+	stdoutIsTerminal = stdinIsTerminal
+	t.Cleanup(func() { stdinIsTerminal, stdoutIsTerminal = oldStdin, oldStdout })
 	runner := &recordingOpenWorkspaceRunner{}
 	originalRunner := newAddWorkspaceRunner
 	t.Cleanup(func() { newAddWorkspaceRunner = originalRunner })

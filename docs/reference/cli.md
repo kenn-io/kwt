@@ -503,9 +503,9 @@ default branch. If that remote base is unavailable, it falls back to local
 `main`, then `master`, then the branch checked out in the primary worktree.
 
 kwt refuses a destination path that already exists, even an empty folder, and
-`--force` does not change that. Without a terminal on standard input,
-`kwt add -b` starts the workspace, prints the `kwt open` command to attach
-later, and exits `0`. Pass `--no-launch` to create only the worktree.
+`--force` does not change that. Unless standard input and standard output are
+both terminals, `kwt add -b` starts the workspace, prints the `kwt open` command
+to attach later, and exits `0`. Pass `--no-launch` to create only the worktree.
 
 To start at the current checkout's `HEAD` and bring selected changes along,
 pass `--take` with `-b` (repeatable):
