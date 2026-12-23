@@ -302,48 +302,81 @@ func TestInspectorOnlyAutoFixesGenerationlessRegistryMismatch(t *testing.T) {
 	for _, tt := range []struct {
 		name               string
 		registryGeneration string
+		moved              bool
+		otherError         error
+		otherMissing       bool
+		otherStatus        shared.GenerationStatus
 		wantFixable        bool
+		wantAdvice         string
 	}{
-		{name: "generationless legacy record", wantFixable: true},
-		{name: "old worktree moved elsewhere", registryGeneration: oldGeneration, wantFixable: false},
+		{name: "generationless legacy record", moved: true, wantFixable: true, wantAdvice: "kwt doctor --fix"},
+		{name: "old worktree moved elsewhere", registryGeneration: oldGeneration, moved: true, wantAdvice: "replacement"},
+		{name: "old worktree gone", registryGeneration: oldGeneration, wantFixable: true, wantAdvice: "kwt doctor --fix"},
+		// The old worktree may have moved within the other clone.
+		{
+			name: "other clone unreadable", registryGeneration: oldGeneration,
+			otherError: errors.New("permission denied"), wantAdvice: "every repository",
+		},
+		{name: "other clone absent", registryGeneration: oldGeneration, otherMissing: true, wantAdvice: "/repos/other"},
+		{
+			name: "other clone has an unreadable generation", registryGeneration: oldGeneration,
+			otherStatus: shared.GenerationUnreadable, wantAdvice: filepath.FromSlash("/worktrees/other"),
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			worktrees := []shared.Entry{{
+				Path: "/worktrees/topic", GitDir: "/repos/widget/.git/worktrees/topic",
+				DotGitTarget: "/repos/widget/.git/worktrees/topic", Exists: true,
+				Generation: gitGeneration, GenerationStatus: shared.GenerationValid,
+			}}
+			if tt.moved {
+				worktrees = append(worktrees, shared.Entry{
+					Path: "/worktrees/moved", GitDir: "/repos/widget/.git/worktrees/moved",
+					DotGitTarget: "/repos/widget/.git/worktrees/moved", Exists: true,
+					Generation: oldGeneration, GenerationStatus: shared.GenerationValid,
+				})
+			}
+			otherStatus := tt.otherStatus
+			if otherStatus == "" {
+				otherStatus = shared.GenerationMissing
+			}
 			inspector := fakeInspector(
-				[]models.Project{{Name: "widget", Repository: "github.com/acme/widget", Path: "/repos/widget"}},
+				[]models.Project{
+					{Name: "widget", Repository: "github.com/acme/widget", Path: "/repos/widget"},
+					{Name: "other", Repository: "github.com/acme/widget", Path: "/repos/other"},
+				},
 				[]*registry.WorktreeEntry{{
 					Path: "/worktrees/topic", Repository: "github.com/acme/widget",
 					Generation: tt.registryGeneration,
 				}},
 				map[string]RepositorySnapshot{
-					"/repos/widget": repositorySnapshot("/repos/widget", shared.Entry{
-						Path: "/worktrees/topic", GitDir: "/repos/widget/.git/worktrees/topic",
-						DotGitTarget: "/repos/widget/.git/worktrees/topic", Exists: true,
-						Generation: gitGeneration, GenerationStatus: shared.GenerationValid,
-					}, shared.Entry{
-						Path: "/worktrees/moved", GitDir: "/repos/widget/.git/worktrees/moved",
-						DotGitTarget: "/repos/widget/.git/worktrees/moved", Exists: true,
-						Generation: oldGeneration, GenerationStatus: shared.GenerationValid,
+					"/repos/widget": repositorySnapshot("/repos/widget", worktrees...),
+					"/repos/other": repositorySnapshot("/repos/other", shared.Entry{
+						Path: "/worktrees/other", GitDir: "/repos/other/.git/worktrees/other",
+						DotGitTarget: "/repos/other/.git/worktrees/other", Exists: true,
+						GenerationStatus: otherStatus,
 					}),
 				},
-				nil,
+				map[string]error{"/repos/other": tt.otherError},
 				[]string{"/worktrees/topic"},
 				map[string]string{"/worktrees/topic": "/repos/widget/.git/worktrees/topic"},
-				map[string]bool{"/worktrees/topic": true},
+				map[string]bool{"/worktrees/topic": true, "/repos/other": !tt.otherMissing},
 			)
 
 			report, err := inspector.Inspect(t.Context())
 
 			require.NoError(t, err)
-			require.Len(t, report.Repositories, 1)
-			require.Len(t, report.Repositories[0].Findings, 1)
-			finding := report.Repositories[0].Findings[0]
-			assert.Equal(t, RegistryGenerationMismatch, finding.Code)
-			assert.Equal(t, tt.wantFixable, finding.Fixable)
-			if tt.wantFixable {
-				assert.Contains(t, finding.Remediation, "kwt doctor --fix")
-			} else {
-				assert.Contains(t, finding.Remediation, "replacement")
+			var mismatches []Finding
+			for _, repository := range report.Repositories {
+				for _, finding := range repository.Findings {
+					if finding.Code == RegistryGenerationMismatch {
+						mismatches = append(mismatches, finding)
+					}
+				}
 			}
+			require.Len(t, mismatches, 1)
+			assert.Equal(t, tt.wantFixable, mismatches[0].Fixable)
+			assert.Contains(t, mismatches[0].Remediation, tt.wantAdvice)
 		})
 	}
 }

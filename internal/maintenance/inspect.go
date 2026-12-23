@@ -308,6 +308,11 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			continue
 		}
 		recordSnapshotUnreadable(snapshot)
+		if creating[pathKey(entry.Path)] {
+			mergeSnapshot(reports, snapshot)
+			mergeLiveRepositoryIdentities(liveRepositoryIdentities, snapshot)
+			continue
+		}
 		if !shared.HasExactWorktreeRoot(snapshot.Worktrees, entry.Path) {
 			inventoryComplete = false
 			continue
@@ -362,7 +367,8 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	if err := ctx.Err(); err != nil {
 		return Report{}, err
 	}
-	i.classifyRegistry(reports, liveRepositoryIdentities, knownUnreadable)
+	i.classifyRegistry(reports, liveRepositoryIdentities, knownUnreadable,
+		uncheckedReplacementAdvice(reports, missingProjects, inventoryComplete))
 
 	result := Report{SchemaVersion: SchemaVersion, Command: "doctor"}
 	for _, report := range reports {
@@ -962,6 +968,7 @@ func (i *Inspector) classifyRegistry(
 	reports map[string]*RepositoryReport,
 	liveRepositoryIdentities map[string]string,
 	knownUnreadable map[string]string,
+	uncheckedReplacement string,
 ) {
 	byPath := make(map[string]*RepositoryReport)
 	inspectionByPath := make(map[string]shared.Entry)
@@ -1214,7 +1221,8 @@ func (i *Inspector) classifyRegistry(
 			severity := SeverityWarning
 			message := "generation-less registry record does not yet name the verified live Git worktree generation"
 			remediation := "Run kwt doctor --fix to adopt the live generation and clear inherited expiration policy."
-			if !fixable && !identityMismatch && replacedWorktreeIsGone(reports, matched, inspection, entry.Generation) {
+			if !fixable && uncheckedReplacement == "" && !identityMismatch &&
+				replacedWorktreeIsGone(reports, matched, inspection, entry.Generation) {
 				fixable = true
 				message = "the registry records an earlier worktree that Git no longer has, and Git has a new one at the same path"
 				remediation = "Run kwt doctor --fix to record the new worktree and clear the earlier one's expiration."
@@ -1223,6 +1231,9 @@ func (i *Inspector) classifyRegistry(
 				severity = SeverityError
 				message = "registry and live Git generations identify different worktrees at the same path"
 				remediation = "Review the replacement conflict and remove or recreate the stale registry record manually; kwt will not transfer its policy metadata."
+				if uncheckedReplacement != "" {
+					remediation = uncheckedReplacement
+				}
 			}
 			addFinding(report, Finding{
 				Code: RegistryGenerationMismatch, Severity: severity, Path: entry.Path,
@@ -1267,6 +1278,38 @@ func (i *Inspector) classifyRegistry(
 			})
 		}
 	}
+}
+
+// uncheckedReplacementAdvice says why doctor cannot rule out that a replaced
+// worktree still exists, or returns "". The worktree may have moved within
+// another clone, so one repository that was not fully seen is enough.
+func uncheckedReplacementAdvice(
+	reports map[string]*RepositoryReport,
+	missingProjects []config.ProjectRegistration,
+	inventoryComplete bool,
+) string {
+	const reason = "so the old worktree may still exist and kwt keeps its registry record."
+	if !inventoryComplete {
+		return "Doctor could not check every repository, " + reason +
+			" Resolve the other findings and let any running kwt add finish, then rerun kwt doctor."
+	}
+	if len(missingProjects) != 0 {
+		return fmt.Sprintf("The registered project folder %s is absent, %s Reconnect its drive or resolve its finding, then rerun kwt doctor.",
+			utils.QuoteShellPath(missingProjects[0].Effective.Path), reason)
+	}
+	unread := ""
+	for _, report := range reports {
+		for _, entry := range report.Worktrees {
+			if entry.GenerationStatus == shared.GenerationUnreadable && (unread == "" || entry.Path < unread) {
+				unread = entry.Path
+			}
+		}
+	}
+	if unread != "" {
+		return fmt.Sprintf("The kwt generation of the worktree at %s could not be read, %s Resolve the finding for that worktree, then rerun kwt doctor.",
+			utils.QuoteShellPath(filepath.FromSlash(unread)), reason)
+	}
+	return ""
 }
 
 // replacedWorktreeIsGone reports whether a registry record naming generation can

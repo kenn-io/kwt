@@ -1654,7 +1654,9 @@ the registry path is a symlink alias for the live Git worktree. When you replace
 worktree with a new one at the same path, `--fix` replaces the old registry
 record. The old expiration is not kept, and `kwt exec --on` needs a new
 `kwt open` on the host first. If a Git record still has the old worktree, for
-example because you moved it, the mismatch stays manual.
+example because you moved it, the mismatch stays manual. It also stays manual
+while doctor cannot check every registered project, for example because a drive is
+disconnected.
 On macOS and Linux, it also removes inactive `.creation-<hash>.lock` files left
 by earlier kwt releases or processes that exited while holding creation
 ownership. It leaves active locks and unrelated files unchanged. Restart kwt

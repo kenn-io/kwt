@@ -154,9 +154,12 @@ mismatch means another worktree took the path. `doctor --fix` replaces the
 record when the path is a linked worktree with an intact backlink and no
 inspected Git record still has the old generation. It checks this again in the
 repository under the mutation lock. The mismatch stays manual when a Git record
-has the old generation, for example after `git worktree move`, when a generation
-in the repository cannot be read, or when the owner of the path or the repository
-identity is unclear. The new record gets the live branch and generation and no
+has the old generation, for example after `git worktree move`, or when the owner
+of the path or the repository identity is unclear. The old worktree may also have
+moved within another clone, so the mismatch stays manual while the inventory is
+incomplete, a registered project folder is absent, or any inspected worktree has
+an unreadable generation. Doctor cannot check a clone that is neither registered
+nor discoverable; there only the old expiration is lost. The new record gets the live branch and generation and no
 expiration. It is marked unreviewed, because `kwt exec --on` accepts a complete
 record as proof of review; the next `kwt open` clears the mark. Inspection and
 repair use the same canonical path identity, so a registry path reached through
