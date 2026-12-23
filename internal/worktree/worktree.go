@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
+	"golang.org/x/text/unicode/norm"
 )
 
 // GitInterface defines the git operations used by Manager.
@@ -399,14 +400,9 @@ func (m *Manager) GetMatchingWorktrees(pattern string) ([]models.Worktree, error
 		return nil, err
 	}
 
-	var exactBranchMatches []models.Worktree
-	for _, wt := range worktrees {
-		if strings.EqualFold(wt.Branch, pattern) {
-			exactBranchMatches = append(exactBranchMatches, wt)
-		}
-	}
-	if len(exactBranchMatches) > 0 {
-		return exactBranchMatches, nil
+	normalizedPattern := norm.NFC.String(pattern)
+	if matches := exactBranchMatches(worktrees, pattern, normalizedPattern); len(matches) > 0 {
+		return matches, nil
 	}
 
 	if filepath.IsAbs(pattern) {
@@ -422,10 +418,10 @@ func (m *Manager) GetMatchingWorktrees(pattern string) ([]models.Worktree, error
 		}
 	}
 
-	lowerPattern := strings.ToLower(pattern)
+	lowerPattern := strings.ToLower(normalizedPattern)
 	var branchMatches []models.Worktree
 	for _, wt := range worktrees {
-		if strings.Contains(strings.ToLower(wt.Branch), lowerPattern) {
+		if strings.Contains(strings.ToLower(norm.NFC.String(wt.Branch)), lowerPattern) {
 			branchMatches = append(branchMatches, wt)
 		}
 	}
@@ -444,6 +440,30 @@ func (m *Manager) GetMatchingWorktrees(pattern string) ([]models.Worktree, error
 		}
 	}
 	return pathMatches, nil
+}
+
+// Distinct Git refs can have canonically equivalent names. Prefer the spelling
+// Git reported, then the existing case-insensitive match, before falling back
+// to equivalent spellings. Return the original worktrees, not normalized refs.
+func exactBranchMatches(worktrees []models.Worktree, pattern, normalizedPattern string) []models.Worktree {
+	var literal, folded, equivalent []models.Worktree
+	for _, wt := range worktrees {
+		switch {
+		case wt.Branch == pattern:
+			literal = append(literal, wt)
+		case strings.EqualFold(wt.Branch, pattern):
+			folded = append(folded, wt)
+		case strings.EqualFold(norm.NFC.String(wt.Branch), normalizedPattern):
+			equivalent = append(equivalent, wt)
+		}
+	}
+	if len(literal) > 0 {
+		return literal
+	}
+	if len(folded) > 0 {
+		return folded
+	}
+	return equivalent
 }
 
 // ValidateWorktreePath checks if a path can be used for a new worktree.
