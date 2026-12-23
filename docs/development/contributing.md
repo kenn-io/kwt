@@ -103,6 +103,11 @@ The benchmark does not time `kwt add`. `kwt add` also fetches the default
 branch, creates a branch, and writes registry and provenance records. No kwt
 command uses warm spares.
 
+All targets coordinate worktree mutations with the repository lock. Plain Git
+adds and removals must also queue: a concurrent Git command can otherwise read
+another add's registration before Git finishes writing it. Checkout and cleanup
+times include that wait; file copying and child commands still run concurrently.
+
 The fixture has its own Git config and never touches your kwt state. It goes in
 the system temporary directory unless you pass `-tmp`. On a tmpfs, checkout
 times and allocated bytes describe memory, not disk.
