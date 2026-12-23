@@ -264,9 +264,9 @@ func TestStatusBearingGlobalRefreshMakesExistingProjectFreshnessStale(t *testing
 
 	model, refreshCmd := updateModel(t, model, press("r"))
 	require.NotNil(t, refreshCmd)
-	model, _ = updateModel(t, model, press("d"))
+	model, _ = updateModel(t, model, press("n"))
 
-	assert.Equal(t, confirmNone, model.confirm.kind)
+	assert.Equal(t, inputNone, model.inputMode)
 	assert.Contains(t, viewContent(model), "project inventory is refreshing")
 }
 

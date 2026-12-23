@@ -107,17 +107,30 @@ inventory for the selected scope.
 
 Confirmed worktree deletions enter one first-in, first-out queue. The TUI marks
 active and queued rows as `removing…`, keeps other rows usable, and processes
-one deletion at a time. The backend captures the removal authority while it
-holds its configuration lock, then releases that lock before daemon, Git, tmux,
-and fleet I/O. A known or indeterminate removal outcome triggers a current
-refresh of the affected repository. Failure clears the row's removal state and
-does not stop later queued work.
+one deletion at a time. The user may press `d` and confirm while the project
+reloads. That deletion keeps its place in the queue and runs only after a
+successful reload shows the same checkout, session, and uncommitted changes the
+user saw. Otherwise the TUI refuses it and says why.
 
-## Footer hints
+The backend captures the removal authority while it holds its configuration
+lock, then releases that lock before daemon, Git, tmux, and fleet I/O. A known
+or indeterminate removal outcome triggers a current refresh of the affected
+repository. Failure clears the row's removal state and does not stop later
+queued work. Its reason stays on the status line until a key press, and later
+results do not replace it. A key that answers an open question does not count.
 
-The footer uses compact key/description cells and wraps to the terminal width.
-The model reserves the rendered footer height so wrapped hints do not push the
-status line off-screen.
+Deletions and creations run inside the dashboard process. Leaving the dashboard
+while any are unfinished, including to attach or open a shell, first lists them
+and asks for confirmation.
+
+When two repositories share a short name, rows and questions add the owner, or
+as many leading identity parts as needed to tell them apart.
+
+## Status line and footer hints
+
+The status line wraps to the terminal width. The footer uses compact
+key/description cells and wraps too. The model reserves the rendered height of
+both so that wrapped text does not push either off-screen.
 
 ## Testing expectations
 

@@ -46,7 +46,8 @@ Essential keys:
 
 When you are done with a branch, select it and press `d`. kwt confirms the
 exact checkout before deleting it. Primary checkouts cannot be removed from the
-dashboard.
+dashboard. If you quit while deletions or new worktrees are unfinished, kwt
+lists them and asks first.
 
 Already inside tmux? Open another worktree in a new pane in your current window:
 
