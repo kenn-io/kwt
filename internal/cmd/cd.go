@@ -31,6 +31,7 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 
   # Change to global worktree
   kwt cd -g project:feature`,
+	Args: maximumOneSelector,
 	RunE: runCd,
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		if len(args) > 0 {

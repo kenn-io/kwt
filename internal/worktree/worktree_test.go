@@ -834,6 +834,46 @@ func TestManagerGetMatchingWorktreesPrefersBranchOverRelativeSymlink(t *testing.
 	assert.Equal(t, mainPath, matches[0].Path)
 }
 
+func TestManagerFindWorktreesMatchingRules(t *testing.T) {
+	root := t.TempDir()
+	m := newMockManager(&mockGit{
+		repoURL: "https://github.com/acme/api.git",
+		worktrees: []models.Worktree{
+			{Path: filepath.Join(root, "one"), Branch: "fix"},
+			{Path: filepath.Join(root, "one-more"), Branch: "fix-2"},
+			{Path: filepath.Join(root, "two"), Branch: "Fix"},
+			{Path: filepath.Join(root, "detached"), Branch: "HEAD"},
+			{Path: filepath.Join(root, "three"), Branch: "header"},
+		},
+	}, &models.Config{})
+
+	for _, tt := range []struct {
+		pattern string
+		want    []string
+	}{
+		{"fix", []string{"fix"}},
+		{"Fix", []string{"Fix"}},
+		{"FIX", []string{"fix", "Fix"}},
+		{"api:fix", []string{"fix"}},
+		{"API:fix", []string{"fix"}},
+		{"api:fi", nil},
+		{"web:fix", nil},
+		{"fi", []string{"fix", "fix-2", "Fix"}},
+		{"head", []string{"HEAD", "header"}},
+		{"api:head", nil},
+		{filepath.Join(root, "one"), []string{"fix"}},
+		{filepath.Join(root, "one-m"), nil},
+	} {
+		matches, err := m.FindWorktrees(t.Context(), tt.pattern)
+		require.NoError(t, err)
+		var got []string
+		for _, match := range matches {
+			got = append(got, match.Branch)
+		}
+		assert.Equal(t, tt.want, got, "pattern %q", tt.pattern)
+	}
+}
+
 func TestManagerValidateWorktreePath(t *testing.T) {
 	tests := []struct {
 		name      string

@@ -108,6 +108,22 @@ kwt daemon stop
 kwt serve
 ```
 
+`kwt get`, `kwt cd` and `kwt exec` take one worktree name or path. An exact
+branch, `project:branch` or absolute path wins over partial matches, with and
+without `-g`, and a branch in its exact case wins over other cases. An absolute
+path or `project:branch` never falls back to a partial match, so a script that
+saved one fails once that worktree is gone. `kwt open` follows the same rule. A
+second or empty name is an error, and nothing runs. Everything after `--` in
+`kwt exec` goes to the command.
+
+Outside a Git repository, these three commands search all projects. If several
+worktrees match, kwt opens a picker. Without a terminal, the command fails and
+lists the matches.
+
+`kwt tmux run -w` and `kwt herdr run -w` select a worktree in the same way. They
+have no `-g`, so inside a repository, name a worktree of another project by its
+absolute path.
+
 `kwt exec` runs at the selected worktree's root by default. From
 `services/api`, run `kwt exec --relative feature -- go test ./...` to test
 only the matching directory on `feature`. The `--stay` shell opens there too.
@@ -580,7 +596,8 @@ acknowledgement that opts in to its layout and pane commands.
 
 `kwt branches --json` emits only candidates not already checked out, with
 `name`, a source-qualified display `label`, the full source ref, and
-`is_remote` fields for interactive clients.
+`is_remote` fields for interactive clients. `source` is `refs/heads/<name>` for
+a local branch, so a tag with the same name cannot change what it resolves to.
 
 ## `kwt open`
 
@@ -697,6 +714,9 @@ and report `tmux_attach_mode: "none"`. A workspace with a `.kwt.toml` carries
 `config_trust`; see [Repository config trust](configuration.md#repository-config-trust).
 
 ## `kwt list`
+
+`kwt list` and `kwt status` accept no path. Run them inside the repository you
+want, or pass `-g` for every repository.
 
 The command obtains inventory from the same-machine daemon, including when a
 remote shell invokes kwt. Its human output and machine-readable schema are
@@ -867,7 +887,9 @@ kwt changes /path/to/worktree \
 worktree. The optional path defaults to the current directory. The foreground
 CLI converts the literal path to an absolute path without resolving it to a
 different spelling; inventory then applies the platform's native canonical
-path comparison and returns the authoritative worktree path.
+path comparison and returns the authoritative worktree path. A path that does
+not exist returns `not_found`. An empty path or expected identity value returns
+`invalid_request`.
 
 Human output identifies the quoted repository and worktree path, durable
 generation, and observation time before listing quoted changed paths. Each

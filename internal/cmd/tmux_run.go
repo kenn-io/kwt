@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,10 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
-	"go.kenn.io/kwt/internal/discovery"
-	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/tmux"
-	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -72,7 +70,7 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 	}
 
 	command := strings.Join(args, " ")
-	workingDir, err := determineWorkingDirectory(cfg)
+	workingDir, err := determineWorkingDirectory(cmd, cfg)
 	if err != nil {
 		return fmt.Errorf("failed to determine working directory: %w", err)
 	}
@@ -141,10 +139,10 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func determineWorkingDirectory(cfg *models.Config) (string, error) {
-	if tmuxRunWorktree != "" {
+func determineWorkingDirectory(cmd *cobra.Command, cfg *models.Config) (string, error) {
+	if tmuxRunWorktree != "" || commandFlagChanged(cmd, "worktree") {
 		// Worktree specified - find and validate it
-		return resolveWorktreePath(tmuxRunWorktree, cfg)
+		return resolveWorktreePath(commandContext(cmd), tmuxRunWorktree, cfg)
 	}
 
 	// Use current working directory
@@ -156,44 +154,22 @@ func determineWorkingDirectory(cfg *models.Config) (string, error) {
 	return cwd, nil
 }
 
-func resolveWorktreePath(worktreePattern string, cfg *models.Config) (string, error) {
-	// Try to resolve as exact path first
-	if filepath.IsAbs(worktreePattern) {
-		if _, err := os.Stat(worktreePattern); err == nil {
-			return worktreePattern, nil
+// resolveWorktreePath finds the directory named by a --worktree flag. It accepts
+// any existing absolute path and otherwise selects like kwt get and kwt exec.
+func resolveWorktreePath(ctx context.Context, pattern string, cfg *models.Config) (string, error) {
+	if err := maximumOneSelector(nil, []string{pattern}); err != nil {
+		return "", err
+	}
+	if filepath.IsAbs(pattern) {
+		if _, err := os.Stat(pattern); err == nil {
+			return pattern, nil
 		}
 	}
-
-	// Check if we're in a git repository and can resolve locally
-	g, err := git.NewFromCwd()
-	if err == nil {
-		// Try to find matching worktree in current repository
-		wm := worktree.New(g, cfg)
-		matches, err := wm.GetMatchingWorktrees(worktreePattern)
-		if err == nil && len(matches) > 0 {
-			if len(matches) == 1 {
-				return matches[0].Path, nil
-			}
-			return "", fmt.Errorf("multiple worktrees match pattern '%s', please be more specific", worktreePattern)
-		}
-	}
-
-	// Try global worktree discovery
-	entries, err := discovery.DiscoverGlobalWorktrees(cfg.Worktree.BaseDir, cfg.Projects)
+	selected, err := selectExecWorktree(ctx, cfg, pattern, false)
 	if err != nil {
-		return "", fmt.Errorf("failed to discover worktrees: %w", err)
+		return "", err
 	}
-
-	matches := discovery.FilterGlobalWorktrees(entries, worktreePattern)
-	if len(matches) == 0 {
-		return "", fmt.Errorf("no worktree found matching pattern: %s", worktreePattern)
-	}
-
-	if len(matches) > 1 {
-		return "", fmt.Errorf("multiple worktrees match pattern '%s', please be more specific", worktreePattern)
-	}
-
-	return matches[0].Path, nil
+	return selected.Path, nil
 }
 
 func generateIdentifierFromCommand(command, workingDir string) string {
