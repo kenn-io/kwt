@@ -51,7 +51,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 		return result, err
 	}
 	if !opts.SkipSetup {
-		m.runPostWorktreeSetup(opts.Branch, path)
+		m.runPostWorktreeSetup(ctx, opts.Branch, path)
 	}
 	return result, nil
 }

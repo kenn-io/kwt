@@ -1952,49 +1952,28 @@ func TestGenerateWorktreePathRejectsSymlinkEscapeFromBaseDir(t *testing.T) {
 	}
 }
 
+// Copying brings local files only: not files Git tracks, other worktrees, or the
+// .git file, which would send commits to the source's branch.
 func TestManagerAdd_ConfigurableSetupIntegration(t *testing.T) {
-	repoDir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("failed to eval symlinks: %v", err)
+	repo := NewTestRepository(t)
+	root := t.TempDir()
+	src := filepath.Join(root, "main")
+	other, dst := filepath.Join(src, "worktrees", "other"), filepath.Join(src, "worktrees", "copy")
+	// A separate Git directory makes the source's .git a file.
+	require.NoError(t, repo.run("clone", "--separate-git-dir", filepath.Join(root, "admin"), ".", src))
+	gitOutput(t, src, "worktree", "add", "-b", "other", other)
+	for _, path := range []string{filepath.Join(src, "README.md"), filepath.Join(src, "copyme.txt"), filepath.Join(other, "copyme.txt")} {
+		require.NoError(t, os.WriteFile(path, []byte("local"), 0644))
 	}
-	worktreeDir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("failed to eval symlinks: %v", err)
-	}
-
-	srcFile := filepath.Join(repoDir, "copyme.txt")
-	if err := os.WriteFile(srcFile, []byte("hello"), 0644); err != nil {
-		t.Fatalf("failed to write src file: %v", err)
-	}
-
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{
-			BaseDir:   worktreeDir,
-			AutoMkdir: true,
-		},
-		RepositorySettings: []models.RepositorySetting{
-			{
-				Repository:    repoDir,
-				CopyFiles:     []string{"copyme.txt"},
-				SetupCommands: []string{"echo test"},
-			},
-		},
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Symlink("worktrees/other/copyme.txt", filepath.Join(src, "into-other")))
 	}
 
-	mockG := &mockGit{repoPath: repoDir}
-	m := newMockManager(mockG, cfg)
-
-	// The mock Git reports success without creating the checkout.
-	if err := os.Mkdir(filepath.Join(worktreeDir, "wt1"), 0755); err != nil {
-		t.Fatalf("failed to create checkout: %v", err)
-	}
-	_, err = m.Create(t.Context(), CreateOptions{Branch: "feature/test", Path: filepath.Join(worktreeDir, "wt1"), NewBranch: true})
-	if err != nil {
-		t.Fatalf("Add() error = %v", err)
-	}
-
-	copied := filepath.Join(worktreeDir, "wt1", "copyme.txt")
-	if _, err := os.Stat(copied); err != nil {
-		t.Errorf("expected file to be copied: %v", err)
-	}
+	m := New(git.NewWithContext(t.Context(), src), &models.Config{RepositorySettings: []models.RepositorySetting{{
+		Repository: "**", CopyFiles: []string{"**"}, SetupCommands: []string{"echo test"},
+	}}})
+	_, err := m.Create(t.Context(), CreateOptions{Branch: "copy", Path: dst, NewBranch: true})
+	require.NoError(t, err)
+	require.Equal(t, "copy", gitOutput(t, dst, "symbolic-ref", "--short", "HEAD"))
+	require.Equal(t, "?? copyme.txt", gitOutput(t, dst, "status", "--porcelain", "--untracked-files=all"))
 }
