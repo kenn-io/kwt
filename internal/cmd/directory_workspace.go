@@ -52,18 +52,27 @@ func directoryWorkspaceRecordsFromSessions(
 	return records
 }
 
-// refuseMissingDirectory rejects a directory workspace whose folder is gone,
-// because tmux would start its new session in the home directory. A session
-// that is already running stays usable.
-func refuseMissingDirectory(path string, live func() bool) error {
+// openWithoutDirectory returns the running session of a directory workspace
+// whose folder is gone, or nil when the folder is there. live returns the
+// verified session, or nil when none runs. The caller must attach to the
+// result without establishing it, because that could start a new session,
+// which has no folder to run in.
+func openWithoutDirectory(
+	path string,
+	live func() (*workspaceRuntime.Endpoint, error),
+) (*workspaceRuntime.Endpoint, error) {
 	info, err := os.Stat(path)
+	if err == nil && info.IsDir() {
+		return nil, nil
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect directory workspace folder: %w", err)
+		return nil, fmt.Errorf("inspect directory workspace folder: %w", err)
 	}
-	if err == nil && info.IsDir() || live() {
-		return nil
+	endpoint, liveErr := live()
+	if endpoint != nil || liveErr != nil {
+		return endpoint, liveErr
 	}
-	return service.NewError(service.NotFound,
+	return nil, service.NewError(service.NotFound,
 		fmt.Sprintf("directory workspace folder %s is missing", path), false, nil, err)
 }
 

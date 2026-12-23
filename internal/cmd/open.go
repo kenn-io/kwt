@@ -769,25 +769,41 @@ func openSelectedDirectoryWorkspaceWithResult(
 	protectedNames := credentials.ProtectedNames(ctx.Config)
 	restoreSaved := shouldLoadTargetDefault(openLayout, openSelectLayout)
 	runner := newOpenWorkspaceRunner(ctx.Config, protectedNames, restoreSaved)
-	var endpoint workspaceRuntime.Endpoint
-	if err := refuseMissingDirectory(workspace.Path, func() bool { return sessions[0].Live }); err != nil {
-		return err
+	sessionChanged := func(cause error) error {
+		return service.NewError(service.RegistrationChanged,
+			"directory workspace session changed before it was opened",
+			true, nil, cause)
 	}
-	err = runDirectorySessionEstablishment(commandCtx, ctx.Config, workspace.Path, func(containingGeneration string) error {
-		var establishErr error
-		endpoint, establishErr = runner.EstablishDirectory(
-			commandCtx, tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path),
-			openExpectedSession, workspace.Path, containingGeneration, layout,
-		)
-		if errors.Is(establishErr, workspaceRuntime.ErrSessionChanged) {
-			return service.NewError(service.RegistrationChanged,
-				"directory workspace session changed before it was opened",
-				true, nil, establishErr)
+	var endpoint workspaceRuntime.Endpoint
+	existing, err := openWithoutDirectory(workspace.Path, func() (*workspaceRuntime.Endpoint, error) {
+		if !sessions[0].Live {
+			return nil, nil
 		}
-		return establishErr
+		if openExpectedSession != "" && sessions[0].Endpoint.SessionName != openExpectedSession {
+			return nil, sessionChanged(nil)
+		}
+		return &sessions[0].Endpoint, nil
 	})
 	if err != nil {
 		return err
+	}
+	if existing != nil {
+		endpoint = *existing
+	} else {
+		err = runDirectorySessionEstablishment(commandCtx, ctx.Config, workspace.Path, func(containingGeneration string) error {
+			var establishErr error
+			endpoint, establishErr = runner.EstablishDirectory(
+				commandCtx, tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path),
+				openExpectedSession, workspace.Path, containingGeneration, layout,
+			)
+			if errors.Is(establishErr, workspaceRuntime.ErrSessionChanged) {
+				return sessionChanged(establishErr)
+			}
+			return establishErr
+		})
+		if err != nil {
+			return err
+		}
 	}
 	if startSession {
 		if onEstablished != nil {

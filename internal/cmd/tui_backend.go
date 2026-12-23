@@ -2262,11 +2262,18 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 			return workspaceRuntime.Endpoint{}, err
 		}
 		var endpoint workspaceRuntime.Endpoint
-		if err := refuseMissingDirectory(rowPaneRoot(row), func() bool {
-			_, err := b.resolveLive(ctx, workspaceRuntime.Request{SessionName: sessionName, WorkspacePath: rowPaneRoot(row)})
-			return err == nil
-		}); err != nil {
+		existing, err := openWithoutDirectory(rowPaneRoot(row), func() (*workspaceRuntime.Endpoint, error) {
+			live, err := b.resolveLive(ctx, workspaceRuntime.Request{SessionName: sessionName, WorkspacePath: rowPaneRoot(row)})
+			if err != nil {
+				return nil, nil
+			}
+			return &live, nil
+		})
+		if err != nil {
 			return workspaceRuntime.Endpoint{}, err
+		}
+		if existing != nil {
+			return *existing, nil
 		}
 		err = runDirectorySessionEstablishment(ctx, b.cfg, rowPaneRoot(row), func(containingGeneration string) error {
 			var establishErr error
