@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
 	repositoryurl "go.kenn.io/kwt/internal/url"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 var newRemoteSourceRegistry = registry.New
@@ -26,6 +28,43 @@ func openReviewedWorktree(ctx context.Context, path, generation string, protecte
 		return err
 	}
 	return recordOpenedWorktree(ctx, path, generation)
+}
+
+// rejectUnreviewedTake refuses --take in a checkout the user has not reviewed.
+// The new branch starts at that checkout's commit, so setup commands, hooks, and
+// the layout would run code that its own creation kept from running.
+func rejectUnreviewedTake(ctx context.Context, g *git.Git) error {
+	path, err := g.GetRepositoryPath()
+	if err != nil {
+		return err
+	}
+	generation, err := readPRWorkspaceGeneration(path, path)
+	if err != nil && !errors.Is(err, shared.ErrWorktreeGenerationNotFound) {
+		return fmt.Errorf("check whether %s was reviewed: %w", path, err)
+	}
+	imported, err := isImportedPullRequest(ctx, path, generation)
+	if err != nil {
+		return err
+	}
+	if imported {
+		return fmt.Errorf("--take cannot start from an imported pull request, because setup commands and layouts would run its code: %s", path)
+	}
+	reg, err := newRemoteSourceRegistry()
+	if err != nil {
+		return fmt.Errorf("check whether %s was reviewed: %w", path, err)
+	}
+	// A moved checkout keeps its generation. The record at its old path can stay
+	// unreviewed after the checkout was opened at the new one.
+	if entry, ok := reg.Get(path); ok && generation != "" && entry.Generation == generation && !entry.UnreviewedRemoteSource {
+		return nil
+	}
+	unreviewed := reg.IsUnreviewedRemoteSource(path) || slices.ContainsFunc(reg.List(), func(entry *registry.WorktreeEntry) bool {
+		return entry.UnreviewedRemoteSource && generation != "" && entry.Generation == generation
+	})
+	if unreviewed {
+		return fmt.Errorf("--take would run setup commands and layouts on code you have not reviewed; review %s, run kwt open there, then retry", path)
+	}
+	return nil
 }
 
 // recordOpenedWorktree runs only while the caller holds the worktree identity guard.

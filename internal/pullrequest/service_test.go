@@ -1000,7 +1000,7 @@ func TestImportRejectsProvenanceFromDifferentClone(t *testing.T) {
 	backend := newFakeBackend()
 	store := newMemoryStore()
 	otherClone := testProject()
-	otherClone.Path = "/repos/other-widget-clone"
+	otherClone.Path = t.TempDir()
 	store.records[pr.ID] = Provenance{
 		PullRequestID: pr.ID,
 		Project:       otherClone,
@@ -1021,6 +1021,97 @@ func TestImportRejectsProvenanceFromDifferentClone(t *testing.T) {
 	assertErrorCode(t, err, CodeConflict)
 	assert.Zero(t, backend.importCalls)
 	assert.Equal(t, otherClone.Path, store.records[pr.ID].Project.Path)
+}
+
+func TestImportFollowsMovesWithoutLosingOtherRecords(t *testing.T) {
+	const generation = "11111111111111111111111111111111"
+	pr := testPR(48, false)
+	missingRepository := filepath.Join(t.TempDir(), "gone")
+	for _, tc := range []struct {
+		name           string
+		recordedRepo   string
+		legacyRecord   bool
+		live           *Workspace
+		status         ImportStatus
+		recordReplaced bool
+	}{
+		{
+			name: "worktree moved", recordedRepo: testProject().Path,
+			live:   &Workspace{Path: "/moved/pr-48", Branch: "pr-48-old", Generation: generation, State: "ready"},
+			status: ImportExisting, recordReplaced: true,
+		},
+		{
+			name: "repository moved with its worktree", recordedRepo: missingRepository,
+			live:   &Workspace{Path: "/moved/pr-48", Branch: "pr-48-old", Generation: generation, State: "ready"},
+			status: ImportExisting, recordReplaced: true,
+		},
+		{
+			name: "copy of a repository that still exists", recordedRepo: t.TempDir(),
+			live: &Workspace{Path: "/copied/pr-48", Branch: "pr-48-old", Generation: generation, State: "ready"},
+		},
+		{
+			name: "recorded repository missing", recordedRepo: missingRepository,
+			status: ImportCreated,
+		},
+		{
+			name: "registered worktree missing", recordedRepo: testProject().Path,
+			live:   &Workspace{Path: "/worktrees/pr-48-old", Branch: "pr-48-old", Generation: generation, State: workspaceMissing},
+			status: ImportCreated,
+		},
+		{
+			name: "registered worktree of a record without a generation missing", recordedRepo: testProject().Path,
+			legacyRecord: true,
+			live:         &Workspace{Path: "/worktrees/pr-48-old", Branch: "pr-48-old", Generation: generation, State: workspaceMissing},
+			status:       ImportCreated,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, store := newFakeBackend(), newMemoryStore()
+			recorded := Provenance{
+				PullRequestID: pr.ID, Provider: pr.Provider, Repository: pr.Repository.Identity, Number: pr.Number,
+				SourceRepo: pr.Source.Repository.Identity, SourceBranch: pr.Source.Name,
+				Project: Project{Identity: testProject().Identity, Name: "widget", Path: tc.recordedRepo},
+				Workspace: Workspace{
+					Repository: testProject().Identity, Branch: "pr-48-old",
+					Path: "/worktrees/pr-48-old", Generation: generation,
+				},
+			}
+			if tc.legacyRecord {
+				recorded.Workspace.Generation = ""
+			}
+			store.records[pr.ID] = recorded
+			if tc.live != nil {
+				backend.workspaces = []Workspace{*tc.live}
+			}
+			service := newTestService(&fakeProvider{prs: []PullRequest{pr}}, backend, store)
+
+			result, err := service.Import(t.Context(), testProject(), "48")
+
+			if tc.status == "" {
+				assertErrorCode(t, err, CodeConflict)
+				assert.Equal(t, map[string]Provenance{pr.ID: recorded}, store.records)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.status, result.Status)
+			if tc.recordReplaced {
+				require.Len(t, store.records, 1)
+				moved := store.records[pr.ID]
+				assert.Equal(t, testProject().Path, moved.Project.Path)
+				assert.Equal(t, tc.live.Path, moved.Workspace.Path)
+				assert.NotEmpty(t, result.Workspace.TmuxSocketName)
+				return
+			}
+			assert.Equal(t, recorded, store.records[pr.ID])
+			assert.Len(t, store.records, 2)
+			again, err := service.Import(t.Context(), testProject(), "48")
+			require.NoError(t, err)
+			assert.Equal(t, ImportExisting, again.Status)
+			assert.Equal(t, result.Workspace.Path, again.Workspace.Path)
+			assert.Equal(t, recorded, store.records[pr.ID])
+			assert.Len(t, store.records, 2)
+		})
+	}
 }
 
 func TestImportMigratesLegacyCasedProvenance(t *testing.T) {
