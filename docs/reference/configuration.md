@@ -220,6 +220,26 @@ setup_commands = [
 ]
 ```
 
+`basedir` overrides `worktree.basedir` for the matching repository. A relative
+`basedir` starts at the repository's main checkout, so the example always uses
+`~/code/myapp/worktrees`, even when you run `kwt add` in a subfolder or in
+another worktree. If `basedir` is inside the checkout, tell Git to ignore it. For
+the example above, add `worktrees/` to `.gitignore`.
+
+kwt refuses to create a worktree inside the repository's Git directory, such as
+`.git` or `.bare`, when any `basedir` leads there, relative or absolute. Git
+keeps its own files there and can delete worktrees placed among them.
+
+In a bare repository without a main checkout, a relative `basedir` starts at the
+repository's own folder, which is also its Git directory. There kwt refuses only
+the `worktrees` folder, in any letter case, so `./worktrees` does not work. Use
+another folder, such as `../worktrees`.
+
+kwt also refuses a `basedir` that goes through a symlink committed to the
+repository, because the repository's contents would then choose where kwt writes.
+Your own symlinks work if you do not add them to Git and they do not lead through
+a committed symlink.
+
 Template variables include `Host`, `Owner`, `Repository`, `FullPath`, `Branch`,
 `Hash`, and `Path`. Quote variables in shell commands when values may contain
 spaces. `repository` may also be a glob such as `**/acme/widget`; trusted

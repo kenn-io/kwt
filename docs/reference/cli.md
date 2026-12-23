@@ -1424,10 +1424,12 @@ cross-process mutation lock. It also performs generation-safe registry cleanup.
 Immediately before removal, it rejects a worktree used as the current working
 directory of a visible live process, including a process whose working
 directory is nested inside the worktree. The conflict lists the process IDs to
-stop. If the worktree's kwt session is open, the error also gives the
-`kwt tmux kill` command that closes it. If the operating system refuses
+stop. If the worktree's kwt session is open, the error also gives the command
+that closes it. If the operating system refuses
 working-directory inspection for a live process whose effective user is the
 current user, removal also fails closed with that PID.
+Git then refuses a dirty worktree. Untracked files count as dirty even when
+`status.showUntrackedFiles` is `no`.
 `--force` bypasses both process checks and Git's dirty-worktree refusal.
 The CLI and TUI retain selection, output, fleet publication, and tmux-session
 cleanup; stale inventory alone never authorizes deletion.
