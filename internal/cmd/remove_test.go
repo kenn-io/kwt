@@ -700,6 +700,19 @@ func TestExactRemovalTarget(t *testing.T) {
 	}
 }
 
+func TestRemoveRefusesEmptyName(t *testing.T) {
+	resetRemoveCommandFlags(t)
+	t.Chdir(t.TempDir())
+	stubRemovalSelection(t, true, func([]models.Worktree) ([]models.Worktree, error) {
+		t.Error("an empty name must not offer worktrees for deletion")
+		return nil, errors.New("unexpected picker")
+	})
+	removeForce = true
+	cmd, _, _ := fleetTestCommand()
+
+	require.ErrorContains(t, runRemove(cmd, []string{""}), "name is empty")
+}
+
 func TestRemoveRepeatedCommandKeepsSimilarlyNamedWorktree(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
