@@ -96,7 +96,9 @@ panes = ["agent:codex", "agent:roborev", ""]
 ```
 
 An empty string opens a plain shell pane. Agent commands can include flags;
-keep approval or sandbox overrides as explicit local settings.
+keep approval or sandbox overrides as explicit local settings. With tmux's
+default pane sizes, `main-vertical` and `main-horizontal` start with the main
+pane taking half of the window.
 
 Layouts are opt-in. Pick one with `--layout`, `--select-layout`, the dashboard
 `L` key, or `layouts.default`. Without a selection, kwt starts one blank pane.
