@@ -35,7 +35,7 @@ var (
 	forceDeleteBranch              bool
 )
 
-var selectRemovalWorktrees = (*finder.Finder).SelectMultipleWorktrees
+var selectRemovalWorktrees = (*finder.Finder).SelectMultipleWorktreesWithPrompt
 
 type removalGenerationCondition struct {
 	generation string
@@ -55,10 +55,11 @@ var removeCmd = &cobra.Command{
 	Long: `Delete a worktree from the repository.
 
 If no pattern is provided, shows a fuzzy finder to select the worktree.
-An exact branch name or absolute path is deleted without asking. Any other
-match on part of a branch name or path opens the fuzzy finder, or fails and
-lists the candidates when there is no terminal. With -g, an exact branch name
-also asks when other worktrees match it.
+An exact branch name (case included) or absolute path is deleted without
+asking. Any other match on part of a branch name or path opens the fuzzy
+finder, or fails and lists the candidates when there is no terminal.
+With -g, <repository>:<branch> also counts as an exact name. kwt still asks
+when an exact name also matches other worktrees.
 
 By default, only the worktree directory is removed and the branch is preserved.
 Use -b flag to also delete the branch after removing the worktree.
@@ -286,7 +287,9 @@ func removeLocalWorktree(
 			isExactRemovalTarget(args[0], nonMainMatches[0].Path, nonMainMatches[0].Branch, "") {
 			toRemove = nonMainMatches
 		} else {
-			selected, err := chooseRemovalWorktrees(ctx.GetFinder(), args[0], nonMainMatches)
+			selected, err := chooseRemovalWorktrees(
+				ctx.GetFinder(), args[0], nonMainMatches, "an exact branch name or absolute path",
+			)
 			if err != nil {
 				return 0, err
 			}
@@ -409,7 +412,7 @@ func removeGlobalWorktree(
 			}
 
 			f := finder.NewWithUI(g, &ctx.Config.Finder, &ctx.Config.UI)
-			selected, err := chooseRemovalWorktrees(f, args[0], worktrees)
+			selected, err := chooseRemovalWorktrees(f, args[0], worktrees, "an absolute path")
 			if err != nil {
 				return 0, err
 			}
@@ -554,22 +557,35 @@ func isExactGlobalRemovalTarget(pattern string, entry *discovery.GlobalWorktreeE
 
 // chooseRemovalWorktrees asks which candidates to delete. Without a terminal
 // it fails, so a repeated command cannot fall through to a similar name.
+// accepted names what the caller deletes without asking.
 func chooseRemovalWorktrees(
 	f *finder.Finder,
 	pattern string,
 	candidates []models.Worktree,
+	accepted string,
 ) ([]models.Worktree, error) {
+	reason := fmt.Sprintf("no exact match for %q", pattern)
+	if len(candidates) > 1 {
+		reason = fmt.Sprintf("%d worktrees match %q", len(candidates), pattern)
+	}
 	if !stdinIsTerminal() {
 		var list strings.Builder
 		for _, candidate := range candidates {
 			fmt.Fprintf(&list, "\n  %s (%s)", candidate.Branch, candidate.Path)
 		}
 		return nil, fmt.Errorf(
-			"cannot choose a worktree matching %q without a terminal; candidates:%s",
-			pattern, list.String(),
+			"%s, and there is no terminal to ask in. Nothing was deleted. Pass %s:%s",
+			reason, accepted, list.String(),
 		)
 	}
-	selected, err := selectRemovalWorktrees(f, candidates)
+	prompt := "Enter deletes, Esc cancels> "
+	if removeDryRun {
+		prompt = "Dry run. Enter selects, Esc cancels> "
+	}
+	if len(candidates) > 1 {
+		reason += ". Tab selects several."
+	}
+	selected, err := selectRemovalWorktrees(f, candidates, prompt, reason)
 	if err != nil {
 		return nil, fmt.Errorf("worktree selection cancelled")
 	}

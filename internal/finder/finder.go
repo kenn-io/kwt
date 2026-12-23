@@ -133,12 +133,24 @@ func (f *Finder) formatBranchForDisplay(
 
 // SelectMultipleWorktrees displays a fuzzy finder for multiple worktree selection.
 func (f *Finder) SelectMultipleWorktrees(worktrees []models.Worktree) ([]models.Worktree, error) {
+	return f.SelectMultipleWorktreesWithPrompt(
+		worktrees, "Select worktrees (Tab to select multiple)> ", "",
+	)
+}
+
+// SelectMultipleWorktreesWithPrompt is SelectMultipleWorktrees with its own
+// prompt and a header line above it. The preview covers the right half of the
+// prompt line, so keep the prompt under 40 columns.
+func (f *Finder) SelectMultipleWorktreesWithPrompt(
+	worktrees []models.Worktree, prompt, header string,
+) ([]models.Worktree, error) {
 	if len(worktrees) == 0 {
 		return nil, fmt.Errorf("no worktrees available for multiple selection")
 	}
 
 	opts := []fuzzyfinder.Option{
-		fuzzyfinder.WithPromptString("Select worktrees (Tab to select multiple)> "),
+		fuzzyfinder.WithPromptString(prompt),
+		fuzzyfinder.WithHeader(header),
 	}
 
 	if f.config.Preview {
