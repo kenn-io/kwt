@@ -262,3 +262,17 @@ func EscapeForShell(s string) string {
 	s = strings.ReplaceAll(s, "`", "\\`") // Escape backticks (command substitution)
 	return s
 }
+
+// QuoteShellPath quotes a path for a command that kwt prints: for PowerShell on
+// Windows, and for a POSIX shell elsewhere.
+func QuoteShellPath(path string) string {
+	if runtime.GOOS == "windows" {
+		return quotePowerShellPath(path)
+	}
+	return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
+}
+
+func quotePowerShellPath(path string) string {
+	// PowerShell also recognizes typographic single quotes as delimiters.
+	return "'" + strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛").Replace(path) + "'"
+}

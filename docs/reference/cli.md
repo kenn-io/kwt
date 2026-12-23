@@ -1489,6 +1489,10 @@ bounded local inventory for the same credential-free repository identity:
 - path-derived, malformed, or otherwise unsafe identities remain
   `project_unreachable` and are never changed automatically.
 
+For an absent project with a path-derived identity or several matching clones,
+the finding names the `kwt projects recover` or `kwt projects remove` command to
+run.
+
 Project changes use full-entry compare-and-swap, preserve the name and last
 touched time, and become safe no-ops if the path, target, or global config
 changes concurrently. A relocation is also a no-op if another project becomes
@@ -1683,7 +1687,9 @@ their Git contents. Listing does not relocate projects. Running kwt in a
 checkout, or using `kwt projects add <path>`, updates only the entry at that
 path. Any other checkout of the same repository gets its own entry, even when an
 existing entry's folder is missing, because that folder may be on an unmounted
-drive. After you move a project, use `kwt projects recover` to keep its entry.
+drive. The table marks such an entry as `(missing)` or `(unavailable)`. After you
+move a project, use `kwt projects recover` to keep its entry. If you already
+registered the new folder, remove the old entry with `kwt projects remove`.
 
 A project registered without a remote keeps its `local/<path>` identity in this
 list, and listing does not run Git for it. If you add a remote later, run

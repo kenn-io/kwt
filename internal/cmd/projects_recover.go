@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 
 	"github.com/spf13/cobra"
 	kwt "go.kenn.io/kwt"
@@ -116,16 +117,22 @@ func recoverProject(
 			return result, service.NewError(service.InvalidRequest,
 				"choose the main checkout of the same repository", false, nil, inspectErr)
 		}
-		if !lifecycle.EqualProjectIdentity(target.RepositoryIdentity, project.Repository) {
-			if !url.IsLocalFallbackIdentity(project.Repository) {
-				return result, service.NewError(service.InvalidRequest,
-					"choose the main checkout of the same repository", false, nil, nil)
-			}
-			if !worktreesLinkRepositories(target.Worktrees, expected.Effective.Path) {
-				return result, service.NewError(service.InvalidRequest, fmt.Sprintf(
-					"kwt cannot confirm that %q is the same repository, because it was registered without a remote; run kwt projects add for the new folder, then kwt projects remove for %q",
-					target.Root, path), false, nil, nil)
-			}
+		sameIdentity := lifecycle.EqualProjectIdentity(target.RepositoryIdentity, project.Repository)
+		if !sameIdentity && !url.IsLocalFallbackIdentity(project.Repository) {
+			return result, service.NewError(service.InvalidRequest,
+				"choose the main checkout of the same repository", false, nil, nil)
+		}
+		if slices.ContainsFunc(snapshot.Projects, func(other config.ProjectRegistration) bool {
+			return utils.PathKey(other.Effective.Path) == utils.PathKey(target.Root)
+		}) {
+			return result, service.NewError(service.InvalidRequest, fmt.Sprintf(
+				"%s is already registered; if it is the project you moved, remove the old entry with kwt projects remove %s",
+				target.Root, utils.QuoteShellPath(path)), false, nil, nil)
+		}
+		if !sameIdentity && !worktreesLinkRepositories(target.Worktrees, expected.Effective.Path) {
+			return result, service.NewError(service.InvalidRequest, fmt.Sprintf(
+				"kwt cannot confirm that %s is the same repository, because it was registered without a remote; run kwt projects add %s, then kwt projects remove %s",
+				target.Root, utils.QuoteShellPath(target.Root), utils.QuoteShellPath(path)), false, nil, nil)
 		}
 		finding = maintenance.Finding{
 			Code: maintenance.ProjectPathMoved, Path: expected.Effective.Path, Fixable: true,

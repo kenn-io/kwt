@@ -528,11 +528,17 @@ func (i *Inspector) classifyMissingProjects(
 			continue
 		}
 		identity, ok := repairableProjectIdentity(registration.Persisted.Repository)
+		// These commands match the stored path exactly.
+		quotedPath := utils.QuoteShellPath(registration.Persisted.Path)
 		if !ok {
+			remediation := "Update or remove this project registration manually, then rerun kwt doctor."
+			if repositoryurl.IsLocalFallbackIdentity(registration.Persisted.Repository) {
+				remediation = fmt.Sprintf("If the repository moved, run kwt projects recover %s --to <new-path>. If its new folder is already registered or the repository is gone, run kwt projects remove %s.", quotedPath, quotedPath)
+			}
 			addFinding(report, Finding{
 				Code: ProjectUnreachable, Severity: SeverityError, Path: project.Path,
 				Message:     "configured project is absent and its stored repository identity is not safe for automatic matching",
-				Remediation: "Update or remove this project registration manually, then rerun kwt doctor.",
+				Remediation: remediation,
 			})
 			continue
 		}
@@ -595,13 +601,17 @@ func (i *Inspector) classifyMissingProjects(
 			})
 		default:
 			paths := make([]string, 0, len(matches))
+			remediation := fmt.Sprintf("If you no longer need this registration, run kwt projects remove %s.", quotedPath)
 			for _, match := range matches {
 				paths = append(paths, match.root)
+				if _, registered := registeredProjectPaths[pathKey(match.root)]; !registered {
+					remediation = fmt.Sprintf("If the repository moved, run kwt projects recover %s --to <new-path>. Otherwise, run kwt projects remove %s.", quotedPath, quotedPath)
+				}
 			}
 			addFinding(report, Finding{
 				Code: AmbiguousProjectRelocation, Severity: SeverityError, Path: project.Path,
 				Message:     "configured project path is absent and multiple matching live repositories were found",
-				Remediation: "Choose the intended repository path and update the project registration manually.",
+				Remediation: remediation,
 				Evidence: map[string]string{
 					"old_path": project.Path, "candidate_paths": strings.Join(paths, "\n"),
 				},

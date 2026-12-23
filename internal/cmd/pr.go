@@ -1202,7 +1202,8 @@ func prepareGuardedPRImportProject(
 		expectedIdentity,
 		prImportExpectedRepository,
 	) {
-		if err == nil && urlutil.IsLocalFallbackIdentity(prImportExpectedRepository) {
+		if err == nil && urlutil.IsLocalFallbackIdentity(expected.Persisted.Repository) &&
+			!urlutil.IsLocalFallbackIdentity(expectedIdentity) {
 			return pullrequest.Project{}, service.NewError(
 				service.RegistrationChanged,
 				"the project gained a remote after it was registered; run kwt projects add for its folder again",
