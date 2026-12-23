@@ -292,15 +292,16 @@ also start with a variable, as in `$HOME/code/*`. When the variable is not set,
 such a glob matches nothing.
 
 Only the first entry that matches a repository applies, and entries are not
-combined. In a project with a trusted `.kwt.toml`, kwt tries them in this order:
+combined. When a project's trusted `.kwt.toml` has entries, kwt tries them in
+this order:
 
 1. Global entries that name one repository, without a wildcard.
 2. Entries in the project's `.kwt.toml`.
 3. Global entries with a wildcard, such as `~/code/*`.
 
 An entry in the project's file replaces a global entry for the same `repository`.
-Within each group, and in a project without a trusted file, the order in the file
-decides, so put an entry for one project above a general one.
+Within each group, and in every other project, the order in the file decides, so
+put an entry for one project above a general one.
 
 kwt prints each setup command when it starts and streams its output to stderr. A
 failing command is a warning, and the remaining commands still run. kwt goes on
