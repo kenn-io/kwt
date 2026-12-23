@@ -179,11 +179,11 @@ func TestRemoveLocalCompletesBookkeepingAfterGitDeregistersWithResidualFiles(
 	wrapperDir := t.TempDir()
 	wrapperPath := filepath.Join(wrapperDir, "git")
 	wrapper := `#!/bin/sh
-if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then
+if [ "$3" = "worktree" ] && [ "$4" = "remove" ]; then
 	"$REAL_GIT" "$@" || exit $?
-	mkdir -p "$3"
-	printf 'created during removal\n' > "$3/residual"
-	printf "error: failed to delete '%s': Directory not empty\n" "$3" >&2
+	mkdir -p "$5"
+	printf 'created during removal\n' > "$5/residual"
+	printf "error: failed to delete '%s': Directory not empty\n" "$5" >&2
 	exit 1
 fi
 exec "$REAL_GIT" "$@"

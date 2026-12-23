@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"go.kenn.io/kwt/internal/git"
 )
 
 const (
@@ -71,7 +73,7 @@ func shellCommand(ctx context.Context, dir string) *exec.Cmd {
 	shellCmd.Dir = dir
 
 	// Copy current environment and update depth
-	env := os.Environ()
+	env := git.WithoutRepositoryBindings(os.Environ())
 	env = updateEnvVar(env, EnvShellDepth, strconv.Itoa(newDepth))
 	shellCmd.Env = env
 

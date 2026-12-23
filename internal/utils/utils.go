@@ -58,6 +58,23 @@ func Unique[T comparable](slice []T) []T {
 	return result
 }
 
+// KWTHome returns kwt's home directory: KWT_HOME, or ~/.config/kwt.
+func KWTHome() string {
+	if kwtHome := os.Getenv("KWT_HOME"); kwtHome != "" {
+		if expanded, err := ExpandPath(kwtHome); err == nil {
+			return expanded
+		}
+		return kwtHome
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		// Fallback to current directory if home is not available
+		return filepath.Join(".", ".config", "kwt")
+	}
+	return filepath.Join(home, ".config", "kwt")
+}
+
 // ExpandPath expands environment variables, tilde (~), and converts relative paths to absolute paths.
 // It returns an error if the path cannot be expanded.
 func ExpandPath(path string) (string, error) {
@@ -107,8 +124,9 @@ func ExpandPathReferences(path string) (string, error) {
 // CanonicalPath normalizes a filesystem path for identity comparison:
 // absolute, symlink-resolved when the path exists, and cleaned. Two paths that
 // name the same directory compare equal even when one goes through a symlink
-// (e.g. /tmp vs /private/tmp on macOS). Best effort: a path that cannot be
-// resolved is still cleaned and returned.
+// (e.g. /tmp vs /private/tmp on macOS) or, on macOS, spells it in another letter
+// case or Unicode form. Best effort: a path that cannot be resolved is still
+// cleaned and returned.
 func CanonicalPath(path string) string {
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
@@ -116,13 +134,19 @@ func CanonicalPath(path string) string {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
-	return filepath.Clean(path)
+	return StoredPath(filepath.Clean(path))
 }
 
 // PathKey returns a canonical path key suitable for identity maps. Windows
 // filesystem paths compare case-insensitively and Git may vary separators.
 func PathKey(path string) string {
 	return platformPathKey(CanonicalPath(path), runtime.GOOS)
+}
+
+// RecordedPathKey applies the platform's comparison rules to path as written.
+// Unlike PathKey, its result does not change when the path is created or removed.
+func RecordedPathKey(path string) string {
+	return platformPathKey(path, runtime.GOOS)
 }
 
 func platformPathKey(path string, goos string) string {

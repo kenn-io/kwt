@@ -129,6 +129,8 @@ kwt remove -b feature/old
 Direct removal refuses dirty worktrees and checkouts used as the working
 directory of a live process, listing the blocking PIDs. `--force` overrides
 those two checks; inspect the files and stop running processes before using it.
+Untracked files count as dirty even when Git's `status.showUntrackedFiles` is
+`no`. Run `git status -u` in the worktree to list them.
 Deleting an unmerged branch is separate and requires `--force-delete-branch`
 alongside `-b`.
 

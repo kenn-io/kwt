@@ -786,6 +786,7 @@ func repositoryInfoFromLocalPath(repoRoot string, trim bool) (*url.RepositoryInf
 	if resolvedPath, err := filepath.EvalSymlinks(cleanPath); err == nil {
 		cleanPath = resolvedPath
 	}
+	cleanPath = utils.StoredPath(cleanPath)
 	name := filepath.Base(cleanPath)
 	if name == "" || name == "." || name == string(filepath.Separator) {
 		name = filepath.ToSlash(cleanPath)
