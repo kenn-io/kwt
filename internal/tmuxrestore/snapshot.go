@@ -117,7 +117,8 @@ var paneFields = []string{
 	"#{window_width}", "#{window_height}", "#{window_layout}",
 	"#{window_active}", "#{window_zoomed_flag}",
 	"#{pane_index}", "#{pane_left}", "#{pane_top}", "#{pane_width}", "#{pane_height}",
-	"#{pane_active}", "#{pane_current_path}", "#{pane_id}",
+	// A pane whose command has ended has no current path, only a start path.
+	"#{pane_active}", "#{?pane_current_path,#{pane_current_path},#{pane_start_path}}", "#{pane_id}",
 	"#{pane_pid}", "#{pane_current_command}", "#{" + ClosedOption + "}",
 	"#{" + kwttmux.PaneAgentOption + "}", "#{" + agentstate.Option + "}",
 	"#{pane_dead}", "#{" + ResumeOption + "}",
