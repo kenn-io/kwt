@@ -552,13 +552,20 @@ func TestRestoreDoesNotStartAnAgentInAnotherCheckout(t *testing.T) {
 	generation := filepath.Join(f.dir, ".git", "kwt-generation")
 	require.NoError(t, os.WriteFile(generation, []byte(worktreeGeneration+"\n"), 0o600))
 	startServer(t, f.tm, "-s", "work", "-c", f.dir)
+	mustRun(t, f.tm, "split-window", "-t", "work", "-c", f.dir)
 	setResume(t, f.tm, "work.0", claudeRecord("c-1", "claude"))
+	mustRun(t, f.tm, "set-option", "-p", "-t", "work.1", kwttmux.PaneAgentOption, "roborev")
 	f.lose(t)
 	require.NoError(t, os.WriteFile(generation, []byte(strings.Repeat("9", 32)+"\n"), 0o600))
 
-	reports := f.restore(t, f.deps())
-
-	require.Len(t, reports[0].Panes, 1)
-	assert.Equal(t, LaunchNone, reports[0].Panes[0].Status)
-	assert.Contains(t, reports[0].Panes[0].Note, "another checkout")
+	// The next save must not take the new checkout for the agent's own.
+	for range 2 {
+		reports := f.restore(t, f.deps())
+		require.Len(t, reports[0].Panes, 2)
+		for _, pane := range reports[0].Panes {
+			assert.Equal(t, LaunchNone, pane.Status)
+		}
+		f.lose(t)
+	}
+	assert.NoFileExists(t, filepath.Join(f.dir, "roborev-started"))
 }

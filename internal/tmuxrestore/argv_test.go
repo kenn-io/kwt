@@ -302,6 +302,7 @@ func TestCodexValueFlagsMatchTheAgentHookList(t *testing.T) {
 func TestBuildLaunchKeepsWhatLimitsTheAgent(t *testing.T) {
 	for _, tc := range []struct {
 		name, agent, argv, want string
+		turn                    Turn
 		unsafe                  bool
 	}{
 		{name: "attached value", agent: "codex", argv: "codex -sread-only -mgpt-5 -ca=b", want: "codex -sread-only -mgpt-5 -ca=b resume x"},
@@ -309,10 +310,11 @@ func TestBuildLaunchKeepsWhatLimitsTheAgent(t *testing.T) {
 		{name: "unknown flag on an agent that asks", agent: "claude", argv: "claude --only-read", want: "claude --resume x"},
 		{name: "unknown flag beside a bypass", agent: "claude", argv: "claude --only-read --dangerously-skip-permissions", want: "claude --dangerously-skip-permissions --resume x", unsafe: true},
 		{name: "unknown flag beside bypass mode", agent: "claude", argv: "claude --only-read --permission-mode=bypassPermissions", want: "claude --permission-mode=bypassPermissions --resume x", unsafe: true},
+		{name: "unknown flag beside automatic approval", agent: "codex", argv: "codex --only-read --full-auto", turn: Turn{Sandbox: "workspace-write", Approval: "on-request"}, want: "codex -s workspace-write -a on-request resume x", unsafe: true},
 		{name: "unknown flag beside no approvals", agent: "codex", argv: "codex --only-read -anever", want: "codex -anever resume x", unsafe: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := BuildLaunch(Record{Agent: tc.agent, ConversationID: "x", Argv: strings.Fields(tc.argv)}, "", Turn{})
+			got := BuildLaunch(Record{Agent: tc.agent, ConversationID: "x", Argv: strings.Fields(tc.argv)}, "", tc.turn)
 			assert.Equal(t, tc.want, strings.Join(got.Argv, " "))
 			assert.Equal(t, tc.unsafe, got.Unsafe)
 		})

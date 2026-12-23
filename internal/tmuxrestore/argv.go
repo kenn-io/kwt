@@ -229,6 +229,9 @@ func BuildLaunch(rec Record, configured string, turn Turn) LaunchArgs {
 	prefix := agentArgsStart(argv, rec.Agent)
 	groups, dropped := parseFlags(argv[prefix:], agentFlags[rec.Agent])
 	result.Dropped = dropped
+	// The launch decides this, too: the last turn can record the same freedom
+	// under settings that look ordinary.
+	result.Unsafe = len(dropped) > 0 && slices.ContainsFunc(groups, flagGroup.permissive)
 	head := slices.Clone(argv[:prefix])
 	if prefix == 1 && agentBinary(filepath.Base(head[0]), rec.Agent) {
 		// An installed agent records a versioned path, gone after an update,
@@ -277,7 +280,7 @@ func BuildLaunch(rec Record, configured string, turn Turn) LaunchArgs {
 			result.Paths = append(result.Paths, group.values()...)
 		}
 	}
-	result.Unsafe = len(result.Dropped) > 0 && slices.ContainsFunc(groups, flagGroup.permissive)
+	result.Unsafe = result.Unsafe || len(dropped) > 0 && slices.ContainsFunc(groups, flagGroup.permissive)
 	result.Argv = append(result.Argv, resumeArgs[rec.Agent](rec.ConversationID)...)
 	return result
 }

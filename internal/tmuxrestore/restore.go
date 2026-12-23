@@ -655,6 +655,10 @@ func (r restorer) plan(ctx context.Context, ref WindowRef, w Window, built Built
 			l.Note = "pull-request directory"
 		case pane.Generation != "" && checkoutGeneration(ctx, pane.Dir) != pane.Generation:
 			l.Note = "another checkout is in this directory"
+			// A later save would record that checkout as the agent's own.
+			for _, option := range []string{kwttmux.PaneAgentOption, ResumeOption} {
+				_, _ = r.tm.Run(ctx, "set-option", "-p", "-u", "-t", bp.ID, option)
+			}
 		case pane.Resume != nil:
 			l.Agent = pane.Resume.Agent
 			if !Resumable(pane.Resume.Agent) {
