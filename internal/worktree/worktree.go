@@ -566,7 +566,7 @@ func (m *Manager) checkGeneratedPath(path string) error {
 	folder := filepath.Join(commonDir, "worktrees")
 	if utils.IsSameOrChildPath(resolved, folder) {
 		return &RefusedPathError{message: fmt.Sprintf(
-			"set basedir in [worktree] or [[repository_settings]] to a folder outside %s, where Git can delete worktrees",
+			"basedir leads to a folder where Git can delete worktrees: %s (change it in [worktree] or [[repository_settings]])",
 			folder,
 		)}
 	}
@@ -608,7 +608,7 @@ func (m *Manager) refuseCommittedSymlinks(path string) error {
 		}
 		if committed {
 			return &RefusedPathError{message: fmt.Sprintf(
-				"set basedir in [worktree] or [[repository_settings]] to another folder: the repository commits %s as a symlink",
+				"basedir goes through a symlink that the repository commits: %s (change it in [worktree] or [[repository_settings]])",
 				next,
 			)}
 		}

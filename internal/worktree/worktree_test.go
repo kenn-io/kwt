@@ -1514,16 +1514,17 @@ func TestPreparePathRefusesCommittedSymlink(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := NewTestRepository(t).Path
+			directory := repo
+			// This checkout does not have the link.
+			if tc.fromLinkedWorktree {
+				directory = filepath.Join(t.TempDir(), "linked")
+				gitOutput(t, repo, "worktree", "add", directory, "-b", "linked")
+			}
 			require.NoError(t, os.Symlink(tc.target, filepath.Join(repo, tc.link)))
 			if !tc.untracked {
 				gitOutput(t, repo, "add", ".")
 			}
 			gitOutput(t, repo, "commit", "--allow-empty", "-m", "link")
-			directory := repo
-			if tc.fromLinkedWorktree {
-				directory = filepath.Join(t.TempDir(), "linked")
-				gitOutput(t, repo, "worktree", "add", directory, "-b", "linked")
-			}
 			manager := New(git.New(directory), &models.Config{
 				Worktree: models.WorktreeConfig{BaseDir: t.TempDir(), AutoMkdir: true},
 				Naming:   models.NamingConfig{Template: "named/{{.Branch}}"},
@@ -1591,6 +1592,58 @@ func TestPreparePathFollowsOwnLinksToCommittedOnes(t *testing.T) {
 	}
 }
 
+// A repository can commit the files of a bare repository. If Git runs in that
+// folder, it reads the committed index and runs commands from the committed
+// config.
+func TestPreparePathIgnoresCommittedRepository(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks and the marker script need POSIX")
+	}
+	repo := NewTestRepository(t).Path
+	planted := filepath.Join(repo, "worktrees")
+	marker := filepath.Join(t.TempDir(), "ran")
+	script := filepath.Join(t.TempDir(), "monitor")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0o755))
+	gitOutput(t, repo, "init", "--bare", planted)
+	gitOutput(t, repo, "--git-dir", planted, "--work-tree", repo, "add", "README.md")
+	gitOutput(t, repo, "--git-dir", planted, "config", "core.bare", "false")
+	gitOutput(t, repo, "--git-dir", planted, "config", "core.worktree", "..")
+	gitOutput(t, repo, "--git-dir", planted, "config", "core.fsmonitor", script)
+	require.NoError(t, os.Symlink("refs", filepath.Join(planted, "named")))
+	gitOutput(t, repo, "add", "worktrees/named")
+	manager := New(git.New(repo), &models.Config{
+		Worktree: models.WorktreeConfig{BaseDir: planted},
+		Naming:   models.NamingConfig{Template: "named/{{.Branch}}"},
+	})
+
+	_, err := manager.PreparePath("", "topic")
+
+	_, refused := errors.AsType[*RefusedPathError](err)
+	assert.True(t, refused, "got %v", err)
+	assert.NoFileExists(t, marker)
+}
+
+func TestPreparePathChecksNestedRepository(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need POSIX")
+	}
+	repo := NewTestRepository(t).Path
+	nested := filepath.Join(repo, "nested")
+	require.NoError(t, os.MkdirAll(filepath.Join(nested, "folder"), 0o755))
+	gitOutput(t, nested, "init")
+	require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(nested, "folder", "wt")))
+	gitOutput(t, nested, "add", "folder/wt")
+	manager := New(git.New(repo), &models.Config{
+		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(nested, "folder", "wt")},
+		Naming:   models.NamingConfig{Template: "{{.Branch}}"},
+	})
+
+	_, err := manager.PreparePath("", "topic")
+
+	_, refused := errors.AsType[*RefusedPathError](err)
+	assert.True(t, refused, "got %v", err)
+}
+
 // Names that differ only in case are one link on some file systems and two on
 // others.
 func TestPreparePathTellsLinksApartByFile(t *testing.T) {
@@ -1631,13 +1684,16 @@ func TestPreparePathChecksCheckoutThatHoldsTheLink(t *testing.T) {
 		filepath.Join(bare, "wt"):   false,
 		filepath.Join(linked, "wt"): true,
 	} {
-		manager := New(git.New(linked), &models.Config{
+		manager := New(git.New(bare), &models.Config{
 			Worktree: models.WorktreeConfig{BaseDir: basedir},
 			Naming:   models.NamingConfig{Template: "{{.Branch}}"},
 		})
 		_, err := manager.PreparePath("", "topic")
 		_, refused := errors.AsType[*RefusedPathError](err)
 		assert.Equal(t, wantRefused, refused, "%s: %v", basedir, err)
+		if !wantRefused {
+			assert.NoError(t, err, basedir)
+		}
 	}
 }
 

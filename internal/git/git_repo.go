@@ -93,17 +93,36 @@ func (g *Git) IsCommittedSymlink(link string) (bool, error) {
 	if environment == nil {
 		environment = os.Environ()
 	}
-	// Run in the link's folder, which can belong to a submodule. A file system
-	// that ignores case follows a link whose committed name differs in case.
-	inFolder := &Git{
-		workDir: folder, ctx: g.ctx, executable: g.executable,
+	// Git runs commands from the config of the repository it finds, and contents
+	// can include the files of a bare repository. They cannot include .git, so
+	// run only in a folder that has it. That can be a submodule's folder.
+	root := folder
+	for ; ; root = filepath.Dir(root) {
+		_, err := os.Lstat(filepath.Join(root, ".git"))
+		if err == nil {
+			break
+		}
+		if root == owner || !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("failed to find the repository of %s: %w", link, err)
+		}
+	}
+	atRoot := &Git{
+		workDir: root, ctx: g.ctx, executable: g.executable,
 		environment: WithoutRepositoryBindings(environment),
 	}
 	linkInfo, err := os.Lstat(link)
 	if err != nil {
 		return false, fmt.Errorf("failed to check symlink: %w", err)
 	}
-	staged, err := inFolder.run("ls-files", "-z", "--stage", "--", ":(icase,literal)"+filepath.Base(link))
+	relative, err := filepath.Rel(root, link)
+	if err != nil {
+		return false, fmt.Errorf("failed to check symlink: %w", err)
+	}
+	// A file system that ignores case follows a link whose committed name
+	// differs in case.
+	staged, err := atRoot.run(
+		"ls-files", "-z", "--stage", "--", ":(icase,literal)"+filepath.ToSlash(relative),
+	)
 	if err != nil {
 		return false, fmt.Errorf("failed to check whether Git tracks %s: %w", link, err)
 	}
@@ -113,7 +132,7 @@ func (g *Git) IsCommittedSymlink(link string) (bool, error) {
 			continue
 		}
 		// Where case matters, a name that differs in case is another link.
-		tracked, err := os.Lstat(filepath.Join(folder, path))
+		tracked, err := os.Lstat(filepath.Join(root, path))
 		if err == nil && os.SameFile(tracked, linkInfo) {
 			return true, nil
 		}
