@@ -22,8 +22,8 @@ Existing-branch worktrees start inert: kwt skips repository setup, file copies,
 and workspace launch until you inspect the checkout and open it explicitly:
 
 ```sh
-kwt changes "$(kwt get feature/review)"
-kwt open "$(kwt get feature/review)"
+worktree=$(kwt get feature/review) && kwt changes "$worktree"
+kwt open "$worktree"
 ```
 
 `kwt pr import` creates the same inert checkout for a GitHub pull request, with
@@ -132,13 +132,27 @@ the candidates and deletes nothing.
 Direct removal refuses dirty worktrees and checkouts used as the working
 directory of a live process, listing the blocking PIDs. `--force` overrides
 those two checks; inspect the files and stop running processes before using it.
+Untracked files count as dirty even when Git's `status.showUntrackedFiles` is
+`no`. Run `git status -u` in the worktree to list them.
 Deleting an unmerged branch is separate and requires `--force-delete-branch`
 alongside `-b`.
+
+`--force` also stops the worktree's own kwt session. A worktree with initialized
+submodules can only be removed with `--force`. Git does not report its local
+changes first, so check them yourself.
 
 A Git-locked worktree stays intact even with `--force`. The error prints Git's
 lock reason when recorded and gives you the quoted `git worktree unlock`
 command. Check why the worktree was locked before unlocking it from its
 repository and retrying.
+
+A worktree that contains another registered worktree also stays intact, even
+with `--force`. Coding agents often create these in an ignored folder such as
+`.claude/worktrees`, so the outer worktree can look clean while the inner one
+holds uncommitted work. The error names each inner worktree. Remove those first,
+or move them with `git worktree move`, then retry. If the error says that another
+repository may own a folder, do not delete it. Run `kwt doctor` and follow its
+advice. `kwt prune` reports the same case as `nested_worktree`.
 
 Automation can bind removal to the `generation` and tmux endpoint from
 `kwt list --json`. See [`kwt remove`](../reference/cli.md#kwt-remove) for those
@@ -157,11 +171,17 @@ When kwt declines or cannot finish a mutation, it reports a specific outcome:
 - A dirty-worktree stop preserves local edits. Commit, move, or discard them
   before retrying unless you intend to use the force or confirmation path.
 - A live-process stop protects a shell, agent, or tool whose working directory
-  is inside the checkout. Stop the listed PIDs before retrying.
-- An `unreadable` worktree means its `.git` file timed out or failed with a
-  permission or I/O error. Read-only commands keep working for healthy siblings,
+  is inside the checkout. Stop the listed PIDs before retrying. Confirming
+  "discard changes" in the dashboard does not skip this check.
+- An `unreadable` worktree means its `.git` file or its repository timed out or
+  failed with a permission or I/O error. Read-only commands keep working for healthy siblings,
   and mutating commands (`remove`, `prune`, `doctor --fix`) refuse the
   unreadable worktree by name.
+- A worktree missing from `kwt list` can mean another clone's checkout now uses
+  its path. Run `kwt doctor` to confirm it, then `kwt doctor --fix` to remove the
+  stale record. The files at the path are kept. If doctor asks for review
+  instead, follow its advice first, such as moving a checkout out of the worktree
+  that contains it.
 - A contended `kwt-worktree.lock` timeout or cancellation names the holding
   process's PID and command so you can find what is holding the repository lock.
 - `inventory_timeout` means a stalled daemon inventory refresh hit its time

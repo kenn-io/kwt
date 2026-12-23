@@ -235,6 +235,10 @@ func (s *server) handleDeleteHost(w http.ResponseWriter, r *http.Request, hostID
 		return
 	}
 	if err := s.store.Delete(r.Context(), hostID); err != nil {
+		if errors.Is(err, ErrHostNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
 		http.Error(w, "delete fleet host", http.StatusInternalServerError)
 		return
 	}

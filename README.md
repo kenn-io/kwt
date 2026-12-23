@@ -41,7 +41,8 @@ walkthrough. Plain directories work too as
 
 Install kwt's hooks once to record live agent state (`working`, `approval`,
 `input`, or `done`) on tmux panes, Rex panes, and Herdr Core terminals for
-Claude Code, Codex, and Antigravity CLI (`agy`):
+Claude Code, Codex, Antigravity CLI (`agy`), and
+[ten other agents](docs/workflows/agent-workspaces.md#track-agent-status-with-hooks):
 
 ```sh
 kwt agent-hook install --dry-run
@@ -131,11 +132,12 @@ Requirements:
 
 - macOS 13 or newer, Linux, or Windows.
 - Git 2.20 or newer. `kwt doctor`, `kwt land`, and `kwt prune` require Git 2.31 or newer.
-  `kwt pr import` and `kwt exec --temp` require Git 2.42.0 or newer on macOS
-  and Linux, or Git for Windows 2.53.0.windows.3 or newer.
+  Checking out an existing branch with `kwt add`, `kwt pr import`, and
+  `kwt exec --temp` require Git 2.42.0 or newer on macOS and Linux, or Git for
+  Windows 2.53.0.windows.3 or newer.
 - Herdr Core (`hc`) for the optional [Core workspace backend](docs/workflows/agent-workspaces.md#choose-herdr-core)
   and `kwt herdr` terminal commands.
-- tmux 2.1 or newer for the default workspace backend and `kwt tmux`; tmux 3.0 or newer for
+- tmux 2.6 or newer for the default workspace backend and `kwt tmux`; tmux 3.0 or newer for
   `kwt open --pane`, `destroy-unattached` handling, and `kwt session`
   conversation saving; tmux 3.2 or newer for `KWT_TMUX_CLIENT_FEATURES` (3.4 or
   newer for hyperlinks). Worktree commands work without tmux.

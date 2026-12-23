@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -22,7 +24,8 @@ var tmuxKillCmd = &cobra.Command{
 	Short: "Terminate tmux sessions",
 	Long: `Terminate tmux sessions matching the given pattern.
 
-If multiple sessions match the pattern, an interactive selection will be shown.
+A session whose identifier or full name equals the pattern wins over partial
+matches. If multiple sessions match the pattern, an interactive selection will be shown.
 If no pattern is provided, an interactive session selector will be displayed.`,
 	Example: `  # Terminate session matching 'auth'
   kwt tmux kill auth
@@ -109,7 +112,7 @@ func runTmuxKill(cmd *cobra.Command, args []string) error {
 	}
 
 	// Kill selected sessions
-	return killSessions(sessionManager, sessionsToKill)
+	return killSessions(commandContext(cmd), sessionManager, sessionsToKill)
 }
 
 func selectSessionsToKillWithFinder(sessions []*tmux.Session, cfg *models.Config) ([]*tmux.Session, error) {
@@ -130,13 +133,17 @@ func confirmKillSessions(sessions []*tmux.Session) bool {
 	return response == "y" || response == "yes"
 }
 
-func killSessions(sessionManager *tmux.SessionManager, sessions []*tmux.Session) error {
+func killSessions(ctx context.Context, sessionManager *tmux.SessionManager, sessions []*tmux.Session) error {
 	var failedCount int
 
 	for _, session := range sessions {
 		fmt.Printf("Terminating session %s...", formatTmuxSessionLabel(session))
 
-		if err := sessionManager.KillSessionDirect(session); err != nil {
+		if err := killAndForgetSession(ctx, session.SocketName,
+			func() (tmux.SessionInstance, error) { return sessionManager.InspectSession(ctx, session) },
+			func() error { return sessionManager.KillSessionDirect(session) },
+			func(err error) { fmt.Fprintf(os.Stderr, "\nwarning: %v\n", err) },
+		); err != nil {
 			fmt.Printf(" FAILED: %v\n", err)
 			failedCount++
 		} else {

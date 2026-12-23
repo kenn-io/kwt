@@ -15,6 +15,9 @@ import (
 	repositoryurl "go.kenn.io/kwt/internal/url"
 )
 
+// ErrHostNotFound reports that the store has no manifest for a host ID.
+var ErrHostNotFound = errors.New("unknown host ID")
+
 // Store persists fleet manifests and returns the grouped fleet state.
 type Store interface {
 	Put(ctx context.Context, manifest Manifest) error
@@ -76,7 +79,8 @@ func (s *FileStore) Put(ctx context.Context, manifest Manifest) error {
 	return s.write(ctx, file)
 }
 
-// Delete removes a host from the store.
+// Delete removes a host from the store. It returns ErrHostNotFound when the
+// store has nothing recorded for hostID.
 func (s *FileStore) Delete(ctx context.Context, hostID string) error {
 	ctx = storeContext(ctx)
 	if err := ctx.Err(); err != nil {
@@ -116,7 +120,7 @@ func (s *FileStore) Delete(ctx context.Context, hostID string) error {
 	}
 	file.Warnings = warnings
 	if !changed {
-		return nil
+		return fmt.Errorf("%w %q", ErrHostNotFound, hostID)
 	}
 	return s.write(ctx, file)
 }
@@ -398,6 +402,9 @@ func storeContext(ctx context.Context) context.Context {
 }
 
 func hostInfoChanged(left Manifest, right Manifest) bool {
+	if left.Host.MachineID != "" && right.Host.MachineID != "" {
+		return left.Host.MachineID != right.Host.MachineID
+	}
 	return left.Host.Hostname != right.Host.Hostname || left.Host.Platform != right.Host.Platform
 }
 

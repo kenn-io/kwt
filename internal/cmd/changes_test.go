@@ -360,6 +360,36 @@ func TestChangesArgumentFailureUsesSharedJSONEnvelope(t *testing.T) {
 	assert.Equal(t, "kwt changes: invalid_request: expected at most one worktree path\n", stderr.String())
 }
 
+func TestRunChangesRejectsExplicitlyEmptyValues(t *testing.T) {
+	for _, tt := range []struct {
+		flag string
+		args []string
+	}{
+		{args: []string{""}},
+		{flag: "expected-repository"},
+		{flag: "expected-generation"},
+	} {
+		t.Run("empty "+tt.flag, func(t *testing.T) {
+			resetChangesCommand(t)
+			newChangesInspector = func(*cobra.Command) kwt.Inspector {
+				return changesInspectorFunc(func(context.Context, kwt.InspectionRequest) (kwt.InspectionResult, error) {
+					return cleanChangesResult("/worktrees/widget"), nil
+				})
+			}
+			changesCmd.SetOut(&bytes.Buffer{})
+			changesCmd.SetErr(&bytes.Buffer{})
+			if tt.flag != "" {
+				require.NoError(t, changesCmd.Flags().Set(tt.flag, ""))
+				t.Cleanup(func() { changesCmd.Flags().Lookup(tt.flag).Changed = false })
+			}
+
+			err := runChanges(changesCmd, tt.args)
+
+			require.True(t, service.IsCode(err, service.InvalidRequest), "error = %v", err)
+		})
+	}
+}
+
 func TestChangesFlagFailureFindsJSONAfterUnknownFlag(t *testing.T) {
 	resetChangesCommand(t)
 	originalArgs := os.Args

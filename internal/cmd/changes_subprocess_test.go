@@ -218,9 +218,11 @@ func runChangesSubprocessJSON(
 	path string,
 ) kwt.InspectionResult {
 	t.Helper()
-	stdout, stderr, err := runInventoryCommand(
-		t, binary, home, directory, "changes", path, "--json",
-	)
+	args := []string{"changes", "--json"}
+	if path != "" {
+		args = append(args, path)
+	}
+	stdout, stderr, err := runInventoryCommand(t, binary, home, directory, args...)
 	require.NoError(t, err, "stdout=%s stderr=%s", stdout, stderr)
 	var result kwt.InspectionResult
 	require.NoError(t, json.Unmarshal(stdout, &result), "stdout=%s", stdout)

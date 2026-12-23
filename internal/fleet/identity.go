@@ -1,10 +1,16 @@
 package fleet
 
 import (
+	"crypto/rand"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
+	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kwt/internal/config"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 )
 
@@ -29,6 +35,23 @@ func DefaultHostID(hostname func() (string, error)) (string, error) {
 		return "", err
 	}
 	return NormalizeHostID(name)
+}
+
+// MachineID returns the random ID kept in kwt home, creating it on first use.
+// It is empty when kwt home is unusable, because a publish does not need it.
+func MachineID() string {
+	home, err := config.EnsureHome()
+	if err != nil {
+		return ""
+	}
+	path := filepath.Join(home, "machine-id")
+	body, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		// Another kwt can create the file first, so read back the one that won.
+		_ = atomicfile.WriteNew(path, []byte(rand.Text()+"\n"), atomicfile.WithPrivate())
+		body, _ = os.ReadFile(path)
+	}
+	return strings.TrimSpace(string(body))
 }
 
 // NormalizeRepositoryIdentity converts a Git remote URL into a stable project identity.

@@ -836,7 +836,7 @@ preview = false
 	}
 
 	// Call SetGlobal with a new value (writes to isolated HOME, not real user config)
-	if err := SetGlobal("ui.tilde_home", true); err != nil {
+	if err := SetGlobal("ui.tilde_home", "true"); err != nil {
 		t.Fatalf("SetGlobal() error = %v", err)
 	}
 
@@ -897,33 +897,41 @@ func TestRegisterProjectWritesGlobalProjects(t *testing.T) {
 	assert.Equal(t, cfg.Projects[0], persisted[0])
 }
 
-func TestRegisterProjectUpdatesExistingProject(t *testing.T) {
+func TestRegisterProjectUpdatesOnlyTheEntryAtItsPath(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(func() { viper.Reset() })
 
 	t.Setenv("KWT_HOME", t.TempDir())
 	require.NoError(t, Init())
 
-	firstPath := t.TempDir()
-	secondPath := t.TempDir()
-	require.NoError(t, RegisterProject(models.Project{
-		Repository: "github.com/example/kwt",
-		Name:       "kwt",
-		Path:       firstPath,
-	}))
-	require.NoError(t, RegisterProject(models.Project{
-		Repository: "github.com/example/kwt",
-		Name:       "kwt-renamed",
-		Path:       secondPath,
-	}))
-	wantSecondPath, err := filepath.EvalSymlinks(secondPath)
+	const repository = "github.com/example/kwt"
+	missing := filepath.Join(t.TempDir(), "unmounted")
+	firstPath, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
+	secondPath, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	for _, project := range []models.Project{
+		{Repository: repository, Name: "missing", Path: missing},
+		{Repository: repository, Name: "first", Path: firstPath},
+		{Repository: "local/second", Name: "second", Path: secondPath},
+		// The second checkout gains the remote of the other two.
+		{Repository: repository, Name: "renamed", Path: secondPath},
+	} {
+		require.NoError(t, RegisterProject(project))
+	}
 
 	cfg, err := Load()
 	require.NoError(t, err)
-	require.Len(t, cfg.Projects, 1)
-	assert.Equal(t, "kwt-renamed", cfg.Projects[0].Name)
-	assert.Equal(t, wantSecondPath, cfg.Projects[0].Path)
+	require.Len(t, cfg.Projects, 3)
+	for index, want := range []models.Project{
+		{Name: "missing", Path: missing},
+		{Name: "first", Path: firstPath},
+		{Name: "renamed", Path: secondPath},
+	} {
+		assert.Equal(t, want.Name, cfg.Projects[index].Name)
+		assert.Equal(t, want.Path, cfg.Projects[index].Path)
+		assert.Equal(t, repository, cfg.Projects[index].Repository)
+	}
 }
 
 func TestRegisterProjectPreservesUnknownProjectFields(t *testing.T) {
@@ -934,14 +942,13 @@ func TestRegisterProjectPreservesUnknownProjectFields(t *testing.T) {
 	t.Setenv("KWT_HOME", kwtHome)
 	firstPath := t.TempDir()
 	secondPath := t.TempDir()
-	replacementPath := t.TempDir()
 	configPath := filepath.Join(kwtHome, "config.toml")
 	contents := fmt.Sprintf(`[[projects]]
 repository = "github.com/example/widget"
 name = "widget"
 path = %q
 last_touched = "2026-08-01T00:00:00Z"
-future_policy = "retain"
+FuturePolicy = "retain"
 
 [[projects]]
 repository = "github.com/example/other"
@@ -955,20 +962,28 @@ future_policy = "untouched"
 	require.NoError(t, RegisterProject(models.Project{
 		Repository: "github.com/example/widget",
 		Name:       "widget-renamed",
-		Path:       replacementPath,
+		Path:       firstPath,
 	}))
-	wantReplacementPath, err := filepath.EvalSymlinks(replacementPath)
+	wantPath, err := filepath.EvalSymlinks(firstPath)
 	require.NoError(t, err)
 
-	stored, err := readGlobalViper(configPath)
-	require.NoError(t, err)
-	projects, err := rawProjectEntries(stored)
-	require.NoError(t, err)
+	projects := storedProjects(t, configPath)
 	require.Len(t, projects, 2)
-	assert.Equal(t, "retain", projects[0]["future_policy"])
+	assert.Equal(t, "retain", projects[0]["FuturePolicy"])
 	assert.Equal(t, "widget-renamed", projects[0]["name"])
-	assert.Equal(t, wantReplacementPath, projects[0]["path"])
+	assert.Equal(t, wantPath, projects[0]["path"])
 	assert.Equal(t, "untouched", projects[1]["future_policy"])
+}
+
+func storedProjects(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	document, err := parseConfigDocument(data)
+	require.NoError(t, err)
+	projects, err := document.entries("projects")
+	require.NoError(t, err)
+	return projects
 }
 
 func TestRegisterProjectWithIdentityReturnsCommittedFingerprint(t *testing.T) {
@@ -978,7 +993,6 @@ func TestRegisterProjectWithIdentityReturnsCommittedFingerprint(t *testing.T) {
 	kwtHome := t.TempDir()
 	t.Setenv("KWT_HOME", kwtHome)
 	originalPath := t.TempDir()
-	replacementPath := t.TempDir()
 	configPath := filepath.Join(kwtHome, "config.toml")
 	contents := fmt.Sprintf(`[[projects]]
 repository = "github.com/example/widget"
@@ -992,7 +1006,7 @@ future_policy = "retain"
 	receipt, err := RegisterProjectWithIdentity(models.Project{
 		Repository: "github.com/example/widget",
 		Name:       "widget-renamed",
-		Path:       replacementPath,
+		Path:       originalPath,
 	})
 	require.NoError(t, err)
 
@@ -1030,41 +1044,10 @@ future_policy = "retain"
 		Path:       newPath,
 	}))
 
-	stored, err := readGlobalViper(configPath)
-	require.NoError(t, err)
-	projects, err := rawProjectEntries(stored)
-	require.NoError(t, err)
+	projects := storedProjects(t, configPath)
 	require.Len(t, projects, 2)
 	assert.Equal(t, "retain", projects[0]["future_policy"])
 	assert.Equal(t, "github.com/example/new", projects[1]["repository"])
-}
-
-func TestRegisterProjectMatchesCaseInsensitiveRepositoryIdentity(t *testing.T) {
-	viper.Reset()
-	t.Cleanup(func() { viper.Reset() })
-
-	t.Setenv("KWT_HOME", t.TempDir())
-	require.NoError(t, Init())
-
-	firstPath := t.TempDir()
-	secondPath := t.TempDir()
-	require.NoError(t, RegisterProject(models.Project{
-		Repository: "github.com/Acme/Widget",
-		Name:       "widget",
-		Path:       firstPath,
-	}))
-	require.NoError(t, RegisterProject(models.Project{
-		Repository: "github.com/acme/widget",
-		Name:       "widget",
-		Path:       secondPath,
-	}))
-	wantSecondPath, err := filepath.EvalSymlinks(secondPath)
-	require.NoError(t, err)
-
-	cfg, err := Load()
-	require.NoError(t, err)
-	require.Len(t, cfg.Projects, 1)
-	assert.Equal(t, wantSecondPath, cfg.Projects[0].Path)
 }
 
 func TestRegisterProjectUpgradesPathFallbackByPath(t *testing.T) {
@@ -1167,7 +1150,7 @@ func TestSetLocal(t *testing.T) {
 	changeDir(t, tmpDir)
 
 	// Call SetLocal to create local config
-	if err := SetLocal("finder.preview", false); err != nil {
+	if err := SetLocal("finder.preview", "false"); err != nil {
 		t.Fatalf("SetLocal() error = %v", err)
 	}
 
@@ -1587,8 +1570,8 @@ func TestMergeLocalConfigTracksSanitizationProvenanceSeparately(t *testing.T) {
 }
 
 func TestDefaultLayoutsConfig(t *testing.T) {
-	// Isolate HOME so Init() reads and writes a throwaway config dir,
-	// never the real ~/.config/kwt (Init calls viper.SafeWriteConfig).
+	// Isolate HOME so Init() reads a throwaway config dir,
+	// never the real ~/.config/kwt.
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 	t.Setenv("KWT_HOME", "")
@@ -1625,28 +1608,19 @@ func TestDefaultLayoutsConfig(t *testing.T) {
 		assert.Equal(t, arrange, p.Arrange, "preset %q arrange", name)
 		assert.Equal(t, wantPanes, p.Panes, "preset %q panes", name)
 	}
-
-	data, err := os.ReadFile(filepath.Join(tmpDir, ".config", "kwt", "config.toml"))
-	require.NoError(t, err)
-	text := string(data)
-	assert.Contains(t, text, "template = \"{{.FullPath}}/{{.Branch}}\"")
-	assert.Contains(t, text, "[agents]")
-	assert.Contains(t, text, "codex = \"codex\"")
-	assert.Contains(t, text, "claude = \"claude\"")
-	assert.NotContains(t, text, "dangerously-bypass-approvals-and-sandbox")
-	assert.NotContains(t, text, "dangerously-skip-permissions")
-	assert.Contains(t, text, "[[layouts.presets]]")
-	assert.Contains(t, text, "panes = [\"agent:codex\", \"agent:claude\", \"agent:roborev\", \"\"]")
+	assert.NoFileExists(t, filepath.Join(tmpDir, ".config", "kwt", "config.toml"))
 }
 
 func TestInitBackfillsWorkspaceConfigIntoExistingConfig(t *testing.T) {
 	kwtHome := t.TempDir()
 	t.Setenv("KWT_HOME", kwtHome)
-	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(`
+	contents := `
+# mine
 [worktree]
 basedir = "~/worktrees"
 auto_mkdir = true
-`), 0o600))
+`
+	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(contents), 0o600))
 
 	viper.Reset()
 	t.Cleanup(viper.Reset)
@@ -1663,18 +1637,13 @@ auto_mkdir = true
 
 	data, err := os.ReadFile(filepath.Join(kwtHome, "config.toml"))
 	require.NoError(t, err)
-	text := string(data)
-	assert.Contains(t, text, "[agents]")
-	assert.NotContains(t, text, "[[layouts.presets]]")
-	assert.Contains(t, text, "codex")
-	assert.NotContains(t, text, "dangerously-bypass-approvals-and-sandbox")
-	assert.NotContains(t, text, "dangerously-skip-permissions")
+	assert.Equal(t, contents, string(data), "loading must not write the file")
 }
 
 func TestInitRepairsStringEncodedEmptyProjectRegistry(t *testing.T) {
 	kwtHome := t.TempDir()
 	t.Setenv("KWT_HOME", kwtHome)
-	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(`
+	contents := `
 projects = '[]'
 
 [agents]
@@ -1690,7 +1659,8 @@ template = "{{.FullPath}}/{{.Branch}}"
 
 [custom]
 sentinel = "preserved"
-`), 0o600))
+`
+	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(contents), 0o600))
 
 	viper.Reset()
 	t.Cleanup(viper.Reset)
@@ -1699,16 +1669,9 @@ sentinel = "preserved"
 	cfg, err := Load()
 	require.NoError(t, err)
 	assert.Empty(t, cfg.Projects)
-	stored, err := readGlobalViper(filepath.Join(kwtHome, "config.toml"))
+	data, err := os.ReadFile(filepath.Join(kwtHome, "config.toml"))
 	require.NoError(t, err)
-	assert.IsType(t, []any{}, stored.Get("projects"))
-	assert.Equal(t, "preserved", stored.GetString("custom.sentinel"))
-	projects, err := rawProjectEntries(stored)
-	require.NoError(t, err)
-	assert.Empty(t, projects)
-	migrated, err := backfillWorkspaceConfig(filepath.Join(kwtHome, "config.toml"))
-	require.NoError(t, err)
-	assert.False(t, migrated)
+	assert.Equal(t, contents, string(data), "loading must not write the file")
 }
 
 func TestInitDoesNotRepairOtherMalformedProjectRegistries(t *testing.T) {
@@ -1761,14 +1724,15 @@ panes = [""]
 func TestInitMigratesLegacyDefaultNamingTemplate(t *testing.T) {
 	kwtHome := t.TempDir()
 	t.Setenv("KWT_HOME", kwtHome)
-	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(`
+	contents := `
 [worktree]
 basedir = "~/worktrees"
 auto_mkdir = true
 
 [naming]
 template = "{{.Host}}/{{.Owner}}/{{.Repository}}/{{.Branch}}"
-`), 0o600))
+`
+	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(contents), 0o600))
 
 	viper.Reset()
 	t.Cleanup(viper.Reset)
@@ -1780,9 +1744,7 @@ template = "{{.Host}}/{{.Owner}}/{{.Repository}}/{{.Branch}}"
 
 	data, err := os.ReadFile(filepath.Join(kwtHome, "config.toml"))
 	require.NoError(t, err)
-	text := string(data)
-	assert.Contains(t, text, DefaultNamingTemplate)
-	assert.NotContains(t, text, legacyDefaultNamingTemplate)
+	assert.Equal(t, contents, string(data), "loading must not write the file")
 }
 
 func TestInitIsGlobalOnly(t *testing.T) {
@@ -1955,6 +1917,32 @@ func TestLoadForTargetResolvesRelativePathsAgainstSelectedRepository(t *testing.
 	assert.Equal(t, filepath.Join(resolvedTarget, "repo-worktrees"), cfg.RepositorySettings[0].BaseDir)
 }
 
+func TestLoadKeepsGlobalRepositoryBaseDirRelative(t *testing.T) {
+	kwtHome := t.TempDir()
+	t.Setenv("KWT_HOME", kwtHome)
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	require.NoError(t, os.WriteFile(
+		filepath.Join(kwtHome, "config.toml"),
+		[]byte("[[repository_settings]]\nrepository = '**'\nbasedir = './worktrees'\n"),
+		0o600,
+	))
+	require.NoError(t, Init())
+	changeDir(t, t.TempDir())
+
+	loaded, err := Load()
+	require.NoError(t, err)
+	snapshot, err := LoadGlobalSnapshot()
+	require.NoError(t, err)
+	target, err := LoadForTargetFrom(snapshot.Config, t.TempDir(), false)
+	require.NoError(t, err)
+
+	for _, cfg := range []*models.Config{loaded, snapshot.Config, target} {
+		require.Len(t, cfg.RepositorySettings, 1)
+		assert.Equal(t, "./worktrees", cfg.RepositorySettings[0].BaseDir)
+	}
+}
+
 func TestLoadForTargetRejectsEmptyRepositoryLocalBaseDir(t *testing.T) {
 	kwtHome := t.TempDir()
 	t.Setenv("KWT_HOME", kwtHome)
@@ -2065,6 +2053,35 @@ template = '{{printf "%c%s" 36 "KWT_GITHUB_TOKEN"}}/{{.Branch}}'
 	require.NoError(t, err)
 	assert.True(t, cfg.Naming.TemplateRepositoryLocal)
 	assert.False(t, cfg.Naming.SanitizeCharsRepositoryLocal)
+}
+
+func TestLoadForTargetMergesLiteralSanitizeRules(t *testing.T) {
+	kwtHome := t.TempDir()
+	target := t.TempDir()
+	t.Setenv("KWT_HOME", kwtHome)
+	t.Setenv("KWT_TEST_LARGE", "large")
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(`[naming.sanitize_chars]
+"." = "-dot-"
+"/" = "-"
+"X" = "$KWT_TEST_LARGE"
+"x" = "small"
+`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(target, ".kwt.toml"), []byte(`[naming.sanitize_chars]
+"/" = "_"
+"..." = "-dots-"
+`), 0o600))
+	_, err := TrustTargetConfig(DefaultTrustStorePath(), target, nil)
+	require.NoError(t, err)
+	require.NoError(t, Init())
+
+	cfg, err := LoadForTarget(target, false)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{
+		".": "-dot-", "/": "_", "X": "large", "x": "small", "...": "-dots-",
+	}, cfg.Naming.SanitizeChars)
 }
 
 func TestLoadForTargetMergesEquivalentGlobalAndLocalRepositoryPaths(t *testing.T) {

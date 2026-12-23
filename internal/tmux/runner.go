@@ -690,6 +690,14 @@ func (r *WorkspaceRunner) createWith(
 	createCmd := append(BuildSessionCreateCommand(session, worktreeDir),
 		";", "set-option", "-t", "="+session+":", CreationTokenOption, token)
 	createCmd = append(createCmd, holdWorkspaceLifetime(session, executable)...)
+	// tmux starts a session in the home directory when its folder is
+	// missing, and the layout's agent would run there. Check as late as
+	// possible: the folder can go after the caller looked.
+	if info, err := os.Stat(worktreeDir); err != nil {
+		return fmt.Errorf("workspace folder is unavailable: %w", err)
+	} else if !info.IsDir() {
+		return fmt.Errorf("workspace path %s is not a folder", worktreeDir)
+	}
 	firstPane, err := r.tmux.RunCommandOutputContext(ctx, createCmd...)
 	if err != nil {
 		return r.removeOwnedSession(ctx, session, token, wrapTmuxErr(createCmd, err))
