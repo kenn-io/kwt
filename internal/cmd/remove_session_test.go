@@ -51,3 +51,19 @@ func TestRemoveForceStopsOnlyRemovedWorktreeSession(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoveGlobalPrimaryPathKeepsSimilarWorktree(t *testing.T) {
+	resetFleetCommandDeps(t)
+	resetRemoveCommandFlags(t)
+	repoPath := newTUITestRepo(t)
+	baseDir := repoPath + "-worktrees" // The scan of baseDir does not list repoPath.
+	initCommandTestConfig(t, baseDir)
+	linked := filepath.Join(baseDir, "topic")
+	runTUITestGit(t, repoPath, "worktree", "add", "-b", "topic", linked)
+	removeForce, removeGlobal = true, true
+
+	cmd, _, _ := fleetTestCommand()
+
+	require.Error(t, runRemove(cmd, []string{repoPath}))
+	assert.DirExists(t, linked)
+}

@@ -595,11 +595,16 @@ func probeGlobalLinkedWorktree(ctx context.Context, path string, mode globalScan
 // from repository-local inventory can therefore establish that workspace even
 // when the linked worktree lives elsewhere.
 func DiscoverWorktree(path string, projects []models.Project) (*GlobalWorktreeEntry, error) {
+	return DiscoverWorktreeContext(context.Background(), path, projects)
+}
+
+// DiscoverWorktreeContext is DiscoverWorktree with the caller's context.
+func DiscoverWorktreeContext(ctx context.Context, path string, projects []models.Project) (*GlobalWorktreeEntry, error) {
 	expanded, err := utils.ExpandPath(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to expand worktree path: %w", err)
 	}
-	repositoryGit := git.New(expanded)
+	repositoryGit := git.NewWithContext(ctx, expanded)
 	root, err := repositoryGit.GetRepositoryPath()
 	if err != nil {
 		return nil, fmt.Errorf("failed to find worktree root: %w", err)
@@ -607,7 +612,7 @@ func DiscoverWorktree(path string, projects []models.Project) (*GlobalWorktreeEn
 	if utils.PathKey(root) != utils.PathKey(expanded) {
 		return nil, fmt.Errorf("path is not a worktree root")
 	}
-	entry, err := extractWorktreeInfo(root, projects)
+	entry, err := extractWorktreeInfo(ctx, root, projects)
 	if err != nil {
 		return nil, err
 	}
@@ -834,13 +839,13 @@ func snapshotCandidateWorktrees(
 }
 
 // extractWorktreeInfo extracts worktree information from a worktree directory.
-func extractWorktreeInfo(worktreePath string, projects []models.Project) (*GlobalWorktreeEntry, error) {
-	repositoryGit := git.New(worktreePath)
-	repo, err := repositoryGit.WorktreeRepository(context.Background(), nil)
+func extractWorktreeInfo(ctx context.Context, worktreePath string, projects []models.Project) (*GlobalWorktreeEntry, error) {
+	repositoryGit := git.NewWithContext(ctx, worktreePath)
+	repo, err := repositoryGit.WorktreeRepository(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	listed, err := repo.List(context.Background(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	listed, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	worktrees := models.WorktreeModels(listed)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list repository worktrees: %w", err)
@@ -856,7 +861,7 @@ func extractWorktreeInfo(worktreePath string, projects []models.Project) (*Globa
 	if snapshot == nil {
 		return nil, fmt.Errorf("worktree disappeared during discovery")
 	}
-	return extractWorktreeInfoFromSnapshot(context.Background(), worktreePath, projects, *snapshot)
+	return extractWorktreeInfoFromSnapshot(ctx, worktreePath, projects, *snapshot)
 }
 
 func extractWorktreeInfoFromSnapshot(

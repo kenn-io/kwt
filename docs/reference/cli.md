@@ -1432,14 +1432,16 @@ sessions keep running. If the session cannot be stopped, kwt says so and exits
 workspace; it refuses instead.
 
 A worktree with initialized submodules needs `--force`, because Git does not
-remove it otherwise. The refusal prints the `kwt remove -f` command. Git does
-not check such a worktree for local changes first, so look before you use it.
+remove it otherwise. The refusal prints a `kwt remove -g -f <path>` command that
+works from any directory. Git does not check such a worktree for local changes
+first, so look before you use it.
 
 `--dry-run` shows the reason under a worktree that removal would refuse even
 with `--force`, such as one that Git has locked. It does not check for local
 changes or running processes. `--force-delete-branch` without `-b` is an error,
 and nothing is removed. A pattern that matches only the primary checkout is also
-an error, because kwt never removes that checkout.
+an error, because kwt never removes that checkout. With `-g`, the absolute path
+of a checkout selects exactly that checkout, even outside the base directory.
 
 Automation that has confirmed terminal-session state can add
 `--if-session-name` with `--if-session-absent`.

@@ -7,6 +7,7 @@ import (
 	pathpkg "path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -398,7 +399,7 @@ func removeGlobalWorktree(
 	conditions removalConditions,
 	sessions *[]removedWorktree,
 ) (int, error) {
-	entries, err := discovery.DiscoverGlobalWorktreesContext(commandContext, ctx.Config.Worktree.BaseDir, ctx.Config.Projects)
+	entries, err := globalRemovalCandidates(commandContext, ctx.Config, args)
 	if err != nil {
 		return 0, fmt.Errorf("failed to discover worktrees: %w", err)
 	}
@@ -422,9 +423,14 @@ func removeGlobalWorktree(
 	var toRemove []*discovery.GlobalWorktreeEntry
 
 	if len(args) > 0 {
-		matches := matchGlobalRemovalEntries(nonMainEntries, args[0])
-		if primary := matchGlobalRemovalEntries(entries, args[0]); len(matches) == 0 && len(primary) > 0 {
-			return 0, primaryCheckoutRemovalError(args[0], primary[0].Path)
+		// Match before dropping primary checkouts, so that naming one never
+		// selects a linked worktree with a similar path.
+		allMatches := matchGlobalRemovalEntries(entries, args[0])
+		matches := slices.DeleteFunc(slices.Clone(allMatches), func(entry *discovery.GlobalWorktreeEntry) bool {
+			return entry.IsMain
+		})
+		if len(allMatches) > 0 && len(matches) == 0 {
+			return 0, primaryCheckoutRemovalError(args[0], allMatches[0].Path)
 		}
 
 		if len(matches) == 0 {
@@ -603,6 +609,22 @@ func matchGlobalRemovalEntries(
 		}
 	}
 	return matches
+}
+
+// globalRemovalCandidates lists the worktrees a global removal can choose from.
+// An absolute path names one checkout, even outside the base directory, so it is
+// resolved directly instead of being compared with similar paths.
+func globalRemovalCandidates(
+	ctx context.Context,
+	cfg *models.Config,
+	args []string,
+) ([]*discovery.GlobalWorktreeEntry, error) {
+	if len(args) > 0 && filepath.IsAbs(args[0]) {
+		if entry, err := discovery.DiscoverWorktreeContext(ctx, args[0], cfg.Projects); err == nil {
+			return []*discovery.GlobalWorktreeEntry{entry}, nil
+		}
+	}
+	return discovery.DiscoverGlobalWorktreesContext(ctx, cfg.Worktree.BaseDir, cfg.Projects)
 }
 
 func globalRemovalPathKey(rawPath string) (string, bool) {

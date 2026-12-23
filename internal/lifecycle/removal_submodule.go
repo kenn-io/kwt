@@ -14,15 +14,12 @@ func isSubmoduleRefusal(err error) bool {
 
 // submoduleRemovalMessage names the command that removes a worktree with
 // initialized submodules. Git refuses those before it checks for local changes,
-// so the message warns about them. It is short because the dashboard cuts long
-// lines.
+// so the message warns about them. The command uses -g and the path because it
+// may be run from another repository that has a branch with the same name.
 func submoduleRemovalMessage(result RemovalResult) string {
-	target := result.Branch
-	if target == "" || target == "HEAD" {
-		target = result.Path
+	path := result.Path
+	if !plainShellWord.MatchString(path) {
+		path = "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 	}
-	if !plainShellWord.MatchString(target) {
-		target = "'" + strings.ReplaceAll(target, "'", `'\''`) + "'"
-	}
-	return "worktree has submodules; delete it and any local changes with: kwt remove -f " + target
+	return "worktree has submodules; delete it and any local changes with: kwt remove -g -f " + path
 }
