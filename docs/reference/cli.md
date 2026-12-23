@@ -23,12 +23,12 @@ Git 2.31 or newer:
 maintenance inventory relies on `git worktree list --expire`, and structural
 repair uses `git worktree repair`. `kwt land` also requires Git 2.31 or newer
 for registration verification.
-Workspace attachment requires tmux 2.1 or newer. `kwt open --pane`,
+Workspace attachment requires tmux 2.6 or newer. `kwt open --pane`,
 `destroy-unattached` handling, and `kwt session` conversation saving require
 tmux 3.0 or newer. `KWT_TMUX_CLIENT_FEATURES` requires tmux 3.2 or newer (3.4
 or newer for hyperlinks). kwt identifies the current client's server with tmux's
 `#{pid}` format without a separate version preflight. A non-numeric PID response
-blocks attachment with tmux 2.1 guidance. Other PID lookup failures report the
+blocks attachment with tmux 2.6 guidance. Other PID lookup failures report the
 underlying tmux error.
 
 | Command          | Purpose                                                                          |
@@ -475,7 +475,8 @@ private projection file on release or expiry.
 The daemon expires a lease after thirty seconds without a successful touch.
 Release and expiry cleanup are bounded; a timed-out cleanup retains the lease
 for a later retry instead of releasing its daemon reservation.
-After final release, `ssh.idle_timeout` controls how long a non-agent-forwarding
+A master runs in the kwt home directory, so it does not keep your worktree in
+use. After final release, `ssh.idle_timeout` controls how long a non-agent-forwarding
 master remains warm. Agent-forwarding masters disconnect immediately. Daemon
 replacement reports its active lease count, waits through
 `daemon.replacement_grace`, then invalidates remaining leases and terminates
@@ -524,7 +525,8 @@ When `kwt add -b` creates a branch, it fetches `origin` and starts from its
 default branch. The fetch does not change your `FETCH_HEAD` or import tags. If
 no `origin` is configured, or the fetch fails or takes longer than two minutes,
 kwt starts from local `main`, then `master`, then the branch checked out in the
-primary worktree. After a failed fetch, `kwt add` prints one line to stderr with
+primary worktree. Kwt does not fetch a remote with another name in place of
+`origin`. After a failed fetch, `kwt add` prints one line to stderr with
 the reason and the branch it used; the dashboard falls back without a message.
 If the branch name already exists or conflicts with an existing branch, creation
 stops before fetching.
@@ -555,6 +557,11 @@ changes outside the sparse area from the new worktree without a message.
 Submodule changes are not supported. You cannot combine `--take` with `--from`
 or `-i`. If kwt cannot establish checkout identity, it keeps the worktree
 without applying the selection or running setup.
+
+Commands that create, open, or register worktrees take turns within one project,
+and `kwt add` keeps its turn until repository setup ends. A command that has to
+wait prints one line to stderr naming the project. Other projects are not held
+up.
 
 `kwt add <branch>` checks out an existing local branch. Use
 `kwt add --from <remote-ref> <branch>` when a remote candidate must become a
@@ -662,6 +669,14 @@ and guarded opens (`--expected-*`) skip interactive `.kwt.toml` trust prompts
 while still honoring already-trusted target configs, keeping automation
 noninteractive and supporting both plain directories and linked worktrees stored
 outside that base.
+With `--json`, a failed open prints the same `error` object to stdout as
+[`kwt changes`](#kwt-changes) and exits 1. Its `code` is
+`registration_changed` when the workspace no longer matches the `--expected-*`
+flags, `not_found` when the path is missing or is no workspace,
+`invalid_request` when the arguments are wrong, including an unknown layout,
+and `internal` for most other failures.
+Opening a registered directory whose folder is missing attaches to its session
+if that is still running, and otherwise fails.
 Protected pull-request imports remain restricted to `kwt pr attach`.
 
 With tmux 3.0 or newer, a new workspace stays alive through setup even when tmux has
@@ -713,7 +728,11 @@ absolute `path`, effective `session_name`, and boolean `session_live`. An empty
 registry emits `[]` with no table prose. When a workspace was renamed while its
 session remained live, `session_name` reports that matching live session so
 clients can attach to it; otherwise it reports the canonical name kwt will use
-when establishing the session. Core records also carry the separate
+when establishing the session. When a session has that name but kwt cannot use
+it, for example because another tool created it without
+[identity markers](#attaching-from-other-tools), `session_error` says why and
+`session_live` is `false`; the table shows `error` and prints the reason on
+stderr. Other workspaces are still listed. Core records also carry the separate
 `workspace_runtime`, `workspace_address`, and `workspace_created_ms` fields,
 and report `tmux_attach_mode: "none"`. A workspace with a `.kwt.toml` carries
 `config_trust`; see [Repository config trust](configuration.md#repository-config-trust).
@@ -749,6 +768,15 @@ warns on stderr while keeping healthy sibling output valid on stdout,
 worktrees by name while still handling healthy siblings, and
 `kwt prune --merged` fails closed when an unreadable directory under `BaseDir`
 could hold a competing backlink.
+
+When another repository's checkout has taken over the path of a registered
+worktree, such as a second clone that shares the same worktree directory, the
+listing leaves that entry out and keeps the healthy worktrees. Commands in the
+first repository cannot select the checkout by name. `kwt doctor` reports the
+stale record as `replaced_worktree_registration`. When the `.git` file names
+another repository that does not record this path, the file can simply be damaged.
+The listing then fails, and `kwt doctor` keeps the record for manual review.
+
 Core entries additionally report `workspace_runtime: "herdr-core"`,
 `workspace_address`, and `workspace_created_ms`; they omit `tmux_socket_name`
 and report `tmux_attach_mode: "none"`, or `"protected"` for an imported pull
@@ -1017,8 +1045,23 @@ sessions remain distinguishable; JSON includes `tmux_socket_name` and
 `tmux_attach_mode`. New standalone sessions are created only on the dedicated
 server. Attach and kill retain the selected endpoint rather than inferring it
 from the session name.
-`kwt tmux run --context` rejects `wt` and `workspace`, which are reserved for
-managed worktree and directory-workspace session names.
+
+`kwt tmux run "command"` starts the command in the background and prints how to
+attach. Pass `--no-detach` to attach immediately, which needs a terminal. When
+the command ends, its session stays with the output and exit status until you
+run `kwt tmux kill`. Pass `--auto-cleanup` to remove the session instead.
+`kwt session snapshot` leaves finished sessions out. A folder whose path
+contains `#[` is refused, because tmux cannot start there.
+`--context` rejects `wt` and `workspace`, which are reserved for managed
+worktree and directory-workspace session names.
+
+`kwt tmux attach` and `kwt tmux kill` accept a session name, the `--id` given to
+`kwt tmux run`, the `context/id` that `kwt tmux list` prints, or part of a name.
+An exact match wins over partial matches. If several sessions still match, a
+picker opens.
+
+`kwt tmux list --watch` refreshes the table until you press Ctrl+C. It cannot be
+combined with `--json` or `--csv`.
 
 `kwt tmux kill` asks for confirmation before terminating selected sessions.
 Pass `--yes` to skip confirmation; `--force` remains supported as a compatible
@@ -1344,12 +1387,15 @@ for a kwt worktree session, and `state` (`pending`, `creating`, or
   runs that agent's configured command again.
 - **Worktree and directory workspace sessions** are created through
   `kwt open`'s path, so they keep kwt's environment cleanup and workspace
-  markers. Opening one with `kwt open` also restores its saved session when
-  the path and session name still match, and for a worktree, the checkout.
+  markers. Opening one with `kwt open` also restores its saved session. A
+  worktree matches by its path and checkout, so switching or renaming its
+  branch does not matter; the session comes back under the current branch's
+  name, reported in `live`. A directory must still be registered under the
+  same name.
   `--layout` or `--select-layout` opens the chosen layout instead. When kwt
   cannot read the server to tell whether a saved session applies, `kwt open`
   fails rather than reuse the saved session's name. A
-  worktree whose path now holds another checkout, or a directory that is no
+  worktree whose path now holds another checkout or none, or a directory that is no
   longer registered under the same name, is skipped as `worktree changed`.
 - **Pull-request workspaces** are never saved, and no program starts in a
   pull-request checkout, including one moved to another path. While kwt
@@ -1360,7 +1406,9 @@ for a kwt worktree session, and `state` (`pending`, `creating`, or
 - **Saved sessions that share a name** are all kept, for example a session
   saved before a reboot and a fresh one that took its name afterward.
   `restore` and `kwt open` take the one saved last and skip the others as
-  `a newer saved session has this name`. Restore an older one by ID once the
+  `a newer saved session has this name`. Sessions one worktree saved on
+  different branches are treated the same way, and the older ones are skipped
+  as `a newer saved session has this worktree`. Restore an older one by ID once the
   name is free, or dismiss it.
 
 Each restored pane starts tmux's `default-shell` as a login shell, never
@@ -1378,7 +1426,8 @@ reported as `already restored`. A restored entry stays saved until a save
 records the restored session, so losing the server again before then leaves
 it restorable.
 
-`dismiss` deletes saved entries without restoring them. Front ends run
+`dismiss` deletes saved entries without restoring them. A session closed with
+`kwt tmux kill` or `K` in the dashboard is not offered for restore. Front ends run
 `forget` after they kill a session on purpose, so it is not offered for
 restore. The server PID and `#{session_created}` time keep a reused session ID
 from matching another session. `--socket-name NAME` names the socket as
@@ -1440,7 +1489,9 @@ Known limits:
   server is skipped as `worktree changed`, because kwt opens workspace
   sessions on its own server.
 - A workspace session whose working directory was changed with
-  `tmux attach-session -c` is also skipped as `worktree changed`.
+  `tmux attach-session -c` is also skipped as `worktree changed`. Opening its
+  workspace with `kwt open` still restores it, unless a session that was not
+  moved is saved for that workspace too.
 - kwt does not replay a `CLAUDE_CONFIG_DIR` or `CODEX_HOME` that was set for
   one launch. A conversation started that way does not resume.
 - A restore that kwt was killed in the middle of leaves a half-built session.
@@ -1475,15 +1526,19 @@ cross-process mutation lock. It also performs generation-safe registry cleanup.
 Immediately before removal, it rejects a worktree used as the current working
 directory of a visible live process, including a process whose working
 directory is nested inside the worktree. The conflict lists the process IDs to
-stop. If the operating system refuses working-directory inspection for a live
-process owned by the current user, removal also fails closed with that PID.
+stop. If the worktree's kwt session is open, the error also gives the command
+that closes it. If the operating system refuses
+working-directory inspection for a live process whose effective user is the
+current user, removal also fails closed with that PID.
 Git then refuses a dirty worktree. Untracked files count as dirty even when
 `status.showUntrackedFiles` is `no`.
 `--force` bypasses both process checks and Git's dirty-worktree refusal.
 Removal also refuses, even with `--force`, when another registered worktree of
 the same repository lies inside the one being removed, and names it. Remove the
-nested worktree first, or move it with `git worktree move`. A nested
-registration whose folder is already gone does not block removal.
+nested worktree first, or move it with `git worktree move`. If another repository
+owns the inner folder, or kwt cannot confirm its owner, the refusal points to
+`kwt doctor`. Do not remove that folder. A nested registration whose folder is
+already gone does not block removal.
 The CLI and TUI retain selection, output, fleet publication, and tmux-session
 cleanup; stale inventory alone never authorizes deletion.
 `-b` deletes the branch when Git considers it merged. It also deletes a branch
@@ -1496,6 +1551,29 @@ worktrees that contain them, attempts each one, and prints each failure as it
 happens. It exits `1` if any selected worktree was refused or not
 fully removed, including a removed worktree whose `-b` branch deletion failed
 and an indeterminate removal outcome.
+
+`--force` also stops the worktree's own kwt session after the removal,
+including the private session of an imported pull request. Other
+sessions keep running. If the session cannot be stopped, kwt says so and exits
+`1`; the worktree is still removed. Removal does not stop a live Herdr Core
+workspace; it refuses instead.
+
+A worktree with initialized submodules needs `--force`, because Git does not
+remove it otherwise. The refusal prints a `kwt remove -g -f <path>` command that
+works from any directory. Git does not check such a worktree for local changes
+first, so look before you use it.
+
+`--dry-run` shows the reason under a worktree that removal would refuse even
+with `--force`, such as one that Git has locked. It does not check for local
+changes or running processes. `--force-delete-branch` without `-b` is an error,
+and nothing is removed. A pattern that matches only the primary checkout is also
+an error, because kwt never removes that checkout.
+
+An absolute path selects exactly the checkout at that path, or fails and removes
+nothing. It never matches a similar path. With `-g`, the checkout can be outside
+the base directory. To remove a worktree whose folder is already gone but which
+Git still lists, pass its path without `-g` inside its repository.
+
 Automation that has confirmed terminal-session state can add
 `--if-session-name` with `--if-session-absent`.
 `--if-session-socket-directory` selects an explicit `TMUX_TMPDIR`.
@@ -1596,6 +1674,19 @@ when a full scan of the repository's worktree metadata finds exactly one
 reverse backlink to that path. Registry entries are not reported or changed
 while their creator still holds the path lock. Tokens abandoned after a creator
 exits are inspected and cleaned only after doctor acquires that same lock.
+When another repository's checkout is at a recorded worktree path, `--fix`
+removes only this repository's administrative record for that path. The files at
+the path, the other repository, and the branch are kept. The record needs manual
+review when the worktree is locked, the path is a symbolic link, or a known
+checkout elsewhere still uses the record. It also stays when the path is inside
+another worktree of this repository, because `kwt remove` needs the record to
+refuse deleting the files inside. Move that checkout out first, then rerun
+doctor. A record with staged changes, or with a detached commit that no branch,
+tag, or remote ref contains, stays too, because the original worktree may have
+been moved where kwt cannot find it. So does every record in a repository that
+uses the reftable format, which kwt cannot lock against Git. While any such
+record remains, doctor also reports the repository's outdated backlinks as
+needing review.
 Doctor groups registry paths by canonical filesystem identity. Equivalent
 aliases for one live worktree appear under **Duplicate registry paths**, and `--fix`
 atomically collapses the unchanged group to the path spelling recorded by Git.
@@ -1820,7 +1911,9 @@ the `.bare/` control directory from worktree inventory. Repeating the command
 updates the existing entry rather than adding a duplicate. If two entries already
 use the same path, the command fails without changing either. Registration changes
 serialize with protected project operations across both the old and new
-repository identities.
+repository identities. If the repository has remotes but none called `origin`,
+registration succeeds and prints a warning on stderr that kwt needs one. Rename
+the remote, then run `kwt projects add <path>` again to update the identity.
 
 Machine callers use `kwt projects remove <exact-registered-path>
 --expected-repository <identity> --expected-registration <fingerprint> --json`
@@ -1931,8 +2024,8 @@ path, branch, and repository identity.
 
 ### Repository identity fallback
 
-A repository's `repository` slug is derived from its origin remote
-(`host/owner/name`). A repository with no usable remote instead gets a
+A repository's `repository` slug is derived from its remote called `origin`
+(`host/owner/name`). A repository without a usable `origin` instead gets a
 deterministic path-based fallback of the form `local/<absolute-path>` (path
 separators normalized to `/`). Every surface that reports repository identity,
 including `kwt list --json`, `kwt list -g --json` discovery, and
@@ -2032,8 +2125,12 @@ pane applications resolving tmux's own `TERM`.
 kwt applies this bootstrap when it _creates_ a session. A session that some
 other tool created, for example with `tmux new-session -A -s <session_name>`,
 which attaches if the session exists or creates it bare, starts
-without the `default-command` and remove-markers, so its windows do not
-match kwt's until repaired.
+without the `default-command`, remove-markers, and identity markers. kwt
+refuses to open a session without identity markers, because it cannot tell
+which workspace the session belongs to.
+
+The simplest way to create a session kwt accepts is
+`kwt open <path> --start-session --json`.
 
 Two rules keep external tools consistent with kwt:
 
@@ -2056,11 +2153,26 @@ Two rules keep external tools consistent with kwt:
   inert direct-argv placeholder, install the markers, resolve the session's
   `default-shell`, and respawn that pane with the resolved shell and `-l`.
 
-kwt is also self-healing here: the next time it attaches to a session it finds
-already running, it re-applies the safe bootstrap subset (`default-command`
-plus the remove-markers, never construction or pane commands), so a session
-another tool created bare converges on consistent behavior for windows opened
-after that attach.
+  Then set the identity markers, which are tmux session options:
+
+  - `@kwt-workspace-id`: the lowercase hex SHA-256 of the workspace's absolute
+    path with symlinks resolved and no trailing newline.
+  - `@kwt-workspace-generation`: the worktree's `generation` from
+    `kwt list --json`. Leave it unset for a directory workspace.
+
+  ```sh
+  id=$(printf %s "$path" | sha256sum | cut -d ' ' -f 1)
+  env -u TMUX_TMPDIR tmux -L kwt set-option -t "=$session_name:" @kwt-workspace-id "$id"
+  env -u TMUX_TMPDIR tmux -L kwt set-option -t "=$session_name:" @kwt-workspace-generation "$generation"
+  ```
+
+  You can set the same options on a session that is already running, so you do
+  not have to end it to open it with kwt. Only do this for a session that
+  belongs to that workspace.
+
+When kwt opens a running session that has these markers, it re-applies
+`default-command` and the remove-markers for windows opened afterward. It never
+adds missing identity markers.
 
 The canonical endpoint ignores ambient `TMUX_TMPDIR`; this is why the manual
 commands above explicitly unset it. A remote client must follow the same rule

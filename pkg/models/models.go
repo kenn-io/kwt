@@ -248,9 +248,13 @@ const (
 )
 
 // WorktreeModels projects Git inventory into the application's display model.
+// It leaves out checkouts that another repository now owns.
 func WorktreeModels(entries []shared.Entry) []Worktree {
 	result := make([]Worktree, 0, len(entries))
 	for _, e := range entries {
+		if e.StaleGitDir != "" {
+			continue
+		}
 		result = append(result, Worktree{
 			Path: e.Path, Branch: e.Branch, CommitHash: e.Head, IsMain: e.IsMain,
 			Prunable: e.Prunable, CreatedAt: e.CreatedAt, Generation: e.Generation,

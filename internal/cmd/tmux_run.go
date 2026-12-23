@@ -18,7 +18,7 @@ var (
 	tmuxRunWorktree    string
 	tmuxRunIdentifier  string
 	tmuxRunContext     string
-	tmuxRunDetach      bool
+	tmuxRunAttach      bool
 	tmuxRunAutoCleanup bool
 )
 
@@ -30,9 +30,10 @@ var tmuxRunCmd = &cobra.Command{
 	Long: `Run command in a new tmux session with persistence and monitoring.
 
 Creates a new tmux session and executes the specified command within it.
-By default, the session persists after command completion (tmux native behavior).
-The session can be detached, monitored, and attached to later.`,
-	Example: `  # Run command (session persists after completion)
+The command runs in the background; use --no-detach to attach to it immediately.
+When the command ends, its session stays with the output and exit status until
+you close it with 'kwt tmux kill'. Use --auto-cleanup to remove it instead.`,
+	Example: `  # Run command in the background (session persists after completion)
   kwt tmux run "npm run dev"
 
   # Run with automatic session cleanup on completion
@@ -59,7 +60,7 @@ func init() {
 	tmuxRunCmd.Flags().StringVarP(&tmuxRunWorktree, "worktree", "w", "", "Run in specific worktree")
 	tmuxRunCmd.Flags().StringVar(&tmuxRunIdentifier, "id", "", "Custom identifier for the session")
 	tmuxRunCmd.Flags().StringVar(&tmuxRunContext, "context", "", "Context for the session (default: 'run')")
-	tmuxRunCmd.Flags().BoolVar(&tmuxRunDetach, "no-detach", false, "Stay attached to the session after creation")
+	tmuxRunCmd.Flags().BoolVar(&tmuxRunAttach, "no-detach", false, "Stay attached to the session after creation")
 	tmuxRunCmd.Flags().BoolVar(&tmuxRunAutoCleanup, "auto-cleanup", false, "Automatically kill session when command completes")
 }
 
@@ -104,6 +105,7 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 		Identifier: identifier,
 		WorkingDir: workingDir,
 		Command:    finalCommand,
+		KeepOnExit: !tmuxRunAutoCleanup,
 		Metadata: map[string]string{
 			"created_by":   "kwt tmux run",
 			"auto_cleanup": fmt.Sprintf("%t", tmuxRunAutoCleanup),
@@ -127,13 +129,14 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Persistence: Session will remain after command completes\n")
 	}
 
-	if !tmuxRunDetach {
+	if tmuxRunAttach {
 		fmt.Printf("\nAttaching to session (use Ctrl+B, D to detach)...\n")
 		return sessionManager.AttachSessionDirect(session)
 	}
 
 	fmt.Printf("\nSession created and running in background.\n")
-	fmt.Printf("Use 'kwt tmux attach %s' to attach to this session.\n", identifier)
+	quotedName := "'" + strings.ReplaceAll(session.SessionName, "'", `'\''`) + "'"
+	fmt.Printf("Attach with: kwt tmux attach %s\n", quotedName)
 	fmt.Printf("Use 'kwt tmux list' to see all sessions.\n")
 
 	return nil

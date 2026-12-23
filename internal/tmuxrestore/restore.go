@@ -39,8 +39,8 @@ const claimPoll = 50 * time.Millisecond
 const cleanupWait = 10 * time.Second
 
 // ErrWorktreeChanged reports that a saved worktree session no longer matches
-// its worktree: the path holds a different checkout, kwt now names its
-// session differently, or kwt would open it on another tmux server.
+// its worktree: the path holds a different checkout or none, or kwt would
+// open it on another tmux server.
 var ErrWorktreeChanged = errors.New("worktree changed")
 
 // RestoreDeps are the inputs to Restore.
@@ -146,17 +146,28 @@ func Restore(ctx context.Context, deps RestoreDeps, ids []string, all bool) ([]E
 	var worktrees []worktree
 	var errs []error
 	for _, sock := range sockets {
-		var selected []string
-		// Saved sessions can share a name, and only one can be restored
-		// under it: the one saved last, which entries list last.
-		names := map[string]string{}
+		type savedSession struct {
+			id, name, worktree string
+			moved              bool
+		}
+		var selected []savedSession
+		// Saved sessions can share a name or a worktree, and only one can
+		// be restored for it: the one saved last, which entries list last.
+		// One that has left its workspace is skipped, so it does not stand
+		// in for an older one. Opening the workspace can bring it back.
 		newest := map[string]string{}
+		newestIn := map[string]string{}
 		err := deps.Store.WithLock(ctx, sock, func(f *Files) error {
 			for _, entry := range f.Restorable.Entries {
 				if all || wanted[entry.ID] {
-					selected = append(selected, entry.ID)
-					names[entry.ID] = entry.Session.Name
-					newest[entry.Session.Name] = entry.ID
+					s := savedSession{id: entry.ID, name: entry.Session.Name, moved: entry.Session.leftWorkspace()}
+					if entry.Session.WorkspaceGeneration != "" {
+						s.worktree = entry.Session.WorkspaceIdentity + " " + entry.Session.WorkspaceGeneration
+					}
+					if !s.moved {
+						newest[s.name], newestIn[s.worktree] = s.id, s.id
+					}
+					selected = append(selected, s)
 					delete(wanted, entry.ID)
 				}
 			}
@@ -169,11 +180,19 @@ func Restore(ctx context.Context, deps RestoreDeps, ids []string, all bool) ([]E
 		// Each session holds the lock only while it is built, so the
 		// panes of sessions built earlier can claim their launches.
 		r := newRestorer(ctx, deps, sock)
-		for _, id := range selected {
-			if newest[names[id]] != id {
+		for _, s := range selected {
+			id, skip := s.id, ""
+			switch {
+			case s.moved:
+				skip = "worktree changed"
+			case newest[s.name] != id:
+				skip = "a newer saved session has this name"
+			case s.worktree != "" && newestIn[s.worktree] != id:
+				skip = "a newer saved session has this worktree"
+			}
+			if skip != "" {
 				reports = append(reports, EntryReport{
-					ID: id, Session: names[id], Socket: sock,
-					Outcome: OutcomeSkipped, Reason: "a newer saved session has this name",
+					ID: id, Session: s.name, Socket: sock, Outcome: OutcomeSkipped, Reason: skip,
 				})
 				continue
 			}
@@ -226,11 +245,10 @@ func (d RestoreDeps) saveDeps(sock Socket) SaveDeps {
 	}
 }
 
-// RestoreWorkspace restores the saved worktree session req describes when a
-// pending entry matches it exactly: the same session name, worktree path, and
-// generation, on the server kwt is creating it on. It reports false when none
-// does, so kwt's layout preset builds the session. Programs start as the
-// panes claim their launches; RestoreWorkspace does not wait for them.
+// RestoreWorkspace restores the saved session of the workspace req describes,
+// on the server kwt is creating it on; see savedFor. It reports false when
+// there is none, so kwt's layout preset builds the session. Programs start as
+// the panes claim their launches; RestoreWorkspace does not wait for them.
 func RestoreWorkspace(ctx context.Context, deps RestoreDeps, req kwttmux.SkeletonRequest) (EntryReport, bool, error) {
 	sock, err := requestSocket(req)
 	if err != nil {
@@ -261,15 +279,30 @@ func RestoreWorkspace(ctx context.Context, deps RestoreDeps, req kwttmux.Skeleto
 // liveHolds reports whether the socket's live snapshot has the session req
 // creates.
 func liveHolds(ctx context.Context, store Store, sock Socket, req kwttmux.SkeletonRequest) (bool, error) {
-	identity := kwttmux.WorkspacePathIdentity(req.WorkspacePath)
 	held := false
 	err := store.WithLock(ctx, sock, func(f *Files) error {
 		held = f.Live != nil && slices.ContainsFunc(f.Live.Sessions, func(s Session) bool {
-			return s.Name == req.Session && s.WorkspaceIdentity == identity && s.WorkspaceGeneration == req.Generation
+			return savedFor(s, req)
 		})
 		return nil
 	})
 	return held, err
+}
+
+// savedFor reports whether s is a saved session of the workspace req
+// describes. A worktree is known by its path and generation; its session name
+// follows the branch, which can change while the session is saved. A
+// directory workspace has no generation, so its name must match too.
+func savedFor(s Session, req kwttmux.SkeletonRequest) bool {
+	return s.WorkspaceIdentity == kwttmux.WorkspacePathIdentity(req.WorkspacePath) &&
+		s.WorkspaceGeneration == req.Generation &&
+		(req.Generation != "" || s.Name == req.Session)
+}
+
+// leftWorkspace reports whether "tmux attach-session -c" moved a workspace
+// session's directory out of the workspace it was made for.
+func (s Session) leftWorkspace() bool {
+	return s.WorkspaceIdentity != "" && s.WorkspaceIdentity != kwttmux.WorkspacePathIdentity(s.Path)
 }
 
 func requestSocket(req kwttmux.SkeletonRequest) (Socket, error) {
@@ -320,18 +353,23 @@ func openWorktree(ctx context.Context, deps RestoreDeps, sock Socket, entry Entr
 // entry with id when id is set, through req's create path.
 func restoreWorkspace(ctx context.Context, deps RestoreDeps, sock Socket, req kwttmux.SkeletonRequest, id string) (EntryReport, bool, error) {
 	r := newRestorer(ctx, deps, sock)
-	identity := kwttmux.WorkspacePathIdentity(req.WorkspacePath)
 	var report EntryReport
 	found := false
 	err := deps.Store.WithLock(ctx, sock, func(f *Files) error {
 		r.files = f
 		// The session saved last is the one to open; entries list it last.
+		// One that left the workspace is used only when no other is saved.
 		i := -1
 		for j, e := range slices.Backward(f.Restorable.Entries) {
-			if (id == "" || e.ID == id) && e.Session.Name == req.Session &&
-				e.Session.WorkspaceIdentity == identity && e.Session.WorkspaceGeneration == req.Generation {
+			if id != "" && e.ID != id || !savedFor(e.Session, req) {
+				continue
+			}
+			if !e.Session.leftWorkspace() {
 				i = j
 				break
+			}
+			if i < 0 {
+				i = j
 			}
 		}
 		if i < 0 {
@@ -346,6 +384,9 @@ func restoreWorkspace(ctx context.Context, deps RestoreDeps, sock Socket, req kw
 			return nil
 		}
 		found = true
+		// The session comes back under the name kwt gives it now.
+		savedName := entry.Session.Name
+		entry.Session.Name = req.Session
 		report = r.create(ctx, entry, report, func(b Builder) (LiveEndpoint, []string, error) {
 			var live LiveEndpoint
 			var notes []string
@@ -359,6 +400,9 @@ func restoreWorkspace(ctx context.Context, deps RestoreDeps, sock Socket, req kw
 			})
 			return live, notes, err
 		})
+		if report.Outcome == OutcomeFailed {
+			entry.Session.Name = savedName
+		}
 		return nil
 	})
 	if err != nil {
@@ -604,9 +648,9 @@ func (r restorer) plan(ctx context.Context, ref WindowRef, w Window, built Built
 		}
 		hasProgram := pane.Resume != nil || pane.PresetAgent != ""
 		switch {
-		case !hasProgram:
 		case bp.DirMissing:
 			l.Note = "directory missing"
+		case !hasProgram:
 		case r.protected.dir(ctx, pane.Dir):
 			l.Note = "pull-request directory"
 		case pane.Resume != nil:

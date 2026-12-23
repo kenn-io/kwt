@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	kwttmux "go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/tmuxrestore"
 )
 
@@ -288,6 +290,47 @@ func TestSessionForgetBySocketNameAfterTheServerStopped(t *testing.T) {
 	_, err = env.kwt(t, "", nil, "session", "forget", "--socket", "/tmp/s", "--socket-name", "default",
 		"--session-id", identity[0], "--server-pid", identity[1], "--created", identity[2])
 	assert.Error(t, err, "a path and a name cannot both name the socket")
+}
+
+func TestKillingASessionForgetsItOnlyWhenTheKillSucceeds(t *testing.T) {
+	for name, killErr := range map[string]error{"killed": nil, "kill failed": errors.New("tmux failed")} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("KWT_HOME", t.TempDir())
+			store, err := sessionStore()
+			require.NoError(t, err)
+			socket, err := namedSessionSocket("kwt")
+			require.NoError(t, err)
+			require.NoError(t, store.WithLock(t.Context(), socket, func(f *tmuxrestore.Files) error {
+				f.Live = &tmuxrestore.Snapshot{
+					Socket: socket, Server: tmuxrestore.ServerID{PID: "7"},
+					Sessions: []tmuxrestore.Session{{ID: "$1", Created: "100"}, {ID: "$2", Created: "100"}},
+				}
+				return nil
+			}))
+
+			err = killAndForgetSession(t.Context(), "kwt",
+				func() (kwttmux.SessionInstance, error) {
+					return kwttmux.SessionInstance{ServerPID: "7", SessionID: "$1", Created: "100"}, nil
+				},
+				func() error { return killErr },
+				func(err error) { assert.NoError(t, err) },
+			)
+
+			require.ErrorIs(t, err, killErr)
+			want := []string{"$2"}
+			if killErr != nil {
+				want = []string{"$1", "$2"}
+			}
+			var saved []string
+			require.NoError(t, store.WithLock(t.Context(), socket, func(f *tmuxrestore.Files) error {
+				for _, session := range f.Live.Sessions {
+					saved = append(saved, session.ID)
+				}
+				return nil
+			}))
+			assert.Equal(t, want, saved)
+		})
+	}
 }
 
 func TestSessionExecRunsTheClaimedLaunchOnce(t *testing.T) {

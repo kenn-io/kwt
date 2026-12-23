@@ -115,23 +115,27 @@ func TestWorktreeSessionEstablishmentCancelsWhileWaitingForMutationLock(t *testi
 }
 
 func TestRequiredProjectGuardRejectsUnexpectedRepository(t *testing.T) {
-	home := t.TempDir()
-	projectPath := filepath.Join(t.TempDir(), "repo")
-	require.NoError(t, os.WriteFile(
-		filepath.Join(home, "config.toml"),
-		[]byte("[[projects]]\nrepository = 'github.com/acme/replacement'\nname = 'widget'\npath = '"+projectPath+"'\n"),
-		0o600,
-	))
-	expansion, err := kwt.CaptureExpansionContext()
-	require.NoError(t, err)
+	for _, repository := range []string{"github.com/acme/replacement", "ssh.github.com:443/acme/replacement"} {
+		t.Run(repository, func(t *testing.T) {
+			home := t.TempDir()
+			projectPath := filepath.Join(t.TempDir(), "repo")
+			require.NoError(t, os.WriteFile(
+				filepath.Join(home, "config.toml"),
+				[]byte("[[projects]]\nrepository = '"+repository+"'\nname = 'widget'\npath = '"+projectPath+"'\n"),
+				0o600,
+			))
+			expansion, err := kwt.CaptureExpansionContext()
+			require.NoError(t, err)
 
-	guard, err := observeRequiredGuardedProjectOperation(
-		t.Context(), home, projectPath, expansion,
-		"github.com/acme/original",
-	)
+			guard, err := observeRequiredGuardedProjectOperation(
+				t.Context(), home, projectPath, expansion,
+				"github.com/acme/original",
+			)
 
-	assert.Nil(t, guard)
-	assert.True(t, service.IsCode(err, service.RegistrationChanged))
+			assert.Nil(t, guard)
+			assert.True(t, service.IsCode(err, service.RegistrationChanged))
+		})
+	}
 }
 
 func TestRequiredProjectGuardRejectsMatchingUnregisteredRepository(t *testing.T) {
@@ -155,30 +159,34 @@ func TestRequiredProjectGuardRejectsMatchingUnregisteredRepository(t *testing.T)
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 }
 
-func TestRequiredProjectGuardAcceptsEquivalentRepositoryCase(t *testing.T) {
-	home := t.TempDir()
-	projectPath := filepath.Join(t.TempDir(), "repo")
-	require.NoError(t, os.WriteFile(
-		filepath.Join(home, "config.toml"),
-		[]byte("[[projects]]\nrepository = 'github.com/Acme/Widget'\nname = 'widget'\npath = '"+projectPath+"'\n"),
-		0o600,
-	))
-	expansion, err := kwt.CaptureExpansionContext()
-	require.NoError(t, err)
+func TestRequiredProjectGuardAcceptsEquivalentRepository(t *testing.T) {
+	for _, repository := range []string{"github.com/Acme/Widget", "ssh.github.com:443/Acme/Widget"} {
+		t.Run(repository, func(t *testing.T) {
+			home := t.TempDir()
+			projectPath := filepath.Join(t.TempDir(), "repo")
+			require.NoError(t, os.WriteFile(
+				filepath.Join(home, "config.toml"),
+				[]byte("[[projects]]\nrepository = '"+repository+"'\nname = 'widget'\npath = '"+projectPath+"'\n"),
+				0o600,
+			))
+			expansion, err := kwt.CaptureExpansionContext()
+			require.NoError(t, err)
 
-	guard, err := observeRequiredGuardedProjectOperation(
-		t.Context(), home, projectPath, expansion,
-		"github.com/acme/widget",
-	)
+			guard, err := observeRequiredGuardedProjectOperation(
+				t.Context(), home, projectPath, expansion,
+				"github.com/acme/widget",
+			)
 
-	require.NoError(t, err)
-	require.NotNil(t, guard)
-	called := false
-	require.NoError(t, guard.run(t.Context(), func() error {
-		called = true
-		return nil
-	}))
-	assert.True(t, called)
+			require.NoError(t, err)
+			require.NotNil(t, guard)
+			called := false
+			require.NoError(t, guard.run(t.Context(), func() error {
+				called = true
+				return nil
+			}))
+			assert.True(t, called)
+		})
+	}
 }
 
 func TestRegisterProjectIdentityMatchesPublishedCanonicalIdentity(t *testing.T) {

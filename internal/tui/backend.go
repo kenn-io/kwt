@@ -105,6 +105,8 @@ type Backend interface {
 	// path resolution over an already-resolved path.
 	PreviewWorktree(row Row, branch string) (Row, error)
 	ListBranches(ctx context.Context, row Row) ([]models.Branch, error)
+	// CreateWorktree returns an error whose RefreshRequired method reports true
+	// when the worktree exists but its repository setup had problems.
 	CreateWorktree(ctx context.Context, row Row, branch, source string) (string, error)
 	MaterializeWorktree(ctx context.Context, row Row) (string, error)
 	RemoveWorktree(ctx context.Context, row Row, force bool) error

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -36,14 +37,14 @@ func TestTmuxRunAutoCleanupUsesPaneServer(t *testing.T) {
 	})
 
 	previousManager := newTmuxRunSessionManager
-	previousDetach := tmuxRunDetach
+	previousAttach := tmuxRunAttach
 	previousCleanup := tmuxRunAutoCleanup
 	previousContext := tmuxRunContext
 	previousIdentifier := tmuxRunIdentifier
 	previousWorktree := tmuxRunWorktree
 	t.Cleanup(func() {
 		newTmuxRunSessionManager = previousManager
-		tmuxRunDetach = previousDetach
+		tmuxRunAttach = previousAttach
 		tmuxRunAutoCleanup = previousCleanup
 		tmuxRunContext = previousContext
 		tmuxRunIdentifier = previousIdentifier
@@ -57,18 +58,22 @@ func TestTmuxRunAutoCleanupUsesPaneServer(t *testing.T) {
 		protectedNames = append([]string(nil), names...)
 		return manager
 	}
-	tmuxRunDetach = true
+	tmuxRunAttach = false
 	tmuxRunAutoCleanup = true
 	tmuxRunContext = "integration"
-	tmuxRunIdentifier = "cleanup"
+	tmuxRunIdentifier = ""
 	tmuxRunWorktree = ""
 	initCommandTestConfig(t, t.TempDir())
+	// tmux would expand "#S" in the folder and in the name derived from it.
+	workingDir := filepath.Join(t.TempDir(), "Team #Sales")
+	require.NoError(t, os.Mkdir(workingDir, 0755))
+	t.Chdir(workingDir)
 	viper.Set("fleet.token_env", "CUSTOM_FLEET_TOKEN")
 	t.Setenv("CUSTOM_FLEET_TOKEN", "secret")
 
 	command := &cobra.Command{}
 	command.SetContext(t.Context())
-	require.NoError(t, runTmuxRun(command, []string{"sleep 0.5"}))
+	require.NoError(t, runTmuxRun(command, []string{"touch made-here; sleep 0.5"}))
 	assert.ElementsMatch(t, []string{
 		"KWT_GITHUB_TOKEN",
 		"KWT_FLEET_TOKEN",
@@ -82,6 +87,7 @@ func TestTmuxRunAutoCleanupUsesPaneServer(t *testing.T) {
 		sessions, listErr := manager.ListSessions()
 		return listErr == nil && len(sessions) == 0
 	}, 3*time.Second, 20*time.Millisecond)
+	assert.FileExists(t, filepath.Join(workingDir, "made-here"))
 	defaultSessions, err := defaultServer.ListSessionsContext(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, defaultSessions)

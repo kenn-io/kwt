@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kit/fslink"
@@ -161,4 +162,59 @@ func (s *Scope) PruneRegistration(ctx context.Context, path string) (bool, error
 		return false, fmt.Errorf("remove stale worktree registration: %w", err)
 	}
 	return true, nil
+}
+
+// PruneReplaced removes this repository's record for reviewed, an entry whose
+// StaleGitDir says that another repository's checkout took over the path. It
+// never touches that checkout. guard runs under the repository lock and calls
+// prune when the record holds nothing worth keeping. The record stays, and guard
+// does not run, when the path or any registration changed since the review.
+//
+// Other checkouts are probed before the lock is taken, so a stalled one cannot
+// hold it. Under the lock only this path is probed again.
+func (r *Repository) PruneReplaced(ctx context.Context, reviewed Entry, guard func(prune func() error) error) error {
+	inventory, admin, err := r.inspect(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(inventory.Entries, func(entry Entry) bool {
+		return entry.Path == reviewed.Path && entry.StaleGitDir != "" && entry.StaleGitDir == reviewed.StaleGitDir &&
+			entry.DotGitTarget == reviewed.DotGitTarget && entry.StaleInside == ""
+	}) {
+		return nil
+	}
+	if info, err := os.Lstat(reviewed.Path); err != nil || info.Mode()&os.ModeSymlink != 0 {
+		return err
+	}
+	return r.WithLock(ctx, func(s *Scope) error {
+		if err := s.rejectCreation(); err != nil {
+			return err
+		}
+		current := r.buildAdminSnapshot()
+		if current.err != nil || !sameAdminSnapshot(admin, current) {
+			return current.err
+		}
+		if _, err := os.Lstat(filepath.Join(reviewed.StaleGitDir, "locked")); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		probe, err := r.probeCheckoutFresh(ctx, reviewed.Path)
+		if err != nil || probe.owner == nil || probe.dotGitTarget != reviewed.DotGitTarget {
+			return err
+		}
+		return guard(func() error { return r.discardRecord(reviewed.StaleGitDir) })
+	})
+}
+
+// discardRecord moves the record away before it deletes anything, so Git never
+// sees half of it, even when the deletion fails.
+func (r *Repository) discardRecord(gitDir string) error {
+	trash, err := os.MkdirTemp(r.commonDir, "kwt-discarded-*")
+	if err != nil {
+		return fmt.Errorf("remove stale worktree registration: %w", err)
+	}
+	renameErr := os.Rename(gitDir, filepath.Join(trash, filepath.Base(gitDir)))
+	if err := errors.Join(renameErr, os.RemoveAll(trash)); err != nil {
+		return fmt.Errorf("remove stale worktree registration: %w", err)
+	}
+	return nil
 }

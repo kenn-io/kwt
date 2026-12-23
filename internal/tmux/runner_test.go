@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -12,6 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/pkg/models"
 )
+
+// testWorkspaceDir exists, because creating a session requires its folder.
+var testWorkspaceDir = os.TempDir()
 
 // mockWorkspaceTmux implements workspaceTmux, recording every command and
 // returning incrementing fake pane IDs ("%1\n", "%2\n", ...) so tests can
@@ -383,7 +387,7 @@ func TestEnsureAndAttachCreatesSendsToCapturedIDsAndAttaches(t *testing.T) {
 	r := NewWorkspaceRunner(m, nil)
 	layout := models.Layout{Arrange: "even-horizontal", Panes: []string{"codex", "", "vim"}}
 
-	err := r.EnsureAndAttach(t.Context(), "s", "/wt", layout, false)
+	err := r.EnsureAndAttach(t.Context(), "s", testWorkspaceDir, layout, false)
 	require.NoError(t, err)
 
 	// The session bootstrap (one batched set-option + remove-marker command)
@@ -395,13 +399,13 @@ func TestEnsureAndAttachCreatesSendsToCapturedIDsAndAttaches(t *testing.T) {
 	// without a command would re-run the placeholder — only once the strips
 	// exist.
 	want := [][]string{
-		expectedBootstrapCommand("s", "/wt"),
+		expectedBootstrapCommand("s", testWorkspaceDir),
 		{"show-options", "-v", "-t", "s", "default-shell"},
 		{"show-options", "-gv", "default-shell"},
-		{"respawn-pane", "-k", "-c", "/wt", "-t", "%1", "/bin/sh", "-l"},
-		{"split-window", "-P", "-F", "#{pane_id}", "-t", "s", "-c", "/wt",
+		{"respawn-pane", "-k", "-c", testWorkspaceDir, "-t", "%1", "/bin/sh", "-l"},
+		{"split-window", "-P", "-F", "#{pane_id}", "-t", "s", "-c", testWorkspaceDir,
 			";", "select-layout", "-t", "s", "even-horizontal"},
-		{"split-window", "-P", "-F", "#{pane_id}", "-t", "s", "-c", "/wt",
+		{"split-window", "-P", "-F", "#{pane_id}", "-t", "s", "-c", testWorkspaceDir,
 			";", "select-layout", "-t", "s", "even-horizontal"},
 		{"send-keys", "-t", "%1", "-l", "--", "codex"},
 		{"send-keys", "-t", "%1", "Enter"},
@@ -422,7 +426,7 @@ func TestEnsureAndAttachCreatesSendsToCapturedIDsAndAttaches(t *testing.T) {
 // ownership token for failure cleanup, then the lifetime hold.
 func assertCreateCommand(t *testing.T, session string, call []string) {
 	t.Helper()
-	create := BuildSessionCreateCommand(session, "/wt")
+	create := BuildSessionCreateCommand(session, testWorkspaceDir)
 	hold := holdWorkspaceLifetime(session, "tmux")
 	require.Len(t, call, len(create)+6+len(hold))
 	assert.Equal(t, create, call[:len(create)])
@@ -438,7 +442,7 @@ func TestEnsureCreatesWorkspaceWithoutAttaching(t *testing.T) {
 	err := r.Ensure(
 		t.Context(),
 		"workspace",
-		"/wt",
+		testWorkspaceDir,
 		BlankLayout(),
 	)
 
@@ -456,7 +460,7 @@ func TestEnsureAndAttachQueriesServerDefaultShell(t *testing.T) {
 	r := NewWorkspaceRunner(m, nil)
 
 	err := r.EnsureAndAttach(
-		t.Context(), "workspace", "/wt",
+		t.Context(), "workspace", testWorkspaceDir,
 		models.Layout{Arrange: "tiled", Panes: []string{""}}, false,
 	)
 	require.NoError(t, err)
@@ -469,7 +473,7 @@ func TestEnsureAndAttachQueriesServerDefaultShell(t *testing.T) {
 		"an inherited shell must fall back to the server value")
 	assert.Contains(t, m.calls,
 		[]string{
-			"respawn-pane", "-k", "-c", "/wt", "-t", "%1",
+			"respawn-pane", "-k", "-c", testWorkspaceDir, "-t", "%1",
 			"/opt/homebrew/bin/fish", "-l",
 		})
 }
@@ -483,7 +487,7 @@ func TestEnsureAndAttachPrefersSessionDefaultShell(t *testing.T) {
 	r := NewWorkspaceRunner(m, nil)
 
 	err := r.EnsureAndAttach(
-		t.Context(), "workspace", "/wt",
+		t.Context(), "workspace", testWorkspaceDir,
 		BlankLayout(), false,
 	)
 
@@ -492,7 +496,7 @@ func TestEnsureAndAttachPrefersSessionDefaultShell(t *testing.T) {
 		[]string{"show-options", "-gv", "default-shell"})
 	assert.Contains(t, m.calls,
 		[]string{
-			"respawn-pane", "-k", "-c", "/wt", "-t", "%1",
+			"respawn-pane", "-k", "-c", testWorkspaceDir, "-t", "%1",
 			"/bin/bash", "-l",
 		})
 }
@@ -509,7 +513,7 @@ func TestProtectedEnsureRejectsSensitiveServerEnvironment(t *testing.T) {
 	err := r.Ensure(
 		t.Context(),
 		"workspace",
-		"/wt",
+		testWorkspaceDir,
 		BlankLayout(),
 	)
 
@@ -532,7 +536,7 @@ func TestProtectedEnsureRejectsUnverifiedExistingSession(t *testing.T) {
 	err := r.Ensure(
 		t.Context(),
 		"workspace",
-		"/wt",
+		testWorkspaceDir,
 		BlankLayout(),
 	)
 
@@ -546,7 +550,7 @@ func TestProtectedEnsureRejectsSensitiveExistingSession(t *testing.T) {
 		hasSession:       true,
 		globalEnv:        "PATH=/bin\n",
 		sessionEnv:       "Custom_Fleet_Token=secret\n",
-		sessionWorkspace: "/wt",
+		sessionWorkspace: testWorkspaceDir,
 	}
 	r := NewProtectedWorkspaceRunner(
 		m,
@@ -556,7 +560,7 @@ func TestProtectedEnsureRejectsSensitiveExistingSession(t *testing.T) {
 	err := r.Ensure(
 		t.Context(),
 		"workspace",
-		"/wt",
+		testWorkspaceDir,
 		BlankLayout(),
 	)
 
@@ -570,7 +574,7 @@ func TestProtectedEnsureRepairsVerifiedExistingSession(t *testing.T) {
 		hasSession:       true,
 		globalEnv:        "PATH=/bin\n",
 		sessionEnv:       "PATH=/bin\n",
-		sessionWorkspace: "/wt",
+		sessionWorkspace: testWorkspaceDir,
 		sessionUpdateEnv: "DISPLAY SSH_AUTH_SOCK KWT_GITHUB_TOKEN CUSTOM_FLEET_TOKEN",
 	}
 	r := NewProtectedWorkspaceRunner(
@@ -581,14 +585,14 @@ func TestProtectedEnsureRepairsVerifiedExistingSession(t *testing.T) {
 	err := r.Ensure(
 		t.Context(),
 		"workspace",
-		"/wt",
+		testWorkspaceDir,
 		BlankLayout(),
 	)
 
 	require.NoError(t, err)
 	assert.Equal(t, [][]string{buildProtectedSessionBootstrapCommand(
 		"workspace",
-		"/wt",
+		testWorkspaceDir,
 		"",
 		MergeStripNames(
 			CanonicalStripExactNames(),
@@ -612,14 +616,14 @@ func TestProtectedEnsureMarksCreatedSessionBeforeRespawn(t *testing.T) {
 	err := r.Ensure(
 		t.Context(),
 		"workspace",
-		"/wt",
+		testWorkspaceDir,
 		BlankLayout(),
 	)
 
 	require.NoError(t, err)
 	assert.Contains(t, m.calls, buildProtectedSessionBootstrapCommand(
 		"workspace",
-		"/wt",
+		testWorkspaceDir,
 		"",
 		MergeStripNames(
 			CanonicalStripExactNames(),
@@ -635,7 +639,7 @@ func TestProtectedAttachRepairsPolicyAndDisablesEnvironmentUpdate(t *testing.T) 
 		hasSession:       true,
 		globalEnv:        "PATH=/bin\n",
 		sessionEnv:       "PATH=/bin\n",
-		sessionWorkspace: "/wt",
+		sessionWorkspace: testWorkspaceDir,
 		sessionUpdateEnv: "DISPLAY KWT_GITHUB_TOKEN KWT_FLEET_TOKEN",
 	}
 	r := NewProtectedWorkspaceRunner(
@@ -648,7 +652,7 @@ func TestProtectedAttachRepairsPolicyAndDisablesEnvironmentUpdate(t *testing.T) 
 	err := r.AttachProtected(
 		ctx,
 		"workspace",
-		"/wt",
+		testWorkspaceDir,
 	)
 
 	require.NoError(t, err)
@@ -657,7 +661,7 @@ func TestProtectedAttachRepairsPolicyAndDisablesEnvironmentUpdate(t *testing.T) 
 	assert.Empty(t, m.attachedTo)
 	assert.Equal(t, [][]string{buildProtectedSessionBootstrapCommand(
 		"workspace",
-		"/wt",
+		testWorkspaceDir,
 		"",
 		MergeStripNames(
 			CanonicalStripExactNames(),
@@ -683,7 +687,7 @@ func TestProtectedEnsureAndAttachCreatesMissingSession(t *testing.T) {
 	err := r.EnsureAndAttachProtected(
 		ctx,
 		"workspace",
-		"/wt",
+		testWorkspaceDir,
 		BlankLayout(),
 	)
 
@@ -694,7 +698,7 @@ func TestProtectedEnsureAndAttachCreatesMissingSession(t *testing.T) {
 	assertCreateCommand(t, "workspace", m.calls[0])
 	assert.Contains(t, m.calls, buildProtectedSessionBootstrapCommand(
 		"workspace",
-		"/wt",
+		testWorkspaceDir,
 		"",
 		MergeStripNames(
 			CanonicalStripExactNames(),
@@ -729,11 +733,11 @@ func TestEnsureAndAttachRepairsExistingSessionBootstrapWithoutConstructing(t *te
 	r := NewWorkspaceRunner(m, nil)
 	layout := models.Layout{Arrange: "tiled", Panes: []string{"codex"}}
 
-	err := r.EnsureAndAttach(t.Context(), "s", "/wt", layout, false)
+	err := r.EnsureAndAttach(t.Context(), "s", testWorkspaceDir, layout, false)
 	require.NoError(t, err)
 
 	want := [][]string{
-		expectedBootstrapCommand("s", "/wt",
+		expectedBootstrapCommand("s", testWorkspaceDir,
 			[]string{"KWT_GITHUB_TOKEN", "STARSHIP_SESSION_KEY"},
 			[]string{"VSCODE_GIT_IPC_HANDLE"}),
 	}
@@ -754,7 +758,7 @@ func TestEnsureAndAttachStripsConfiguredCredentialCaseVariants(t *testing.T) {
 	err := r.EnsureAndAttach(
 		t.Context(),
 		"s",
-		"/wt",
+		testWorkspaceDir,
 		models.Layout{Arrange: "tiled", Panes: []string{""}},
 		false,
 	)
@@ -777,11 +781,11 @@ func TestEnsureAndAttachRepairSurvivesEnvReadFailures(t *testing.T) {
 	}
 	r := NewWorkspaceRunner(m, nil)
 
-	err := r.EnsureAndAttach(t.Context(), "s", "/wt",
+	err := r.EnsureAndAttach(t.Context(), "s", testWorkspaceDir,
 		models.Layout{Arrange: "tiled", Panes: []string{""}}, false)
 	require.NoError(t, err)
 
-	want := [][]string{expectedBootstrapCommand("s", "/wt")}
+	want := [][]string{expectedBootstrapCommand("s", testWorkspaceDir)}
 	assert.Equal(t, want, m.calls,
 		"env-table read failures fall back to the launcher and exact sources")
 }
@@ -791,7 +795,7 @@ func TestEnsureAndAttachSwitchesClientInsideTmux(t *testing.T) {
 	r := NewWorkspaceRunner(m, nil)
 	layout := models.Layout{Arrange: "tiled", Panes: []string{"codex"}}
 
-	err := r.EnsureAndAttach(t.Context(), "s", "/wt", layout, true)
+	err := r.EnsureAndAttach(t.Context(), "s", testWorkspaceDir, layout, true)
 	require.NoError(t, err)
 
 	assert.Equal(t, "s", m.switchedTo)
@@ -803,7 +807,7 @@ func TestEnsureAndAttachReturnsErrorOnCaptureFailure(t *testing.T) {
 	r := NewWorkspaceRunner(m, nil)
 	layout := models.Layout{Arrange: "tiled", Panes: []string{"codex"}}
 
-	err := r.EnsureAndAttach(t.Context(), "s", "/wt", layout, false)
+	err := r.EnsureAndAttach(t.Context(), "s", testWorkspaceDir, layout, false)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "new-session")
@@ -850,7 +854,7 @@ func TestEnsureAndAttachKillsPartialSessionOnSetupFailure(t *testing.T) {
 			}
 			r := NewWorkspaceRunner(m, nil)
 
-			err := r.EnsureAndAttach(t.Context(), "s", "/wt", layout, false)
+			err := r.EnsureAndAttach(t.Context(), "s", testWorkspaceDir, layout, false)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErrContains)
@@ -871,7 +875,7 @@ func TestEnsureAndAttachOpensAnAgentPaneThatTmuxCannotMark(t *testing.T) {
 		Arrange: "even-horizontal", Panes: []string{"codex", "vim"}, Agents: []string{"codex", ""},
 	}
 
-	err := r.EnsureAndAttach(t.Context(), "s", "/wt", layout, false)
+	err := r.EnsureAndAttach(t.Context(), "s", testWorkspaceDir, layout, false)
 
 	require.NoError(t, err)
 	require.True(t, hasCall(m.calls, "set-option", "-p"), "the mark was tried")
@@ -895,7 +899,7 @@ func TestCreateFromSkeletonMarksTheSessionAndBuildsFromTheFirstPane(t *testing.T
 	r := NewWorkspaceRunner(m, nil)
 	var firstPane string
 
-	err := r.CreateFromSkeleton(t.Context(), "s", "/wt", "gen-1", "tok", func(_ context.Context, pane string) error {
+	err := r.CreateFromSkeleton(t.Context(), "s", testWorkspaceDir, "gen-1", "tok", func(_ context.Context, pane string) error {
 		firstPane = pane
 		return nil
 	})
@@ -903,7 +907,7 @@ func TestCreateFromSkeletonMarksTheSessionAndBuildsFromTheFirstPane(t *testing.T
 	require.NoError(t, err)
 	assert.Equal(t, "%1", firstPane)
 	assert.Contains(t, m.calls[0], "tok", "the caller's token marks the session in the create batch")
-	assert.True(t, hasCall(m.calls, "respawn-pane", "-k", "-c", "/wt", "-t", "%1"),
+	assert.True(t, hasCall(m.calls, "respawn-pane", "-k", "-c", testWorkspaceDir, "-t", "%1"),
 		"the first pane gets the login shell as on any create")
 	assert.False(t, hasCall(m.calls, "split-window"), "no preset layout is built")
 }
@@ -917,17 +921,19 @@ func TestEnsureOffersAMissingWorkspaceSessionToTheRestorer(t *testing.T) {
 		handled    bool
 		offered    bool
 		built      bool
+		folderGone bool
 	}{
-		{"restored", false, "gen-1", true, true, false},
-		{"nothing saved", false, "gen-1", false, true, true},
-		{"session already running", true, "gen-1", true, false, false},
-		{"directory workspace", false, "", true, true, false},
+		{"restored", false, "gen-1", true, true, false, false},
+		{"nothing saved", false, "gen-1", false, true, true, false},
+		{"session already running", true, "gen-1", true, false, false, false},
+		{"directory workspace", false, "", true, true, false, false},
+		{"folder gone before the session is created", false, "", false, true, false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &mockWorkspaceTmux{
-				hasSession: tc.exists, sessionWorkspace: "/wt",
-				sessionWorkspaceID: WorkspacePathIdentity("/wt"), sessionGeneration: "gen-1",
+				hasSession: tc.exists, sessionWorkspace: testWorkspaceDir,
+				sessionWorkspaceID: WorkspacePathIdentity(testWorkspaceDir), sessionGeneration: "gen-1",
 			}
 			r := NewWorkspaceRunner(m, nil)
 			var offered *SkeletonRequest
@@ -937,13 +943,22 @@ func TestEnsureOffersAMissingWorkspaceSessionToTheRestorer(t *testing.T) {
 			}
 			r.socketName = KWTServerSocketName
 
-			err := r.ensure(t.Context(), "s", "/wt", tc.generation, layout)
+			dir := testWorkspaceDir
+			if tc.folderGone {
+				dir = filepath.Join(t.TempDir(), "gone")
+			}
+			err := r.ensure(t.Context(), "s", dir, tc.generation, layout)
 
-			require.NoError(t, err)
+			if tc.folderGone {
+				require.ErrorIs(t, err, os.ErrNotExist)
+				assert.False(t, hasCall(m.calls, "new-session"), "tmux would start it in the home directory")
+			} else {
+				require.NoError(t, err)
+			}
 			assert.Equal(t, tc.offered, offered != nil)
 			if offered != nil {
 				assert.Equal(t, "s", offered.Session)
-				assert.Equal(t, "/wt", offered.WorkspacePath)
+				assert.Equal(t, dir, offered.WorkspacePath)
 				assert.Equal(t, tc.generation, offered.Generation)
 				assert.Equal(t, KWTServerSocketName, offered.SocketName)
 			}

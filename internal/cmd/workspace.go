@@ -24,11 +24,35 @@ var (
 	unregisterWorkspace      = config.UnregisterWorkspace
 	loadWorkspaceConfig      = config.Load
 	resolveDirectorySessions = resolveRegisteredDirectorySessions
+	listDirectorySessions    = listRegisteredDirectorySessions
 )
 
 func resolveRegisteredDirectorySessions(
 	workspaces []models.Workspace,
 ) ([]workspaceRuntime.Session, error) {
+	sessions, requests, err := directorySessionRequests(workspaces)
+	if err != nil {
+		return nil, err
+	}
+	return sessions.ResolveAll(context.Background(), requests)
+}
+
+// listRegisteredDirectorySessions reports a session kwt cannot use on its own
+// workspace instead of failing the others.
+func listRegisteredDirectorySessions(
+	ctx context.Context,
+	workspaces []models.Workspace,
+) ([]workspaceRuntime.Resolution, error) {
+	sessions, requests, err := directorySessionRequests(workspaces)
+	if err != nil {
+		return nil, err
+	}
+	return sessions.ResolveAllBestEffort(ctx, requests)
+}
+
+func directorySessionRequests(
+	workspaces []models.Workspace,
+) (*workspaceRuntime.Sessions, []workspaceRuntime.Request, error) {
 	requests := make([]workspaceRuntime.Request, len(workspaces))
 	for index, workspace := range workspaces {
 		requests[index] = workspaceRuntime.Request{
@@ -38,12 +62,9 @@ func resolveRegisteredDirectorySessions(
 	}
 	cfg, err := loadWorkspaceConfig()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), os.Stderr).ResolveAll(
-		context.Background(),
-		requests,
-	)
+	return newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), os.Stderr), requests, nil
 }
 
 var workspaceCmd = &cobra.Command{
@@ -118,9 +139,13 @@ func runWorkspaceList(cmd *cobra.Command, args []string) error {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "no workspaces registered")
 		return nil
 	}
-	sessions, err := resolveDirectorySessions(cfg.Workspaces)
+	resolutions, err := listDirectorySessions(commandContext(cmd), cfg.Workspaces)
 	if err != nil {
 		return fmt.Errorf("failed to list tmux sessions: %w", err)
+	}
+	sessions := make([]workspaceRuntime.Session, len(resolutions))
+	for index, resolution := range resolutions {
+		sessions[index] = resolution.Session
 	}
 	records := directoryWorkspaceRecordsFromSessions(cfg.Workspaces, sessions)
 	trustStorePath := config.DefaultTrustStorePath()
@@ -128,6 +153,9 @@ func runWorkspaceList(cmd *cobra.Command, args []string) error {
 		records[index].ConfigTrust = string(
 			config.TargetConfigTrust(trustStorePath, records[index].Path),
 		)
+		if err := resolutions[index].Err; err != nil {
+			records[index].SessionError = err.Error()
+		}
 	}
 	if workspaceJSON {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(records)
@@ -137,6 +165,10 @@ func runWorkspaceList(cmd *cobra.Command, args []string) error {
 		state := "stopped"
 		if record.SessionLive {
 			state = "live"
+		}
+		if record.SessionError != "" {
+			state = "error"
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: workspace %s: %s\n", record.Name, record.SessionError)
 		}
 		t.Row(record.Name, record.Path, state)
 	}

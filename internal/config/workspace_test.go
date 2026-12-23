@@ -137,7 +137,7 @@ func TestRegisterWorkspaceDedupesUnexpandedStoredPath(t *testing.T) {
 	require.NoError(t, os.MkdirAll(notesDir, 0o755))
 
 	configPath := filepath.Join(configHome, configName+"."+configType)
-	unexpanded := "[[workspaces]]\nname = \"old\"\npath = \"~/notes\"\n"
+	unexpanded := "[[workspaces]]\nname = \"old\"\npath = \"~/notes\"\nColor = \"red\"\n"
 	require.NoError(t, os.WriteFile(configPath, []byte(unexpanded), 0o644))
 
 	stored, err := RegisterWorkspace(models.Workspace{Name: "new", Path: notesDir})
@@ -147,6 +147,9 @@ func TestRegisterWorkspaceDedupesUnexpandedStoredPath(t *testing.T) {
 	workspaces := registeredWorkspaces(t)
 	require.Len(t, workspaces, 1, "resolved path must dedupe against the unexpanded stored path")
 	assert.Equal(t, "new", workspaces[0].Name)
+	data, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "Color = 'red'", "an update must keep fields kwt does not know")
 }
 
 func TestUnregisterWorkspace(t *testing.T) {

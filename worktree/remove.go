@@ -277,7 +277,7 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 // and callers also set it without the user naming, or knowing about, the nested
 // worktree.
 func rejectNestedWorktrees(inventory Inventory, probes map[string]checkoutProbe, path string, target Entry, targetKey string) error {
-	var nested []string
+	var nested []Entry
 	for _, entry := range inventory.Entries {
 		if !entry.Exists && !entry.Unreadable {
 			continue
@@ -287,7 +287,7 @@ func rejectNestedWorktrees(inventory Inventory, probes map[string]checkoutProbe,
 		// block this removal.
 		key := probeKeyFor(entry.Path, probes)
 		if keyInside(key, targetKey) || keyInside(key, lexicalProbeKey(path)) {
-			nested = append(nested, filepath.FromSlash(entry.Path))
+			nested = append(nested, entry)
 		}
 	}
 	if len(nested) > 0 {
@@ -304,23 +304,29 @@ func keyInside(key, root string) bool {
 // nestedRemovalError puts the short inner paths first because the dashboard cuts
 // long lines. It names git worktree move because a plain mv leaves Git's
 // registration pointing at the old path. An inner path recorded through a
-// symlink stays absolute.
-func nestedRemovalError(path string, target Entry, nested []string) *ConditionError {
+// symlink stays absolute. It suggests removal only when this repository owns
+// every inner checkout.
+func nestedRemovalError(path string, target Entry, nested []Entry) *ConditionError {
 	shown := make([]string, len(nested))
-	for i, inner := range nested {
+	unowned := false
+	for i, entry := range nested {
+		inner := filepath.FromSlash(entry.Path)
 		if relative, err := filepath.Rel(filepath.FromSlash(target.Path), inner); err == nil && filepath.IsLocal(relative) {
 			inner = relative
 		}
 		shown[i] = "'" + inner + "'"
+		unowned = unowned || entry.registrationError != nil || entry.Unreadable
 	}
+	names := strings.Join(shown, ", ")
 	pronoun, relation := "it", "it is another worktree"
 	if len(nested) > 1 {
 		pronoun, relation = "them", "they are other worktrees"
 	}
-	return &ConditionError{
-		Reason: ReasonNestedWorktree, Path: path,
-		message: fmt.Sprintf("remove %s first, or move %s with git worktree move; %s inside %s", strings.Join(shown, ", "), pronoun, relation, path),
+	message := fmt.Sprintf("remove %s first, or move %s with git worktree move; %s inside %s", names, pronoun, relation, path)
+	if unowned {
+		message = fmt.Sprintf("check %s with kwt doctor first and delete nothing there, because another repository may own files inside %s", names, path)
 	}
+	return &ConditionError{Reason: ReasonNestedWorktree, Path: path, message: message}
 }
 
 func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entry Entry, conditions RemovalConditions) error {
