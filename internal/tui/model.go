@@ -2187,11 +2187,23 @@ func (m Model) applyRemovalDone(msg removalDoneMsg) (Model, tea.Cmd) {
 			WorkingDirectory: workingDirectory, CollectStatuses: true,
 		})
 	}
+	// Queued rows may have changed while this deletion ran, so each needs a new
+	// load of its project before its turn.
+	for _, job := range m.removalQueue {
+		m.markProjectStale(job.projectIdentity)
+	}
 	m, cmd := m.startNextRemoval()
-	if cmd != nil {
+	if cmd != nil || (m.fetching && !msg.refresh) {
 		return m, cmd
 	}
 	return m.startNextRemovalRefresh()
+}
+
+func (m Model) markProjectStale(project string) {
+	key := projectFreshnessKey(project)
+	freshness := m.projectFresh[key]
+	freshness.Current = false
+	m.projectFresh[key] = freshness
 }
 
 func (m Model) startNextRemovalRefresh() (Model, tea.Cmd) {
@@ -2200,10 +2212,7 @@ func (m Model) startNextRemovalRefresh() (Model, tea.Cmd) {
 	}
 	request := m.removalRefreshQueue[0]
 	m.removalRefreshQueue = m.removalRefreshQueue[1:]
-	project := projectFreshnessKey(request.ProjectIdentity)
-	freshness := m.projectFresh[project]
-	freshness.Current = false
-	m.projectFresh[project] = freshness
+	m.markProjectStale(request.ProjectIdentity)
 	return m.startInventory(request)
 }
 

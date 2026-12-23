@@ -593,6 +593,7 @@ func TestModelQueuesRemovalFIFOAndKeepsNavigationResponsive(t *testing.T) {
 	}}
 	first := testRow("widget", "one", "/work/one")
 	second := testRow("widget", "two", "/work/two")
+	backend.rows = []Row{second}
 	model := currentModelWithRows(t, backend, first, second)
 
 	model, firstCmd := confirmDeleteRow(t, model, 0)
@@ -609,9 +610,13 @@ func TestModelQueuesRemovalFIFOAndKeepsNavigationResponsive(t *testing.T) {
 	model, _ = updateModel(t, model, press("k"))
 	assert.NotEqual(t, before, model.cursor)
 	release <- struct{}{}
-	model, nextCmd := updateModel(t, model, <-messages)
+	model, reload := updateModel(t, model, <-messages)
+	require.NotNil(t, reload)
+	model, nextCmd := updateModel(t, model, reload())
 	require.NotNil(t, nextCmd)
-	go func() { messages <- nextCmd() }()
+	batch, ok := nextCmd().(tea.BatchMsg)
+	require.True(t, ok)
+	go func() { messages <- batch[len(batch)-1]() }()
 	assert.Equal(t, "/work/two", <-started)
 	release <- struct{}{}
 	model, _ = updateModel(t, model, <-messages)
@@ -648,22 +653,17 @@ func TestQueuedDeletionRunsOnlyWhileRowIsUnchanged(t *testing.T) {
 				tt.change(&changed)
 				backend := &fakeBackend{rows: []Row{first, changed}}
 				model := currentModelWithRows(t, backend, first, second)
-				reload := func(seq int) tea.Msg {
-					return model.fetchInventoryCmd(model.repositoryRequest("widget"), seq)()
-				}
 
 				model, removeFirst := confirmDeleteRow(t, model, 0)
-				if confirmedDuringReload {
-					model, _ = updateModel(t, model, removeFirst())
-					model, _ = confirmDeleteRow(t, model, 0)
-					require.Equal(t, []string{"/work/one"}, backend.removeCalls)
-				} else {
+				if !confirmedDuringReload {
 					model, _ = confirmDeleteRow(t, model, 1)
 				}
-				model, cmd := updateModel(t, model, reload(model.inventorySeq))
-				if !confirmedDuringReload {
-					model, cmd = updateModel(t, model, removeFirst())
+				model, reload := updateModel(t, model, removeFirst())
+				if confirmedDuringReload {
+					model, _ = confirmDeleteRow(t, model, 0)
 				}
+				require.Nil(t, model.removalActive)
+				model, cmd := updateModel(t, model, reload())
 				if tt.deleted {
 					require.NotNil(t, model.removalActive)
 					assert.Equal(t, "/work/two", rowPath(model.removalActive.row))
