@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -158,8 +159,14 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 
 	if key == "cd.launch_shell" {
 		w := cmd.ErrOrStderr()
+		if launchShell, _ := strconv.ParseBool(value); launchShell {
+			// Reloading the script does not remove a wrapper already loaded.
+			_, _ = fmt.Fprintln(w, "\nTo apply this change, restart your shell:")
+			_, _ = fmt.Fprintln(w, "  exec $SHELL")
+			return nil
+		}
 		_, _ = fmt.Fprintln(w, "\nTo apply this change, reload your shell integration:")
-		_, _ = fmt.Fprintln(w, "  source <(kwt completion bash)   # bash")
+		_, _ = fmt.Fprintln(w, "  eval \"$(kwt completion bash)\"   # bash")
 		_, _ = fmt.Fprintln(w, "  source <(kwt completion zsh)    # zsh")
 		_, _ = fmt.Fprintln(w, "  kwt completion fish | source    # fish")
 		_, _ = fmt.Fprintln(w, "Or: exec $SHELL")

@@ -73,8 +73,9 @@ kwt sync publish
 ```
 
 Successful local worktree mutations also publish best-effort when sync is
-enabled. A publication failure produces a warning but does not turn a completed
-local mutation into a failure.
+enabled. Reading the worktrees can take up to 5 seconds and sending the list up
+to 2 seconds. A publication failure produces a warning but does not turn a
+completed local mutation into a failure.
 
 ## Understand freshness and differences
 
@@ -92,6 +93,15 @@ retired or renamed machine so its old observations disappear:
 ```sh
 kwt sync forget old-host
 ```
+
+The command confirms what it removed, and fails when the hub does not know the
+host ID.
+
+kwt warns when two machines publish the same `host_id`. Give each machine its
+own, then forget the shared ID to clear the warning. kwt tells machines apart by
+a random ID in `~/.config/kwt/machine-id` (or `$KWT_HOME/machine-id`), so a new
+hostname alone does not cause the warning. Do not copy that file to another
+machine, for example with synced dotfiles.
 
 See [Multi-machine sync architecture](design/multi-machine-sync.md) for the
 manifest identity, merge, freshness, and trust model.
