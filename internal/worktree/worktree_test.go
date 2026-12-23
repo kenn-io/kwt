@@ -718,6 +718,39 @@ func TestManagerGetMatchingWorktrees(t *testing.T) {
 	}
 }
 
+func TestManagerGetMatchingWorktreesNormalizesBranchNames(t *testing.T) {
+	const composed = "crème"
+	const decomposed = "cre\u0300me"
+	first := models.Worktree{Path: "/work/first", Branch: composed}
+	second := models.Worktree{Path: "/work/second", Branch: decomposed}
+	partial := models.Worktree{Path: "/work/partial", Branch: "topic/" + decomposed}
+	third := models.Worktree{Path: "/work/third", Branch: "CAFÉ-CRÈME"}
+	fourth := models.Worktree{Path: "/work/fourth", Branch: "CAFE\u0301-CRE\u0300ME"}
+	ascii := models.Worktree{Path: "/work/ascii", Branch: "creme"}
+
+	for _, tt := range []struct {
+		name     string
+		branches []models.Worktree
+		pattern  string
+		want     []models.Worktree
+	}{
+		{"composed branch", []models.Worktree{first}, decomposed, []models.Worktree{first}},
+		{"decomposed branch", []models.Worktree{second}, composed, []models.Worktree{second}},
+		{"exact spelling wins", []models.Worktree{first, second}, decomposed, []models.Worktree{second}},
+		{"existing case-insensitive match wins", []models.Worktree{first, second}, "CRE\u0300ME", []models.Worktree{second}},
+		{"case-insensitive substring", []models.Worktree{partial}, "CRÈ", []models.Worktree{partial}},
+		{"ambiguous normalized matches", []models.Worktree{third, fourth}, "CAFÉ-CRE\u0300ME", []models.Worktree{third, fourth}},
+		{"accents remain significant", []models.Worktree{ascii}, composed, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newMockManager(&mockGit{worktrees: tt.branches}, &models.Config{})
+			matches, err := m.GetMatchingWorktrees(tt.pattern)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, matches)
+		})
+	}
+}
+
 func TestManagerGetMatchingWorktreesResolvesEquivalentPaths(t *testing.T) {
 	target := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "worktree-alias")
