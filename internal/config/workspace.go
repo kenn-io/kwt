@@ -53,8 +53,8 @@ func RegisterWorkspace(workspace models.Workspace) (models.Workspace, error) {
 			for i := range workspaces {
 				if sameProjectPath(workspaces[i].Path, workspace.Path) {
 					workspaces[i] = workspace
-					setEntryField(entries[i], "name", workspace.Name)
-					setEntryField(entries[i], "path", workspace.Path)
+					entries[i][spelling(entries[i], "name")] = workspace.Name
+					entries[i][spelling(entries[i], "path")] = workspace.Path
 					updated = true
 					continue
 				}

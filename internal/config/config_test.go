@@ -941,7 +941,7 @@ repository = "github.com/example/widget"
 name = "widget"
 path = %q
 last_touched = "2026-08-01T00:00:00Z"
-future_policy = "retain"
+FuturePolicy = "retain"
 
 [[projects]]
 repository = "github.com/example/other"
@@ -962,7 +962,7 @@ future_policy = "untouched"
 
 	projects := storedProjects(t, configPath)
 	require.Len(t, projects, 2)
-	assert.Equal(t, "retain", projects[0]["future_policy"])
+	assert.Equal(t, "retain", projects[0]["FuturePolicy"])
 	assert.Equal(t, "widget-renamed", projects[0]["name"])
 	assert.Equal(t, wantReplacementPath, projects[0]["path"])
 	assert.Equal(t, "untouched", projects[1]["future_policy"])
@@ -1630,16 +1630,19 @@ func TestDefaultLayoutsConfig(t *testing.T) {
 		assert.Equal(t, arrange, p.Arrange, "preset %q arrange", name)
 		assert.Equal(t, wantPanes, p.Panes, "preset %q panes", name)
 	}
+	assert.NoFileExists(t, filepath.Join(tmpDir, ".config", "kwt", "config.toml"))
 }
 
-func TestLoadDefaultsWorkspaceConfigMissingFromExistingConfig(t *testing.T) {
+func TestInitBackfillsWorkspaceConfigIntoExistingConfig(t *testing.T) {
 	kwtHome := t.TempDir()
 	t.Setenv("KWT_HOME", kwtHome)
-	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(`
+	contents := `
+# mine
 [worktree]
 basedir = "~/worktrees"
 auto_mkdir = true
-`), 0o600))
+`
+	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(contents), 0o600))
 
 	viper.Reset()
 	t.Cleanup(viper.Reset)
@@ -1650,9 +1653,47 @@ auto_mkdir = true
 	assert.Equal(t, "codex", cfg.Agents["codex"])
 	assert.Equal(t, "claude", cfg.Agents["claude"])
 	assert.Equal(t, "roborev tui", cfg.Agents["roborev"])
-	assert.Empty(t, cfg.Layouts.Default, "a missing default means a blank session")
-	assert.True(t, cfg.Layouts.AutoLaunchOnAdd, "auto_launch_on_add defaults to true")
-	assert.Empty(t, cfg.Layouts.Presets, "starter presets belong to a missing file only")
+	assert.Empty(t, cfg.Layouts.Default, "migration must not write a default layout")
+	assert.True(t, cfg.Layouts.AutoLaunchOnAdd, "auto_launch_on_add backfill stays")
+	assert.Empty(t, cfg.Layouts.Presets, "migration must not seed presets")
+
+	data, err := os.ReadFile(filepath.Join(kwtHome, "config.toml"))
+	require.NoError(t, err)
+	assert.Equal(t, contents, string(data), "loading must not write the file")
+}
+
+func TestInitRepairsStringEncodedEmptyProjectRegistry(t *testing.T) {
+	kwtHome := t.TempDir()
+	t.Setenv("KWT_HOME", kwtHome)
+	contents := `
+projects = '[]'
+
+[agents]
+codex = "codex"
+claude = "claude"
+roborev = "roborev tui"
+
+[layouts]
+auto_launch_on_add = true
+
+[naming]
+template = "{{.FullPath}}/{{.Branch}}"
+
+[custom]
+sentinel = "preserved"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(contents), 0o600))
+
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	require.NoError(t, Init())
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Projects)
+	data, err := os.ReadFile(filepath.Join(kwtHome, "config.toml"))
+	require.NoError(t, err)
+	assert.Equal(t, contents, string(data), "loading must not write the file")
 }
 
 func TestInitDoesNotRepairOtherMalformedProjectRegistries(t *testing.T) {
@@ -1700,6 +1741,32 @@ panes = [""]
 	assert.False(t, cfg.Layouts.AutoLaunchOnAdd)
 	require.Len(t, cfg.Layouts.Presets, 1)
 	assert.Equal(t, "quad", cfg.Layouts.Presets[0].Name)
+}
+
+func TestInitMigratesLegacyDefaultNamingTemplate(t *testing.T) {
+	kwtHome := t.TempDir()
+	t.Setenv("KWT_HOME", kwtHome)
+	contents := `
+[worktree]
+basedir = "~/worktrees"
+auto_mkdir = true
+
+[naming]
+template = "{{.Host}}/{{.Owner}}/{{.Repository}}/{{.Branch}}"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(contents), 0o600))
+
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	require.NoError(t, Init())
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	assert.Equal(t, DefaultNamingTemplate, cfg.Naming.Template)
+
+	data, err := os.ReadFile(filepath.Join(kwtHome, "config.toml"))
+	require.NoError(t, err)
+	assert.Equal(t, contents, string(data), "loading must not write the file")
 }
 
 func TestInitIsGlobalOnly(t *testing.T) {
@@ -1982,6 +2049,35 @@ template = '{{printf "%c%s" 36 "KWT_GITHUB_TOKEN"}}/{{.Branch}}'
 	require.NoError(t, err)
 	assert.True(t, cfg.Naming.TemplateRepositoryLocal)
 	assert.False(t, cfg.Naming.SanitizeCharsRepositoryLocal)
+}
+
+func TestLoadForTargetMergesLiteralSanitizeRules(t *testing.T) {
+	kwtHome := t.TempDir()
+	target := t.TempDir()
+	t.Setenv("KWT_HOME", kwtHome)
+	t.Setenv("KWT_TEST_LARGE", "large")
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(`[naming.sanitize_chars]
+"." = "-dot-"
+"/" = "-"
+"X" = "$KWT_TEST_LARGE"
+"x" = "small"
+`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(target, ".kwt.toml"), []byte(`[naming.sanitize_chars]
+"/" = "_"
+"..." = "-dots-"
+`), 0o600))
+	_, err := TrustTargetConfig(DefaultTrustStorePath(), target, nil)
+	require.NoError(t, err)
+	require.NoError(t, Init())
+
+	cfg, err := LoadForTarget(target, false)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{
+		".": "-dot-", "/": "_", "X": "large", "x": "small", "...": "-dots-",
+	}, cfg.Naming.SanitizeChars)
 }
 
 func TestLoadForTargetMergesEquivalentGlobalAndLocalRepositoryPaths(t *testing.T) {

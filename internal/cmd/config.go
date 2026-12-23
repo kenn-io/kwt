@@ -42,7 +42,10 @@ Configuration keys follow a dot notation format (e.g., worktree.basedir).`,
 
   # Enable/disable colored output
   kwt config set ui.color true`,
-	Args:              cobra.ExactArgs(2),
+	Args: cobra.ExactArgs(2),
+	// The command reads the file it edits itself, so it can repair one that
+	// other commands refuse to load.
+	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 	RunE:              runConfigSet,
 	ValidArgsFunction: getConfigKeyCompletions,
 }

@@ -34,10 +34,11 @@ file. They keep every setting, including ones kwt does not know, but they drop
 comments and may reorder keys. When the file has a syntax error, they stop and
 leave it unchanged.
 
-`kwt config set` also refuses a value that does not fit the setting, such as an
-unknown layout or a duration without a unit. It does not set tables or lists,
-or the `projects`, `workspaces` and `pull_request` sections. With `--local` it
-refuses the global-only sections. Changing `.kwt.toml` makes it untrusted, so
+`kwt config set` also refuses a value that does not fit the setting, such as a
+duration without a unit or a global `layouts.default` without a matching preset.
+It does not set tables or lists, or the `projects`, `workspaces` and
+`pull_request` sections. With `--local` it refuses the global-only sections and
+a symlinked `.kwt.toml`. Changing `.kwt.toml` makes it untrusted, so
 run `kwt config trust` afterwards. `kwt config get` fails when a setting has no
 value, and says whether the setting is unset or unknown.
 

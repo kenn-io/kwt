@@ -337,9 +337,6 @@ claude = "claude"
 roborev = "roborev tui"
 
 [layouts]
-# Unset (or "none") launches a blank single-pane session.
-# Set to a preset name below to launch that layout by default.
-# default = "quad"
 auto_launch_on_add = true
 
 [[layouts.presets]]
@@ -1083,10 +1080,10 @@ func RegisterProjectWithIdentity(project models.Project) (RegisteredProjectIdent
 
 func updateRawProject(raw map[string]any, project models.Project) map[string]any {
 	updated := cloneStringMap(raw)
-	setEntryField(updated, "repository", project.Repository)
-	setEntryField(updated, "name", project.Name)
-	setEntryField(updated, "path", project.Path)
-	setEntryField(updated, "last_touched", project.LastTouched)
+	updated[spelling(updated, "repository")] = project.Repository
+	updated[spelling(updated, "name")] = project.Name
+	updated[spelling(updated, "path")] = project.Path
+	updated[spelling(updated, "last_touched")] = project.LastTouched
 	return updated
 }
 

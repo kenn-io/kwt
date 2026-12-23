@@ -108,7 +108,7 @@ func TestGlobalConfigStoreDoesNotOverwriteMalformedConfig(t *testing.T) {
 	assert.Equal(t, original, stored)
 }
 
-func TestGlobalConfigStoreCreatesCompleteFileAtomically(t *testing.T) {
+func TestGlobalConfigStoreEnsurePublishesCompleteFileAtomically(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	oldHook := beforeConfigPublish
 	t.Cleanup(func() { beforeConfigPublish = oldHook })
@@ -142,7 +142,7 @@ func TestGlobalConfigStoreCreatesCompleteFileAtomically(t *testing.T) {
 	assert.True(t, stored.IsSet("layouts.presets"), "a new file starts from the starter config")
 }
 
-func TestGlobalConfigStoreCreatePreservesDanglingSymlink(t *testing.T) {
+func TestGlobalConfigStoreEnsurePreservesDanglingSymlink(t *testing.T) {
 	dir := t.TempDir()
 	linkPath := filepath.Join(dir, "config.toml")
 	targetPath := filepath.Join(dir, "managed", "config.toml")
@@ -165,7 +165,7 @@ func TestGlobalConfigStoreCreatePreservesDanglingSymlink(t *testing.T) {
 	assert.False(t, stored.GetBool("ui.icons"))
 }
 
-func TestGlobalConfigStoreCreatePreservesDanglingSymlinkChain(t *testing.T) {
+func TestGlobalConfigStoreEnsurePreservesDanglingSymlinkChain(t *testing.T) {
 	dir := t.TempDir()
 	linkPath := filepath.Join(dir, "config.toml")
 	intermediatePath := filepath.Join(dir, "current.toml")

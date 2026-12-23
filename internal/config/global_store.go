@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/gofrs/flock"
+	"github.com/pelletier/go-toml/v2"
 	"github.com/spf13/viper"
 )
 
@@ -44,16 +45,14 @@ func (s globalConfigStore) mutate(
 		if err != nil || !changed {
 			return err
 		}
-		encoded, err := document.encode()
+		encoded, err := toml.Marshal(document)
 		if err != nil {
-			return err
+			return fmt.Errorf("encode config: %w", err)
 		}
 		return writeConfigFile(s.path, 0o600, encoded)
 	})
 	return changed && err == nil, err
 }
-
-const trustedMergeDriversKey = "pull_request.trusted_merge_drivers"
 
 // LoadTrustedMergeDrivers reads import policy exclusively from the global file.
 func LoadTrustedMergeDrivers() ([]string, error) {
@@ -61,7 +60,7 @@ func LoadTrustedMergeDrivers() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	const key = trustedMergeDriversKey
+	const key = "pull_request.trusted_merge_drivers"
 	if parent := current.Get("pull_request"); parent != nil {
 		if _, ok := parent.(map[string]any); !ok {
 			return nil, fmt.Errorf("pull_request must be a table")
