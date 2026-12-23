@@ -99,13 +99,13 @@ func (m *Manager) buildSetupTemplateData(branch, worktreePath string) *template.
 
 	repoURL, err := m.git.GetRepositoryURL()
 	if err != nil {
-		m.noteSetup("warning: origin URL unavailable, Host/Owner/Repository/FullPath/Hash will be empty: %v", err)
+		m.reportSetupProblem("warning: origin URL unavailable, Host/Owner/Repository/FullPath/Hash will be empty: %v", err)
 		return data
 	}
 
 	repoInfo, err := url.ParseRepositoryURL(repoURL)
 	if err != nil {
-		m.noteSetup("warning: could not parse the origin URL; Host/Owner/Repository/FullPath/Hash will be empty")
+		m.reportSetupProblem("warning: could not parse the origin URL; Host/Owner/Repository/FullPath/Hash will be empty")
 		return data
 	}
 
