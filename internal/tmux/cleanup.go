@@ -349,12 +349,6 @@ func quoteTmuxCommandArgument(value string) string {
 	return `"` + value + `"`
 }
 
-// KWTKillCommand formats the kwt command that closes a session. The name is
-// quoted because it contains the branch, where Git allows shell characters.
-func KWTKillCommand(sessionName string) string {
-	return "kwt tmux kill " + quotePOSIXShellArgument(sessionName)
-}
-
 func quotePOSIXShellArgument(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
 }

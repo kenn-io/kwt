@@ -9,7 +9,6 @@ import (
 
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/lifecycle"
-	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/utils"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
@@ -18,8 +17,9 @@ import (
 
 // explainRemovalRefusal says when the calling command or the worktree's own
 // session keeps a worktree in use. The daemon reports process IDs only: it
-// knows neither the caller's directory nor its tmux servers. liveEndpoints
-// omits protected sessions, which `kwt tmux kill` cannot reach.
+// knows neither the caller's directory nor its tmux servers. The kill command
+// names the exact session, because `kwt tmux kill` does not list sessions with
+// an older or changed name.
 func explainRemovalRefusal(
 	ctx context.Context,
 	err error,
@@ -37,7 +37,7 @@ func explainRemovalRefusal(
 	// Without the sessions, the refusal still lists every process ID.
 	endpoints, _ := liveEndpoints(ctx, request)
 	for _, endpoint := range endpoints {
-		causes = append(causes, "its kwt session is open; close it with: "+tmux.KWTKillCommand(endpoint.SessionName))
+		causes = append(causes, "its kwt session is open; close it with: "+workspaceRuntime.KillCommandHint(endpoint))
 	}
 	if len(causes) == 0 {
 		return err
