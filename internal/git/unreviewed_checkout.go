@@ -277,6 +277,10 @@ func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, files 
 	if len(files) == 0 {
 		return nil
 	}
+	// The caller holds the repository lock, and a hook that runs kwt would wait
+	// for it.
+	runner = runner.WithConfig("core.hooksPath", os.DevNull)
+	var edited []string
 	remaining, converted := map[string]os.FileInfo{}, map[string]bool{}
 	var names bytes.Buffer
 	for _, file := range files {
@@ -292,23 +296,37 @@ func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, files 
 		}
 		temporary = filepath.Join(path, temporary)
 		if err := replaceUnchanged(temporary, filepath.Join(path, filepath.FromSlash(name)), remaining[name]); err != nil {
-			failure = errors.Join(failure, err, os.Remove(temporary))
+			failure = errors.Join(failure, os.Remove(temporary))
+			if errors.Is(err, errChangedMeanwhile) {
+				edited = append(edited, name)
+				delete(remaining, name)
+			} else {
+				failure = errors.Join(failure, err)
+			}
 			continue
 		}
 		delete(remaining, name)
 		converted[name] = true
 	}
 	failure = errors.Join(failure, refreshConverted(ctx, runner, path, converted))
-	if len(remaining) == 0 {
-		return failure
+	if len(edited) > 0 {
+		slices.Sort(edited)
+		failure = errors.Join(failure, fmt.Errorf("filters are on, but these files changed during the conversion and keep your version: %s; "+
+			"check that they do not mix it with stored contents before you commit them", shortList(edited)))
 	}
-	left := slices.Sorted(maps.Keys(remaining))
-	list := strings.Join(left[:min(5, len(left))], ", ")
-	if len(left) > 5 {
-		list += fmt.Sprintf(" and %d more", len(left)-5)
+	if len(remaining) > 0 {
+		failure = fmt.Errorf("filters are on, but kwt did not convert these files: %s; "+
+			"to convert one, delete it and run git checkout -- <file>: %w", shortList(slices.Sorted(maps.Keys(remaining))), failure)
 	}
-	return fmt.Errorf("filters are on, but kwt did not convert these files: %s; "+
-		"to convert one, delete it and run git checkout -- <file>: %w", list, failure)
+	return failure
+}
+
+func shortList(names []string) string {
+	list := strings.Join(names[:min(5, len(names))], ", ")
+	if len(names) > 5 {
+		list += fmt.Sprintf(" and %d more", len(names)-5)
+	}
+	return list
 }
 
 // refreshConverted makes Git compare the converted files with the index again.
@@ -334,6 +352,8 @@ func refreshConverted(ctx context.Context, runner gitcmd.Runner, path string, co
 	return nil
 }
 
+var errChangedMeanwhile = errors.New("the file changed during the conversion")
+
 // replaceUnchanged moves the converted file into place unless the destination
 // is no longer the file that was converted.
 func replaceUnchanged(converted, destination string, expected os.FileInfo) error {
@@ -342,7 +362,7 @@ func replaceUnchanged(converted, destination string, expected os.FileInfo) error
 		return err
 	}
 	if expected == nil || !os.SameFile(expected, current) || !current.ModTime().Equal(expected.ModTime()) || current.Size() != expected.Size() {
-		return fmt.Errorf("%s changed during the conversion", destination)
+		return errChangedMeanwhile
 	}
 	if err := os.Chmod(converted, current.Mode().Perm()); err != nil {
 		return err

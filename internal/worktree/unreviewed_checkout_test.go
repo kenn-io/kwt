@@ -146,12 +146,26 @@ func TestRestoreReviewedCheckoutKeepsAnEditSavedDuringConversion(t *testing.T) {
 	err := git.RestoreReviewedCheckout(t.Context(), path, nil)
 
 	require.ErrorContains(t, err, "secrets/old name")
+	assert.NotContains(t, err.Error(), "delete", "deleting the file would lose the edit")
 	contents, readErr := os.ReadFile(edited)
 	require.NoError(t, readErr)
 	assert.Equal(t, "my edit", string(contents))
 	leftovers, globErr := filepath.Glob(filepath.Join(path, ".merge_file*"))
 	require.NoError(t, globErr)
 	assert.Empty(t, leftovers)
+}
+
+// kwt holds its repository lock here, and a hook that runs kwt would wait for it.
+func TestRestoreReviewedCheckoutRunsNoHooks(t *testing.T) {
+	path := newFilteredCheckout(t, "")
+	hooks, marker := t.TempDir(), filepath.Join(t.TempDir(), "ran")
+	require.NoError(t, os.WriteFile(filepath.Join(hooks, "post-index-change"), []byte("#!/bin/sh\n: > '"+filepath.ToSlash(marker)+"'\n"), 0o755)) //nolint:gosec // Git runs only executable hooks.
+	gitOutput(t, path, "config", "--local", "core.hooksPath", hooks)
+
+	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil))
+
+	assert.NoFileExists(t, marker)
+	assert.Equal(t, hooks, gitOutput(t, path, "config", "core.hooksPath"), "later commands run them")
 }
 
 func TestRestoreReviewedCheckoutLeavesOrdinaryWorktreesAlone(t *testing.T) {
