@@ -66,10 +66,16 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	liveRepositoryIdentities := make(map[string]string)
 	configuredClaims := make(map[string]*configuredRepositoryClaims)
 	knownUnreadable := make(map[string]string)
+	creating := make(map[string]bool)
 	inventoryComplete := true
 
+	inspected := make(map[string]RepositorySnapshot)
 	inspectRepo := func(path string) (RepositorySnapshot, error) {
-		return i.InspectRepositoryContext(ctx, path)
+		snapshot, err := i.inspectRepository(ctx, path, inspected)
+		if snapshot.CreatingWorktree != "" {
+			creating[pathKey(snapshot.CreatingWorktree)] = true
+		}
+		return snapshot, err
 	}
 	readDotGit := func(path string) (string, error) {
 		if i.ReadDotGitTarget != nil {
@@ -141,7 +147,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		addConfiguredRepositoryClaim(
 			configuredClaims,
 			pathKey(snapshot.CommonDir),
-			project.Repository,
+			project,
 		)
 		appendProjectName(report, project.Name)
 		if report.RepositoryIdentity == "" {
@@ -190,6 +196,9 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			inventoryComplete = false
 			continue
 		}
+		if creating[pathKey(path)] {
+			continue
+		}
 		target, targetErr := readDotGit(path)
 		if targetErr != nil || target == "" {
 			inventoryComplete = false
@@ -228,6 +237,11 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 			continue
 		}
 		recordSnapshotUnreadable(snapshot)
+		if creating[pathKey(path)] {
+			mergeSnapshot(reports, snapshot)
+			mergeLiveRepositoryIdentities(liveRepositoryIdentities, snapshot)
+			continue
+		}
 		if !shared.HasExactWorktreeRoot(snapshot.Worktrees, path) &&
 			!linksToRecord(snapshot.Worktrees, target) {
 			inventoryComplete = false
@@ -245,6 +259,9 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	}
 	for _, entry := range i.RegistryEntries {
 		if entry == nil {
+			continue
+		}
+		if creating[pathKey(entry.Path)] {
 			continue
 		}
 		active, activeErr := i.registryCreationActive(entry)
@@ -334,6 +351,10 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		return Report{}, err
 	}
 	i.classifyMissingProjects(reports, missingProjects, inventoryComplete, movedProjects)
+	for path := range creating {
+		// The unfinished checkout cannot be compared with a registry record yet.
+		knownUnreadable[path] = "worktree creation in progress"
+	}
 
 	for _, report := range reports {
 		i.classifyRepository(ctx, report, claims)
@@ -387,15 +408,21 @@ type configuredRepositoryClaims struct {
 func addConfiguredRepositoryClaim(
 	claimsByRepository map[string]*configuredRepositoryClaims,
 	repositoryKey string,
-	raw string,
+	project models.Project,
 ) {
 	claims := claimsByRepository[repositoryKey]
 	if claims == nil {
 		claims = &configuredRepositoryClaims{identities: make(map[string]string)}
 		claimsByRepository[repositoryKey] = claims
 	}
-	identity, ok := repairableProjectIdentity(raw)
+	identity, ok := repairableProjectIdentity(project.Repository)
 	if !ok {
+		// kwt derives this identity from the path when a project has no remote.
+		if local, err := worktree.RepositoryInfoFromExactLocalPath(project.Path); err == nil &&
+			project.Repository == local.FullPath {
+			claims.identities[local.FullPath] = local.FullPath
+			return
+		}
 		claims.invalid++
 		return
 	}
@@ -1175,6 +1202,11 @@ func (i *Inspector) classifyRegistry(
 			})
 			continue
 		}
+		matched := byPath[key]
+		identityMismatch := matched != nil && entry.Repository != "" &&
+			(!registryIdentityOK || !repositoryIdentityMatchesAny(
+				registryIdentity, matched.RepositoryIdentity, liveRepositoryIdentities[key],
+			))
 		if exists && matchedInspection &&
 			inspection.GenerationStatus == shared.GenerationValid &&
 			entry.Generation != inspection.Generation {
@@ -1182,6 +1214,11 @@ func (i *Inspector) classifyRegistry(
 			severity := SeverityWarning
 			message := "generation-less registry record does not yet name the verified live Git worktree generation"
 			remediation := "Run kwt doctor --fix to adopt the live generation and clear inherited expiration policy."
+			if !fixable && !identityMismatch && replacedWorktreeIsGone(reports, matched, inspection, entry.Generation) {
+				fixable = true
+				message = "the registry records an earlier worktree that Git no longer has, and Git has a new one at the same path"
+				remediation = "Run kwt doctor --fix to record the new worktree and clear the earlier one's expiration."
+			}
 			if !fixable {
 				severity = SeverityError
 				message = "registry and live Git generations identify different worktrees at the same path"
@@ -1210,13 +1247,7 @@ func (i *Inspector) classifyRegistry(
 				Remediation: remediation,
 			})
 		}
-		if matched := byPath[pathKey(entry.Path)]; matched != nil &&
-			entry.Repository != "" &&
-			(!registryIdentityOK || !repositoryIdentityMatchesAny(
-				registryIdentity,
-				matched.RepositoryIdentity,
-				liveRepositoryIdentities[pathKey(entry.Path)],
-			)) {
+		if identityMismatch {
 			registryEvidence := "[redacted]"
 			if registryIdentityOK {
 				registryEvidence = registryIdentity
@@ -1236,6 +1267,51 @@ func (i *Inspector) classifyRegistry(
 			})
 		}
 	}
+}
+
+// replacedWorktreeIsGone reports whether a registry record naming generation can
+// give way to the live worktree at its path. A Git record that still has the
+// generation, or an unclear owner of the path, means the old worktree may return.
+func replacedWorktreeIsGone(
+	reports map[string]*RepositoryReport,
+	owner *RepositoryReport,
+	live shared.Entry,
+	generation string,
+) bool {
+	key := pathKey(live.Path)
+	for _, finding := range owner.Findings {
+		if finding.Code == AmbiguousWorktreeBacklink && pathKey(finding.Path) == key {
+			return false
+		}
+	}
+	for _, report := range reports {
+		if report == owner {
+			continue
+		}
+		for _, entry := range report.Worktrees {
+			if entry.Generation == generation || pathKey(entry.Path) == key {
+				return false
+			}
+		}
+	}
+	_, gone := worktreeAfter(owner.Worktrees, live.Path, generation)
+	return gone
+}
+
+// worktreeAfter returns the linked worktree at path when its backlink is intact
+// and none of the repository's entries still has generation.
+func worktreeAfter(entries []shared.Entry, path, generation string) (live shared.Entry, ok bool) {
+	for _, entry := range entries {
+		// A record with an unreadable generation could be the old worktree's.
+		if entry.Generation == generation || entry.GenerationStatus == shared.GenerationUnreadable {
+			return shared.Entry{}, false
+		}
+		if pathKey(entry.Path) == pathKey(path) {
+			live = entry
+		}
+	}
+	return live, isLinked(live) && live.Exists && live.GitDir != "" &&
+		pathKey(live.DotGitTarget) == pathKey(live.GitDir)
 }
 
 func equivalentRegistryAliases(entries []*registry.WorktreeEntry) bool {
@@ -1319,7 +1395,7 @@ func (i *Inspector) setDefaults() {
 	if i.InspectRepository == nil {
 		// Nil-context fallback for callers invoking the legacy InspectRepository callback directly.
 		fn := func(path string) (RepositorySnapshot, error) {
-			return i.inspectRepositoryContext(context.Background(), path)
+			return i.inspectRepositoryContext(context.Background(), path, nil)
 		}
 		i.InspectRepository = fn
 		i.defaultInspectRepoFunc = fn
@@ -1334,13 +1410,21 @@ func (i *Inspector) setDefaults() {
 
 // InspectRepositoryContext inspects one repository path while honoring ctx.
 func (i *Inspector) InspectRepositoryContext(ctx context.Context, path string) (RepositorySnapshot, error) {
+	return i.inspectRepository(ctx, path, nil)
+}
+
+// inspectRepository reuses and extends inspected, which holds snapshots by Git
+// common directory. A nil map inspects without reuse.
+func (i *Inspector) inspectRepository(
+	ctx context.Context, path string, inspected map[string]RepositorySnapshot,
+) (RepositorySnapshot, error) {
 	i.setDefaults()
 	if i.InspectRepository != nil &&
 		(i.defaultInspectRepoFunc == nil ||
 			fmt.Sprintf("%p", i.InspectRepository) != fmt.Sprintf("%p", i.defaultInspectRepoFunc)) {
 		return i.InspectRepository(path)
 	}
-	return i.inspectRepositoryContext(ctx, path)
+	return i.inspectRepositoryContext(ctx, path, inspected)
 }
 
 func (i *Inspector) registryCreationActive(entry *registry.WorktreeEntry) (bool, error) {
@@ -1350,16 +1434,24 @@ func (i *Inspector) registryCreationActive(entry *registry.WorktreeEntry) (bool,
 	return i.CreationActive(entry.Path)
 }
 
-func (i *Inspector) inspectRepositoryContext(ctx context.Context, path string) (RepositorySnapshot, error) {
+func (i *Inspector) inspectRepositoryContext(
+	ctx context.Context, path string, inspected map[string]RepositorySnapshot,
+) (RepositorySnapshot, error) {
 	if _, backlinkErr := shared.ReadWorktreeBacklink(ctx, path); backlinkErr != nil {
 		return RepositorySnapshot{}, backlinkErr
 	}
 	g := gitadapter.NewWithContext(ctx, path)
-	root, err := g.GetMainRepositoryPath()
+	// Git answers from path itself, so a checkout it refuses to use still fails.
+	commonDir, err := g.GetCommonDir()
 	if err != nil {
 		return RepositorySnapshot{}, err
 	}
-	commonDir, err := g.GetCommonDir()
+	// A path that an earlier snapshot does not list may be newer than it.
+	if snapshot, ok := inspected[pathKey(commonDir)]; ok &&
+		shared.HasExactWorktreeRoot(snapshot.Worktrees, path) {
+		return snapshot, nil
+	}
+	root, err := g.GetMainRepositoryPath()
 	if err != nil {
 		return RepositorySnapshot{}, err
 	}
@@ -1425,11 +1517,15 @@ func (i *Inspector) inspectRepositoryContext(ctx context.Context, path string) (
 			liveIdentities[pathKey(inspection.Path)] = liveIdentity
 		}
 	}
-	return RepositorySnapshot{
+	snapshot := RepositorySnapshot{
 		Root: root, CommonDir: commonDir,
 		RepositoryIdentity: identity, LiveRepositoryIdentities: liveIdentities,
-		Worktrees: worktrees,
-	}, nil
+		Worktrees: worktrees, CreatingWorktree: inventory.Creating,
+	}
+	if inspected != nil {
+		inspected[pathKey(commonDir)] = snapshot
+	}
+	return snapshot, nil
 }
 
 func configuredRepositoryIdentity(raw string) string {
@@ -1467,6 +1563,9 @@ func mergeSnapshot(
 		report.Root = snapshot.Root
 		report.RepositoryIdentity = snapshot.RepositoryIdentity
 		report.Worktrees = append([]shared.Entry(nil), snapshot.Worktrees...)
+	}
+	if snapshot.CreatingWorktree != "" {
+		report.CreatingWorktree = snapshot.CreatingWorktree
 	}
 	return report
 }

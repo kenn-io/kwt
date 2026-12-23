@@ -12,7 +12,14 @@ directory, and existing registry paths provide bounded repository roots;
 registry metadata and pull-request provenance are auxiliary joins. Registry
 records with an active creation token are not roots because creation still owns
 their incomplete state. Duplicate roots that resolve to the same Git common
-directory produce one repository report.
+directory produce one repository report. Doctor inspects a repository once and
+reuses the result for every path that the result lists. A path it does not list
+may be newer, so doctor inspects the repository again for it.
+
+A worktree whose plain creation still holds the repository's creation
+reservation is not a finding. Its folder exists before Git lists it as usable,
+so doctor names it in `creating_worktree`, reports nothing to repair at that
+path, and does not compare it with a registry record.
 
 Linked-worktree administrative directories are accepted only when their
 `gitdir` file maps back to that exact worktree. A stale `.git` backlink to a
@@ -143,8 +150,15 @@ generation uses full-entry compare-and-delete under the registry lock, so a
 concurrent replacement is preserved. When a live registry record's generation
 is missing, `doctor --fix` adopts the verified Git generation only by
 compare-and-swap and clears any inherited expiration. A nonempty generation
-mismatch identifies a possible replacement worktree; it remains a manual
-conflict so policy metadata cannot transfer across generations. Inspection and
+mismatch means another worktree took the path. `doctor --fix` replaces the
+record when the path is a linked worktree with an intact backlink and no
+inspected Git record still has the old generation. It checks this again in the
+repository under the mutation lock. The mismatch stays manual when a Git record
+has the old generation, for example after `git worktree move`, when a generation
+in the repository cannot be read, or when the owner of the path or the repository
+identity is unclear. The new record gets the live branch and generation and no
+expiration. It is marked unreviewed, because `kwt exec --on` accepts a complete
+record as proof of review; the next `kwt open` clears the mark. Inspection and
 repair use the same canonical path identity, so a registry path reached through
 an existing symlink still reconciles with its live Git worktree. Ambiguous
 identities stay reported for manual review. Generation adoption rechecks the
@@ -162,7 +176,10 @@ values and renders unparseable legacy identities as `[redacted]` rather than
 echoing raw remote data. Configured project identities follow the same output
 boundary: canonical URL forms are rendered as credential-free identities,
 while malformed values are omitted and reachable projects fall back to their
-canonical live origin or local identity.
+canonical live origin or local identity. A project without a remote is healthy
+when its stored `local/...` identity is the one kwt derives from its registered
+path. A different local identity, or a second registration with another identity,
+is a `repository_identity_mismatch`.
 
 Registry entries are grouped by canonical filesystem path before individual
 classification. Two raw paths that resolve to the same live worktree produce
@@ -193,8 +210,10 @@ repository is visible, `stale_project_registration` authorizes removal of the
 unchanged registration. If the sole matching live repository is already
 registered, the stale entry is also a `stale_project_registration`; repair
 removes the exact unchanged duplicate instead of relocating it onto the live
-entry and creating two registrations for one path. If multiple missing
-registrations independently select the same live target, all remain manual
+entry and creating two registrations for one path. This applies to every missing
+registration of that repository, however many there are, because the live entry
+keeps its own metadata. If multiple missing registrations independently select
+the same live target and that target is not registered yet, all remain manual
 `ambiguous_project_relocation` findings because kwt cannot safely choose which
 registration metadata should survive.
 

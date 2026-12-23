@@ -296,6 +296,7 @@ func resolvedDoctorFindings(before, after maintenance.Report) []maintenance.Repo
 	for _, repository := range before.Repositories {
 		fixed := repository
 		fixed.Worktrees = nil
+		fixed.CreatingWorktree = ""
 		fixed.Findings = nil
 		for _, finding := range repository.Findings {
 			key := findingKey{code: finding.Code, path: utils.PathKey(finding.Path)}

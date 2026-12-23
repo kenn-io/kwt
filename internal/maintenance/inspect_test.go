@@ -295,14 +295,17 @@ func newDanglingInspectionSymlink(t *testing.T) string {
 }
 
 func TestInspectorOnlyAutoFixesGenerationlessRegistryMismatch(t *testing.T) {
-	const gitGeneration = "0123456789abcdef0123456789abcdef"
+	const (
+		gitGeneration = "0123456789abcdef0123456789abcdef"
+		oldGeneration = "fedcba9876543210fedcba9876543210"
+	)
 	for _, tt := range []struct {
 		name               string
 		registryGeneration string
 		wantFixable        bool
 	}{
 		{name: "generationless legacy record", wantFixable: true},
-		{name: "nonempty replacement conflict", registryGeneration: "fedcba9876543210fedcba9876543210", wantFixable: false},
+		{name: "old worktree moved elsewhere", registryGeneration: oldGeneration, wantFixable: false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			inspector := fakeInspector(
@@ -316,6 +319,10 @@ func TestInspectorOnlyAutoFixesGenerationlessRegistryMismatch(t *testing.T) {
 						Path: "/worktrees/topic", GitDir: "/repos/widget/.git/worktrees/topic",
 						DotGitTarget: "/repos/widget/.git/worktrees/topic", Exists: true,
 						Generation: gitGeneration, GenerationStatus: shared.GenerationValid,
+					}, shared.Entry{
+						Path: "/worktrees/moved", GitDir: "/repos/widget/.git/worktrees/moved",
+						DotGitTarget: "/repos/widget/.git/worktrees/moved", Exists: true,
+						Generation: oldGeneration, GenerationStatus: shared.GenerationValid,
 					}),
 				},
 				nil,
@@ -339,6 +346,29 @@ func TestInspectorOnlyAutoFixesGenerationlessRegistryMismatch(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInspectorDoesNotReportWorktreeBeingCreated(t *testing.T) {
+	const path, record = "/worktrees/slow", "/repos/widget/.git/worktrees/slow"
+	snapshot := repositorySnapshot("/repos/widget")
+	snapshot.CreatingWorktree = path
+	inspector := fakeInspector(
+		[]models.Project{{Name: "widget", Repository: "github.com/acme/widget", Path: "/repos/widget"}},
+		// An earlier worktree at the same path left a record behind.
+		[]*registry.WorktreeEntry{{Path: path, Generation: "fedcba9876543210fedcba9876543210"}},
+		map[string]RepositorySnapshot{"/repos/widget": snapshot, path: snapshot},
+		nil,
+		[]string{path},
+		map[string]string{path: record},
+		nil,
+	)
+
+	report, err := inspector.Inspect(t.Context())
+
+	require.NoError(t, err)
+	require.Len(t, report.Repositories, 1)
+	assert.Empty(t, report.Repositories[0].Findings)
+	assert.Equal(t, path, report.Repositories[0].CreatingWorktree)
 }
 
 func TestInspectorReportsExistingUnverifiedRegistryPath(t *testing.T) {
@@ -841,7 +871,7 @@ func TestInspectRepositoryUsesMainRepositoryIdentityForLinkedRoot(t *testing.T) 
 	require.NoError(t, err)
 
 	inspector := NewInspector(&models.Config{}, nil, nil)
-	snapshot, err := inspector.inspectRepositoryContext(t.Context(), worktreePath)
+	snapshot, err := inspector.inspectRepositoryContext(t.Context(), worktreePath, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, "github.com/acme/widget", snapshot.RepositoryIdentity)
@@ -858,7 +888,7 @@ func TestInspectRepositorySupportsSeparateGitDirectory(t *testing.T) {
 		Name: "widget", Path: mainPath, Repository: "github.com/acme/widget",
 	}}}, nil, nil)
 
-	snapshot, err := inspector.inspectRepositoryContext(t.Context(), mainPath)
+	snapshot, err := inspector.inspectRepositoryContext(t.Context(), mainPath, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, pathKey(mainPath), pathKey(snapshot.Root))

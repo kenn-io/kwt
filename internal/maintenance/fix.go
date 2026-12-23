@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"go.kenn.io/kwt/internal/config"
 	gitadapter "go.kenn.io/kwt/internal/git"
@@ -196,12 +197,12 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 			}
 			entry := entries[key]
 			inspection, ok := inspections[key]
-			if entry == nil || entry.Generation != "" || !ok || f.Registry == nil ||
+			if entry == nil || !ok || f.Registry == nil ||
 				inspection.GenerationStatus != shared.GenerationValid {
 				continue
 			}
 			if err := f.withInactiveCreation(entry, func() error {
-				err := f.WithIdentity(ctx, entry.Path, inspection.Generation, func(*shared.Scope) error {
+				err := f.WithIdentity(ctx, entry.Path, inspection.Generation, func(scope *shared.Scope) error {
 					exists, err := f.PathExists(entry.Path)
 					if err != nil {
 						return fmt.Errorf("recheck registry generation path %s: %w", entry.Path, err)
@@ -213,6 +214,23 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 					replacement.Generation = inspection.Generation
 					replacement.CreationToken = ""
 					replacement.ExpiresAt = nil
+					if entry.Generation != "" {
+						current, err := scope.Inspect(ctx)
+						if err != nil {
+							return fmt.Errorf("recheck replaced worktree %s: %w", entry.Path, err)
+						}
+						live, gone := worktreeAfter(current.Entries, entry.Path, entry.Generation)
+						if !gone {
+							return nil
+						}
+						replacement.Branch = live.Branch
+						replacement.Hash = ""
+						replacement.IsMain = false
+						replacement.RegisteredAt = time.Time{}
+						// exec --on accepts a complete record as proof of review, and
+						// nobody has opened this worktree under the record yet.
+						replacement.UnreviewedRemoteSource = true
+					}
 					if _, err := f.Registry.CompareAndSwap(entry.Path, entry, &replacement); err != nil {
 						return fmt.Errorf("reconcile registry generation for %s: %w", entry.Path, err)
 					}
@@ -380,7 +398,7 @@ func (f *Fixer) FixProject(ctx context.Context, finding Finding) (bool, error) {
 		} else {
 			inspector := &Inspector{Config: &models.Config{}}
 			inspector.setDefaults()
-			target, err = inspector.inspectRepositoryContext(ctx, condition.TargetRoot)
+			target, err = inspector.inspectRepositoryContext(ctx, condition.TargetRoot, nil)
 		}
 		if err != nil {
 			return false, fmt.Errorf("recheck project relocation target %s: %w", condition.TargetRoot, err)
