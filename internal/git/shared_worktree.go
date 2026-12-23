@@ -19,6 +19,12 @@ var workspaceCoordinator = sync.OnceValues(func() (*shared.Coordinator, error) {
 	})
 })
 
+// CreatingWorktreeEnv marks the Git process of a worktree creation that runs
+// hooks. A hook inherits it, so a kwt command in the hook can tell that waiting
+// for the creation would never end. Processes that outlive the hook must not
+// inherit it.
+const CreatingWorktreeEnv = "KWT_CREATING_WORKTREE"
+
 // OpenWorktrees shares kwt's lock coordinator across application entry points.
 // The caller supplies execution policy; the repository retains no context.
 func OpenWorktrees(ctx context.Context, opts shared.RepositoryOptions) (*shared.Repository, error) {
@@ -28,12 +34,6 @@ func OpenWorktrees(ctx context.Context, opts shared.RepositoryOptions) (*shared.
 	}
 	return coordinator.Open(ctx, opts)
 }
-
-// CreatingWorktreeEnv marks the Git process of a worktree creation that runs
-// hooks. A hook inherits it, so a kwt command in the hook can tell that waiting
-// for the creation would never end. Processes that outlive the hook must not
-// inherit it.
-const CreatingWorktreeEnv = "KWT_CREATING_WORKTREE"
 
 // WorktreeExecution translates kwt's credentials and process settings for
 // application preparation that runs before acquiring a creation reservation.
