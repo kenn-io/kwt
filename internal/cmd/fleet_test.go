@@ -270,29 +270,46 @@ func (c *stubFleetClient) Forget(_ context.Context, hostID string) error {
 }
 
 func TestFleetHubClosesStalledConnections(t *testing.T) {
-	oldTimeout := fleetHubHeaderTimeout
-	t.Cleanup(func() { fleetHubHeaderTimeout = oldTimeout })
-	fleetHubHeaderTimeout = time.Millisecond
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	server := newFleetHubServer(http.NotFoundHandler())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		_ = server.Serve(listener)
-	}()
-	t.Cleanup(func() {
-		_ = server.Close()
-		<-stopped
-	})
-	connection, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", listener.Addr().String())
-	require.NoError(t, err)
-	defer func() { _ = connection.Close() }()
-	_, err = connection.Write([]byte("GET /api/v1/ping HTTP/1.1\r\nHost: hub\r\n"))
-	require.NoError(t, err)
+	for _, tt := range []struct {
+		name, request string
+		timeout       *time.Duration
+	}{
+		{"headers", "GET /api/v1/ping HTTP/1.1\r\nHost: hub\r\n", &fleetHubHeaderTimeout},
+		{"body", "POST /api/v1/fleet/hosts/a/manifest HTTP/1.1\r\nHost: hub\r\nContent-Length: 100\r\n\r\n{", &fleetHubRequestTimeout},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			old := *tt.timeout
+			t.Cleanup(func() { *tt.timeout = old })
+			*tt.timeout = 10 * time.Millisecond
+			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			server := newFleetHubServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+			}))
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				_ = server.Serve(listener)
+			}()
+			t.Cleanup(func() {
+				_ = server.Close()
+				<-stopped
+			})
+			connection, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", listener.Addr().String())
+			require.NoError(t, err)
+			defer func() { _ = connection.Close() }()
+			// Less than the limits that this case does not shorten, so none of
+			// them can end the read in its place.
+			require.NoError(t, connection.SetReadDeadline(time.Now().Add(old/2)))
+			_, err = connection.Write([]byte(tt.request))
+			require.NoError(t, err)
 
-	// The read ends only when the hub closes the unfinished request.
-	_, err = io.ReadAll(connection)
+			_, err = io.ReadAll(connection)
 
-	require.NoError(t, err)
+			var netErr net.Error
+			if errors.As(err, &netErr) {
+				assert.False(t, netErr.Timeout(), "the hub must close the connection first")
+			}
+		})
+	}
 }
