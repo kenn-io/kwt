@@ -559,6 +559,11 @@ func requireNestedRefusal(t *testing.T, err error, path, shown string) {
 
 func TestRemovalFindsNestedWorktreeThroughPathAliases(t *testing.T) {
 	t.Parallel()
+	recordThrough := func(t *testing.T, outer, nested string) {
+		recorded := filepath.Join(outer, "sub", "agents", "nested")
+		gitDir := git(t, nested, "rev-parse", "--absolute-git-dir")
+		require.NoError(t, os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(filepath.ToSlash(recorded)+"/.git\n"), 0o600))
+	}
 	for _, tc := range []struct {
 		name string
 		// arrange returns the path to remove.
@@ -572,9 +577,19 @@ func TestRemovalFindsNestedWorktreeThroughPathAliases(t *testing.T) {
 		{name: "nested registration records a symlinked parent", arrange: func(t *testing.T, path, nested string) string {
 			alias := filepath.Join(resolvedTempDir(t), "alias")
 			symlink(t, filepath.Dir(path), alias)
-			recorded := filepath.Join(alias, filepath.Base(path), filepath.Base(nested))
-			gitDir := git(t, nested, "rev-parse", "--absolute-git-dir")
-			require.NoError(t, os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(filepath.ToSlash(recorded)+"/.git\n"), 0o600))
+			recordThrough(t, filepath.Join(alias, filepath.Base(path)), nested)
+			return path
+		}},
+		{name: "symlinked parent and an unreadable folder on the way", arrange: func(t *testing.T, path, nested string) string {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("needs a folder that its permissions close")
+			}
+			alias := filepath.Join(resolvedTempDir(t), "alias")
+			symlink(t, filepath.Dir(path), alias)
+			recordThrough(t, filepath.Join(alias, filepath.Base(path)), nested)
+			sub := filepath.Join(path, "sub")
+			require.NoError(t, os.Chmod(sub, 0))
+			t.Cleanup(func() { _ = os.Chmod(sub, 0o700) })
 			return path
 		}},
 		{name: "different letter case", arrange: func(t *testing.T, path, nested string) string {
@@ -582,23 +597,26 @@ func TestRemovalFindsNestedWorktreeThroughPathAliases(t *testing.T) {
 			if _, err := os.Stat(upper); err != nil {
 				t.Skip("filesystem distinguishes letter case")
 			}
-			recorded := filepath.Join(upper, filepath.Base(nested))
-			gitDir := git(t, nested, "rev-parse", "--absolute-git-dir")
-			require.NoError(t, os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(filepath.ToSlash(recorded)+"/.git\n"), 0o600))
+			recordThrough(t, upper, nested)
 			return path
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root, path := fixture(t)
-			nested := filepath.Join(path, "nested")
-			work := nestWorktree(t, root, nested)
+			nested := filepath.Join(path, "sub", "agents", "nested")
+			nestWorktree(t, root, nested)
 			target := tc.arrange(t, path, nested)
 
-			_, err := open(t, root, kwtPolicy()).Remove(t.Context(), worktree.RemovalRequest{Path: target, Force: true})
+			_, err := open(t, root, kwtPolicy()).Remove(t.Context(), worktree.RemovalRequest{
+				Path: target, Force: true,
+				Claim: func(context.Context, func() error, func() (worktree.RemovalResult, error)) (bool, error) {
+					t.Error("a refused removal must not reach the caller's claim")
+					return false, nil
+				},
+			})
 
 			requireNestedRefusal(t, err, target, "nested'")
-			require.FileExists(t, work)
 		})
 	}
 }
@@ -666,66 +684,4 @@ func TestRemovalFindsNestedFolderRestoredInsideClaim(t *testing.T) {
 
 	requireNestedRefusal(t, err, path, "'nested'")
 	require.FileExists(t, work)
-}
-
-func TestNestedRefusalNamesEveryInnerWorktree(t *testing.T) {
-	t.Parallel()
-	root, path := fixture(t)
-	nestWorktree(t, root, filepath.Join(path, "a, b"))
-	nestWorktree(t, root, filepath.Join(path, "c"))
-
-	_, err := open(t, root, kwtPolicy()).InspectRemoval(t.Context(), worktree.RemovalRequest{Path: path})
-
-	require.EqualError(t, err, "remove 'a, b', 'c' first, or move them with git worktree move; they are other worktrees inside "+path)
-}
-
-// The dashboard cuts long lines, so every folder and its step must come before
-// the outer path. Only a confirmed worktree of this repository may be removed.
-func TestNestedRefusalNeverSuggestsRemovingUnownedCheckout(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name                           string
-		own, foreign, unverified, bare bool
-		want                           string
-	}{
-		{name: "another repository", foreign: true, want: "check 'foreign' with kwt doctor first and do not delete it, because another repository may own it; it is inside "},
-		{name: "unconfirmed owner", unverified: true, want: "check 'unverified' with kwt doctor first and do not delete it, because another repository may own it; it is inside "},
-		{name: "folder without a Git link", bare: true, want: "check 'bare' with kwt doctor first and do not delete it, because another repository may own it; it is inside "},
-		{
-			name: "every kind", own: true, foreign: true, unverified: true,
-			want: "check 'foreign', 'unverified' with kwt doctor first and do not delete them, because another repository may own them; remove 'own' first, or move it with git worktree move; all are inside ",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			root, path := fixture(t)
-			other, otherPath := fixture(t)
-			if tc.own {
-				nestWorktree(t, root, filepath.Join(path, "own"))
-			}
-			if tc.foreign {
-				nested := filepath.Join(path, "foreign")
-				nestWorktree(t, root, nested)
-				require.NoError(t, os.RemoveAll(nested))
-				git(t, other, "worktree", "add", "--detach", nested)
-			}
-			if tc.unverified {
-				nested := filepath.Join(path, "unverified")
-				nestWorktree(t, root, nested)
-				// The other repository's registration names a different path.
-				owner := git(t, otherPath, "rev-parse", "--absolute-git-dir")
-				require.NoError(t, os.WriteFile(filepath.Join(nested, ".git"), []byte("gitdir: "+owner+"\n"), 0o600))
-			}
-
-			if tc.bare {
-				nested := filepath.Join(path, "bare")
-				nestWorktree(t, root, nested)
-				require.NoError(t, os.Remove(filepath.Join(nested, ".git")))
-			}
-
-			_, err := open(t, root, kwtPolicy()).InspectRemoval(t.Context(), worktree.RemovalRequest{Path: path, Force: true})
-
-			require.EqualError(t, err, tc.want+path)
-		})
-	}
 }

@@ -621,16 +621,17 @@ func recordReplaced(
 	return nil
 }
 
-// recordStaleContainers uses the same nesting test as removal, so a record is
-// marked exactly when removal depends on it.
+// recordStaleContainers uses the same nesting test as rejectNestedWorktrees, so
+// a record is marked when removal depends on it.
 func recordStaleContainers(inventory Inventory, probes map[string]checkoutProbe) {
 	for i := range inventory.Entries {
 		stale := &inventory.Entries[i]
 		if stale.StaleGitDir == "" {
 			continue
 		}
+		key := probeKeyFor(stale.Path, probes)
 		for _, container := range inventory.Entries {
-			if len(nestedWorktrees([]Entry{*stale}, probes, container.Path, container)) != 0 {
+			if keyInside(key, probeKeyFor(container.Path, probes)) {
 				stale.StaleInside = filepath.FromSlash(container.Path)
 				break
 			}

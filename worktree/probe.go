@@ -231,6 +231,15 @@ var defaultOwnerTracker = newProbeFlightTracker(
 	probeCheckoutOwner,
 )
 
+// locationTracker resolves where a checkout lies without reading it.
+var locationTracker = newProbeFlightTracker(
+	defaultProbeActiveSlots,
+	defaultMaxStalledProbes,
+	func(path string) checkoutProbe {
+		return checkoutProbe{path: path, comparableKey: comparableWorktreePath(path)}
+	},
+)
+
 func newProbeFlightTracker(activeSlots, maxStalled int, run func(string) checkoutProbe) *probeFlightTracker {
 	if activeSlots < 1 {
 		activeSlots = defaultProbeActiveSlots
@@ -566,14 +575,14 @@ func (t *probeFlightTracker) probeAllWithFreshness(ctx context.Context, paths []
 }
 
 func doProbeCheckout(path string) checkoutProbe {
-	key := lexicalProbeKey(path)
 	info, statErr := os.Stat(path)
 	if statErr != nil {
+		key := comparableWorktreePath(path)
 		if os.IsNotExist(statErr) {
 			return checkoutProbe{
 				path:          path,
 				exists:        false,
-				comparableKey: comparableWorktreePath(path),
+				comparableKey: key,
 			}
 		}
 		if isUnreadableProbeError(statErr) {
@@ -732,6 +741,29 @@ func (r *Repository) probeOwnersFresh(ctx context.Context, paths []string) (map[
 		tracker = r.ownerTracker
 	}
 	return tracker.probeAllFresh(ctx, paths, r.effectiveProbeTimeout())
+}
+
+// locateTimedOutCheckouts resolves the comparison keys of timed-out probes,
+// which hold only the path as written. The lookup has its own bound: reading a
+// checkout can stall where resolving its path does not. If this stalls too, the
+// key stays as written.
+func (r *Repository) locateTimedOutCheckouts(ctx context.Context, probes map[string]checkoutProbe) error {
+	var paths []string
+	for _, probe := range probes {
+		if errors.Is(probe.unreadableErr, ErrBacklinkProbeTimeout) {
+			paths = append(paths, probe.path)
+		}
+	}
+	locations, err := locationTracker.probeAll(ctx, paths, r.effectiveProbeTimeout())
+	if err != nil {
+		return err
+	}
+	for key, location := range locations {
+		probe := probes[key]
+		probe.comparableKey = location.comparableKey
+		probes[key] = probe
+	}
+	return nil
 }
 
 func (r *Repository) readWorktreeBacklinkFresh(ctx context.Context, path string) (string, error) {

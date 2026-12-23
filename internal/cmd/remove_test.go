@@ -6,8 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -15,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/discovery"
-	"go.kenn.io/kwt/internal/finder"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
@@ -470,62 +467,21 @@ func TestRemoveGlobalPublishesOnceAfterSuccessfulRemoval(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
-func TestRemoveSelectedNestedWorktreesInOneRun(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		// record returns the paths Git records for the outer and inner worktrees.
-		record func(t *testing.T, outer, inner string) (string, string)
-	}{
-		{name: "plain paths", record: func(_ *testing.T, outer, inner string) (string, string) { return outer, inner }},
-		{name: "outer recorded through a longer alias", record: func(t *testing.T, outer, inner string) (string, string) {
-			alias := filepath.Join(t.TempDir(), "a", "b", "c", "d", "alias")
-			require.NoError(t, os.MkdirAll(filepath.Dir(alias), 0o755))
-			linkOrSkip(t, filepath.Dir(outer), alias)
-			return filepath.Join(alias, filepath.Base(outer)), inner
-		}},
-		{name: "inner recorded through a shorter alias", record: func(t *testing.T, outer, inner string) (string, string) {
-			alias := filepath.Join(filepath.Dir(filepath.Dir(outer)), "alias")
-			linkOrSkip(t, filepath.Dir(inner), alias)
-			return outer, filepath.Join(alias, filepath.Base(inner))
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resetFleetCommandDeps(t)
-			resetRemoveCommandFlags(t)
-			repoPath := newTUITestRepo(t)
-			initCommandTestConfig(t, t.TempDir())
-			t.Chdir(repoPath)
-			require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".git", "info", "exclude"), []byte("agents/\n"), 0o644))
-			outer := filepath.Join(t.TempDir(), "worktrees", "outer")
-			inner := filepath.Join(outer, "agents", "inner")
-			runTUITestGit(t, repoPath, "worktree", "add", "-b", "outer", outer)
-			runTUITestGit(t, repoPath, "worktree", "add", "-b", "inner", inner)
-			recordedOuter, recordedInner := tc.record(t, outer, inner)
-			for name, path := range map[string]string{"outer": recordedOuter, "inner": recordedInner} {
-				gitDirFile := filepath.Join(repoPath, ".git", "worktrees", name, "gitdir")
-				require.NoError(t, os.WriteFile(gitDirFile, []byte(filepath.ToSlash(path)+"/.git\n"), 0o644))
-			}
-			oldSelect := selectWorktreesToRemove
-			t.Cleanup(func() { selectWorktreesToRemove = oldSelect })
-			selectWorktreesToRemove = func(_ *finder.Finder, worktrees []models.Worktree) ([]models.Worktree, error) {
-				require.Len(t, worktrees, 2)
-				slices.SortFunc(worktrees, func(a, b models.Worktree) int { return strings.Compare(b.Branch, a.Branch) })
-				require.Equal(t, "outer", worktrees[0].Branch, "the outer worktree must be selected first")
-				return worktrees, nil
-			}
-			cmd, _, _ := fleetTestCommand()
-
-			require.NoError(t, runRemove(cmd, nil))
-			assert.NoDirExists(t, outer)
-		})
-	}
-}
-
-func linkOrSkip(t *testing.T, target, link string) {
-	t.Helper()
-	if err := os.Symlink(target, link); err != nil {
+func TestDeepestFirstOrdersNestedWorktreesByResolvedPath(t *testing.T) {
+	base := t.TempDir()
+	outer := filepath.Join(base, "deep", "outer")
+	inner := filepath.Join(outer, "agents", "inner")
+	require.NoError(t, os.MkdirAll(inner, 0o755))
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(filepath.Dir(inner), alias); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
+	// As written, the inner path is shorter than the outer one.
+	aliasedInner := filepath.Join(alias, "inner")
+
+	ordered := deepestFirst([]models.Worktree{{Path: outer}, {Path: aliasedInner}})
+
+	assert.Equal(t, []models.Worktree{{Path: aliasedInner}, {Path: outer}}, ordered)
 }
 
 func TestMatchGlobalRemovalEntriesPrefersExactPath(t *testing.T) {

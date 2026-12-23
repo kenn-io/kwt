@@ -36,9 +36,6 @@ var (
 	forceDeleteBranch              bool
 )
 
-// selectWorktreesToRemove is replaceable because the picker needs a terminal.
-var selectWorktreesToRemove = (*finder.Finder).SelectMultipleWorktrees
-
 type removalGenerationCondition struct {
 	generation string
 	specified  bool
@@ -288,14 +285,14 @@ func removeLocalWorktree(
 			toRemove = nonMainMatches
 		} else {
 			// Multiple matches - use fuzzy finder
-			selected, err := selectWorktreesToRemove(ctx.GetFinder(), nonMainMatches)
+			selected, err := ctx.GetFinder().SelectMultipleWorktrees(nonMainMatches)
 			if err != nil {
 				return 0, fmt.Errorf("worktree selection cancelled")
 			}
 			toRemove = selected
 		}
 	} else {
-		selected, err := selectWorktreesToRemove(ctx.GetFinder(), nonMainWorktrees)
+		selected, err := ctx.GetFinder().SelectMultipleWorktrees(nonMainWorktrees)
 		if err != nil {
 			return 0, fmt.Errorf("worktree selection cancelled")
 		}
