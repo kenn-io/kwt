@@ -229,8 +229,7 @@ func BuildLaunch(rec Record, configured string, turn Turn) LaunchArgs {
 	prefix := agentArgsStart(argv, rec.Agent)
 	groups, dropped := parseFlags(argv[prefix:], agentFlags[rec.Agent])
 	result.Dropped = dropped
-	// The launch decides this, too: the last turn can record the same freedom
-	// under settings that look ordinary.
+	// The launch counts as well as the last turn, whose policy can differ.
 	result.Unsafe = len(dropped) > 0 && slices.ContainsFunc(groups, flagGroup.permissive)
 	head := slices.Clone(argv[:prefix])
 	if prefix == 1 && agentBinary(filepath.Base(head[0]), rec.Agent) {
@@ -298,12 +297,13 @@ var bypassFlags = []string{
 }
 
 // permissive reports whether the flag lets the agent act without asking.
+// --full-auto does not: it is a sandbox in which Codex asks to go further.
 func (g flagGroup) permissive() bool {
 	if slices.Contains(bypassFlags, g.name) {
 		return true
 	}
 	switch g.name {
-	case "--full-auto", "--approve-for-me", "--dangerously-bypass-hook-trust":
+	case "--approve-for-me", "--dangerously-bypass-hook-trust":
 		return true
 	case "--permission-mode", "--ask-for-approval", "-a", "--sandbox", "-s":
 		values := g.values()
@@ -365,7 +365,8 @@ func applyCodexPolicy(groups []flagGroup, turn Turn) []flagGroup {
 	if turn.Sandbox == "" || !bypassed && !slices.ContainsFunc(groups, sandbox) && !slices.ContainsFunc(groups, approval) {
 		return groups
 	}
-	if bypassed && turn.Sandbox == "danger-full-access" && (turn.Approval == "" || turn.Approval == "never") {
+	if slices.ContainsFunc(groups, func(g flagGroup) bool { return slices.Contains(bypassFlags, g.name) }) &&
+		turn.Sandbox == "danger-full-access" && (turn.Approval == "" || turn.Approval == "never") {
 		return groups
 	}
 	groups = slices.DeleteFunc(groups, func(g flagGroup) bool { return bypass(g) || sandbox(g) })

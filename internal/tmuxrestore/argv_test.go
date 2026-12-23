@@ -310,7 +310,7 @@ func TestBuildLaunchKeepsWhatLimitsTheAgent(t *testing.T) {
 		{name: "unknown flag on an agent that asks", agent: "claude", argv: "claude --only-read", want: "claude --resume x"},
 		{name: "unknown flag beside a bypass", agent: "claude", argv: "claude --only-read --dangerously-skip-permissions", want: "claude --dangerously-skip-permissions --resume x", unsafe: true},
 		{name: "unknown flag beside bypass mode", agent: "claude", argv: "claude --only-read --permission-mode=bypassPermissions", want: "claude --permission-mode=bypassPermissions --resume x", unsafe: true},
-		{name: "unknown flag beside automatic approval", agent: "codex", argv: "codex --only-read --full-auto", turn: Turn{Sandbox: "workspace-write", Approval: "on-request"}, want: "codex -s workspace-write -a on-request resume x", unsafe: true},
+		{name: "unknown flag beside a sandbox that asks", agent: "codex", argv: "codex --only-read --full-auto", turn: Turn{Sandbox: "workspace-write", Approval: "on-request"}, want: "codex -s workspace-write -a on-request resume x"},
 		{name: "unknown flag beside no approvals", agent: "codex", argv: "codex --only-read -anever", want: "codex -anever resume x", unsafe: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -331,6 +331,7 @@ func TestBuildLaunchCodexUsesTheLatestPolicy(t *testing.T) {
 		{"bypass turned off", "codex --yolo --search", readOnly, "codex --search -s read-only -a on-request resume x"},
 		{"bypass still on", "codex --yolo", Turn{Sandbox: "danger-full-access", Approval: "never"}, "codex --yolo resume x"},
 		{"bypass replaced by rules for single actions", "codex --yolo", Turn{Sandbox: "danger-full-access", Approval: "on-request"}, "codex -s danger-full-access -a on-request resume x"},
+		{"automatic approval widened later", "codex --full-auto", Turn{Sandbox: "danger-full-access", Approval: "never"}, "codex -s danger-full-access -a never resume x"},
 		{"flags replaced in every form", "codex -sdanger-full-access --ask-for-approval=never", readOnly, "codex -s read-only -a on-request resume x"},
 		{"policy without a flag value", "codex --yolo", Turn{Sandbox: "workspace-write"}, "codex -s workspace-write -a on-request resume x"},
 		{"approval kept when unknown", "codex -s danger-full-access -a untrusted", Turn{Sandbox: "read-only"}, "codex -a untrusted -s read-only resume x"},
