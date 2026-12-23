@@ -64,6 +64,12 @@ underlying tmux error.
 | `kwt completion` | Generate shell completion and integration.                                       |
 | `kwt version`    | Show version and build information.                                              |
 
+For local worktree lookup with `kwt get`, `kwt exec`, or `kwt remove`, a
+branch pattern can use either Unicode spelling of an accented character,
+such as a single accented letter or a letter followed by a combining accent.
+If more than one branch has an equivalent name, an exact spelling wins. The
+branch names stored by Git do not change.
+
 ## Examples
 
 ```sh
