@@ -2,7 +2,6 @@ package git
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,12 +69,18 @@ func (g *Git) WorktreeRepository(ctx context.Context, protectedNames []string) (
 	return OpenWorktrees(ctx, opts)
 }
 
-// WorktreeConfigFix returns the config move from git-worktree(1) when Kit
-// refused to enable worktree-scoped configuration, and "" for other errors.
-// kwt prints the commands because the change affects the user's shared config.
-func WorktreeConfigFix(ctx context.Context, opts shared.RepositoryOptions, err error) string {
+// WorktreeConfigHint explains Kit's refusal to enable worktree-scoped
+// configuration, and returns "" for other errors. For core.bare it gives the
+// config move from git-worktree(1), which kwt prints because it changes the
+// user's shared config. Moving core.worktree is unsafe: "git submodule update"
+// writes it back, and linked worktrees then resolve to the Git directory.
+func WorktreeConfigHint(ctx context.Context, opts shared.RepositoryOptions, err error) string {
 	if err == nil || !strings.Contains(err.Error(), "cannot enable worktree-scoped configuration") {
 		return ""
+	}
+	if strings.Contains(err.Error(), "core.worktree") {
+		return "kwt cannot check out existing branches in a submodule checkout. " +
+			"Use \"git worktree add <path> <branch>\" instead."
 	}
 	out, runErr := opts.Runner.Output(ctx, opts.Path, "rev-parse", "--git-common-dir")
 	if runErr != nil {
@@ -85,25 +90,10 @@ func WorktreeConfigFix(ctx context.Context, opts shared.RepositoryOptions, err e
 	if !filepath.IsAbs(commonDir) {
 		commonDir = filepath.Join(opts.Path, commonDir)
 	}
-	key, value := "core.bare", "true"
-	if strings.Contains(err.Error(), "core.worktree") {
-		key = "core.worktree"
-		out, runErr = opts.Runner.Output(ctx, opts.Path, "config", "--local", "--get", key)
-		if runErr != nil {
-			return ""
-		}
-		value = quoteShell(strings.TrimSpace(string(out)))
-	}
-	config := "  git --git-dir=" + quoteShell(filepath.ToSlash(commonDir)) + " config "
-	return fmt.Sprintf(
-		"Move %s out of the shared Git config, as git-worktree(1) describes, and try again:\n"+
-			"%sextensions.worktreeConfig true\n"+
-			"%s--worktree %s %s\n"+
-			"%s--local --unset %s",
-		key, config, config, key, value, config, key,
-	)
-}
-
-func quoteShell(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+	quoted := "'" + strings.ReplaceAll(filepath.ToSlash(commonDir), "'", `'\''`) + "'"
+	config := "  git --git-dir=" + quoted + " config "
+	return "Move core.bare out of the shared Git config, as git-worktree(1) describes, and try again:\n" +
+		config + "extensions.worktreeConfig true\n" +
+		config + "--worktree core.bare true\n" +
+		config + "--local --unset core.bare"
 }

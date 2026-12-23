@@ -123,13 +123,13 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 }
 
 // explainIsolatedCheckout names the command that needs a newer Git and says
-// how to clear a shared setting that blocks the checkout.
+// what to do about a shared setting that blocks the checkout.
 func explainIsolatedCheckout(ctx context.Context, execution shared.RepositoryOptions, command string, err error) error {
 	if changeRequest, ok := errors.AsType[*managed.ChangeRequestError](err); ok && changeRequest.Kind == managed.ChangeRequestUnsupportedGit {
 		return fmt.Errorf("%s: %w", command, err)
 	}
-	if fix := git.WorktreeConfigFix(ctx, execution, err); fix != "" {
-		return fmt.Errorf("%w\n%s", err, fix)
+	if hint := git.WorktreeConfigHint(ctx, execution, err); hint != "" {
+		return fmt.Errorf("%w\n%s", err, hint)
 	}
 	return err
 }

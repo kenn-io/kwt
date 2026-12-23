@@ -184,8 +184,8 @@ func (b *GitBackend) ImportPullRequest(ctx context.Context, pr PullRequest, bran
 			}, Identity: shared.IdentityPolicy{FileName: "kwt-generation", Generate: true},
 		})
 		execution := shared.RepositoryOptions{Path: b.project.Path, Runner: runner}
-		if fix := gitadapter.WorktreeConfigFix(ctx, execution, createErr); fix != "" {
-			createErr = NewError(CodeWorkspaceCreation, createErr.Error()+"\n"+fix, false, createErr)
+		if hint := gitadapter.WorktreeConfigHint(ctx, execution, createErr); hint != "" {
+			createErr = NewError(CodeWorkspaceCreation, createErr.Error()+"\n"+hint, false, createErr)
 		}
 		if created.Path == "" && created.OwnedBranch == "" {
 			return mapSharedChangeRequestError(createErr)

@@ -548,10 +548,12 @@ after acknowledgement.
 
 These checkouts use worktree-scoped Git configuration, which Git cannot enable
 while the shared config sets `core.bare=true` or `core.worktree`.
-`git clone --bare` and submodules set them, so `kwt add` for an existing branch,
-`kwt pr import`, and `kwt exec --temp` stop there. kwt does not change these
-settings; the error prints the commands for your repository. For a `.bare/`
-layout, run them once from the container directory:
+`kwt add` for an existing branch, `kwt pr import`, and `kwt exec --temp` stop
+there.
+
+`git clone --bare` sets `core.bare=true`. kwt does not change this setting; the
+error prints the commands for your repository. For a `.bare/` layout, run them
+once from the container directory:
 
 ```sh
 git --git-dir=.bare config extensions.worktreeConfig true
@@ -562,6 +564,10 @@ git --git-dir=.bare config --local --unset core.bare
 This is the move that
 [git-worktree(1)](https://git-scm.com/docs/git-worktree#_configuration_file)
 describes.
+
+A submodule checkout sets `core.worktree`. Do not move that setting:
+`git submodule update` writes it back, and linked worktrees then point at the
+submodule's Git directory. Use `git worktree add <path> <branch>` there instead.
 
 The created worktree participates in ordinary status and fleet observation.
 Review the checkout and run `kwt open <worktree>` as the explicit
