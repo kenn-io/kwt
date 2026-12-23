@@ -366,6 +366,16 @@ func removeLocalWorktree(
 	return removed, failures.result()
 }
 
+func filterNonMainWorktrees(worktrees []models.Worktree) []models.Worktree {
+	var filtered []models.Worktree
+	for _, wt := range worktrees {
+		if !wt.IsMain {
+			filtered = append(filtered, wt)
+		}
+	}
+	return filtered
+}
+
 func primaryCheckoutRemovalError(pattern, path string) error {
 	return fmt.Errorf("%q matches only the primary checkout at %s, which cannot be removed", pattern, path)
 }
@@ -379,16 +389,6 @@ func printRemovalRefusal(ctx context.Context, g *git.Git, path string) bool {
 	}
 	fmt.Printf("    - Would be refused: %v\n", refusal)
 	return true
-}
-
-func filterNonMainWorktrees(worktrees []models.Worktree) []models.Worktree {
-	var filtered []models.Worktree
-	for _, wt := range worktrees {
-		if !wt.IsMain {
-			filtered = append(filtered, wt)
-		}
-	}
-	return filtered
 }
 
 func removeGlobalWorktree(
