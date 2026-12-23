@@ -52,6 +52,10 @@ func TestConfigSetRefusalLeavesTheFileUntouched(t *testing.T) {
 		{"workspace registry", "[[workspaces]]\nname = 'one'\npath = '/one'\n", "workspaces.name", "off", false},
 		{"table", "[agents]\ncodex = 'codex'\n", "agents", "off", false},
 		{"unknown table", "[custom]\nkept = 1\n", "custom", "off", false},
+		{"table spelled two ways", "[UI]\nicons = true\n[Ui]\ntilde_home = true\n", "ui.icons", "false", false},
+		{"key below a list", "[layouts]\npresets = []\n", "layouts.presets.name", "x", false},
+		{"key below a missing list", "[ui]\nicons = true\n", "repository_settings.foo", "x", false},
+		{"empty sanitize rule", "[ui]\nicons = true\n", "naming.sanitize_chars.", "-", false},
 		{"value outside the allowed set", "[daemon]\nauto_restart = 'never'\n", "daemon.auto_restart", "sometimes", false},
 		{"setting that needs another", "[ui]\nicons = true\n", "workspace.backend", "herdr-core", false},
 	} {
@@ -74,6 +78,8 @@ auto_restart = "invalid"
 "x" = "small"
 [custom]
 "Dotted.Key" = [{ Inner = 1.0 }]
+[Custom]
+kept = "beside its lower-case twin"
 [[projects]]
 path = "/widget"
 FuturePolicy = "keep"

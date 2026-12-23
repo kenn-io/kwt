@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +48,26 @@ func spelling(table map[string]any, name string) string {
 	return name
 }
 
+// onlySpelling is spelling for a key about to be edited. It fails when the
+// table spells name in more than one way: kwt reads one of them at random, so
+// an edit could go to the wrong one or drop the other.
+func onlySpelling(table map[string]any, name string) (string, error) {
+	var found []string
+	for key := range table {
+		if strings.EqualFold(key, name) {
+			found = append(found, key)
+		}
+	}
+	if len(found) > 1 {
+		slices.Sort(found)
+		return "", fmt.Errorf(
+			"the config file has keys that differ only in case (%s); keep one",
+			strings.Join(found, ", "),
+		)
+	}
+	return spelling(table, name), nil
+}
+
 func (d configDocument) section(name string) map[string]any {
 	table, _ := d[spelling(d, name)].(map[string]any)
 	return table
@@ -54,7 +75,11 @@ func (d configDocument) section(name string) map[string]any {
 
 // entries returns the raw tables of a registry such as projects.
 func (d configDocument) entries(name string) ([]map[string]any, error) {
-	value := d[spelling(d, name)]
+	key, err := onlySpelling(d, name)
+	if err != nil {
+		return nil, err
+	}
+	value := d[key]
 	if value == encodedEmptyList {
 		return nil, nil
 	}
@@ -67,7 +92,11 @@ func (d configDocument) entries(name string) ([]map[string]any, error) {
 
 // Set replaces one setting and leaves every other key as it is.
 func (d configDocument) Set(key string, value any) error {
-	table, name, err := d.locate(resolveSetting(key))
+	target, err := resolveSetting(key)
+	if err != nil {
+		return err
+	}
+	table, name, err := d.locate(target)
 	if err == nil {
 		table[name] = value
 	}
@@ -79,8 +108,11 @@ func (d configDocument) Set(key string, value any) error {
 func (d configDocument) locate(target setting) (map[string]any, string, error) {
 	table := map[string]any(d)
 	last := len(target.path) - 1
-	for _, name := range target.path[:last] {
-		name = spelling(table, name)
+	for _, segment := range target.path[:last] {
+		name, err := onlySpelling(table, segment)
+		if err != nil {
+			return nil, "", err
+		}
 		if table[name] == nil {
 			table[name] = map[string]any{}
 		}
@@ -93,7 +125,8 @@ func (d configDocument) locate(target setting) (map[string]any, string, error) {
 	if target.literalName {
 		return table, target.path[last], nil
 	}
-	return table, spelling(table, target.path[last]), nil
+	name, err := onlySpelling(table, target.path[last])
+	return table, name, err
 }
 
 // setting is a dotted key resolved against the configuration model.
@@ -106,29 +139,35 @@ type setting struct {
 	literalName bool
 }
 
-func resolveSetting(key string) setting {
+func resolveSetting(key string) (setting, error) {
 	resolved := setting{kind: reflect.TypeFor[models.Config]()}
-	for more := true; more; {
-		if resolved.kind != nil && resolved.kind.Kind() == reflect.Map {
+	for rest, more := key, true; more; {
+		name := rest
+		switch {
+		case resolved.kind != nil && resolved.kind.Kind() == reflect.Map:
 			resolved.literalName = strings.EqualFold(strings.Join(resolved.path, "."), sanitizeCharsKey)
-			resolved.path = append(resolved.path, key)
 			resolved.kind = resolved.kind.Elem()
-			return resolved
+			more = false
+		case resolved.kind == nil || resolved.kind.Kind() == reflect.Struct:
+			name, rest, more = strings.Cut(rest, ".")
+			resolved.kind = fieldKind(resolved.kind, name)
+		default:
+			return setting{}, fmt.Errorf("%s has no settings below it", strings.Join(resolved.path, "."))
 		}
-		var name string
-		name, key, more = strings.Cut(key, ".")
+		if name == "" {
+			return setting{}, fmt.Errorf("configuration key %q has an empty part", key)
+		}
 		resolved.path = append(resolved.path, name)
-		resolved.kind = fieldKind(resolved.kind, name)
 	}
-	return resolved
+	return resolved, nil
 }
 
 func fieldKind(owner reflect.Type, name string) reflect.Type {
-	if owner == nil || owner.Kind() != reflect.Struct {
+	if owner == nil {
 		return nil
 	}
 	for field := range owner.Fields() {
-		if strings.EqualFold(field.Tag.Get("mapstructure"), name) {
+		if tag := field.Tag.Get("mapstructure"); tag != "-" && strings.EqualFold(tag, name) {
 			return field.Type
 		}
 	}
@@ -136,7 +175,10 @@ func fieldKind(owner reflect.Type, name string) reflect.Type {
 }
 
 // KnownSetting reports whether key names a setting in the configuration model.
-func KnownSetting(key string) bool { return resolveSetting(key).kind != nil }
+func KnownSetting(key string) bool {
+	resolved, err := resolveSetting(key)
+	return err == nil && resolved.kind != nil
+}
 
 // parseValue converts command-line text to the type of the setting.
 func (s setting) parseValue(key, text string) (any, error) {
@@ -170,7 +212,10 @@ func (s setting) parseValue(key, text string) (any, error) {
 // applySetting edits document after checking that the value fits the setting.
 // check reports whether kwt could use an encoded document.
 func applySetting(document configDocument, key, text string, check func([]byte) error) error {
-	resolved := resolveSetting(key)
+	resolved, err := resolveSetting(key)
+	if err != nil {
+		return err
+	}
 	value, err := resolved.parseValue(key, text)
 	if err != nil {
 		return err
@@ -374,7 +419,11 @@ func SetLocal(key, value string) error {
 
 // GetValue retrieves a configuration value by key, or nil when it has none.
 func GetValue(key string) any {
-	table, name, err := configDocument(AllSettings()).locate(resolveSetting(key))
+	target, err := resolveSetting(key)
+	if err != nil {
+		return nil
+	}
+	table, name, err := configDocument(AllSettings()).locate(target)
 	if err != nil {
 		return nil
 	}
