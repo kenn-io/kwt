@@ -155,6 +155,17 @@ func TestRestoreReviewedCheckoutKeepsAnEditSavedDuringConversion(t *testing.T) {
 	assert.Empty(t, leftovers)
 }
 
+func TestRestoreReviewedCheckoutKeepsAnEditSavedBeforeTheFilterFails(t *testing.T) {
+	path := newFilteredCheckout(t, "")
+	edited := filepath.Join(path, "secrets", "old name")
+	gitOutput(t, path, "config", "--local", "filter.crypt.smudge", "printf 'my edit' > '"+filepath.ToSlash(edited)+"'; false")
+
+	err := git.RestoreReviewedCheckout(t.Context(), path, nil)
+
+	require.ErrorContains(t, err, "keep your version: secrets/old name")
+	require.ErrorContains(t, err, "did not convert these files: secrets/edited;")
+}
+
 // kwt holds its repository lock here, and a hook that runs kwt would wait for it.
 func TestRestoreReviewedCheckoutRunsNoHooks(t *testing.T) {
 	path := newFilteredCheckout(t, "")

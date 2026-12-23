@@ -28,8 +28,9 @@ func refusingCleanFilter(driver string) string {
 		unfiltered += " -c " + shellSingleQuote("filter."+driver+"."+entry)
 	}
 	message := "kwt: the " + driver + " filter is off in this checkout, so this file would be stored without it. " +
-		"Review the checkout, then turn the filter on with kwt open, or in a pull request import with: " +
-		"git config --worktree --remove-section filter." + driver
+		"Review the checkout, then turn the filter on with kwt open. In a pull request import, move your changed files away, run " +
+		"git config --worktree --remove-section filter." + driver +
+		", delete the files that use the filter, restore them with git checkout, and add your changes again."
 	// Git converts line endings and encodings after this command, so it must
 	// return the file as it is in the checkout, not as it is stored.
 	command := `f() { oid=$(` + unfiltered +
@@ -309,6 +310,13 @@ func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, files 
 		converted[name] = true
 	}
 	failure = errors.Join(failure, refreshConverted(ctx, runner, path, converted))
+	for name, info := range remaining {
+		// A failed filter can leave time for an edit as well.
+		if unchanged(filepath.Join(path, filepath.FromSlash(name)), info) != nil {
+			edited = append(edited, name)
+			delete(remaining, name)
+		}
+	}
 	if len(edited) > 0 {
 		slices.Sort(edited)
 		failure = errors.Join(failure, fmt.Errorf("filters are on, but these files changed during the conversion and keep your version: %s; "+
@@ -357,15 +365,22 @@ var errChangedMeanwhile = errors.New("the file changed during the conversion")
 // replaceUnchanged moves the converted file into place unless the destination
 // is no longer the file that was converted.
 func replaceUnchanged(converted, destination string, expected os.FileInfo) error {
-	current, err := os.Lstat(destination)
-	if err != nil {
+	if err := unchanged(destination, expected); err != nil {
 		return err
+	}
+	if err := os.Chmod(converted, expected.Mode().Perm()); err != nil {
+		return err
+	}
+	return os.Rename(converted, destination)
+}
+
+func unchanged(path string, expected os.FileInfo) error {
+	current, err := os.Lstat(path)
+	if err != nil {
+		return errors.Join(errChangedMeanwhile, err)
 	}
 	if expected == nil || !os.SameFile(expected, current) || !current.ModTime().Equal(expected.ModTime()) || current.Size() != expected.Size() {
 		return errChangedMeanwhile
 	}
-	if err := os.Chmod(converted, current.Mode().Perm()); err != nil {
-		return err
-	}
-	return os.Rename(converted, destination)
+	return nil
 }

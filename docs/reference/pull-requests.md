@@ -349,8 +349,10 @@ Hooks and filters stay off in the imported worktree. Git refuses to store a
 changed or new file there when it needs a filter with a `clean` command, so an
 encrypted file cannot be committed as plain text. After you review the import,
 turn one filter on with
-`git config --worktree --remove-section filter.<name>`, then check its files out
-again. Filters with a `process` command, such as Git LFS, do not get this
+`git config --worktree --remove-section filter.<name>`. The files that use it
+still have their stored contents, so delete them and restore them with
+`git checkout` before you change them. Otherwise the filter would run on contents
+that it already converted. Filters with a `process` command, such as Git LFS, do not get this
 protection.
 
 Imported worktrees disable merge drivers unless their exact names are listed
