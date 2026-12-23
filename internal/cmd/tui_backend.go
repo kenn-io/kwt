@@ -2063,6 +2063,7 @@ func (b *tuiBackend) KillSession(row dashboard.Row) error {
 	b.mu.Lock()
 	cleanupEndpoint := b.cleanupEndpoint
 	killProtectedEndpoint := b.killProtectedEndpoint
+	sessions := b.workspaceSessions
 	b.mu.Unlock()
 	request, err := killEndpointRequest(row)
 	if err != nil {
@@ -2079,7 +2080,10 @@ func (b *tuiBackend) KillSession(row dashboard.Row) error {
 	if endpoint.IsCore() {
 		return kill()
 	}
-	return killAndForgetSession(context.Background(), endpoint.Tmux(), b.reportTmuxDiagnostic, kill)
+	inspect := func() (tmux.SessionInstance, error) {
+		return sessions.InspectTmuxSession(context.Background(), endpoint)
+	}
+	return killAndForgetSession(context.Background(), endpoint.SocketName, inspect, kill, b.reportTmuxDiagnostic)
 }
 
 func killEndpointRequest(row dashboard.Row) (workspaceRuntime.Request, error) {
@@ -2258,6 +2262,12 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 			return workspaceRuntime.Endpoint{}, err
 		}
 		var endpoint workspaceRuntime.Endpoint
+		if err := refuseMissingDirectory(rowPaneRoot(row), func() bool {
+			_, err := b.resolveLive(ctx, workspaceRuntime.Request{SessionName: sessionName, WorkspacePath: rowPaneRoot(row)})
+			return err == nil
+		}); err != nil {
+			return workspaceRuntime.Endpoint{}, err
+		}
 		err = runDirectorySessionEstablishment(ctx, b.cfg, rowPaneRoot(row), func(containingGeneration string) error {
 			var establishErr error
 			endpoint, establishErr = b.ensureDirectory(ctx, sessionName, rowPaneRoot(row), containingGeneration, layout)

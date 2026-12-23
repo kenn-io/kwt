@@ -183,6 +183,11 @@ func runOpenWithContext(
 	if err := tmux.ValidateLayouts(ctx.Config.Layouts, ctx.Config.Agents); err != nil {
 		return err
 	}
+	if openLayout != "" && openLayout != tmux.BlankLayoutName {
+		if _, err := tmux.FindPreset(ctx.Config.Layouts, openLayout); err != nil {
+			return service.NewError(service.InvalidRequest, err.Error(), false, nil, err)
+		}
+	}
 	if err := validateOpenOutputMode(args, openStartSession, openJSON); err != nil {
 		return service.NewError(service.InvalidRequest, err.Error(), false, nil, err)
 	}
@@ -405,7 +410,8 @@ func resolveOpenWorktree(
 		)
 		if err != nil {
 			err = fmt.Errorf("could not resolve worktree %s: %w", requestedPath, err)
-			if _, statErr := os.Stat(requestedPath); errors.Is(statErr, os.ErrNotExist) {
+			_, statErr := os.Stat(requestedPath)
+			if errors.Is(statErr, os.ErrNotExist) || errors.Is(err, discovery.ErrNotWorktreeRoot) || shared.IsCheckoutAbsent(err) {
 				err = service.NewError(service.NotFound, err.Error(), false, nil, err)
 			}
 			return nil, requestedPath, err
@@ -764,6 +770,9 @@ func openSelectedDirectoryWorkspaceWithResult(
 	restoreSaved := shouldLoadTargetDefault(openLayout, openSelectLayout)
 	runner := newOpenWorkspaceRunner(ctx.Config, protectedNames, restoreSaved)
 	var endpoint workspaceRuntime.Endpoint
+	if err := refuseMissingDirectory(workspace.Path, func() bool { return sessions[0].Live }); err != nil {
+		return err
+	}
 	err = runDirectorySessionEstablishment(commandCtx, ctx.Config, workspace.Path, func(containingGeneration string) error {
 		var establishErr error
 		endpoint, establishErr = runner.EstablishDirectory(

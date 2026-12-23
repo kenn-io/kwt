@@ -135,6 +135,12 @@ func (s *Sessions) KillMatching(ctx context.Context, e Endpoint, r Request) erro
 	return b.KillMatching(ctx, e, r)
 }
 
+// InspectTmuxSession identifies the session KillMatching would end at a tmux
+// endpoint.
+func (s *Sessions) InspectTmuxSession(ctx context.Context, e Endpoint) (tmux.SessionInstance, error) {
+	return s.tmux.sessions.InspectSession(ctx, e.Tmux())
+}
+
 // tmuxBackend adapts tmux workspace sessions to runtime-neutral endpoints.
 type tmuxBackend struct{ sessions *tmux.WorkspaceSessions }
 

@@ -1,9 +1,14 @@
 package cmd
 
 import (
+	"errors"
+	"fmt"
+	"os"
+
 	"go.kenn.io/kwt/internal/utils"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
+	"go.kenn.io/kwt/service"
 )
 
 type directoryWorkspaceRecord struct {
@@ -45,6 +50,21 @@ func directoryWorkspaceRecordsFromSessions(
 		})
 	}
 	return records
+}
+
+// refuseMissingDirectory rejects a directory workspace whose folder is gone,
+// because tmux would start its new session in the home directory. A session
+// that is already running stays usable.
+func refuseMissingDirectory(path string, live func() bool) error {
+	info, err := os.Stat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect directory workspace folder: %w", err)
+	}
+	if err == nil && info.IsDir() || live() {
+		return nil
+	}
+	return service.NewError(service.NotFound,
+		fmt.Sprintf("directory workspace folder %s is missing", path), false, nil, err)
 }
 
 func findRegisteredDirectoryWorkspace(

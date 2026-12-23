@@ -83,7 +83,7 @@ empty registry returns `[]`.
 You do not need a running tmux server first. When no server is running,
 `workspace list` reports `session_live: false`, and `open --start-session`
 starts the server and creates the session automatically. It fails when the
-workspace's folder is missing.
+workspace's folder is missing and no session for it is running.
 
 To start the workspace detached for another terminal client:
 

@@ -614,10 +614,11 @@ outside that base.
 With `--json`, a failed open prints the same `error` object to stdout as
 [`kwt changes`](#kwt-changes) and exits 1. Its `code` is
 `registration_changed` when the workspace no longer matches the `--expected-*`
-flags, `not_found` when the path is missing, `invalid_request` when the
-arguments are wrong, and `internal` for most other failures.
-Opening a registered directory whose folder is missing fails, even while a
-session for it is still running.
+flags, `not_found` when the path is missing or is no workspace,
+`invalid_request` when the arguments are wrong, including an unknown layout,
+and `internal` for most other failures.
+Opening a registered directory whose folder is missing attaches to its session
+if that is still running, and otherwise fails.
 Protected pull-request imports remain restricted to `kwt pr attach`.
 
 With tmux 3.0 or newer, a new workspace stays alive through setup even when tmux has
@@ -1397,7 +1398,8 @@ Known limits:
   server is skipped as `worktree changed`, because kwt opens workspace
   sessions on its own server.
 - A workspace session whose working directory was changed with
-  `tmux attach-session -c` is also skipped as `worktree changed`.
+  `tmux attach-session -c` is also skipped as `worktree changed`, and
+  `kwt open` does not restore it.
 - kwt does not replay a `CLAUDE_CONFIG_DIR` or `CODEX_HOME` that was set for
   one launch. A conversation started that way does not resume.
 - A restore that kwt was killed in the middle of leaves a half-built session.
@@ -1984,8 +1986,8 @@ Two rules keep external tools consistent with kwt:
 
   ```sh
   id=$(printf %s "$path" | sha256sum | cut -d ' ' -f 1)
-  tmux -L kwt set-option -t "=$session_name:" @kwt-workspace-id "$id"
-  tmux -L kwt set-option -t "=$session_name:" @kwt-workspace-generation "$generation"
+  env -u TMUX_TMPDIR tmux -L kwt set-option -t "=$session_name:" @kwt-workspace-id "$id"
+  env -u TMUX_TMPDIR tmux -L kwt set-option -t "=$session_name:" @kwt-workspace-generation "$generation"
   ```
 
   You can set the same options on a session that is already running, so you do

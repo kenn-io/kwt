@@ -138,11 +138,11 @@ func killSessions(ctx context.Context, sessionManager *tmux.SessionManager, sess
 	for _, session := range sessions {
 		fmt.Printf("Terminating session %s...", formatTmuxSessionLabel(session))
 
-		endpoint := tmux.SessionEndpoint{SessionName: session.SessionName, SocketName: session.SocketName}
-		warn := func(err error) { fmt.Fprintf(os.Stderr, "\nwarning: %v\n", err) }
-		if err := killAndForgetSession(ctx, endpoint, warn, func() error {
-			return sessionManager.KillSessionDirect(session)
-		}); err != nil {
+		if err := killAndForgetSession(ctx, session.SocketName,
+			func() (tmux.SessionInstance, error) { return sessionManager.InspectSession(ctx, session) },
+			func() error { return sessionManager.KillSessionDirect(session) },
+			func(err error) { fmt.Fprintf(os.Stderr, "\nwarning: %v\n", err) },
+		); err != nil {
 			fmt.Printf(" FAILED: %v\n", err)
 			failedCount++
 		} else {

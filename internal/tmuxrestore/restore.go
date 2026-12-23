@@ -146,23 +146,28 @@ func Restore(ctx context.Context, deps RestoreDeps, ids []string, all bool) ([]E
 	var worktrees []worktree
 	var errs []error
 	for _, sock := range sockets {
-		var selected []string
+		type savedSession struct {
+			id, name, worktree string
+			moved              bool
+		}
+		var selected []savedSession
 		// Saved sessions can share a name or a worktree, and only one can
 		// be restored for it: the one saved last, which entries list last.
-		names := map[string]string{}
-		worktreeOf := map[string]string{}
+		// One that has left its workspace cannot be restored, so it does
+		// not stand in for an older one that can.
 		newest := map[string]string{}
 		newestIn := map[string]string{}
 		err := deps.Store.WithLock(ctx, sock, func(f *Files) error {
 			for _, entry := range f.Restorable.Entries {
 				if all || wanted[entry.ID] {
-					selected = append(selected, entry.ID)
-					names[entry.ID] = entry.Session.Name
-					newest[entry.Session.Name] = entry.ID
-					if s := entry.Session; s.WorkspaceGeneration != "" {
-						worktreeOf[entry.ID] = s.WorkspaceIdentity + " " + s.WorkspaceGeneration
-						newestIn[worktreeOf[entry.ID]] = entry.ID
+					s := savedSession{id: entry.ID, name: entry.Session.Name, moved: entry.Session.leftWorkspace()}
+					if entry.Session.WorkspaceGeneration != "" {
+						s.worktree = entry.Session.WorkspaceIdentity + " " + entry.Session.WorkspaceGeneration
 					}
+					if !s.moved {
+						newest[s.name], newestIn[s.worktree] = s.id, s.id
+					}
+					selected = append(selected, s)
 					delete(wanted, entry.ID)
 				}
 			}
@@ -175,18 +180,19 @@ func Restore(ctx context.Context, deps RestoreDeps, ids []string, all bool) ([]E
 		// Each session holds the lock only while it is built, so the
 		// panes of sessions built earlier can claim their launches.
 		r := newRestorer(ctx, deps, sock)
-		for _, id := range selected {
-			if newest[names[id]] != id {
-				reports = append(reports, EntryReport{
-					ID: id, Session: names[id], Socket: sock,
-					Outcome: OutcomeSkipped, Reason: "a newer saved session has this name",
-				})
-				continue
+		for _, s := range selected {
+			id, skip := s.id, ""
+			switch {
+			case s.moved:
+				skip = "worktree changed"
+			case newest[s.name] != id:
+				skip = "a newer saved session has this name"
+			case s.worktree != "" && newestIn[s.worktree] != id:
+				skip = "a newer saved session has this worktree"
 			}
-			if w := worktreeOf[id]; w != "" && newestIn[w] != id {
+			if skip != "" {
 				reports = append(reports, EntryReport{
-					ID: id, Session: names[id], Socket: sock,
-					Outcome: OutcomeSkipped, Reason: "a newer saved session has this worktree",
+					ID: id, Session: s.name, Socket: sock, Outcome: OutcomeSkipped, Reason: skip,
 				})
 				continue
 			}
@@ -286,11 +292,18 @@ func liveHolds(ctx context.Context, store Store, sock Socket, req kwttmux.Skelet
 // savedFor reports whether s is a saved session of the workspace req
 // describes. A worktree is known by its path and generation; its session name
 // follows the branch, which can change while the session is saved. A
-// directory workspace has no generation, so its name must match too.
+// directory workspace has no generation, so its name must match too. A
+// session that has left the workspace is not one of its sessions.
 func savedFor(s Session, req kwttmux.SkeletonRequest) bool {
 	return s.WorkspaceIdentity == kwttmux.WorkspacePathIdentity(req.WorkspacePath) &&
-		s.WorkspaceGeneration == req.Generation &&
+		s.WorkspaceGeneration == req.Generation && !s.leftWorkspace() &&
 		(req.Generation != "" || s.Name == req.Session)
+}
+
+// leftWorkspace reports whether "tmux attach-session -c" moved a workspace
+// session's directory out of the workspace it was made for.
+func (s Session) leftWorkspace() bool {
+	return s.WorkspaceIdentity != "" && s.WorkspaceIdentity != kwttmux.WorkspacePathIdentity(s.Path)
 }
 
 func requestSocket(req kwttmux.SkeletonRequest) (Socket, error) {
@@ -366,6 +379,7 @@ func restoreWorkspace(ctx context.Context, deps RestoreDeps, sock Socket, req kw
 		}
 		found = true
 		// The session comes back under the name kwt gives it now.
+		savedName := entry.Session.Name
 		entry.Session.Name = req.Session
 		report = r.create(ctx, entry, report, func(b Builder) (LiveEndpoint, []string, error) {
 			var live LiveEndpoint
@@ -380,6 +394,9 @@ func restoreWorkspace(ctx context.Context, deps RestoreDeps, sock Socket, req kw
 			})
 			return live, notes, err
 		})
+		if report.Outcome == OutcomeFailed {
+			entry.Session.Name = savedName
+		}
 		return nil
 	})
 	if err != nil {

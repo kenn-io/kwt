@@ -319,8 +319,8 @@ func openSavedWorktreeSession(names []string, workspaces []models.Workspace) fun
 		path, generation := entry.Session.Path, entry.Session.WorkspaceGeneration
 		root := path
 		if generation != "" {
-			// Every checkout root has .git; a session moved to a plain
-			// folder with "tmux attach-session -c" does not start in one.
+			// Every checkout root has .git; a plain folder in its place
+			// holds no checkout.
 			root = filepath.Join(path, ".git")
 		}
 		if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
@@ -498,13 +498,19 @@ func forgetSession(ctx context.Context, store tmuxrestore.Store, socket tmuxrest
 	})
 }
 
-// killAndForgetSession runs kill, which ends the session at endpoint, then
-// drops the session from kwt's saved state. Killing a server's last session
+// killAndForgetSession runs kill, which ends the session inspect identifies on
+// the server socketName, then drops the session from kwt's saved state. Killing a server's last session
 // stops the server, which a later save cannot tell from a reboot, so without
 // this the closed session would be offered for restore. The session is gone
 // once kill succeeds, so a failure to forget it is only reported to warn.
-func killAndForgetSession(ctx context.Context, endpoint kwttmux.SessionEndpoint, warn func(error), kill func() error) error {
-	session, inspectErr := kwttmux.InspectSession(ctx, endpoint)
+func killAndForgetSession(
+	ctx context.Context,
+	socketName string,
+	inspect func() (kwttmux.SessionInstance, error),
+	kill func() error,
+	warn func(error),
+) error {
+	session, inspectErr := inspect()
 	if err := kill(); err != nil {
 		return err
 	}
@@ -515,12 +521,12 @@ func killAndForgetSession(ctx context.Context, endpoint kwttmux.SessionEndpoint,
 	store, err := sessionStore()
 	if err == nil {
 		var socket tmuxrestore.Socket
-		if socket, err = namedSessionSocket(cmp.Or(endpoint.SocketName, "default")); err == nil {
+		if socket, err = namedSessionSocket(cmp.Or(socketName, "default")); err == nil {
 			err = forgetSession(ctx, store, socket, session)
 		}
 	}
 	if err != nil {
-		warn(fmt.Errorf("session %s was closed but kwt may still offer to restore it: %w", endpoint.SessionName, err))
+		warn(fmt.Errorf("the session was closed but kwt may still offer to restore it: %w", err))
 	}
 	return nil
 }

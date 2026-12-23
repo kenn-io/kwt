@@ -144,6 +144,32 @@ func TestAWorktreeSavedTwiceRestoresTheNewerSessionAcrossBranches(t *testing.T) 
 	require.NotNil(t, reports[1].Live)
 	assert.Equal(t, f.session, reports[1].Live.Session)
 	assert.Equal(t, newer, f.geometry(t))
+
+	// A newer session that left the worktree does not hide an older one,
+	// from restore or from open.
+	savedIn := func(i int, path string) string {
+		var id string
+		require.NoError(t, f.store.WithLock(t.Context(), f.tm.Socket, func(files *Files) error {
+			files.Restorable.Entries[i].Session.Path = path
+			id = files.Restorable.Entries[i].ID
+			return nil
+		}))
+		return id
+	}
+	f.lose(t)
+	moved := savedIn(1, t.TempDir())
+	reports = f.restore(t, deps)
+	require.Len(t, reports, 2)
+	assert.NotNil(t, reports[0].Live, reports[0].Reason)
+	assert.Equal(t, moved, reports[1].ID)
+	assert.Equal(t, "worktree changed", reports[1].Reason)
+
+	f.lose(t)
+	require.Len(t, f.entries(t), 2)
+	savedIn(0, f.worktree)
+	savedIn(1, t.TempDir())
+	require.NoError(t, f.open(t, worktreeGeneration, f.restoreHook(nil)))
+	assert.Equal(t, newer, f.geometry(t))
 }
 
 func TestOpeningAWorktreeFirstAfterTheServerIsLostRestoresIt(t *testing.T) {
