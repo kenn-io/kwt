@@ -146,6 +146,33 @@ func TestDoctorProjectRelocationUsesLifecycleTransition(t *testing.T) {
 	require.NotNil(t, mutation)
 }
 
+func TestDoctorNamesRecoveryForTheMovedRepositoryItRunsIn(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	oldPath, newPath := filepath.Join(root, "old"), filepath.Join(root, "new")
+	base := filepath.Join(root, "worktrees")
+	newTUITestRepoAt(t, oldPath)
+	runTUITestGit(t, oldPath, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	runTUITestGit(t, oldPath, "worktree", "add", "-b", "topic", filepath.Join(base, "topic"))
+	require.NoError(t, os.Rename(oldPath, newPath))
+	t.Chdir(newPath)
+	project := models.Project{Name: "widget", Repository: "github.com/acme/widget", Path: oldPath}
+
+	report, err := doctorInspect(
+		t.Context(),
+		&models.Config{Projects: []models.Project{project}, Worktree: models.WorktreeConfig{BaseDir: base}},
+		[]config.ProjectRegistration{{Persisted: project, Effective: project}},
+		nil, nil,
+	)
+
+	require.NoError(t, err)
+	require.Len(t, report.Repositories, 2)
+	for _, repository := range report.Repositories {
+		require.Len(t, repository.Findings, 1)
+		assert.Regexp(t, `kwt projects recover .*old. --to .*new.,`, repository.Findings[0].Remediation)
+	}
+}
+
 func TestDoctorReadOnlyReportsFixInstruction(t *testing.T) {
 	resetDoctorCommandDeps(t)
 	doctorInspect = func(context.Context, *models.Config, []config.ProjectRegistration, []*registry.WorktreeEntry, func(string) (bool, error)) (maintenance.Report, error) {

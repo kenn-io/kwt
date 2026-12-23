@@ -66,15 +66,38 @@ common directory it:
    existence facts;
 4. repairs uniquely owned backlinks only when every backlink Git could change
    is included in the validated fix scope;
-5. inventories again and verifies that every record native Git pruning could
-   remove is a uniquely fixable record in the expected snapshot;
-6. invokes immediate native Git metadata pruning only when that complete scope
-   remains valid.
+5. inventories again and verifies that every reviewed missing record is
+   unchanged;
+6. removes only those administrative records, one at a time. Native
+   `git worktree prune` is not used because it would also remove missing records
+   that doctor decided to keep.
 
 Repair must precede pruning: a repaired backlink can make a moved live worktree
 usable again, while pruning first could discard the administrative record that
 repair needs. Locks are acquired and released one repository at a time; doctor
 never holds multiple repository locks.
+
+A missing worktree is pruned only when its absence looks deliberate. Doctor
+keeps the Git record and the matching registry record, and reports them for
+review, when:
+
+- the worktree's parent folder or the configured base directory is missing too,
+  because the worktree may be on a disconnected drive;
+- Git has the worktree locked; or
+- one known folder still links to the record, which means the worktree was
+  moved. Doctor names `git worktree repair` instead of running it.
+
+If the moved folder now occupies a path that Git records for a different
+worktree, the finding is `ambiguous_worktree_backlink` and the advice is to move
+the folder back. Git's repair would relink it to the other record and lose its
+branch and staged changes.
+
+A linked worktree whose administrative record is confirmed gone is reported as
+`project_unreachable`, with the repository location its `.git` file names. When
+doctor runs inside a repository that still records that worktree, the repository
+has moved, and the finding names the exact recovery command. Otherwise the advice
+covers a moved, disconnected, and deleted repository. Doctor never deletes the
+folder.
 
 After mutation, doctor rescans and compares stable finding code/path pairs with
 the pre-fix report. Human output lists resolved findings under **Fixed** before

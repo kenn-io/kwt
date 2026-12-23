@@ -59,7 +59,6 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 		var repairBacklinks bool
 		var repairBacklinksBlocked bool
 		var pruneMissing bool
-		var pruneMissingBlocked bool
 		for _, finding := range repositoryReport.Findings {
 			key := pathKey(finding.Path)
 			switch finding.Code {
@@ -79,8 +78,6 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 				if finding.Fixable {
 					pruneMissing = true
 					structural[key] = finding.Code
-				} else {
-					pruneMissingBlocked = true
 				}
 			}
 		}
@@ -88,14 +85,6 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 			repairBacklinks = false
 			for path, code := range structural {
 				if code == BrokenWorktreeBacklink {
-					delete(structural, path)
-				}
-			}
-		}
-		if pruneMissingBlocked {
-			pruneMissing = false
-			for path, code := range structural {
-				if code == MissingWorktreeDirectory {
 					delete(structural, path)
 				}
 			}

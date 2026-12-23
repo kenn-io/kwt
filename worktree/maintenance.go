@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 )
 
 // StructuralCondition captures the reviewed state before repository-wide repair.
@@ -21,8 +22,9 @@ func (r *Repository) Maintain(ctx context.Context, req MaintenanceRequest) (inve
 	return inventory, err
 }
 
-// Maintain repairs backlinks before pruning, and refuses to affect registrations
-// that were not present in the caller's reviewed snapshot.
+// Maintain repairs backlinks before pruning. Repair refuses to run when it would
+// affect a registration outside the caller's reviewed snapshot, and pruning
+// removes only the reviewed registrations whose checkouts are missing.
 func (s *Scope) Maintain(ctx context.Context, req MaintenanceRequest) (Inventory, error) {
 	if err := s.check(ctx); err != nil {
 		return Inventory{}, err
@@ -59,11 +61,15 @@ func (s *Scope) Maintain(ctx context.Context, req MaintenanceRequest) (Inventory
 		}
 	}
 	if req.Prune {
-		if err := validatePruneScope(current.Entries, req.Expected); err != nil {
+		missing := slices.DeleteFunc(slices.Clone(req.Expected), func(c StructuralCondition) bool { return c.Exists })
+		if err := validateStructuralConditions(current.Entries, missing); err != nil {
 			return current, err
 		}
-		if _, err := s.repo.run(ctx, s.repo.path, "worktree", "prune", "--expire", "now"); err != nil {
-			return current, fmt.Errorf("prune missing worktrees: %w", err)
+		// Native pruning would remove every missing record, reviewed or not.
+		for _, condition := range missing {
+			if _, err := s.PruneRegistration(ctx, condition.Path); err != nil {
+				return current, fmt.Errorf("prune missing worktree %s: %w", condition.Path, err)
+			}
 		}
 	}
 	return s.Inspect(ctx)
@@ -102,42 +108,6 @@ func validateRepairScope(
 			!expectedRepair[comparableWorktreePath(inspection.Path)] {
 			return fmt.Errorf(
 				"unexpected repairable worktree %s prevents repository-wide repair",
-				inspection.Path,
-			)
-		}
-	}
-	return nil
-}
-
-func validatePruneScope(
-	current []Entry,
-	expected []StructuralCondition,
-) error {
-	if err := rejectUnreadableForMaintenance(current, "repository-wide metadata pruning"); err != nil {
-		return err
-	}
-	expectedMissing := make(map[string]StructuralCondition, len(expected))
-	for _, condition := range expected {
-		if !condition.Exists {
-			expectedMissing[comparableWorktreePath(condition.Path)] = condition
-		}
-	}
-	for _, inspection := range current {
-		if !inspection.Prunable {
-			continue
-		}
-		condition, expected := expectedMissing[comparableWorktreePath(inspection.Path)]
-		if !expected {
-			return fmt.Errorf(
-				"unexpected prunable worktree %s prevents repository-wide metadata pruning",
-				inspection.Path,
-			)
-		}
-		if pathKey(inspection.GitDir) != pathKey(condition.GitDir) ||
-			filepath.Clean(inspection.DotGitTarget) != filepath.Clean(condition.DotGitTarget) ||
-			inspection.Generation != condition.Generation || inspection.Exists {
-			return fmt.Errorf(
-				"worktree structural state changed for %s before repository-wide metadata pruning",
 				inspection.Path,
 			)
 		}
