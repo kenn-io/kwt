@@ -7,7 +7,7 @@ No configuration is needed before your first run.
 
 kwt requires Git 2.20 or newer (`2.31+` for `kwt doctor`, `kwt land`, and `kwt prune`;
 `2.42.0+` on macOS/Linux or `2.53.0.windows.3+` on Windows to check out existing
-branches and for `kwt pr import` and `kwt exec --temp`) and either tmux 2.1 or
+branches and for `kwt pr import` and `kwt exec --temp`) and either tmux 2.6 or
 newer (`3.0+` for `kwt open --pane` and `kwt session` conversation saving) or Herdr Core (`hc`) when using the opt-in Core backend.
 
 Move into a Git repository you want to manage:

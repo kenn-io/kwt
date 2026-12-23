@@ -23,12 +23,12 @@ Git 2.31 or newer:
 maintenance inventory relies on `git worktree list --expire`, and structural
 repair uses `git worktree repair`. `kwt land` also requires Git 2.31 or newer
 for registration verification.
-Workspace attachment requires tmux 2.1 or newer. `kwt open --pane`,
+Workspace attachment requires tmux 2.6 or newer. `kwt open --pane`,
 `destroy-unattached` handling, and `kwt session` conversation saving require
 tmux 3.0 or newer. `KWT_TMUX_CLIENT_FEATURES` requires tmux 3.2 or newer (3.4
 or newer for hyperlinks). kwt identifies the current client's server with tmux's
 `#{pid}` format without a separate version preflight. A non-numeric PID response
-blocks attachment with tmux 2.1 guidance. Other PID lookup failures report the
+blocks attachment with tmux 2.6 guidance. Other PID lookup failures report the
 underlying tmux error.
 
 | Command          | Purpose                                                                          |
