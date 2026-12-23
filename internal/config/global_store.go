@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/gofrs/flock"
+	"github.com/pelletier/go-toml/v2"
 	"github.com/spf13/viper"
 )
 
@@ -13,7 +14,7 @@ type globalConfigStore struct {
 	path string
 }
 
-var beforeGlobalConfigPublish = func(string, string) {}
+var beforeConfigPublish = func(string, string) {}
 
 func (s globalConfigStore) withLock(change func() error) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
@@ -28,45 +29,29 @@ func (s globalConfigStore) withLock(change func() error) error {
 }
 
 func (s globalConfigStore) mutate(
-	change func(*viper.Viper) (bool, error),
+	change func(configDocument) (bool, error),
 ) (bool, error) {
 	changed := false
 	err := s.withLock(func() error {
-		current, err := readGlobalViper(s.path)
+		data, err := readGlobalData(s.path)
 		if err != nil {
 			return err
 		}
-		changed, err = change(current)
+		document, err := parseConfigDocument(data)
+		if err != nil {
+			return fmt.Errorf("failed to read config %s: %w", s.path, err)
+		}
+		changed, err = change(document)
 		if err != nil || !changed {
 			return err
 		}
-		return writeGlobalViperAtomically(s.path, current)
+		encoded, err := toml.Marshal(document)
+		if err != nil {
+			return fmt.Errorf("encode config: %w", err)
+		}
+		return writeConfigFile(s.path, 0o600, encoded)
 	})
 	return changed && err == nil, err
-}
-
-func (s globalConfigStore) ensure(contents string) (bool, error) {
-	created := false
-	err := s.withLock(func() error {
-		targetPath, err := globalConfigWriteTarget(s.path)
-		if err != nil {
-			return err
-		}
-		if _, err := os.Stat(targetPath); err == nil {
-			return nil
-		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("stat global config: %w", err)
-		}
-		if err := writeGlobalConfigAtomically(targetPath, 0o600, func(file *os.File) error {
-			_, err := file.WriteString(contents)
-			return err
-		}); err != nil {
-			return err
-		}
-		created = true
-		return nil
-	})
-	return created, err
 }
 
 // LoadTrustedMergeDrivers reads import policy exclusively from the global file.
@@ -101,42 +86,67 @@ func LoadTrustedMergeDrivers() ([]string, error) {
 
 func readGlobalViper(path string) (*viper.Viper, error) {
 	current := viper.New()
-	current.SetConfigFile(path)
-	current.SetConfigType(configType)
-	if err := current.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok || os.IsNotExist(err) {
-			return current, nil
-		}
-		return nil, fmt.Errorf("failed to read config: %w", err)
-	}
-	return current, nil
+	return current, readGlobalInto(current, path)
 }
 
-func writeGlobalViperAtomically(path string, current *viper.Viper) (err error) {
-	targetPath, err := globalConfigWriteTarget(path)
+func readGlobalInto(target *viper.Viper, path string) error {
+	data, err := readGlobalData(path)
 	if err != nil {
 		return err
 	}
-	mode := os.FileMode(0o600)
+	if err := loadGlobalSettings(target, data); err != nil {
+		return fmt.Errorf("failed to read config %s: %w", path, err)
+	}
+	return nil
+}
+
+// writeConfigFile replaces a config file atomically. It follows a symlink to
+// its target and keeps an existing file's permissions; mode applies to a new
+// file.
+func writeConfigFile(path string, mode os.FileMode, contents []byte) error {
+	targetPath, err := configWriteTarget(path)
+	if err != nil {
+		return err
+	}
 	if info, statErr := os.Stat(targetPath); statErr == nil {
 		mode = info.Mode().Perm()
 	} else if !os.IsNotExist(statErr) {
-		return fmt.Errorf("stat global config: %w", statErr)
+		return fmt.Errorf("stat config: %w", statErr)
 	}
-	return writeGlobalConfigAtomically(targetPath, mode, func(temp *os.File) error {
-		if err := current.WriteConfigTo(temp); err != nil {
-			return fmt.Errorf("write global config: %w", err)
-		}
-		return nil
-	})
+	temp, err := os.CreateTemp(filepath.Dir(targetPath), ".config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create config temporary file: %w", err)
+	}
+	tempPath := temp.Name()
+	defer func() { _ = os.Remove(tempPath) }()
+	if _, err := temp.Write(contents); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("write config: %w", err)
+	}
+	if err := temp.Chmod(mode); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("set config permissions: %w", err)
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("sync config: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		return fmt.Errorf("close config: %w", err)
+	}
+	beforeConfigPublish(tempPath, targetPath)
+	if err := os.Rename(tempPath, targetPath); err != nil {
+		return fmt.Errorf("replace config: %w", err)
+	}
+	return nil
 }
 
-func globalConfigWriteTarget(path string) (string, error) {
+func configWriteTarget(path string) (string, error) {
 	targetPath := filepath.Clean(path)
 	seen := make(map[string]struct{})
 	for {
 		if _, ok := seen[targetPath]; ok {
-			return "", fmt.Errorf("resolve global config symlink: cycle at %s", targetPath)
+			return "", fmt.Errorf("resolve config symlink: cycle at %s", targetPath)
 		}
 		seen[targetPath] = struct{}{}
 		info, err := os.Lstat(targetPath)
@@ -144,51 +154,18 @@ func globalConfigWriteTarget(path string) (string, error) {
 			if os.IsNotExist(err) {
 				return targetPath, nil
 			}
-			return "", fmt.Errorf("inspect global config path: %w", err)
+			return "", fmt.Errorf("inspect config path: %w", err)
 		}
 		if info.Mode()&os.ModeSymlink == 0 {
 			return targetPath, nil
 		}
 		linkTarget, err := os.Readlink(targetPath)
 		if err != nil {
-			return "", fmt.Errorf("read global config symlink: %w", err)
+			return "", fmt.Errorf("read config symlink: %w", err)
 		}
 		if !filepath.IsAbs(linkTarget) {
 			linkTarget = filepath.Join(filepath.Dir(targetPath), linkTarget)
 		}
 		targetPath = filepath.Clean(linkTarget)
 	}
-}
-
-func writeGlobalConfigAtomically(
-	path string,
-	mode os.FileMode,
-	write func(*os.File) error,
-) (err error) {
-	temp, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create global config temporary file: %w", err)
-	}
-	tempPath := temp.Name()
-	defer func() { _ = os.Remove(tempPath) }()
-	if err := write(temp); err != nil {
-		_ = temp.Close()
-		return err
-	}
-	if err := temp.Chmod(mode); err != nil {
-		_ = temp.Close()
-		return fmt.Errorf("set global config permissions: %w", err)
-	}
-	if err := temp.Sync(); err != nil {
-		_ = temp.Close()
-		return fmt.Errorf("sync global config: %w", err)
-	}
-	if err := temp.Close(); err != nil {
-		return fmt.Errorf("close global config: %w", err)
-	}
-	beforeGlobalConfigPublish(tempPath, path)
-	if err := os.Rename(tempPath, path); err != nil {
-		return fmt.Errorf("replace global config: %w", err)
-	}
-	return nil
 }

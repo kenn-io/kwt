@@ -80,9 +80,7 @@ func Execute() {
 	// Agent hooks and the Core command helper must not initialize config.
 	// The helper runs before the repository shell and must not read checkout
 	// configuration; an agent hook has a short lifecycle timeout.
-	// Global config initialization can wait on config.toml.lock, and a hook
-	// killed while waiting loses its state change, so the hook skips it.
-	// Folder browsing is read-only and must also skip initialization and migration.
+	// Folder browsing also works without the global config.
 	// A command group, not runnable until rejectUnknownSubcommands below, only
 	// prints help or an error.
 	if cmd, _, err := rootCmd.Find(os.Args[1:]); err == nil &&
