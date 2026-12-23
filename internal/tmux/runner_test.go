@@ -22,8 +22,8 @@ import (
 // fails only the Nth RunCommandOutputContext call (1-indexed), so tests can
 // make a later construction command (e.g. the first split-window) fail after
 // new-session already succeeded. failRunOnCall is the same idea for
-// RunCommandContext (1-indexed), letting tests fail select-layout or a
-// pane-command invocation instead.
+// RunCommandContext (1-indexed), letting tests fail a pane-command
+// invocation instead.
 type mockWorkspaceTmux struct {
 	hasSession          bool
 	hasSessionErr       error
@@ -399,9 +399,10 @@ func TestEnsureAndAttachCreatesSendsToCapturedIDsAndAttaches(t *testing.T) {
 		{"show-options", "-v", "-t", "s", "default-shell"},
 		{"show-options", "-gv", "default-shell"},
 		{"respawn-pane", "-k", "-c", "/wt", "-t", "%1", "/bin/sh", "-l"},
-		{"split-window", "-P", "-F", "#{pane_id}", "-t", "s", "-c", "/wt"},
-		{"split-window", "-P", "-F", "#{pane_id}", "-t", "s", "-c", "/wt"},
-		{"select-layout", "-t", "s", "even-horizontal"},
+		{"split-window", "-P", "-F", "#{pane_id}", "-t", "s", "-c", "/wt",
+			";", "select-layout", "-t", "s", "even-horizontal"},
+		{"split-window", "-P", "-F", "#{pane_id}", "-t", "s", "-c", "/wt",
+			";", "select-layout", "-t", "s", "even-horizontal"},
 		{"send-keys", "-t", "%1", "-l", "--", "codex"},
 		{"send-keys", "-t", "%1", "Enter"},
 		{"send-keys", "-t", "%3", "-l", "--", "vim"},
@@ -833,13 +834,8 @@ func TestEnsureAndAttachKillsPartialSessionOnSetupFailure(t *testing.T) {
 			wantErrContains: "respawn-pane",
 		},
 		{
-			name:            "select-layout",
-			failRunOnCall:   3,
-			wantErrContains: "select-layout",
-		},
-		{
 			name:            "send-keys",
-			failRunOnCall:   4,
+			failRunOnCall:   3,
 			wantErrContains: "send-keys",
 		},
 	}
@@ -866,10 +862,10 @@ func TestEnsureAndAttachKillsPartialSessionOnSetupFailure(t *testing.T) {
 	}
 }
 
-// tmux before 3.0 has no pane options. With an agent pane, call 4 is the
+// tmux before 3.0 has no pane options. With an agent pane, call 3 is the
 // set-option that marks the pane for session restore.
 func TestEnsureAndAttachOpensAnAgentPaneThatTmuxCannotMark(t *testing.T) {
-	m := &mockWorkspaceTmux{hasSession: false, failRunOnCall: 4}
+	m := &mockWorkspaceTmux{hasSession: false, failRunOnCall: 3}
 	r := NewWorkspaceRunner(m, nil)
 	layout := models.Layout{
 		Arrange: "even-horizontal", Panes: []string{"codex", "vim"}, Agents: []string{"codex", ""},

@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -394,7 +395,7 @@ func execSubdir(root, dir string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	rel, err := filepath.Rel(root, dir)
+	rel, err := filepath.Rel(utils.StoredPath(root), utils.StoredPath(dir))
 	if err != nil || !filepath.IsLocal(rel) {
 		return "", "", fmt.Errorf("directory outside worktree: %q", dir)
 	}
@@ -408,7 +409,7 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 	}
 	cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 	cmd.Dir = dir
-	cmd.Env = os.Environ()
+	cmd.Env = git.WithoutRepositoryBindings(os.Environ())
 	if args.relative {
 		cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
 	}

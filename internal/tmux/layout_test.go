@@ -17,10 +17,12 @@ func TestBuildRemainingPaneSequenceQuad(t *testing.T) {
 	got := BuildRemainingPaneSequence("kwt-workspace-x", "/wt", layout)
 
 	want := [][]string{
-		{"split-window", "-P", "-F", "#{pane_id}", "-t", "kwt-workspace-x", "-c", "/wt"},
-		{"split-window", "-P", "-F", "#{pane_id}", "-t", "kwt-workspace-x", "-c", "/wt"},
-		{"split-window", "-P", "-F", "#{pane_id}", "-t", "kwt-workspace-x", "-c", "/wt"},
-		{"select-layout", "-t", "kwt-workspace-x", "even-horizontal"},
+		{"split-window", "-P", "-F", "#{pane_id}", "-t", "kwt-workspace-x", "-c", "/wt",
+			";", "select-layout", "-t", "kwt-workspace-x", "even-horizontal"},
+		{"split-window", "-P", "-F", "#{pane_id}", "-t", "kwt-workspace-x", "-c", "/wt",
+			";", "select-layout", "-t", "kwt-workspace-x", "even-horizontal"},
+		{"split-window", "-P", "-F", "#{pane_id}", "-t", "kwt-workspace-x", "-c", "/wt",
+			";", "select-layout", "-t", "kwt-workspace-x", "even-horizontal"},
 	}
 	assert.Equal(t, want, got)
 }

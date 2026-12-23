@@ -10,6 +10,7 @@ import (
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 	"go.kenn.io/kwt/internal/tmux"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -32,6 +33,8 @@ func RegisterWorkspace(workspace models.Workspace) (models.Workspace, error) {
 	if err := tmux.ValidateStartDirectory(path); err != nil {
 		return models.Workspace{}, err
 	}
+	// The session name is derived from this text, so record one spelling.
+	path = utils.StoredPath(path)
 	workspace.Path = path
 	if strings.TrimSpace(workspace.Name) == "" {
 		workspace.Name = filepath.Base(path)
