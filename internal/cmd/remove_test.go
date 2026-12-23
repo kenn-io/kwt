@@ -467,6 +467,23 @@ func TestRemoveGlobalPublishesOnceAfterSuccessfulRemoval(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
+func TestDeepestFirstOrdersNestedWorktreesByResolvedPath(t *testing.T) {
+	base := t.TempDir()
+	outer := filepath.Join(base, "deep", "outer")
+	inner := filepath.Join(outer, "agents", "inner")
+	require.NoError(t, os.MkdirAll(inner, 0o755))
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(filepath.Dir(inner), alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// As written, the inner path is shorter than the outer one.
+	aliasedInner := filepath.Join(alias, "inner")
+
+	ordered := deepestFirst([]models.Worktree{{Path: outer}, {Path: aliasedInner}})
+
+	assert.Equal(t, []models.Worktree{{Path: aliasedInner}, {Path: outer}}, ordered)
+}
+
 func TestMatchGlobalRemovalEntriesPrefersExactPath(t *testing.T) {
 	exactPath := filepath.Join(t.TempDir(), "foo")
 	exact := &discovery.GlobalWorktreeEntry{

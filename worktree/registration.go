@@ -251,9 +251,13 @@ func pathKey(path string) string {
 	return utils.PathKey(path)
 }
 
+// comparableWorktreePath resolves the nearest ancestor of path that can be
+// reached and keeps the rest as written, so a missing or unreadable folder on
+// the way does not hide where a path recorded through a symlink really lies.
 func comparableWorktreePath(path string) string {
-	if _, err := os.Stat(path); err == nil {
+	parent := filepath.Dir(path)
+	if _, err := os.Stat(path); err == nil || parent == path {
 		return pathKey(path)
 	}
-	return pathKey(filepath.Join(pathKey(filepath.Dir(path)), filepath.Base(path)))
+	return pathKey(filepath.Join(comparableWorktreePath(parent), filepath.Base(path)))
 }
