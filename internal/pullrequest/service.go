@@ -539,9 +539,13 @@ func followMovedWorkspace(byPath map[string]Workspace, project Project, record P
 }
 
 // workspaceRegistered reports whether Git still registers the recorded checkout.
+// An older record without a generation has only its path to go by.
 func workspaceRegistered(byPath map[string]Workspace, record Provenance) bool {
+	if record.Workspace.Generation == "" {
+		return byPath[utils.CanonicalPath(record.Workspace.Path)].State == workspaceMissing
+	}
 	for _, workspace := range byPath {
-		if record.Workspace.Generation != "" && workspace.Generation == record.Workspace.Generation {
+		if workspace.Generation == record.Workspace.Generation {
 			return true
 		}
 	}

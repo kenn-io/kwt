@@ -1030,6 +1030,7 @@ func TestImportFollowsMovesWithoutLosingOtherRecords(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		recordedRepo   string
+		legacyRecord   bool
 		live           *Workspace
 		status         ImportStatus
 		recordReplaced bool
@@ -1057,6 +1058,12 @@ func TestImportFollowsMovesWithoutLosingOtherRecords(t *testing.T) {
 			live:   &Workspace{Path: "/worktrees/pr-48-old", Branch: "pr-48-old", Generation: generation, State: workspaceMissing},
 			status: ImportCreated,
 		},
+		{
+			name: "registered worktree of a record without a generation missing", recordedRepo: testProject().Path,
+			legacyRecord: true,
+			live:         &Workspace{Path: "/worktrees/pr-48-old", Branch: "pr-48-old", Generation: generation, State: workspaceMissing},
+			status:       ImportCreated,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend, store := newFakeBackend(), newMemoryStore()
@@ -1068,6 +1075,9 @@ func TestImportFollowsMovesWithoutLosingOtherRecords(t *testing.T) {
 					Repository: testProject().Identity, Branch: "pr-48-old",
 					Path: "/worktrees/pr-48-old", Generation: generation,
 				},
+			}
+			if tc.legacyRecord {
+				recorded.Workspace.Generation = ""
 			}
 			store.records[pr.ID] = recorded
 			if tc.live != nil {
