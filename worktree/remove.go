@@ -273,28 +273,25 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 // worktree inside target's folder. Git ignores them there, so target can look
 // clean. Force does not skip this check: it accepts losing target's own changes,
 // and callers also set it without the user naming, or knowing about, the nested
-// worktree. A worktree whose location cannot be determined also refuses.
+// worktree.
 func rejectNestedWorktrees(inventory Inventory, probes map[string]checkoutProbe, path string, target Entry, targetKey string) error {
 	var nested []string
-	var unlocated error
 	for _, entry := range inventory.Entries {
 		if !entry.Exists && !entry.Unreadable {
 			continue
 		}
-		if keyInside(probeKeyFor(entry.Path, probes), targetKey) {
+		// A key whose lookup stalled is still as written, so it can match only the
+		// target's spelling in the request. An unrelated stalled worktree must not
+		// block this removal.
+		key := probeKeyFor(entry.Path, probes)
+		if keyInside(key, targetKey) || keyInside(key, lexicalProbeKey(path)) {
 			nested = append(nested, filepath.FromSlash(entry.Path))
-		} else if probe := probes[lexicalProbeKey(entry.Path)]; probe.unlocated {
-			unlocated = &BacklinkUnreadableError{
-				Path:   entry.Path,
-				Reason: fmt.Sprintf("%s, so kwt cannot tell whether it is inside %s", probe.unreadableReason, path),
-				Err:    probe.unreadableErr,
-			}
 		}
 	}
 	if len(nested) > 0 {
 		return nestedRemovalError(path, target, nested)
 	}
-	return unlocated
+	return nil
 }
 
 // keyInside reports whether the path key names something below root.

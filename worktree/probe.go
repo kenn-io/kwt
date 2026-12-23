@@ -76,7 +76,6 @@ type checkoutProbe struct {
 	exists                bool
 	modTime               time.Time
 	comparableKey         string
-	unlocated             bool // comparableKey is unresolved because resolving it stalled
 	dotGitExists          bool
 	dotGitIsDir           bool
 	dotGitDanglingLink    bool
@@ -729,7 +728,8 @@ func (r *Repository) probeCheckoutsFresh(ctx context.Context, paths []string) (m
 
 // locateTimedOutCheckouts resolves the comparison keys of timed-out probes,
 // which hold only the path as written. The lookup has its own bound: reading a
-// checkout can stall where resolving its path does not.
+// checkout can stall where resolving its path does not. If this stalls too, the
+// key stays as written.
 func (r *Repository) locateTimedOutCheckouts(ctx context.Context, probes map[string]checkoutProbe) error {
 	var paths []string
 	for _, probe := range probes {
@@ -743,7 +743,7 @@ func (r *Repository) locateTimedOutCheckouts(ctx context.Context, probes map[str
 	}
 	for key, location := range locations {
 		probe := probes[key]
-		probe.comparableKey, probe.unlocated = location.comparableKey, location.unreadable
+		probe.comparableKey = location.comparableKey
 		probes[key] = probe
 	}
 	return nil
