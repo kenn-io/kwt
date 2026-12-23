@@ -635,12 +635,12 @@ func globalRemovalCandidates(
 }
 
 func globalRemovalPathKey(rawPath string) (string, bool) {
-	windowsPath := windowsStyleRemovalPath(rawPath)
-	if !filepath.IsAbs(rawPath) && !windowsPath {
-		return "", false
-	}
-	if !windowsPath {
+	// A native path must resolve symlinks and Windows short names.
+	if filepath.IsAbs(rawPath) {
 		return utils.PathKey(rawPath), true
+	}
+	if !windowsStyleRemovalPath(rawPath) {
+		return "", false
 	}
 	key := pathpkg.Clean(
 		strings.ReplaceAll(filepath.ToSlash(rawPath), `\`, "/"),
