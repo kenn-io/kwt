@@ -40,6 +40,9 @@ type StatusCollector struct {
 	runHead         func(context.Context, string) (string, error)
 }
 
+// ErrWorktreeMissing reports a recorded worktree whose folder does not exist.
+var ErrWorktreeMissing = errors.New("worktree folder is missing")
+
 type Diagnostic struct {
 	Path string
 	Err  error
@@ -93,13 +96,19 @@ func (c *StatusCollector) CollectAll(ctx context.Context, worktrees []*models.Wo
 		return Collection{}, err
 	}
 	currentPath, _ := os.Getwd()
-	for index, worktreeStatus := range result.Statuses {
-		if worktreeStatus == nil || worktrees[index].Unreadable {
+	// Worktrees can nest. Every checkout containing currentPath lies on one
+	// ancestor chain, so the innermost is the one inside all the others.
+	innermost := -1
+	for index, worktree := range worktrees {
+		if worktree.Unreadable || !utils.IsSameOrChildPath(currentPath, worktree.Path) {
 			continue
 		}
-		if utils.IsSameOrChildPath(currentPath, worktrees[index].Path) {
-			worktreeStatus.IsCurrent = true
+		if innermost < 0 || utils.IsSameOrChildPath(worktree.Path, worktrees[innermost].Path) {
+			innermost = index
 		}
+	}
+	if innermost >= 0 {
+		result.Statuses[innermost].IsCurrent = true
 	}
 	return result, nil
 }
@@ -196,6 +205,10 @@ func (c *StatusCollector) collectOne(ctx context.Context, worktree *models.Workt
 
 	porcelain, err := c.collectPorcelain(ctx, g)
 	if err != nil {
+		// Checked after the failure so a folder removed while Git reads it counts too.
+		if _, statErr := os.Stat(worktree.Path); errors.Is(statErr, os.ErrNotExist) {
+			return nil, ErrWorktreeMissing
+		}
 		return nil, err
 	}
 	if !c.fetchRemote {
@@ -244,7 +257,8 @@ func repositoryFullPathIdentity(info *url.RepositoryInfo) string {
 func (c *StatusCollector) collectPorcelain(ctx context.Context, g *git.Git) (porcelainStatus, error) {
 	gitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	args := []string{"status", "--porcelain=v2", "--branch", "-uall", "-z"}
+	// Without optional locks, status cannot make a concurrent commit fail on index.lock.
+	args := []string{"--no-optional-locks", "status", "--porcelain=v2", "--branch", "-uall", "-z"}
 	if !c.fetchRemote {
 		args = append(args, "--no-ahead-behind")
 	}
@@ -318,7 +332,8 @@ func parsePorcelainV2(output string) (porcelainStatus, error) {
 			if len(fields) != 11 || len(fields[1]) != 2 {
 				return porcelainStatus{}, fmt.Errorf("parse porcelain v2 unmerged record %q: expected 11 fields", record)
 			}
-			xy, path = fields[1], fields[10]
+			// An unmerged slot is not a staged or working tree change.
+			path = fields[10]
 			result.GitStatus.Conflicts++
 		case '?':
 			if !strings.HasPrefix(record, "? ") {
@@ -344,9 +359,7 @@ func parsePorcelainV2(output string) (porcelainStatus, error) {
 			case 'D':
 				result.GitStatus.Deleted++
 			case 'U':
-				if record[0] != 'u' {
-					result.GitStatus.Conflicts++
-				}
+				result.GitStatus.Conflicts++
 			}
 		}
 		if path == "" {

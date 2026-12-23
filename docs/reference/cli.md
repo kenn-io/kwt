@@ -899,6 +899,38 @@ Invalid inputs and missing registrations return `invalid_request` or
 non-UTF-8 file paths, returns `inspection_failed`.
 Both exit 1 and discard the snapshot.
 
+## `kwt status`
+
+`--filter` selects worktrees by one of these names. Any other name is an error.
+
+| Filter                    | Worktrees                                                                 |
+| ------------------------- | ------------------------------------------------------------------------- |
+| `changed` (`modified`)    | Any uncommitted change, including staged, untracked, and conflicted files |
+| `staged`                  | At least one staged file                                                  |
+| `conflicted` (`conflict`) | At least one unresolved file                                              |
+| `up to date` (`clean`)    | No uncommitted changes, and recent activity                               |
+| `inactive` (`stale`)      | No activity within `--stale-days`, with or without uncommitted changes    |
+
+The three change filters ignore age, so an inactive worktree with old edits
+matches both `changed` and `inactive`. Its status stays `inactive`, and its
+change counts show what is uncommitted. An unresolved file counts only as a
+conflict, as in `kwt changes`.
+
+`--json` emits a `summary` and a `worktrees` array, which is empty when nothing
+matches. The summary counts each worktree once, by its status; an `unknown`
+worktree counts only in `Total`. `is_current` marks only the innermost checkout
+that contains the current directory.
+
+Ahead and behind counts compare a branch with the last fetched state of its
+upstream; `kwt status` never contacts the network. `--no-fetch` is kept for
+existing scripts and changes nothing.
+
+If a worktree folder is missing, `kwt status` warns on stderr, reports that
+worktree as `unknown`, and still prints the others. The `--verbose` table also
+shows `unknown` for its ahead and behind counts. Reconnect the drive if the
+folder is on one; otherwise run `kwt doctor`. `--global` finds worktrees by their
+folders, so it does not list a missing one.
+
 ## `kwt changes`
 
 ```sh

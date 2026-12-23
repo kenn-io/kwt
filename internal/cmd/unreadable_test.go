@@ -135,10 +135,10 @@ func TestCollectWorktreeStatusesRetainsHealthyAndUnknownOnUnreadableWorktree(t *
 	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
 	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
 
-	prevGlobal, prevNoFetch, prevJSON, prevCSV := statusGlobal, statusNoFetch, statusJSON, statusCSV
-	statusGlobal, statusNoFetch, statusJSON, statusCSV = true, true, true, false
+	prevGlobal, prevJSON, prevCSV := statusGlobal, statusJSON, statusCSV
+	statusGlobal, statusJSON, statusCSV = true, true, false
 	t.Cleanup(func() {
-		statusGlobal, statusNoFetch, statusJSON, statusCSV = prevGlobal, prevNoFetch, prevJSON, prevCSV
+		statusGlobal, statusJSON, statusCSV = prevGlobal, prevJSON, prevCSV
 	})
 
 	cfg := &models.Config{

@@ -42,9 +42,10 @@ func TestSortStatuses(t *testing.T) {
 				{Branch: "few", GitStatus: models.GitStatus{Modified: 1}},
 				{Branch: "many", GitStatus: models.GitStatus{Modified: 10, Added: 5}},
 				{Branch: "none", GitStatus: models.GitStatus{}},
+				{Branch: "conflicted", GitStatus: models.GitStatus{Conflicts: 2}},
 			},
 			sortBy: "changes",
-			want:   []string{"many", "few", "none"},
+			want:   []string{"many", "conflicted", "few", "none"},
 		},
 		{
 			name: "sort by activity",

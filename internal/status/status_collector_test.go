@@ -30,16 +30,19 @@ func TestParsePorcelainV2CountsFilesAndBranchState(t *testing.T) {
 		"1 A. N... 000000 100644 100644 0000000 bbbbbbb staged.txt",
 		"? untracked/one.txt",
 		"? untracked/two.txt",
+		"u UD N... 100644 100644 100644 100644 aaaaaaa bbbbbbb ccccccc conflicted.txt",
 	}, "\x00") + "\x00"
 
 	got, err := parsePorcelainV2(raw)
 	require.NoError(t, err)
 	assert.Equal(t, 1, got.GitStatus.Modified)
 	assert.Equal(t, 1, got.GitStatus.Staged)
+	assert.Equal(t, 0, got.GitStatus.Deleted)
+	assert.Equal(t, 1, got.GitStatus.Conflicts)
 	assert.Equal(t, 2, got.GitStatus.Untracked)
 	assert.Equal(t, 2, got.GitStatus.Ahead)
 	assert.Equal(t, 3, got.GitStatus.Behind)
-	assert.Equal(t, []string{"tracked.txt", "staged.txt", "untracked/one.txt", "untracked/two.txt"}, got.Paths)
+	assert.Equal(t, []string{"tracked.txt", "staged.txt", "untracked/one.txt", "untracked/two.txt", "conflicted.txt"}, got.Paths)
 }
 
 func TestParsePorcelainV2CountsUnstagedRenameCopyAndTypeChangeAsModified(t *testing.T) {
@@ -129,6 +132,24 @@ exec "$KWT_TEST_REAL_GIT" "$@"
 	log := string(logBytes)
 	assert.Contains(t, log, "status --porcelain=v2 --branch -uall -z --no-ahead-behind|absent")
 	assert.Contains(t, log, "show -s --format=%ct HEAD|absent")
+}
+
+func TestCollectAllLeavesGitIndexUntouched(t *testing.T) {
+	repo := newStatusTestRepositoryAt(t, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
+	// Changed file times make a plain git status rewrite the cached index entry.
+	touched := time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(filepath.Join(repo, "README.md"), touched, touched))
+	index := filepath.Join(repo, ".git", "index")
+	before, err := os.ReadFile(index)
+	require.NoError(t, err)
+
+	_, err = NewStatusCollectorWithOptions(StatusCollectorOptions{}).
+		CollectAll(t.Context(), []*models.Worktree{{Path: repo, Branch: "main"}})
+
+	require.NoError(t, err)
+	after, err := os.ReadFile(index)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
 }
 
 func TestParsePorcelainV2WithoutUpstreamDefaultsAheadBehindToZero(t *testing.T) {
@@ -255,19 +276,24 @@ func TestCollectAllMarksCurrentPathByDirectoryBoundary(t *testing.T) {
 	mainPath := filepath.Join(root, "main")
 	mainFixPath := filepath.Join(root, "main-fix")
 	require.NoError(t, os.MkdirAll(mainPath, 0755))
-	require.NoError(t, os.MkdirAll(mainFixPath, 0755))
-	changeDir(t, mainFixPath)
+	nestedPath := filepath.Join(mainFixPath, ".trees", "nested")
+	require.NoError(t, os.MkdirAll(nestedPath, 0755))
+	changeDir(t, nestedPath)
 
 	collector := NewStatusCollectorWithOptions(StatusCollectorOptions{})
 	result, err := collector.CollectAll(t.Context(), []*models.Worktree{
 		{Path: mainPath, Branch: "main"},
 		{Path: mainFixPath, Branch: "main-fix"},
+		{Path: nestedPath, Branch: "nested"},
+		{Path: root, Branch: "root"},
 	})
 
 	require.NoError(t, err)
-	require.Len(t, result.Statuses, 2)
+	require.Len(t, result.Statuses, 4)
 	assert.False(t, result.Statuses[0].IsCurrent)
-	assert.True(t, result.Statuses[1].IsCurrent)
+	assert.False(t, result.Statuses[1].IsCurrent)
+	assert.True(t, result.Statuses[2].IsCurrent, "only the innermost checkout is current")
+	assert.False(t, result.Statuses[3].IsCurrent)
 }
 
 func TestCollectAllUsesRemoteFullPathForNestedRepository(t *testing.T) {
