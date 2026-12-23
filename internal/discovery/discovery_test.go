@@ -999,6 +999,7 @@ func TestFilterGlobalWorktreesPrefersExactNames(t *testing.T) {
 		{RepositoryInfo: webRepo, Branch: "Fix", Path: filepath.Join(root, "two")},
 		{RepositoryInfo: apiRepo, Branch: "HEAD", Path: filepath.Join(root, "detached")},
 		{RepositoryInfo: apiRepo, Branch: "header", Path: filepath.Join(root, "three")},
+		{Branch: "lone", Path: filepath.Join(root, "four")},
 	}
 
 	for _, tt := range []struct {
@@ -1009,6 +1010,7 @@ func TestFilterGlobalWorktreesPrefersExactNames(t *testing.T) {
 		{"API:FIX", []string{"one"}},
 		{"api:fi", nil},
 		{"pi:fix", nil},
+		{":lone", nil},
 		{"head", []string{"detached", "three"}},
 		{"api:head", nil},
 		{"Fix", []string{"two"}},

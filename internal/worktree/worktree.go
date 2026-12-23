@@ -327,6 +327,9 @@ func ExactMatches[T any](
 			continue
 		}
 		if exactOnly {
+			if project == "" {
+				continue
+			}
 			name = project + ":" + name
 		}
 		if name == pattern {

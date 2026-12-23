@@ -111,13 +111,17 @@ kwt serve
 branch, `project:branch` or absolute path wins over partial matches, with and
 without `-g`, and a branch in its exact case wins over other cases. An absolute
 path or `project:branch` never falls back to a partial match, so a script that
-saved one fails once that worktree is gone. `kwt open` and `kwt tmux run -w`
-follow the same rule. A second or empty name is an error, and nothing runs.
-Everything after `--` in `kwt exec` goes to the command.
+saved one fails once that worktree is gone. `kwt open` follows the same rule. A
+second or empty name is an error, and nothing runs. Everything after `--` in
+`kwt exec` goes to the command.
 
 Outside a Git repository, these three commands search all projects. If several
 worktrees match, kwt opens a picker. Without a terminal, the command fails and
 lists the matches.
+
+`kwt tmux run -w` and `kwt herdr run -w` select a worktree in the same way. They
+have no `-g`, so inside a repository, name a worktree of another project by its
+absolute path.
 
 `kwt exec` runs at the selected worktree's root by default. From
 `services/api`, run `kwt exec --relative feature -- go test ./...` to test
