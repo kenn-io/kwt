@@ -541,6 +541,9 @@ default branch. If that remote base is unavailable, it falls back to local
 `main`, then `master`, then the branch checked out in the primary worktree. Kwt
 does not fetch a remote with another name in place of `origin`.
 
+The dashboard never asks for a Git login or an SSH passphrase while it fetches.
+If `origin` needs one, the fetch fails and the dashboard uses the local base.
+
 To start at the current checkout's `HEAD` and bring selected changes along,
 pass `--take` with `-b` (repeatable):
 

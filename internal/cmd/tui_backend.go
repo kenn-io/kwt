@@ -1532,7 +1532,7 @@ func (b *tuiBackend) PreviewWorktree(row dashboard.Row, branch string) (dashboar
 }
 
 func (b *tuiBackend) worktreeManager(row dashboard.Row) (*worktree.Manager, error) {
-	repositoryGit := git.New(row.Entry.Path)
+	repositoryGit := git.NewWithoutPrompts(row.Entry.Path)
 	repoRoot, err := repositoryGit.GetMainRepositoryPath()
 	if err != nil {
 		return nil, fmt.Errorf("resolve selected repository root: %w", err)
@@ -1584,7 +1584,7 @@ func (b *tuiBackend) materializeWorktree(
 	row dashboard.Row,
 	project models.Project,
 ) (string, error) {
-	repo := git.New(project.Path)
+	repo := git.NewWithoutPrompts(project.Path)
 	branchExisted := localBranchExists(ctx, repo, row.Fleet.Branch)
 	cfg, err := b.loadTargetConfig(project.Path, false)
 	if err != nil {
