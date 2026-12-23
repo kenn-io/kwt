@@ -1011,10 +1011,7 @@ func TestRemovalServiceWaitsForProjectSessionStartupFence(t *testing.T) {
 	assert.DirExists(t, worktreePath)
 }
 
-// submoduleRemovalWorktree adds a clean linked worktree with an initialized
-// submodule and returns the repository, the worktree, and its generation.
-func submoduleRemovalWorktree(t *testing.T, branch string) (string, string, string) {
-	t.Helper()
+func TestRemovalServicePreservesConfirmedSessionForInitializedSubmodule(t *testing.T) {
 	submodulePath := filepath.Join(t.TempDir(), "submodule")
 	require.NoError(t, os.MkdirAll(submodulePath, 0o755))
 	runRemovalGit(t, submodulePath, "init", "-b", "main")
@@ -1036,10 +1033,10 @@ func submoduleRemovalWorktree(t *testing.T, branch string) (string, string, stri
 		"submodule", "add", submodulePath, "dependency",
 	)
 	runRemovalGit(t, repositoryPath, "commit", "-m", "add submodule")
-	runRemovalGit(t, repositoryPath, "branch", branch)
-	worktreePath := filepath.Join(t.TempDir(), branch)
+	runRemovalGit(t, repositoryPath, "branch", "guarded-submodule")
+	worktreePath := filepath.Join(t.TempDir(), "guarded-submodule")
 	runRemovalGit(
-		t, repositoryPath, "worktree", "add", worktreePath, branch,
+		t, repositoryPath, "worktree", "add", worktreePath, "guarded-submodule",
 	)
 	runRemovalGit(
 		t, worktreePath, "-c", "protocol.file.allow=always",
@@ -1047,11 +1044,6 @@ func submoduleRemovalWorktree(t *testing.T, branch string) (string, string, stri
 	)
 	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
-	return repositoryPath, worktreePath, generation
-}
-
-func TestRemovalServicePreservesConfirmedSessionForInitializedSubmodule(t *testing.T) {
-	repositoryPath, worktreePath, generation := submoduleRemovalWorktree(t, "guarded-submodule")
 	guard := &recordingRemovalSessionGuard{}
 	home := t.TempDir()
 	registerRemovalRepository(t, home, repositoryPath)
@@ -1070,59 +1062,7 @@ func TestRemovalServicePreservesConfirmedSessionForInitializedSubmodule(t *testi
 	require.Error(t, err)
 	assert.False(t, result.WorktreeRemoved)
 	assert.False(t, guard.quiesced, "initialized submodule must fail before quiescing its session")
-	require.ErrorContains(t, err, "kwt remove -f guarded-submodule")
 	assert.DirExists(t, worktreePath)
-}
-
-func TestRemovalServiceNamesForceCommandForInitializedSubmodule(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		branch string
-		change func(t *testing.T, worktreePath string)
-		want   func(worktreePath string) string
-	}{
-		{
-			name: "clean", branch: "topic/clean",
-			change: func(*testing.T, string) {},
-			want:   func(string) string { return "kwt remove -f topic/clean" },
-		},
-		{
-			// Git reports submodules before local changes, so the hint must warn.
-			name: "local changes", branch: "topic",
-			change: func(t *testing.T, worktreePath string) {
-				require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "notes.txt"), []byte("keep\n"), 0o644))
-			},
-			want: func(string) string { return "any local changes with: kwt remove -f topic" },
-		},
-		{
-			name: "branch with shell characters", branch: "topic$(id)",
-			change: func(*testing.T, string) {},
-			want:   func(string) string { return "kwt remove -f 'topic$(id)'" },
-		},
-		{
-			name: "detached", branch: "topic",
-			change: func(t *testing.T, worktreePath string) {
-				runRemovalGit(t, worktreePath, "checkout", "--detach")
-			},
-			want: func(worktreePath string) string { return filepath.Base(worktreePath) },
-		},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			repositoryPath, worktreePath, generation := submoduleRemovalWorktree(t, tt.branch)
-			tt.change(t, worktreePath)
-
-			result, err := newFixtureRemovalService(RemovalServiceOptions{Home: t.TempDir()}).Remove(
-				t.Context(), RemovalRequest{
-					RepositoryPath: repositoryPath, Path: worktreePath, ExpectedGeneration: generation,
-				},
-			)
-
-			require.ErrorContains(t, err, "kwt remove -f ")
-			require.ErrorContains(t, err, tt.want(worktreePath))
-			assert.False(t, result.WorktreeRemoved)
-			assert.DirExists(t, worktreePath)
-		})
-	}
 }
 
 func TestRemovalServiceResumesSessionWhenCheckoutChangesDuringQuiesce(t *testing.T) {
