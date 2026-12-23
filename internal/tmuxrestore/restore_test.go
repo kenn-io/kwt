@@ -518,6 +518,7 @@ func TestRestoreDoesNotStartAnAgentItCannotLimit(t *testing.T) {
 	startServer(t, f.tm, "-s", "work", "-c", f.dir)
 	mustRun(t, f.tm, "split-window", "-t", "work", "-c", f.dir)
 	setResume(t, f.tm, "work.0", claudeRecord("c-1", "claude", "--only-read", "--dangerously-skip-permissions"))
+	mustRun(t, f.tm, "set-option", "-p", "-t", "work.0", kwttmux.PaneAgentOption, "roborev")
 	mustRun(t, f.tm, "split-window", "-t", "work", "-c", f.dir)
 	mustRun(t, f.tm, "split-window", "-t", "work", "-c", f.dir)
 	pullRequest := t.TempDir()
@@ -543,6 +544,9 @@ func TestRestoreDoesNotStartAnAgentItCannotLimit(t *testing.T) {
 		assert.Equal(t, LaunchNone, pane.Status)
 		assert.Contains(t, pane.Note, "pull-request directory")
 	}
+	// The preset's plain command has none of the limits, so a later restore
+	// must not start that one instead.
+	assert.Empty(t, strings.TrimSpace(mustRun(t, f.tm, "list-panes", "-s", "-t", "work", "-F", "#{"+kwttmux.PaneAgentOption+"}#{"+ResumeOption+"}")))
 }
 
 func TestRestoreDoesNotStartAnAgentInAnotherCheckout(t *testing.T) {
