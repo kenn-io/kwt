@@ -421,7 +421,12 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, rest
 	})
 	fullIndex := filepath.Join(filepath.Dir(patch), "full-index")
 	if len(restricted) > 0 {
-		if err := copyIndex(privateIndex, fullIndex); err != nil {
+		// checkout-index writes every named file, so the index's time does not matter.
+		index, err := os.ReadFile(privateIndex)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(fullIndex, index, 0600); err != nil {
 			return err
 		}
 		if err := runRestricted("update-index", "--force-remove"); err != nil {
