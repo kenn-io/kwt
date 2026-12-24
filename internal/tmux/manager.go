@@ -317,6 +317,12 @@ func (sm *SessionManager) parseSessionFromEndpoint(
 		if command == "bash" || command == "zsh" || command == "sh" {
 			command = "Shell session (original command completed)"
 		}
+		var exitStatus *int
+		if info.FirstPaneDead {
+			if status, err := strconv.Atoi(info.FirstPaneExitStatus); err == nil {
+				exitStatus = &status
+			}
+		}
 		return &Session{
 			SessionName: info.Name,
 			SocketName:  socketName,
@@ -328,6 +334,8 @@ func (sm *SessionManager) parseSessionFromEndpoint(
 			StartTime:   parseCreated(info.Created),
 			HistorySize: sm.config.HistoryLimit,
 			Metadata:    map[string]string{},
+			Finished:    info.FirstPaneDead,
+			ExitStatus:  exitStatus,
 		}
 	}
 
