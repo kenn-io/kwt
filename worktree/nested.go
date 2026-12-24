@@ -107,7 +107,7 @@ func (s *Scope) rejectOtherWorktrees(ctx context.Context, listed []string, path 
 			continue
 		}
 		if probe.unreadable {
-			found[probe.comparableKey] = otherWorktree{path: probe.path, owner: "another repository"}
+			found[probe.comparableKey] = otherWorktree{path: probe.path}
 			continue
 		}
 		// A full clone has a .git folder. A .git file can also belong to a
@@ -131,12 +131,13 @@ func (s *Scope) rejectOtherWorktrees(ctx context.Context, listed []string, path 
 	return otherWorktreesError(path, target, found)
 }
 
+// otherWorktree has no owner when kwt cannot read the folder.
 type otherWorktree struct{ path, owner string }
 
 // otherWorktreesError follows nestedRemovalError: inner paths first, relative
 // where possible.
 func otherWorktreesError(path string, target Entry, found map[string]otherWorktree) *ConditionError {
-	shown := make([]string, 0, len(found))
+	var shown, unreadable []string
 	for _, other := range found {
 		inner := other.path
 		for _, root := range []string{target.Path, path} {
@@ -145,7 +146,17 @@ func otherWorktreesError(path string, target Entry, found map[string]otherWorktr
 				break
 			}
 		}
-		shown = append(shown, fmt.Sprintf("'%s' (worktree of %s)", inner, other.owner))
+		if other.owner == "" {
+			unreadable = append(unreadable, fmt.Sprintf("'%s'", inner))
+		} else {
+			shown = append(shown, fmt.Sprintf("'%s' (worktree of %s)", inner, other.owner))
+		}
+	}
+	if len(unreadable) > 0 {
+		slices.Sort(unreadable)
+		return &ConditionError{Reason: ReasonNestedWorktree, Path: path, message: fmt.Sprintf(
+			"check %s first; kwt cannot read what is recorded there as a worktree of another repository, inside %s",
+			strings.Join(unreadable, ", "), path)}
 	}
 	slices.Sort(shown)
 	pronoun, verb := "it", "it is"
