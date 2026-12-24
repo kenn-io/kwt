@@ -322,24 +322,18 @@ func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, files 
 			delete(remaining, name)
 		}
 	}
+	// The errors name every file. The filters are on now, so no later command can
+	// tell which files still have their stored contents.
 	if len(edited) > 0 {
 		slices.Sort(edited)
 		failure = errors.Join(failure, fmt.Errorf("filters are on, but these files changed during the conversion and keep your version: %s; "+
-			"check that they do not mix it with stored contents before you commit them", shortList(edited)))
+			"check that they do not mix it with stored contents before you commit them", strings.Join(edited, ", ")))
 	}
 	if len(remaining) > 0 {
 		failure = fmt.Errorf("filters are on, but kwt did not convert these files: %s; "+
-			"to convert one, delete it and run git checkout -- <file>: %w", shortList(slices.Sorted(maps.Keys(remaining))), failure)
+			"to convert one, delete it and run git checkout -- <file>: %w", strings.Join(slices.Sorted(maps.Keys(remaining)), ", "), failure)
 	}
 	return failure
-}
-
-func shortList(names []string) string {
-	list := strings.Join(names[:min(5, len(names))], ", ")
-	if len(names) > 5 {
-		list += fmt.Sprintf(" and %d more", len(names)-5)
-	}
-	return list
 }
 
 // refreshConverted makes Git compare the converted files with the index again.

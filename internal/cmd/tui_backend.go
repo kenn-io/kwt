@@ -2142,8 +2142,9 @@ func (b *tuiBackend) OpenExistingResident(
 	b.mu.Lock()
 	resolveLive := b.resolveLive
 	prepare := b.prepareResidentAttach
+	protectedNames := b.protectedNames
 	b.mu.Unlock()
-	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, b.protectedNames, resolveLive)
+	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, protectedNames, resolveLive)
 	if err != nil {
 		return nil, err
 	}
@@ -2160,8 +2161,9 @@ func (b *tuiBackend) AttachExistingOutsideTmux(ctx context.Context, row dashboar
 	b.mu.Lock()
 	resolveLive := b.resolveLive
 	attach := b.attachSession
+	protectedNames := b.protectedNames
 	b.mu.Unlock()
-	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, b.protectedNames, resolveLive)
+	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, protectedNames, resolveLive)
 	if err != nil {
 		return err
 	}
