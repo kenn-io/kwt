@@ -120,10 +120,11 @@ func addWorktreeExpirations(worktrees []models.Worktree) error {
 	}
 	// Match generations before paths: resolving the path of a stalled folder has
 	// no timeout, and a lookup by path resolves every registered one.
-	expiring := make(map[string]*registry.WorktreeEntry)
+	// A moved checkout can have a record at each of its paths.
+	expiring := make(map[string][]*registry.WorktreeEntry)
 	for _, entry := range reg.List() {
 		if entry.ExpiresAt != nil && entry.Generation != "" {
-			expiring[entry.Generation] = entry
+			expiring[entry.Generation] = append(expiring[entry.Generation], entry)
 		}
 	}
 	for index := range worktrees {
@@ -131,8 +132,10 @@ func addWorktreeExpirations(worktrees []models.Worktree) error {
 		if worktree.Unreadable {
 			continue
 		}
-		if entry, ok := expiring[worktree.Generation]; ok && registry.PathKey(entry.Path) == registry.PathKey(worktree.Path) {
-			worktree.ExpiresAt = entry.ExpiresAt
+		for _, entry := range expiring[worktree.Generation] {
+			if registry.PathKey(entry.Path) == registry.PathKey(worktree.Path) {
+				worktree.ExpiresAt = entry.ExpiresAt
+			}
 		}
 	}
 	return nil
