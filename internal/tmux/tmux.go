@@ -567,6 +567,9 @@ func (t *TmuxCommand) RunCommandContext(ctx context.Context, args ...string) err
 func (t *TmuxCommand) RunCommandOutputContext(ctx context.Context, args ...string) (string, error) {
 	stdout, stderr, err := t.runCommandOutputContextWithStderr(ctx, args...)
 	if err != nil {
+		if strings.TrimSpace(stderr) == errServerExited.Error() {
+			return "", fmt.Errorf("tmux command failed: %w, stderr: %w", err, errServerExited)
+		}
 		return "", fmt.Errorf("tmux command failed: %w, stderr: %s", err, stderr)
 	}
 	return stdout, nil
