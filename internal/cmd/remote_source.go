@@ -78,21 +78,11 @@ func recordOpenedWorktree(ctx context.Context, path, generation string) error {
 	}
 	entry, _ := reg.Get(path)
 	replacement := registry.WorktreeEntry{Path: path, Generation: generation}
-	if entry != nil {
-		if entry.Generation != generation {
-			gone, err := earlierWorktreeGone(ctx, path, generation, entry)
-			if err != nil {
-				return fmt.Errorf("workspace opened, but review could not be recorded: %w", err)
-			}
-			if !gone {
-				return nil
-			}
-		} else {
-			if branch == "" && !entry.UnreviewedRemoteSource {
-				return nil
-			}
-			replacement = *entry
+	if entry != nil && entry.Generation == generation {
+		if branch == "" && !entry.UnreviewedRemoteSource {
+			return nil
 		}
+		replacement = *entry
 	}
 	// A detached checkout is recorded without a branch, so its review does not
 	// let exec --on run on a branch checked out there later.
@@ -104,12 +94,17 @@ func recordOpenedWorktree(ctx context.Context, path, generation string) error {
 			replacement.Repository = info.FullPath
 		}
 	}
-	if entry != nil && entry.Generation != generation && entry.Repository != "" &&
-		!lifecycle.EqualProjectIdentity(entry.Repository, replacement.Repository) {
-		return nil
-	}
 	if entry != nil && reflect.DeepEqual(*entry, replacement) {
 		return nil
+	}
+	if entry != nil && entry.Generation != generation {
+		gone, err := earlierWorktreeGone(ctx, entry, &replacement)
+		if err != nil {
+			return fmt.Errorf("workspace opened, but review could not be recorded: %w", err)
+		}
+		if !gone {
+			return nil
+		}
 	}
 	replaced, err := reg.CompareAndSwap(path, entry, &replacement)
 	if err != nil {
@@ -121,20 +116,24 @@ func recordOpenedWorktree(ctx context.Context, path, generation string) error {
 	return nil
 }
 
-// earlierWorktreeGone reports whether the worktree that entry records is gone,
-// so that the one at path with generation can take its record. A moved worktree
-// keeps its generation, and the record can be the only sign that nobody reviewed
-// it. It may belong to another clone, so every registered project must be readable.
-func earlierWorktreeGone(ctx context.Context, path, generation string, entry *registry.WorktreeEntry) (bool, error) {
-	if entry.CreationToken != "" || shared.ValidateWorktreeGeneration(entry.Generation) != nil {
+// earlierWorktreeGone reports whether the worktree that earlier records is gone,
+// so that the live one at its path can take the record. A moved worktree keeps
+// its generation, and the record can be the only sign that nobody reviewed it.
+// It may belong to another clone, so every registered project must be readable.
+// The caller holds the worktree identity guard of the live worktree.
+func earlierWorktreeGone(ctx context.Context, earlier, live *registry.WorktreeEntry) (bool, error) {
+	if earlier.CreationToken != "" || shared.ValidateWorktreeGeneration(earlier.Generation) != nil {
+		return false, nil
+	}
+	if earlier.Repository != "" && !lifecycle.EqualProjectIdentity(earlier.Repository, live.Repository) {
 		return false, nil
 	}
 	imported := false
 	err := pullrequest.NewFileStore(prStorePath()).View(ctx, func(records map[string]pullrequest.Provenance) error {
 		for _, record := range records {
 			workspace := record.Workspace
-			imported = imported || samePRPath(workspace.Path, path) ||
-				workspace.Generation == generation || workspace.Generation == entry.Generation
+			imported = imported || samePRPath(workspace.Path, live.Path) ||
+				workspace.Generation == live.Generation || workspace.Generation == earlier.Generation
 		}
 		return nil
 	})
@@ -145,13 +144,13 @@ func earlierWorktreeGone(ctx context.Context, path, generation string, entry *re
 	if err != nil {
 		return false, err
 	}
-	checkouts := []string{path}
+	checkouts := []string{live.Path}
 	for _, project := range snapshot.Projects {
 		checkouts = append(checkouts, project.Effective.Path)
 	}
 	for _, checkout := range checkouts {
-		// The caller holds this repository's lock. Reading the files directly
-		// avoids waiting for another repository's lock at the same time.
+		// Reading the files directly avoids waiting for another repository's
+		// lock while the caller holds this one's.
 		commonDir, err := git.NewForInventory(ctx, checkout, nil).GetCommonDir()
 		if err != nil {
 			return false, ctx.Err()
@@ -169,7 +168,7 @@ func earlierWorktreeGone(ctx context.Context, path, generation string, entry *re
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return false, nil
 			}
-			if strings.TrimSpace(string(data)) == entry.Generation {
+			if strings.TrimSpace(string(data)) == earlier.Generation {
 				return false, nil
 			}
 		}
