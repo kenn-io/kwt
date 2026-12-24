@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -344,6 +345,46 @@ func TestManagerCloseDisconnectsProxyRouteDownstreamFirst(t *testing.T) {
 
 	require.NoError(t, manager.Close(t.Context()))
 	assert.Equal(t, []string{identities[1], identities[0]}, persistent.disconnectedIdentities())
+}
+
+type hangingPersistentManager struct {
+	*fakePersistentManager
+	hanging string
+}
+
+func (m hangingPersistentManager) Disconnect(ctx context.Context, identity string) error {
+	if identity == m.hanging {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return m.fakePersistentManager.Disconnect(ctx, identity)
+}
+
+func TestManagerCloseStopsOtherMastersWhileOneHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// The hanging master sorts first, so stopping them in order would spend
+		// the whole deadline on it.
+		hanging, healthy := directSnapshot("a-hanging"), directSnapshot("b-healthy")
+		persistent := &fakePersistentManager{generation: 41}
+		manager := NewManager(ManagerOptions{
+			Persistent: hangingPersistentManager{persistent, managerIdentity(hanging)},
+			Runner: func(LeaseRequest, ResolvedTarget) (openssh.RunSSH, error) {
+				return func(context.Context, []string) (int, error) { return 0, nil }, nil
+			},
+		})
+		for _, snapshot := range []RouteSnapshot{hanging, healthy} {
+			_, err := manager.Acquire(
+				t.Context(), LeaseRequest{Snapshot: snapshot},
+				func(context.Context) (RouteSnapshot, error) { return snapshot, nil },
+			)
+			require.NoError(t, err)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		require.ErrorIs(t, manager.Close(ctx), context.DeadlineExceeded)
+		assert.Equal(t, []string{managerIdentity(healthy)}, persistent.disconnectedIdentities())
+	})
 }
 
 func TestManagerIdleCleanupWaitsForDownstreamProxyTeardown(t *testing.T) {
