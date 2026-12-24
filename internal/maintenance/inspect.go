@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"go.kenn.io/kwt/internal/config"
@@ -20,6 +21,7 @@ import (
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
+	"golang.org/x/sync/errgroup"
 )
 
 // Inspector gathers local facts and classifies consistency findings. Its
@@ -1488,6 +1490,8 @@ func (i *Inspector) registryCreationActive(entry *registry.WorktreeEntry) (bool,
 	return i.CreationActive(entry.Path)
 }
 
+const maxOriginReads = 8
+
 func (i *Inspector) inspectRepositoryContext(
 	ctx context.Context, path string, inspected map[string]RepositorySnapshot,
 ) (RepositorySnapshot, error) {
@@ -1558,19 +1562,28 @@ func (i *Inspector) inspectRepositoryContext(
 		}
 	}
 	liveIdentities := make(map[string]string)
+	var liveMu sync.Mutex
+	// One after another, many worktrees could use up the repository's time limit.
+	var origins errgroup.Group
+	origins.SetLimit(maxOriginReads)
 	for _, inspection := range worktrees {
 		if inspection.Unreadable || !inspection.Exists || inspection.StaleGitDir != "" {
 			continue
 		}
-		remote, remoteErr := gitadapter.NewWithContext(ctx, inspection.Path).GetRepositoryURL()
-		if remoteErr != nil {
-			continue
-		}
-		liveIdentity, ok := repositoryurl.CanonicalRepositoryIdentityFromRemote(remote)
-		if ok {
-			liveIdentities[pathKey(inspection.Path)] = liveIdentity
-		}
+		origins.Go(func() error {
+			remote, remoteErr := gitadapter.NewWithContext(ctx, inspection.Path).GetRepositoryURL()
+			if remoteErr != nil {
+				return nil
+			}
+			if liveIdentity, ok := repositoryurl.CanonicalRepositoryIdentityFromRemote(remote); ok {
+				liveMu.Lock()
+				defer liveMu.Unlock()
+				liveIdentities[pathKey(inspection.Path)] = liveIdentity
+			}
+			return nil
+		})
 	}
+	_ = origins.Wait()
 	// Remote lookups hide a timeout. inspected must not keep such a snapshot.
 	if err := ctx.Err(); err != nil {
 		return RepositorySnapshot{}, err
