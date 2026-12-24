@@ -139,11 +139,17 @@ func classifyProtectedSessionProbe(
 	return ProtectedSessionLive, nil
 }
 
-// errServerExited is what a tmux client prints when the server closes the
-// connection without answering. A server exits when its last session ends, and
-// a command that connects just then is never read. The server's sessions are
-// gone, and so is its socket, so a retry reaches a new server.
+// errServerExited reports that the server closed the connection without
+// answering. A server exits when its last session ends, and a command that
+// connects just then is never read. The server's sessions are gone.
 var errServerExited = errors.New("server exited unexpectedly")
+
+// isServerExitedDiagnostic recognizes what a tmux client prints in that case.
+// Versions before 3.0a say "lost server".
+func isServerExitedDiagnostic(stderr string) bool {
+	diagnostic := strings.TrimSpace(stderr)
+	return diagnostic == errServerExited.Error() || diagnostic == "lost server"
+}
 
 // IsExplicitlyAbsentDiagnostic reports a tmux error that proves the server or
 // session does not exist, as opposed to one that leaves its state unknown.
@@ -151,7 +157,7 @@ func IsExplicitlyAbsentDiagnostic(stderr string) bool {
 	diagnostic := strings.TrimSpace(stderr)
 	// tmux resolves a current session before the target. That fails only on a
 	// server with no sessions, which stays up when exit-empty is off.
-	if diagnostic == "no current target" || diagnostic == errServerExited.Error() {
+	if diagnostic == "no current target" || isServerExitedDiagnostic(diagnostic) {
 		return true
 	}
 	if strings.HasPrefix(diagnostic, "no server running on ") ||
