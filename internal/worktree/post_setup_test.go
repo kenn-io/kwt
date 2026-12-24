@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -219,6 +220,33 @@ func TestQuietSetupFailureNamesFileWithOutput(t *testing.T) {
 	got, err := os.ReadFile(path)
 	if err != nil || string(got) != "out\ncause\n" {
 		t.Fatalf("problems = %q; output = %q, %v", problems, got, err)
+	}
+}
+
+func TestSetupHoldsPathLockBeforeLeavingProject(t *testing.T) {
+	m, dir := unreviewedSetupFixture(t, "true")
+	reg, err := registry.NewAt(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.openRemoteSourceState = func() (remoteSourceState, error) { return reg, nil }
+	locked := func() bool {
+		active, err := reg.CreationActive(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return active
+	}
+	released, lockedAtRelease := false, false
+	m.ReleaseProjectDuringSetup(func() { released, lockedAtRelease = true, locked() })
+
+	m.RunUnreviewedSetup(t.Context(), "work", dir)
+
+	if !released || !lockedAtRelease {
+		t.Fatalf("released project = %v with the path locked = %v, want both", released, lockedAtRelease)
+	}
+	if locked() {
+		t.Fatal("the path stays locked after setup")
 	}
 }
 

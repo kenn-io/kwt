@@ -1420,19 +1420,26 @@ func (b *tuiBackend) CreateWorktree(
 	branch string,
 	source string,
 ) (string, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	if row.Entry == nil {
 		return "", fmt.Errorf("no worktree selected")
 	}
+	// Setup can take minutes, so the rest of the dashboard must not wait for it.
+	b.mu.Lock()
 	manager, err := b.worktreeManager(row)
+	cfg := cloneTUIConfig(b.cfg)
+	b.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	guard, err := observeTUIProjectGuard(ctx, row.Entry.Path, false, nil)
 	if err != nil {
 		return "", err
 	}
 	var setupProblems []string
 	manager.QuietSetup(func(message string) { setupProblems = append(setupProblems, message) })
 	var path string
-	err = b.runProjectOperation(ctx, row.Entry.Path, false, nil, func() error {
+	err = guard.runReleasable(ctx, func(release func()) error {
+		manager.ReleaseProjectDuringSetup(release)
 		opts := worktree.CreateOptions{Branch: branch, NewBranch: source == ""}
 		if source != "" && source != branch {
 			opts.Source = source
@@ -1444,7 +1451,7 @@ func (b *tuiBackend) CreateWorktree(
 	if err != nil {
 		return "", err
 	}
-	publishTUIFleetBestEffort(ctx, b.cfg)
+	publishTUIFleetBestEffort(ctx, cfg)
 	if len(setupProblems) > 0 {
 		return path, &createdWithSetupProblemsError{branch: branch, problems: setupProblems}
 	}

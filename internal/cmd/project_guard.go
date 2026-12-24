@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/spf13/cobra"
 	kwt "go.kenn.io/kwt"
@@ -13,6 +14,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
+	"go.kenn.io/kwt/internal/registry"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
@@ -195,7 +197,7 @@ func runGuardedWorktreeOperation(ctx context.Context, worktreePath string, opera
 	if guard.claim != nil {
 		projects = []models.Project{guard.claim.Registration.Effective}
 	}
-	return guard.run(ctx, func() error {
+	return guard.runOnWorktree(ctx, worktreePath, func() error {
 		return operation(mainPath, projects)
 	})
 }
@@ -344,6 +346,43 @@ func observeGuardedProjectOperation(
 func (g *guardedProjectOperation) run(
 	ctx context.Context,
 	mutation func() error,
+) error {
+	return g.runReleasable(ctx, func(func()) error { return mutation() })
+}
+
+// runOnWorktree runs mutation under the project claim once no other command is
+// setting up the checkout at path. New setups start under the claim, so none
+// can begin while mutation runs.
+func (g *guardedProjectOperation) runOnWorktree(ctx context.Context, path string, mutation func() error) error {
+	reg, err := registry.New()
+	if err != nil {
+		// Setup keeps the project claim when it cannot open the registry either,
+		// so the claim is enough here.
+		return g.run(ctx, mutation)
+	}
+	for {
+		active := false
+		err := g.run(ctx, func() error {
+			var err error
+			if active, err = reg.CreationActive(path); err != nil || active {
+				return err
+			}
+			return mutation()
+		})
+		if err != nil || !active {
+			return err
+		}
+		if err := lifecycle.WaitForWorktreeSetup(ctx, path, reg.CreationActive); err != nil {
+			return err
+		}
+	}
+}
+
+// runReleasable is run for a mutation that may give up the project claim before
+// it ends. release does nothing after the first call.
+func (g *guardedProjectOperation) runReleasable(
+	ctx context.Context,
+	mutation func(release func()) error,
 ) (err error) {
 	beforeProjectGuardAcquire()
 	acquire := lifecycle.AcquireProjectClaim
@@ -354,10 +393,11 @@ func (g *guardedProjectOperation) run(
 	if err != nil {
 		return err
 	}
+	releaseOnce := sync.OnceValue(release)
 	defer func() {
-		err = errors.Join(err, release())
+		err = errors.Join(err, releaseOnce())
 	}()
-	return mutation()
+	return mutation(func() { _ = releaseOnce() })
 }
 
 func registerProjectWithLifecycle(

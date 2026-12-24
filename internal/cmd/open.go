@@ -637,7 +637,7 @@ func openExpectedWorktree(
 	}
 
 	var endpoint workspaceRuntime.Endpoint
-	err = guard.run(ctx, func() error {
+	err = guard.runOnWorktree(ctx, entry.Path, func() error {
 		current, discoverErr := discoverOpenWorktree(
 			entry.Path,
 			[]models.Project{guard.claim.Registration.Effective},

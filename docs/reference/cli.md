@@ -572,10 +572,14 @@ checkout that you have not opened yet with `kwt open`, because setup commands an
 layouts would run code you have not reviewed. If kwt cannot establish checkout identity, it keeps the worktree
 without applying the selection or running setup.
 
-Commands that create, open, or register worktrees take turns within one project,
-and `kwt add` keeps its turn until repository setup ends. A command that has to
-wait prints one line to stderr naming the project. Other projects are not held
-up.
+Commands that create, open, or register worktrees take turns within one project.
+A command that has to wait prints one line to stderr naming the project. Other
+projects are not held up.
+
+`kwt add` gives up its turn while `setup_commands` run, so you can create and open
+other worktrees of the project meanwhile. The worktree being set up stays
+protected: `kwt open` waits for its setup to end, and removing it is refused until
+then. `kwt pr import` keeps its turn until its setup ends.
 
 `kwt add <branch>` checks out an existing local branch. Use
 `kwt add --from <remote-ref> <branch>` when a remote candidate must become a

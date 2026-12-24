@@ -56,6 +56,24 @@ func noticeWait(ctx context.Context, waitingFor string) {
 	}
 }
 
+// WaitForWorktreeSetup waits while creationActive reports that another command
+// still prepares the worktree at path. The caller must not hold the project
+// claim, or it would block the other worktrees of the project.
+func WaitForWorktreeSetup(ctx context.Context, path string, creationActive func(string) (bool, error)) error {
+	noticeWait(ctx, "another kwt command to finish setting up "+path)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(projectLockRetryDelay):
+		}
+		active, err := creationActive(path)
+		if err != nil || !active {
+			return err
+		}
+	}
+}
+
 func openProjectLock(home string, name string) (*flock.Flock, error) {
 	dir := filepath.Join(home, "project-locks")
 	if err := safefileio.EnsurePrivateDir(dir); err != nil {
