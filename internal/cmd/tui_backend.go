@@ -2204,7 +2204,7 @@ func resolveExistingWorkspaceEndpoint(
 	if row.Endpoint.IsCore() && (!endpoint.IsCore() || endpoint.Address != row.Endpoint.Address || endpoint.CreatedMS != row.Endpoint.CreatedMS) {
 		return workspaceRuntime.Endpoint{}, fmt.Errorf("cached Core workspace was replaced; refresh before attaching")
 	}
-	if row.Entry != nil && generation != "" && !openedWorktreeRecorded(ctx, workspacePath, generation) {
+	if row.Entry != nil && generation != "" && !canOpenWithoutLock(ctx, workspacePath, generation) {
 		err := runGuardedWorktreeOperation(ctx, workspacePath, func(mainPath string, _ []models.Project) error {
 			return withCurrentWorktreeIdentity(ctx, mainPath, workspacePath, generation, func() error {
 				return recordOpenedWorktree(ctx, workspacePath, generation)
@@ -2302,7 +2302,7 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 		}
 		return endpoint, nil
 	}
-	if row.SessionLive && generation != "" && openedWorktreeRecorded(ctx, row.Entry.Path, generation) {
+	if row.SessionLive && generation != "" && canOpenWithoutLock(ctx, row.Entry.Path, generation) {
 		// Removing another worktree can hold the project lock for a long time, and
 		// a running session needs it only when there is something to record.
 		live, err := b.repairLive(ctx, workspaceRuntime.Request{

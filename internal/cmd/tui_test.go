@@ -4894,6 +4894,15 @@ func TestCachedLiveAttachLocksOnlyToRecordOrReject(t *testing.T) {
 	require.NoError(t, open())
 	require.Equal(t, 2, locked, "a review is recorded under the project lock")
 
+	release, acquired, err := reg.AcquireCreation(checkout)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	require.NoError(t, open())
+	require.Equal(t, 3, locked, "opening waits while this checkout is being removed")
+	require.NoError(t, release())
+	require.NoError(t, open())
+	require.Equal(t, 3, locked)
+
 	// The registry still records the old checkout at this path.
 	runTUITestGit(t, repo, "worktree", "remove", "--force", checkout)
 	runTUITestGit(t, repo, "worktree", "add", checkout, "topic")

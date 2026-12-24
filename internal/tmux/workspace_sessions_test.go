@@ -43,6 +43,13 @@ func (r *recordingWorkspaceEnsurer) RepairExistingWithGeneration(
 	return r.repairErr
 }
 
+func (r *recordingWorkspaceEnsurer) RepairLive(
+	ctx context.Context,
+	session, path, generation string,
+) (string, error) {
+	return session, r.RepairExistingWithGeneration(ctx, session, path, generation, models.Layout{})
+}
+
 func (r *recordingWorkspaceEnsurer) Ensure(
 	_ context.Context,
 	session, path string,

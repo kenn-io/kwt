@@ -75,17 +75,22 @@ func recordOpenedWorktree(ctx context.Context, path, generation string) error {
 	return nil
 }
 
-// openedWorktreeRecorded reports, without a lock, that path still holds the
-// checkout with generation and that opening it would record nothing. Use it only
-// to skip recordOpenedWorktree: the registry record lets kwt exec --on and --take
-// trust a checkout, so it may be written only under the worktree identity guard.
-func openedWorktreeRecorded(ctx context.Context, path, generation string) bool {
+// canOpenWithoutLock reports, without a lock, that path still holds the checkout
+// with generation, that no removal of it is running, and that opening it would
+// record nothing. Use it only to skip recordOpenedWorktree: the registry record
+// lets kwt exec --on and --take trust a checkout, so it may be written only under
+// the worktree identity guard.
+func canOpenWithoutLock(ctx context.Context, path, generation string) bool {
 	gitDir, err := git.NewForInventory(ctx, path, nil).RunWithContext(ctx, "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return false
 	}
 	current, err := os.ReadFile(filepath.Join(strings.TrimRight(gitDir, "\r\n"), "kwt-generation"))
 	if err != nil || strings.TrimSpace(string(current)) != generation {
+		return false
+	}
+	reg, err := newRemoteSourceRegistry()
+	if err != nil || reg.MayBeLocked(path) {
 		return false
 	}
 	_, _, replacement, err := openedWorktreeChange(ctx, path, generation)
