@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/tmux"
 	dashboard "go.kenn.io/kwt/internal/tui"
@@ -74,11 +75,19 @@ func newTUIModel(ctx context.Context, backend *tuiBackend) dashboard.Model {
 	if anchor == "" {
 		return model
 	}
-	g := git.NewForInventory(ctx, anchor, backend.protectedNames)
-	if info, err := worktree.RepositoryInfoWithProjects(g, backend.cfg.Projects); err == nil {
-		return model.WithInitialRepository(anchor, info.FullPath)
+	identity := ""
+	// The dashboard opens without an initial repository if this one does not respond.
+	if err := discovery.ReadRepository(ctx, anchor, func(ctx context.Context) error {
+		g := git.NewForInventory(ctx, anchor, backend.protectedNames)
+		info, err := worktree.RepositoryInfoWithProjects(g, backend.cfg.Projects)
+		if err == nil {
+			identity = info.FullPath
+		}
+		return err
+	}); err != nil {
+		return model
 	}
-	return model
+	return model.WithInitialRepository(anchor, identity)
 }
 
 func executeTUIHandoff(ctx context.Context, backend *tuiBackend, handoff dashboard.Handoff) error {

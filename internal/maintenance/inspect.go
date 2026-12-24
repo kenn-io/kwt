@@ -1565,7 +1565,7 @@ func (i *Inspector) inspectRepositoryContext(
 			liveIdentities[pathKey(inspection.Path)] = liveIdentity
 		}
 	}
-	// Remote lookups hide a timeout, which would report the wrong identity.
+	// Remote lookups hide a timeout. inspected must not keep such a snapshot.
 	if err := ctx.Err(); err != nil {
 		return RepositorySnapshot{}, err
 	}

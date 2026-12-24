@@ -24,6 +24,8 @@ const (
 	unresponsiveRetryDelay = time.Minute
 
 	maxRepositoryReads = 16
+	// maxIdentityReads applies within each repository.
+	maxIdentityReads = 8
 )
 
 type unresponsiveRepository struct {
@@ -40,7 +42,8 @@ var (
 // ReadRepository runs read for the repository of the checkout at path under one
 // time limit. A repository that does not respond gives a
 // shared.BacklinkUnreadableError, and so do later calls for any of its
-// checkouts, without another wait, until the retry delay has passed.
+// checkouts, without another wait, until the retry delay has passed. Discard
+// what read produced when ReadRepository returns an error.
 func ReadRepository(ctx context.Context, path string, read func(context.Context) error) error {
 	// A time limit cannot stop a file read that hangs. The probe gives up on one
 	// and remembers it, so a hung folder never reaches Git or path resolution.
@@ -101,6 +104,11 @@ func readRepository(ctx context.Context, key, path string, read func(context.Con
 	readCtx, cancel := context.WithTimeout(ctx, repositoryReadTimeout)
 	defer cancel()
 	err := read(readCtx)
+	if err == nil {
+		// Lookups that ignore a failed Git call hide the timeout. Their result
+		// lacks what Git did not answer, so callers must discard it.
+		err = readCtx.Err()
+	}
 	if err == nil || readCtx.Err() == nil || ctx.Err() != nil {
 		return err
 	}
@@ -175,7 +183,7 @@ func readCandidateRepositories(
 ) (map[string]snapshottedWorktree, error) {
 	results := make([]map[string]snapshottedWorktree, len(repositories))
 	errs := make([]error, len(repositories))
-	forEachBounded(len(repositories), func(index int) {
+	forEachBounded(len(repositories), maxRepositoryReads, func(index int) {
 		if ctx.Err() != nil {
 			return
 		}
@@ -216,15 +224,15 @@ func readCandidateRepositories(
 	return snapshots, nil
 }
 
-// forEachBounded calls visit for each index below count, maxRepositoryReads at a time.
-func forEachBounded(count int, visit func(int)) {
+// forEachBounded calls visit for each index below count, limit at a time.
+func forEachBounded(count, limit int, visit func(int)) {
 	jobs := make(chan int, count)
 	for index := range count {
 		jobs <- index
 	}
 	close(jobs)
 	var workers sync.WaitGroup
-	for range min(count, maxRepositoryReads) {
+	for range min(count, limit) {
 		workers.Go(func() {
 			for index := range jobs {
 				visit(index)

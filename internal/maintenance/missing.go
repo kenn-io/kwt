@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/utils"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -193,7 +194,11 @@ func (i *Inspector) classifyOrphanedWorktrees(
 	var current RepositorySnapshot
 	if len(orphans) != 0 && i.CurrentPath != "" {
 		// Any other error means doctor was not started inside a usable repository.
-		current, _ = i.InspectRepositoryContext(ctx, i.CurrentPath)
+		_ = discovery.ReadRepository(ctx, i.CurrentPath, func(ctx context.Context) error {
+			var err error
+			current, err = i.InspectRepositoryContext(ctx, i.CurrentPath)
+			return err
+		})
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

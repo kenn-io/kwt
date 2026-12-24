@@ -750,12 +750,12 @@ func snapshotCandidateWorktrees(
 		alreadyRead[repository.key] = struct{}{}
 	}
 	found := make([]map[string]snapshottedWorktree, len(projects))
-	forEachBounded(len(projects), func(index int) {
+	forEachBounded(len(projects), maxRepositoryReads, func(index int) {
 		projectPath := strings.TrimSpace(projects[index].Path)
 		if projectPath == "" || ctx.Err() != nil {
 			return
 		}
-		_ = ReadRepository(ctx, projectPath, func(ctx context.Context) error {
+		if err := ReadRepository(ctx, projectPath, func(ctx context.Context) error {
 			g := git.NewForInventory(ctx, projectPath, protectedNames)
 			commonDir, err := g.GetCommonDir()
 			if err != nil {
@@ -772,9 +772,11 @@ func snapshotCandidateWorktrees(
 			if err != nil {
 				return err
 			}
-			found[index], err = identifiedSnapshots(ctx, g, inventory.Entries, projects)
-			return err
-		})
+			found[index] = identifiedSnapshots(g, inventory.Entries, projects)
+			return nil
+		}); err != nil {
+			found[index] = nil
+		}
 	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -830,31 +832,55 @@ func snapshotRepository(
 		if err != nil {
 			return nil, fmt.Errorf("snapshot repository %s: %w", candidate.path, err)
 		}
-		identified, err := identifiedSnapshots(ctx, g, entries, projects)
-		if err != nil {
-			return nil, err
-		}
+		identified := identifiedSnapshots(g, entries, projects)
+		identifyCandidates(ctx, identified, candidate.path, candidates, projects, protectedNames)
 		maps.Copy(snapshots, identified)
 	}
-	// Explaining a failure hides a timeout, which would drop the worktree.
-	return snapshots, ctx.Err()
+	return snapshots, nil
 }
 
+// identifiedSnapshots gives every entry the identity that g's checkout has.
 func identifiedSnapshots(
-	ctx context.Context, g *git.Git, entries []shared.Entry, projects []models.Project,
-) (map[string]snapshottedWorktree, error) {
+	g *git.Git, entries []shared.Entry, projects []models.Project,
+) map[string]snapshottedWorktree {
 	repositoryURL, info := repositoryIdentity(g, projects)
-	// Identity lookups hide a timeout, which would list the repository without one.
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	snapshots := make(map[string]snapshottedWorktree, len(entries))
 	for _, wt := range models.WorktreeModels(entries) {
 		snapshots[utils.PathKey(wt.Path)] = snapshottedWorktree{
 			worktree: wt, repositoryURL: repositoryURL, repositoryInfo: info,
 		}
 	}
-	return snapshots, nil
+	return snapshots
+}
+
+// identifyCandidates gives each readable candidate its own identity, because
+// Git configuration can set a different origin for each worktree. The one at
+// identified already has it.
+func identifyCandidates(
+	ctx context.Context,
+	snapshots map[string]snapshottedWorktree,
+	identified string,
+	candidates []worktreeCandidate,
+	projects []models.Project,
+	protectedNames []string,
+) {
+	resolved := make([]snapshottedWorktree, len(candidates))
+	forEachBounded(len(candidates), maxIdentityReads, func(index int) {
+		path := candidates[index].path
+		snapshot, ok := snapshots[utils.PathKey(path)]
+		if !ok || snapshot.worktree.Unreadable || path == identified || ctx.Err() != nil {
+			return
+		}
+		snapshot.repositoryURL, snapshot.repositoryInfo = repositoryIdentity(
+			git.NewForInventory(ctx, path, protectedNames), projects,
+		)
+		resolved[index] = snapshot
+	})
+	for index, snapshot := range resolved {
+		if snapshot.worktree.Path != "" {
+			snapshots[utils.PathKey(candidates[index].path)] = snapshot
+		}
+	}
 }
 
 // extractWorktreeInfo extracts worktree information from a worktree directory.

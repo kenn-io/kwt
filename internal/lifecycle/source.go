@@ -594,17 +594,16 @@ func entriesForRepository(
 			return err
 		}
 		repositoryURL, _ := g.GetRepositoryURL()
-		// Identity lookups hide a timeout, which would report the wrong identity.
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		entries = make([]Entry, 0, len(listed))
 		for _, worktree := range models.WorktreeModels(listed) {
 			entries = append(entries, modelEntry(worktree, repositoryURL, info))
 		}
 		return nil
 	})
-	return entries, err
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
 }
 
 func publicEntries(entries []*discovery.GlobalWorktreeEntry) []Entry {
