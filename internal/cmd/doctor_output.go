@@ -189,7 +189,8 @@ func renderDoctorFinding(
 	case maintenance.BrokenWorktreeBacklink:
 		current := finding.Evidence["current_target"]
 		expected := finding.Evidence["expected_target"]
-		if current != "" && expected != "" {
+		// Manual advice is about the worktree's folder, so show that instead.
+		if finding.Fixable && current != "" && expected != "" {
 			line = doctorPathTransition(current, expected, available, options)
 		}
 	case maintenance.AmbiguousProjectRelocation:
