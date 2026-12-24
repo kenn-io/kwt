@@ -566,7 +566,8 @@ source's permissions too. A private `.gitattributes` file can be readable for a
 moment, because Git must create it before the files that use its rules.
 
 kwt does not carry folder permissions, so restrict the file itself if only a
-private folder protects it.
+private folder protects it. If the destination folder has a default access
+control list, its entries for other users and groups can still apply to new files.
 
 Use literal paths from the repository root with forward slashes. Omit the
 path (`:` or `.:`) to select the whole checkout. Paths cannot overlap or

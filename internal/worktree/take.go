@@ -290,6 +290,9 @@ func restrictedFiles(root, dir string) ([]restrictedFile, error) {
 			continue
 		}
 		source, err := os.Lstat(filepath.Join(root, filepath.FromSlash(name)))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
 		if err != nil || !source.Mode().IsRegular() {
 			// A staged version without a file on disk has no mode to keep.
 			continue
@@ -471,11 +474,19 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, rest
 			return fmt.Errorf("copy_files replaced selected files:\n%s", changed)
 		}
 	}
-	// After the check above, which takes a changed mode for a replaced file.
-	for _, file := range attributes {
-		// A sparse checkout can leave the file out.
-		if err := os.Chmod(filepath.Join(dst, filepath.FromSlash(file.name)), file.mode); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if len(attributes) > 0 {
+		// After the check above, which takes a changed mode for a replaced file. A
+		// root keeps the change inside the worktree if the file became a link.
+		root, err := os.OpenRoot(dst)
+		if err != nil {
 			return err
+		}
+		defer root.Close()
+		for _, file := range attributes {
+			// A sparse checkout can leave the file out.
+			if err := root.Chmod(filepath.FromSlash(file.name), file.mode); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 	}
 	if len(restricted) > 0 {
