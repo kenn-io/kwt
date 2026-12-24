@@ -34,6 +34,8 @@ func TestRootPersistentPreRunMergesCwdConfigForSubcommands(t *testing.T) {
 		return nil
 	}
 
+	statusCmd, _, err := rootCmd.Find([]string{"status"})
+	require.NoError(t, err)
 	require.NoError(t, rootCmd.PersistentPreRunE(statusCmd, nil))
 
 	assert.True(t, called, "ordinary subcommands must still merge cwd local config")
@@ -44,7 +46,9 @@ func TestRootPersistentPreRunReturnsMergeError(t *testing.T) {
 	defer func() { cli.MergeCwdLocal = oldMerge }()
 	cli.MergeCwdLocal = func() error { return errors.New("merge failed") }
 
-	err := rootCmd.PersistentPreRunE(statusCmd, nil)
+	statusCmd, _, err := rootCmd.Find([]string{"status"})
+	require.NoError(t, err)
+	err = rootCmd.PersistentPreRunE(statusCmd, nil)
 
 	require.Error(t, err)
 	assert.EqualError(t, err, "merge failed")

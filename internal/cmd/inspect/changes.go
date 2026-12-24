@@ -1,4 +1,4 @@
-package cmd
+package inspect
 
 import (
 	"context"
@@ -102,7 +102,7 @@ func (changesCLIInventory) ApproveConfig(
 }
 
 func init() {
-	rootCmd.AddCommand(changesCmd)
+
 	changesCmd.Flags().BoolVar(&changesJSON, "json", false, "Output a machine-readable inspection result")
 	changesCmd.Flags().StringVar(
 		&changesExpectedRepository,

@@ -1,4 +1,4 @@
-package cmd
+package inspect
 
 import (
 	"fmt"
@@ -10,7 +10,7 @@ import (
 	"go.kenn.io/kwt/internal/status"
 )
 
-func init() {
+func newDiffCommand() *cobra.Command {
 	var from string
 	var paths []string
 	var patch bool
@@ -56,7 +56,7 @@ func init() {
 	cmd.Flags().Bool("stat", false, "Show tracked change statistics (default)")
 	cmd.Flags().BoolVar(&patch, "patch", false, "Write the tracked patch to stdout and summary to stderr")
 	cmd.MarkFlagsMutuallyExclusive("stat", "patch")
-	rootCmd.AddCommand(cmd)
+	return cmd
 }
 
 func writeDiffSummary(out io.Writer, result status.DiffResult) error {

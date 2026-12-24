@@ -9,10 +9,12 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"go.kenn.io/kwt/internal/cmd/agents"
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/cmd/dashboard"
 	"go.kenn.io/kwt/internal/cmd/hub"
+	"go.kenn.io/kwt/internal/cmd/inspect"
 	"go.kenn.io/kwt/internal/cmd/maintain"
 	"go.kenn.io/kwt/internal/cmd/pr"
 	"go.kenn.io/kwt/internal/cmd/remote"
@@ -82,7 +84,7 @@ func Execute() {
 	// A command group, not runnable until rejectUnknownSubcommands below, only
 	// prints help or an error.
 	if cmd, _, err := rootCmd.Find(os.Args[1:]); err == nil &&
-		(!cmd.Runnable() || cmd == agentHookRunCmd || cmd == sessions.WorkspaceBrowseCmd || cmd == landCmd || sessions.SessionSkipsConfig(cmd) || isHerdrRunHelper(cmd)) {
+		(!cmd.Runnable() || cmd == agents.AgentHookRunCmd || cmd == sessions.WorkspaceBrowseCmd || cmd == inspect.LandCmd || sessions.SessionSkipsConfig(cmd) || agents.IsHerdrRunHelper(cmd)) {
 		skipConfigInit = true
 	}
 	rejectUnknownSubcommands(rootCmd)
@@ -113,7 +115,7 @@ func hidesConfigWarnings(args []string) bool {
 		return true
 	}
 	cmd, _, err := rootCmd.Find(args)
-	return err == nil && (cmd.Parent() == completionCmd || cmd.Parent() == agentHookCmd)
+	return err == nil && (cmd.Parent() == completionCmd || cmd.Parent() == agents.AgentHookCmd)
 }
 
 // rejectUnknownSubcommands makes each command group fail on a word that names
@@ -146,9 +148,11 @@ func init() {
 
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
 	for _, commands := range [][]*cobra.Command{
+		agents.Commands(),
 		daemonctl.Commands(),
 		dashboard.Commands(),
 		hub.Commands(),
+		inspect.Commands(),
 		maintain.Commands(),
 		pr.Commands(),
 		remote.Commands(),
@@ -170,7 +174,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 // propagate the stored failure without terminating the process directly.
 func initConfig() {
 	// Cobra parses the preview flag after Execute's initial skip decision.
-	if skipConfigInit || agentHookDryRun {
+	if skipConfigInit || agents.AgentHookDryRun {
 		return
 	}
 	cli.ConfigInitErr = config.Init()

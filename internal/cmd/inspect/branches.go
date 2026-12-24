@@ -1,4 +1,4 @@
-package cmd
+package inspect
 
 import (
 	"encoding/json"
@@ -23,7 +23,7 @@ surface.`,
 }
 
 func init() {
-	rootCmd.AddCommand(branchesCmd)
+
 	branchesCmd.Flags().BoolVar(&branchesJSON, "json", false, "Output in JSON format")
 }
 
