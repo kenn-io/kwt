@@ -11,13 +11,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/tmux"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
 )
 
 func TestTmuxDiagnosticReporterWritesWarning(t *testing.T) {
 	var output bytes.Buffer
 
-	tmuxDiagnosticReporter(&output)(errors.New("default tmux server unavailable"))
+	workspaceRuntime.DiagnosticReporter(&output)(errors.New("default tmux server unavailable"))
 
 	assert.Equal(t, "warning: default tmux server unavailable\n", output.String())
 }

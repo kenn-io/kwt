@@ -1,4 +1,4 @@
-package cmd
+package safeguard
 
 import (
 	"context"
@@ -35,12 +35,12 @@ func TestRecordOpenedWorktreeExactBranch(t *testing.T) {
 			cmdtest.Git(t, repo, "tag", branch)
 			generation, err := cmdtest.OpenWorktrees(t, git.New(repo)).EnsureIdentity(t.Context(), path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 			require.NoError(t, err)
-			err = withCurrentWorktreeIdentity(t.Context(), repo, path, generation, func() error {
+			err = WithCurrentIdentity(t.Context(), repo, path, generation, func() error {
 				if tc.redirect {
 					t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
 					t.Setenv("GIT_WORK_TREE", other)
 				}
-				recordOpenedWorktree(t.Context(), path, generation)
+				RecordOpened(t.Context(), path, generation)
 				return nil
 			})
 			require.NoError(t, err)
@@ -61,7 +61,7 @@ func TestRecordOpenedWorktreeRefreshesReview(t *testing.T) {
 	cmdtest.Git(t, repo, "worktree", "add", "-b", "feature", path)
 	generation, err := cmdtest.OpenWorktrees(t, git.New(repo)).EnsureIdentity(t.Context(), path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
-	recordOpenedWorktree(t.Context(), path, generation)
+	RecordOpened(t.Context(), path, generation)
 	reg, err := registry.New()
 	require.NoError(t, err)
 	entry, ok := reg.Get(path)
@@ -71,7 +71,7 @@ func TestRecordOpenedWorktreeRefreshesReview(t *testing.T) {
 	entry.UnreviewedRemoteSource = true
 	require.NoError(t, reg.Register(entry))
 	cmdtest.Git(t, path, "switch", "-c", "another")
-	recordOpenedWorktree(t.Context(), path, generation)
+	RecordOpened(t.Context(), path, generation)
 	reg, err = registry.New()
 	require.NoError(t, err)
 	entry, ok = reg.Get(path)
@@ -86,7 +86,7 @@ func TestRecordOpenedWorktreeReportsRegistryFailure(t *testing.T) {
 	previous := newRemoteSourceRegistry
 	t.Cleanup(func() { newRemoteSourceRegistry = previous })
 	newRemoteSourceRegistry = func() (*registry.Registry, error) { return nil, errors.New("registry unavailable") }
-	require.ErrorContains(t, recordOpenedWorktree(t.Context(), repo, "123"), "registry unavailable")
+	require.ErrorContains(t, RecordOpened(t.Context(), repo, "123"), "registry unavailable")
 }
 
 func TestCompletionOmitsEntriesWithoutRepository(t *testing.T) {
@@ -102,7 +102,7 @@ func TestRecordOpenedWorktreeReportsCanceledInspection(t *testing.T) {
 	repo := cmdtest.NewRepo(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.ErrorIs(t, recordOpenedWorktree(ctx, repo, "generation"), context.Canceled)
+	require.ErrorIs(t, RecordOpened(ctx, repo, "generation"), context.Canceled)
 }
 
 func TestRecordOpenedWorktreeLeavesUnchangedRegistryBytes(t *testing.T) {
@@ -110,14 +110,14 @@ func TestRecordOpenedWorktreeLeavesUnchangedRegistryBytes(t *testing.T) {
 	t.Setenv("KWT_HOME", home)
 	repo := cmdtest.NewRepo(t)
 	generation := cmdtest.EnsureGeneration(t, repo, repo)
-	branch, err := exactWorktreeBranch(t.Context(), repo)
+	branch, err := ExactBranch(t.Context(), repo)
 	require.NoError(t, err)
 	entry, err := json.Marshal(map[string]any{"path": repo, "branch": branch, "generation": generation, "future": map[string]any{"v": 3}})
 	require.NoError(t, err)
 	raw := append(append([]byte("[  "), entry...), []byte("  ]\n")...)
 	filename := filepath.Join(home, "registry.json")
 	require.NoError(t, os.WriteFile(filename, raw, 0600))
-	require.NoError(t, recordOpenedWorktree(t.Context(), repo, generation))
+	require.NoError(t, RecordOpened(t.Context(), repo, generation))
 	got, err := os.ReadFile(filename)
 	require.NoError(t, err)
 	require.Equal(t, raw, got)

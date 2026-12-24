@@ -1,4 +1,6 @@
-package cmd
+// Package safeguard holds the checks and locks that keep commands from changing
+// or opening the wrong project, worktree, or unreviewed checkout.
+package safeguard
 
 import (
 	"context"
@@ -18,13 +20,13 @@ import (
 	shared "go.kenn.io/kwt/worktree"
 )
 
-// runDirectorySessionEstablishment establishes a Core directory workspace
+// EstablishDirectorySession establishes a Core directory workspace
 // while holding the guards worktree removal takes on the checkout containing
 // it, so removal either sees the new terminal or finishes first. Directory
 // identity stays path-based; establish receives the checkout's generation for
 // the terminal to record, or "" for a checkout without one. kwt never writes a
 // generation marker for a directory workspace.
-func runDirectorySessionEstablishment(ctx context.Context, cfg *models.Config, path string, establish func(string) error) error {
+func EstablishDirectorySession(ctx context.Context, cfg *models.Config, path string, establish func(string) error) error {
 	if !cfg.Workspace.UsesCore() {
 		return establish("")
 	}
@@ -68,8 +70,8 @@ func runDirectorySessionEstablishment(ctx context.Context, cfg *models.Config, p
 	if err != nil || generation == "" {
 		return err
 	}
-	return runGuardedWorktreeOperation(ctx, checkout, func(mainPath string, _ []models.Project) error {
-		return withCurrentWorktreeIdentity(ctx, mainPath, checkout, generation, func() error {
+	return RunWorktreeOperation(ctx, checkout, func(mainPath string, _ []models.Project) error {
+		return WithCurrentIdentity(ctx, mainPath, checkout, generation, func() error {
 			if err := samePath(); err != nil {
 				return err
 			}
@@ -157,7 +159,7 @@ func observeDirectoryLinkedCheckout(ctx context.Context, candidate string, names
 	return repo, nil
 }
 
-func runWorktreeSessionEstablishment(
+func EstablishWorktreeSession(
 	ctx context.Context,
 	worktreePath string,
 	expectedGeneration string,
@@ -165,15 +167,15 @@ func runWorktreeSessionEstablishment(
 	establish func(string) error,
 ) (string, error) {
 	var sessionName string
-	err := runGuardedWorktreeOperation(ctx, worktreePath, func(mainPath string, projects []models.Project) error {
+	err := RunWorktreeOperation(ctx, worktreePath, func(mainPath string, projects []models.Project) error {
 		var establishErr error
-		sessionName, establishErr = withCurrentWorktreeSession(ctx, mainPath, worktreePath, expectedGeneration, projects, protectedNames, establish)
+		sessionName, establishErr = WithCurrentSession(ctx, mainPath, worktreePath, expectedGeneration, projects, protectedNames, establish)
 		return establishErr
 	})
 	return sessionName, err
 }
 
-func runGuardedWorktreeOperation(ctx context.Context, worktreePath string, operation func(string, []models.Project) error) error {
+func RunWorktreeOperation(ctx context.Context, worktreePath string, operation func(string, []models.Project) error) error {
 	mainPath, err := git.NewWithContext(ctx, worktreePath).GetMainRepositoryPath()
 	if err != nil {
 		return fmt.Errorf("resolve selected repository root: %w", err)
@@ -186,20 +188,20 @@ func runGuardedWorktreeOperation(ctx context.Context, worktreePath string, opera
 	if err != nil {
 		return err
 	}
-	guard, err := observeGuardedProjectOperation(ctx, home, mainPath, expansion)
+	guard, err := ObserveProject(ctx, home, mainPath, expansion)
 	if err != nil {
 		return err
 	}
 	projects := []models.Project(nil)
-	if guard.claim != nil {
-		projects = []models.Project{guard.claim.Registration.Effective}
+	if guard.Claim != nil {
+		projects = []models.Project{guard.Claim.Registration.Effective}
 	}
-	return guard.run(ctx, func() error {
+	return guard.Run(ctx, func() error {
 		return operation(mainPath, projects)
 	})
 }
 
-func withCurrentWorktreeSession(
+func WithCurrentSession(
 	ctx context.Context,
 	mainPath string,
 	worktreePath string,
@@ -209,7 +211,7 @@ func withCurrentWorktreeSession(
 	establish func(string) error,
 ) (string, error) {
 	var sessionName string
-	err := withCurrentWorktreeIdentity(ctx, mainPath, worktreePath, expectedGeneration, func() error {
+	err := WithCurrentIdentity(ctx, mainPath, worktreePath, expectedGeneration, func() error {
 		var err error
 		sessionName, _, err = lifecycle.ResolveCurrentWorktreeSessionIdentity(
 			ctx,
@@ -225,7 +227,7 @@ func withCurrentWorktreeSession(
 	return sessionName, err
 }
 
-func withCurrentWorktreeIdentity(ctx context.Context, mainPath, worktreePath, expectedGeneration string, operation func() error) error {
+func WithCurrentIdentity(ctx context.Context, mainPath, worktreePath, expectedGeneration string, operation func() error) error {
 	repo, err := git.NewWithContext(ctx, mainPath).WorktreeRepository(ctx, nil)
 	if err != nil {
 		return err
@@ -235,25 +237,25 @@ func withCurrentWorktreeIdentity(ctx context.Context, mainPath, worktreePath, ex
 	})
 }
 
-type guardedProjectOperation struct {
-	home     string
-	claim    *lifecycle.ProjectClaim
+type ProjectOperation struct {
+	Home     string
+	Claim    *lifecycle.ProjectClaim
 	required bool
 }
 
-func observeRequiredGuardedProjectOperation(
+func ObserveRequiredProject(
 	ctx context.Context,
 	home string,
 	mainPath string,
 	expansion kwt.ExpansionContext,
 	expectedIdentities ...string,
-) (*guardedProjectOperation, error) {
-	guard, err := observeGuardedProjectOperation(ctx, home, mainPath, expansion)
+) (*ProjectOperation, error) {
+	guard, err := ObserveProject(ctx, home, mainPath, expansion)
 	if err != nil {
 		return nil, err
 	}
-	if guard.claim == nil || !guard.claim.Registered || !projectClaimHasExpectedIdentity(
-		guard.claim, expectedIdentities,
+	if guard.Claim == nil || !guard.Claim.Registered || !ClaimHasIdentity(
+		guard.Claim, expectedIdentities,
 	) {
 		return nil, service.NewError(
 			service.RegistrationChanged,
@@ -265,14 +267,14 @@ func observeRequiredGuardedProjectOperation(
 	return guard, nil
 }
 
-func observeExpectedGuardedProjectOperation(
+func ObserveExpectedProject(
 	ctx context.Context,
 	home string,
 	mainPath string,
 	expansion kwt.ExpansionContext,
 	expectedIdentity string,
 	expectedRegistration string,
-) (*guardedProjectOperation, error) {
+) (*ProjectOperation, error) {
 	if !config.ValidProjectRegistrationFingerprint(expectedRegistration) {
 		return nil, service.NewError(
 			service.InvalidRequest,
@@ -280,13 +282,13 @@ func observeExpectedGuardedProjectOperation(
 			false, nil, nil,
 		)
 	}
-	guard, err := observeRequiredGuardedProjectOperation(
+	guard, err := ObserveRequiredProject(
 		ctx, home, mainPath, expansion, expectedIdentity,
 	)
 	if err != nil {
 		return nil, err
 	}
-	actualRegistration, err := guard.claim.Registration.Fingerprint()
+	actualRegistration, err := guard.Claim.Registration.Fingerprint()
 	if err != nil || actualRegistration != expectedRegistration {
 		return nil, service.NewError(
 			service.RegistrationChanged,
@@ -297,7 +299,7 @@ func observeExpectedGuardedProjectOperation(
 	return guard, nil
 }
 
-func projectClaimHasExpectedIdentity(
+func ClaimHasIdentity(
 	claim *lifecycle.ProjectClaim,
 	expected []string,
 ) bool {
@@ -315,33 +317,33 @@ func projectClaimHasExpectedIdentity(
 	return false
 }
 
-var beforeProjectGuardAcquire = func() {}
+var BeforeAcquire = func() {}
 
-func observeGuardedProjectOperation(
+func ObserveProject(
 	ctx context.Context,
 	home string,
 	mainPath string,
 	expansion kwt.ExpansionContext,
-) (*guardedProjectOperation, error) {
+) (*ProjectOperation, error) {
 	claim, err := lifecycle.ObserveProjectClaim(
 		ctx, home, mainPath, expansion,
 	)
 	if err != nil {
 		return nil, err
 	}
-	return &guardedProjectOperation{home: home, claim: claim}, nil
+	return &ProjectOperation{Home: home, Claim: claim}, nil
 }
 
-func (g *guardedProjectOperation) run(
+func (g *ProjectOperation) Run(
 	ctx context.Context,
 	mutation func() error,
 ) (err error) {
-	beforeProjectGuardAcquire()
+	BeforeAcquire()
 	acquire := lifecycle.AcquireProjectClaim
 	if g.required {
 		acquire = lifecycle.AcquireRequiredProjectClaim
 	}
-	release, err := acquire(ctx, g.home, g.claim)
+	release, err := acquire(ctx, g.Home, g.Claim)
 	if err != nil {
 		return err
 	}
@@ -351,15 +353,15 @@ func (g *guardedProjectOperation) run(
 	return mutation()
 }
 
-func registerProjectWithLifecycle(
+func RegisterProject(
 	ctx context.Context,
 	project models.Project,
 ) error {
-	_, err := registerProjectIdentityWithLifecycle(ctx, project)
+	_, err := RegisterProjectIdentity(ctx, project)
 	return err
 }
 
-func registerProjectIdentityWithLifecycle(
+func RegisterProjectIdentity(
 	ctx context.Context,
 	project models.Project,
 ) (kwt.Project, error) {

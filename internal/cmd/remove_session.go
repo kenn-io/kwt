@@ -76,7 +76,7 @@ func stopRemovedSession(ctx context.Context, command *cli.CommandContext, worktr
 // pull request's worktree, or an empty endpoint for any other worktree.
 func protectedRemovalEndpoint(ctx context.Context, worktree removedWorktree) (workspaceRuntime.Endpoint, error) {
 	var endpoint workspaceRuntime.Endpoint
-	err := pullrequest.NewFileStore(prStorePath()).View(ctx, func(records map[string]pullrequest.Provenance) error {
+	err := pullrequest.NewFileStore(pullrequest.DefaultStorePath()).View(ctx, func(records map[string]pullrequest.Provenance) error {
 		for _, record := range records {
 			workspace := record.Workspace
 			exact := workspace.Generation == worktree.generation

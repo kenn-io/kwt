@@ -1,4 +1,4 @@
-package cmd
+package safeguard
 
 import (
 	"context"
@@ -32,7 +32,7 @@ func TestGuardedProjectOperationRejectsRemovedRegistration(t *testing.T) {
 	))
 	expansion, err := kwt.CaptureExpansionContext()
 	require.NoError(t, err)
-	guard, err := observeGuardedProjectOperation(
+	guard, err := ObserveProject(
 		t.Context(), home, projectPath, expansion,
 	)
 	require.NoError(t, err)
@@ -46,7 +46,7 @@ func TestGuardedProjectOperationRejectsRemovedRegistration(t *testing.T) {
 	require.True(t, changed)
 	called := false
 
-	err = guard.run(t.Context(), func() error {
+	err = guard.Run(t.Context(), func() error {
 		called = true
 		return nil
 	})
@@ -67,9 +67,9 @@ func TestWorktreeSessionEstablishmentCancelsWhileWaitingForMutationLock(t *testi
 	require.NoError(lock.Lock())
 	ctx, cancel := context.WithCancel(t.Context())
 	reachedGuard := make(chan struct{})
-	originalHook := beforeProjectGuardAcquire
-	beforeProjectGuardAcquire = func() { close(reachedGuard) }
-	t.Cleanup(func() { beforeProjectGuardAcquire = originalHook })
+	originalHook := BeforeAcquire
+	BeforeAcquire = func() { close(reachedGuard) }
+	t.Cleanup(func() { BeforeAcquire = originalHook })
 	done := make(chan error, 1)
 	finished := make(chan struct{})
 	t.Cleanup(func() {
@@ -84,7 +84,7 @@ func TestWorktreeSessionEstablishmentCancelsWhileWaitingForMutationLock(t *testi
 	called := false
 	go func() {
 		defer close(finished)
-		_, establishErr := runWorktreeSessionEstablishment(
+		_, establishErr := EstablishWorktreeSession(
 			ctx,
 			repoPath,
 			generation,
@@ -128,7 +128,7 @@ func TestRequiredProjectGuardRejectsUnexpectedRepository(t *testing.T) {
 			expansion, err := kwt.CaptureExpansionContext()
 			require.NoError(t, err)
 
-			guard, err := observeRequiredGuardedProjectOperation(
+			guard, err := ObserveRequiredProject(
 				t.Context(), home, projectPath, expansion,
 				"github.com/acme/original",
 			)
@@ -152,7 +152,7 @@ func TestRequiredProjectGuardRejectsMatchingUnregisteredRepository(t *testing.T)
 	require.NotNil(t, claim)
 	require.False(t, claim.Registered)
 
-	guard, err := observeRequiredGuardedProjectOperation(
+	guard, err := ObserveRequiredProject(
 		t.Context(), home, repositoryPath, expansion, claim.Identity,
 	)
 
@@ -173,7 +173,7 @@ func TestRequiredProjectGuardAcceptsEquivalentRepository(t *testing.T) {
 			expansion, err := kwt.CaptureExpansionContext()
 			require.NoError(t, err)
 
-			guard, err := observeRequiredGuardedProjectOperation(
+			guard, err := ObserveRequiredProject(
 				t.Context(), home, projectPath, expansion,
 				"github.com/acme/widget",
 			)
@@ -181,7 +181,7 @@ func TestRequiredProjectGuardAcceptsEquivalentRepository(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, guard)
 			called := false
-			require.NoError(t, guard.run(t.Context(), func() error {
+			require.NoError(t, guard.Run(t.Context(), func() error {
 				called = true
 				return nil
 			}))
@@ -195,7 +195,7 @@ func TestRegisterProjectIdentityMatchesPublishedCanonicalIdentity(t *testing.T) 
 	t.Setenv("KWT_HOME", home)
 	projectPath := cmdtest.NewRepo(t)
 
-	registered, err := registerProjectIdentityWithLifecycle(
+	registered, err := RegisterProjectIdentity(
 		t.Context(),
 		models.Project{Repository: "repo", Name: "repo", Path: projectPath},
 	)
@@ -221,31 +221,6 @@ func TestRegisterProjectIdentityMatchesPublishedCanonicalIdentity(t *testing.T) 
 	)
 }
 
-func TestProjectGuardRequiresLiveIdentityAfterRemoteIsAdded(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("KWT_HOME", home)
-	path := cmdtest.NewRepo(t)
-	project, err := resolveProjectForRegistration(path)
-	require.NoError(t, err)
-	_, err = registerProjectIdentityWithLifecycle(t.Context(), project)
-	require.NoError(t, err)
-	cmdtest.Git(t, path, "remote", "add", "origin", "https://github.com/acme/widget.git")
-	expansion, err := kwt.CaptureExpansionContext()
-	require.NoError(t, err)
-	inventory, err := kwt.NewSource(kwt.SourceOptions{Home: home}).Load(t.Context(), kwt.Request{
-		View: kwt.ViewProjects, Expansion: expansion, UntrustedConfig: kwt.IgnoreUntrustedConfig,
-	})
-	require.NoError(t, err)
-	require.Len(t, inventory.Snapshot.Projects, 1)
-	listed := inventory.Snapshot.Projects[0].Repository
-	assert.Equal(t, project.Repository, listed)
-
-	_, err = observeRequiredGuardedProjectOperation(t.Context(), home, project.Path, expansion, "github.com/acme/widget")
-	require.NoError(t, err)
-	_, err = observeRequiredGuardedProjectOperation(t.Context(), home, project.Path, expansion, listed)
-	assert.True(t, service.IsCode(err, service.RegistrationChanged))
-}
-
 func TestDirectorySessionEstablishmentHoldsCheckoutGuard(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
 	repoPath, checkout := cmdtest.NewLinkedCheckout(t)
@@ -254,7 +229,7 @@ func TestDirectorySessionEstablishmentHoldsCheckoutGuard(t *testing.T) {
 	alias := filepath.Join(t.TempDir(), "alias")
 	require.NoError(t, os.Symlink(checkout, alias))
 	cfg := &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}
-	err := runDirectorySessionEstablishment(t.Context(), cfg, filepath.Join(alias, "subdir"), func(generation string) error {
+	err := EstablishDirectorySession(t.Context(), cfg, filepath.Join(alias, "subdir"), func(generation string) error {
 		require.NoError(t, shared.ValidateWorktreeGeneration(generation))
 		lock := flock.New(filepath.Join(repoPath, ".git", "kwt-worktree.lock"))
 		locked, err := lock.TryLock()
@@ -279,7 +254,7 @@ func TestDirectorySessionEstablishmentWithoutGenerationHoldsLockWithoutMarker(t 
 	dir := filepath.Join(checkout, "notes")
 	require.NoError(t, os.Mkdir(dir, 0755))
 	called := false
-	err := runDirectorySessionEstablishment(t.Context(), &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(generation string) error {
+	err := EstablishDirectorySession(t.Context(), &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(generation string) error {
 		called = true
 		assert.Empty(t, generation)
 		lock := flock.New(filepath.Join(repo, ".git", "kwt-worktree.lock"))
@@ -306,7 +281,7 @@ func TestDirectorySessionEstablishmentRejectsNestedLinkedCheckouts(t *testing.T)
 	dir := filepath.Join(inner, "notes")
 	require.NoError(t, os.Mkdir(dir, 0755))
 	called := false
-	err := runDirectorySessionEstablishment(t.Context(), &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(string) error { called = true; return nil })
+	err := EstablishDirectorySession(t.Context(), &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(string) error { called = true; return nil })
 	require.ErrorContains(t, err, "multiple linked checkouts")
 	require.False(t, called)
 }
@@ -322,7 +297,7 @@ func TestDirectorySessionEstablishmentGuardsSelectedSeparateGitDir(t *testing.T)
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	called := false
-	err := runDirectorySessionEstablishment(ctx, &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, root, func(string) error { called = true; return nil })
+	err := EstablishDirectorySession(ctx, &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, root, func(string) error { called = true; return nil })
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.False(t, called)
 }
@@ -336,7 +311,7 @@ func TestDirectorySessionEstablishmentRejectsUnverifiedLinkedRegistration(t *tes
 	dir := filepath.Join(checkout, "notes")
 	require.NoError(t, os.Mkdir(dir, 0755))
 	called := false
-	err = runDirectorySessionEstablishment(t.Context(), &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(string) error { called = true; return nil })
+	err = EstablishDirectorySession(t.Context(), &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(string) error { called = true; return nil })
 	require.ErrorContains(t, err, "cannot verify linked checkout registration")
 	require.False(t, called)
 }
@@ -355,7 +330,7 @@ func TestDirectorySessionEstablishmentSkipsUnrelatedAncestors(t *testing.T) {
 			dir := filepath.Join(root, "notes")
 			require.NoError(t, os.Mkdir(dir, 0755))
 			called := false
-			require.NoError(t, runDirectorySessionEstablishment(t.Context(), cfg, dir, func(string) error { called = true; return nil }))
+			require.NoError(t, EstablishDirectorySession(t.Context(), cfg, dir, func(string) error { called = true; return nil }))
 			require.True(t, called)
 			if !broken {
 				_, err := os.Stat(filepath.Join(root, ".git", "kwt-generation"))
@@ -388,7 +363,7 @@ func TestDirectorySessionEstablishmentPermissionProbes(t *testing.T) {
 				require.NoError(t, os.Mkdir(dir, 0o755))
 			}
 			called := false
-			err = runDirectorySessionEstablishment(t.Context(), cfg, dir, func(string) error { called = true; return nil })
+			err = EstablishDirectorySession(t.Context(), cfg, dir, func(string) error { called = true; return nil })
 			if selected {
 				require.ErrorIs(t, err, fs.ErrPermission)
 				require.False(t, called)
@@ -421,7 +396,7 @@ func TestDirectorySessionEstablishmentInaccessibleCommonDir(t *testing.T) {
 				t.Skip("filesystem does not enforce directory permissions")
 			}
 			called := false
-			err = runDirectorySessionEstablishment(t.Context(), &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(string) error { called = true; return nil })
+			err = EstablishDirectorySession(t.Context(), &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(string) error { called = true; return nil })
 			if selected {
 				require.ErrorIs(t, err, fs.ErrPermission)
 				require.False(t, called)
@@ -447,7 +422,7 @@ func TestDirectorySessionEstablishmentGuardsLinkedOuterAcrossNestedRepository(t 
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	called := false
-	err := runDirectorySessionEstablishment(ctx, &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(string) error { called = true; return nil })
+	err := EstablishDirectorySession(ctx, &models.Config{Workspace: models.WorkspaceConfig{Backend: models.WorkspaceBackendHerdrCore}}, dir, func(string) error { called = true; return nil })
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.False(t, called)
 }

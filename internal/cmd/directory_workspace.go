@@ -1,14 +1,9 @@
 package cmd
 
 import (
-	"errors"
-	"fmt"
-	"os"
-
 	"go.kenn.io/kwt/internal/utils"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
-	"go.kenn.io/kwt/service"
 )
 
 type directoryWorkspaceRecord struct {
@@ -50,30 +45,6 @@ func directoryWorkspaceRecordsFromSessions(
 		})
 	}
 	return records
-}
-
-// openWithoutDirectory returns the running session of a directory workspace
-// whose folder is gone, or nil when the folder is there. live returns the
-// verified session, or nil when none runs. The caller must attach to the
-// result without establishing it, because that could start a new session,
-// which has no folder to run in.
-func openWithoutDirectory(
-	path string,
-	live func() (*workspaceRuntime.Endpoint, error),
-) (*workspaceRuntime.Endpoint, error) {
-	info, err := os.Stat(path)
-	if err == nil && info.IsDir() {
-		return nil, nil
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("inspect directory workspace folder: %w", err)
-	}
-	endpoint, liveErr := live()
-	if endpoint != nil || liveErr != nil {
-		return endpoint, liveErr
-	}
-	return nil, service.NewError(service.NotFound,
-		fmt.Sprintf("directory workspace folder %s is missing", path), false, nil, err)
 }
 
 func findRegisteredDirectoryWorkspace(
