@@ -1,4 +1,4 @@
-package cmd
+package checkout
 
 import (
 	"context"
@@ -107,7 +107,6 @@ Use -g flag to always show all worktrees from the base directory.`,
 }
 
 func init() {
-	rootCmd.AddCommand(removeCmd)
 
 	removeCmd.Flags().BoolVarP(&removeForce, "force", "f", false, "Force delete even if dirty or in use by a process, and stop its kwt session")
 	removeCmd.Flags().BoolVarP(&removeDryRun, "dry-run", "d", false, "Show deletion targets only")
