@@ -149,9 +149,12 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 	if err != nil {
 		return result, err
 	}
-	branch, err := s.importBranch(ctx, project, pr)
+	branch, linked, err := s.importTarget(ctx, project, pr)
 	if err != nil {
 		return result, err
+	}
+	if linked != nil {
+		return linkedResult(pr, project, *linked), nil
 	}
 	if coordinator, ok := s.backend.(WorkspaceCreationCoordinator); ok {
 		release, acquireErr := coordinator.AcquireWorkspaceCreation(ctx, branch)
@@ -187,7 +190,7 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 	byPath := workspacePaths(workspaces)
 	var reservation importReservation
 	err = s.store.Update(ctx, func(records map[string]Provenance) error {
-		if currentBranch := s.importBranchFromState(
+		if currentBranch, _ := s.importBranchFromState(
 			records,
 			byPath,
 			project,
@@ -429,11 +432,13 @@ func (s *Service) newProvenance(pr PullRequest, project Project, workspace Works
 	}
 }
 
-func (s *Service) importBranch(
+// importTarget runs under the caller's project claim. Reusing an ordinary
+// link needs neither a destination directory nor a workspace creation lease.
+func (s *Service) importTarget(
 	ctx context.Context,
 	project Project,
 	pr PullRequest,
-) (string, error) {
+) (string, *Workspace, error) {
 	records := make(map[string]Provenance)
 	if err := s.store.View(ctx, func(current map[string]Provenance) error {
 		for key, record := range current {
@@ -441,7 +446,7 @@ func (s *Service) importBranch(
 		}
 		return nil
 	}); err != nil {
-		return "", NewError(
+		return "", nil, NewError(
 			CodeWorkspaceCreation,
 			"failed to read pull-request provenance",
 			false,
@@ -452,14 +457,25 @@ func (s *Service) importBranch(
 	// with an older workspace snapshot and look removed.
 	workspaces, err := s.backend.ListWorkspaces(ctx)
 	if err != nil {
-		return "", NewError(
+		return "", nil, NewError(
 			CodeWorkspaceCreation,
 			"failed to inspect project workspaces",
 			false,
 			err,
 		)
 	}
-	return s.importBranchFromState(records, workspacePaths(workspaces), project, pr), nil
+	paths := workspacePaths(workspaces)
+	branch, canReuseLink := s.importBranchFromState(records, paths, project, pr)
+	if canReuseLink {
+		ws, linked, err := s.linkedWorkspace(ctx, project, pr, paths)
+		if err != nil {
+			return "", nil, err
+		}
+		if linked {
+			return "", &ws, nil
+		}
+	}
+	return branch, nil, nil
 }
 
 func (s *Service) importBranchFromState(
@@ -467,15 +483,19 @@ func (s *Service) importBranchFromState(
 	byPath map[string]Workspace,
 	project Project,
 	pr PullRequest,
-) string {
+) (branch string, canReuseLink bool) {
 	_, record, ok := s.findProvenance(records, byPath, project, pr)
 	if !ok {
-		return importBranchName(pr)
+		return importBranchName(pr), true
 	}
-	if _, live := matchingProvenanceWorkspace(byPath, record); live && s.sameProjectClone(record, project) {
-		return record.Workspace.Branch
+	// Live imports, unfinished reservations and conflicts with another clone
+	// must go through the coordinated import checks, even if a link exists.
+	sameClone := s.sameProjectClone(record, project)
+	if _, live := matchingProvenanceWorkspace(byPath, record); live && sameClone {
+		return record.Workspace.Branch, false
 	}
-	return reassociationBranchName(pr, records, s.provenanceKeys(records, pr))
+	branch = reassociationBranchName(pr, records, s.provenanceKeys(records, pr))
+	return branch, sameClone || ProjectMissing(record.Project.Path)
 }
 
 // reassociationBranchName avoids the branches of all earlier imports of pr,

@@ -93,7 +93,11 @@ func (s *Service) recordLink(
 		delete(records, key)
 	}
 	for otherKey, record := range records {
-		if utils.CanonicalPath(record.Workspace.Path) == path && record.Workspace.Generation == ws.Generation {
+		if record.Workspace.Generation != ws.Generation {
+			continue
+		}
+		record = followMovedWorkspace(paths, project, record)
+		if utils.CanonicalPath(record.Workspace.Path) == path {
 			if record.Workspace.Branch == ws.Branch {
 				return result, NewError(CodeConflict, "workspace is already linked to another pull request", false, nil)
 			}

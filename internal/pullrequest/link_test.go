@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/utils"
+	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -97,6 +98,23 @@ func TestImportPrefersProtectedWorkspaceWhenLinkedBranchReturns(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ImportExisting, result.Status)
 	assert.Equal(t, created.Workspace.Path, result.Workspace.Path)
+}
+
+func TestImportPrefersLegacyProtectedWorkspaceOverLink(t *testing.T) {
+	pr := testPR(42, false)
+	linked := Workspace{Path: "/worktrees/feature", Branch: "feature", Generation: "one"}
+	legacy := Workspace{Path: "/worktrees/review", Branch: "review"}
+	backend := &linkBackend{fakeWorkspaceBackend: newFakeBackend()}
+	backend.workspaces = []Workspace{linked, legacy}
+	imports, links := newMemoryStore(), newMemoryStore()
+	svc := newTestService(&fakeProvider{prs: []PullRequest{pr}}, backend, imports).WithLinkStore(links)
+	links.records[pr.ID] = svc.newProvenance(pr, testProject(), linked)
+	imports.records[pr.ID] = svc.newProvenance(pr, testProject(), legacy)
+
+	result, err := svc.Import(t.Context(), testProject(), "42")
+	require.NoError(t, err)
+	assert.Equal(t, ImportExisting, result.Status)
+	assert.Equal(t, legacy.Path, result.Workspace.Path)
 }
 
 func TestLinkRejectsConflictsAndVerificationFailure(t *testing.T) {
@@ -393,6 +411,54 @@ func TestLinkAfterLocalBranchRenameCreatesNewAssociation(t *testing.T) {
 	assert.Equal(t, "renamed", result.Workspace.Branch)
 }
 
+func TestLinkRejectsSecondPRForMovedWorktree(t *testing.T) {
+	repo, backend := newBackendRepo(t)
+	root := t.TempDir()
+	original, moved := filepath.Join(root, "original"), filepath.Join(root, "moved")
+	runGit(t, repo, "worktree", "add", "-b", "feature", original)
+	runGit(t, repo, "config", "branch.feature.remote", "origin")
+	runGit(t, repo, "config", "branch.feature.merge", "refs/heads/feature/widgets")
+	first, second := testPR(41, false), testPR(42, false)
+	second.Target.Name = "release"
+	svc := newTestService(&fakeProvider{prs: []PullRequest{first, second}}, backend, newMemoryStore()).WithLinkStore(newMemoryStore())
+	_, err := svc.Link(t.Context(), testProject(), "41", original)
+	require.NoError(t, err)
+	runGit(t, repo, "worktree", "move", original, moved)
+
+	_, err = svc.Link(t.Context(), testProject(), "42", moved)
+	assertErrorCode(t, err, CodeConflict)
+	prs, err := svc.List(t.Context(), testProject(), "open")
+	require.NoError(t, err)
+	require.Len(t, prs, 2)
+	require.NotNil(t, prs[0].Workspace)
+	assert.Equal(t, utils.CanonicalPath(moved), utils.CanonicalPath(prs[0].Workspace.Path))
+	assert.Nil(t, prs[1].Workspace)
+}
+
+func TestImportLinkedWorkspaceSkipsUnusableDestination(t *testing.T) {
+	repo, backend := newBackendRepo(t)
+	path := filepath.Join(t.TempDir(), "existing")
+	runGit(t, repo, "worktree", "add", "-b", "feature", path)
+	runGit(t, repo, "config", "branch.feature.remote", "origin")
+	runGit(t, repo, "config", "branch.feature.merge", "refs/heads/feature/widgets")
+	// A regular file blocks MkdirAll even when tests run as root.
+	base := filepath.Join(t.TempDir(), "blocked")
+	require.NoError(t, os.WriteFile(base, nil, 0o600))
+	backend.manager = worktree.New(backend.git, &models.Config{
+		Worktree: models.WorktreeConfig{BaseDir: base, AutoMkdir: true},
+	})
+	backend.openCreationGuard = func() (WorktreeCreationGuard, error) {
+		return &recordingCreationGuard{}, nil
+	}
+	svc := newTestService(&fakeProvider{prs: []PullRequest{testPR(42, false)}}, backend, newMemoryStore()).WithLinkStore(newMemoryStore())
+	_, err := svc.Link(t.Context(), testProject(), "42", path)
+	require.NoError(t, err)
+	result, err := svc.Import(t.Context(), testProject(), "42")
+	require.NoError(t, err)
+	assert.Equal(t, ImportLinked, result.Status)
+	assert.Equal(t, utils.CanonicalPath(path), utils.CanonicalPath(result.Workspace.Path))
+}
+
 func TestLinkReplacesStaleOtherPRLinkWhenBranchChanged(t *testing.T) {
 	pr1 := testPR(41, false)
 	pr2 := testPR(42, false)
@@ -406,9 +472,10 @@ func TestLinkReplacesStaleOtherPRLinkWhenBranchChanged(t *testing.T) {
 	_, err := svc.Link(t.Context(), testProject(), "41", ws.Path)
 	require.NoError(t, err)
 
-	// Reuse the same worktree for a different branch and open a new PR.
+	// Reuse the moved worktree for a different branch and open a new PR.
+	backend.workspaces[0].Path = "/worktrees/moved"
 	backend.workspaces[0].Branch = "feat-2"
-	result, err := svc.Link(t.Context(), testProject(), "42", ws.Path)
+	result, err := svc.Link(t.Context(), testProject(), "42", backend.workspaces[0].Path)
 	require.NoError(t, err)
 	assert.Equal(t, LinkCreated, result.Status)
 	assert.Equal(t, "feat-2", result.Workspace.Branch)
