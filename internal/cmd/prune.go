@@ -357,10 +357,7 @@ func expiredWorktreeGitDir(ctx context.Context, g *git.Git, path string) (string
 // knownWorktrees lists the worktrees of every repository kwt knows, so that
 // removal keeps those that lie inside its target.
 func knownWorktrees(ctx context.Context) func(context.Context) []string {
-	reg, err := registry.New()
-	if err != nil {
-		return nil
-	}
+	reg, _ := registry.New() // nil after an error, which still lists the projects
 	var projects []models.Project
 	if snapshot, err := config.LoadGlobalSnapshot(); err == nil {
 		projects = snapshot.Config.Projects

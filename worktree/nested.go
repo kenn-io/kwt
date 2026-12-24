@@ -96,43 +96,56 @@ func (s *Scope) rejectOtherWorktrees(ctx context.Context, listed []string, path 
 	if err != nil {
 		return err
 	}
-	owners := make(map[string]string)
+	if err := s.repo.locateTimedOutCheckouts(ctx, probes); err != nil {
+		return err
+	}
+	// Keyed by the resolved path, because two records can spell one path
+	// differently.
+	found := make(map[string]otherWorktree)
 	for _, probe := range probes {
 		if !inside(probe.comparableKey) {
 			continue
 		}
-		// A full clone has a .git folder. A submodule has a .git file, but it
-		// does not name a worktree record.
-		records := filepath.Dir(probe.dotGitTarget)
-		switch {
-		case probe.unreadable:
-			owners[probe.path] = "another repository"
-		case probe.dotGitExists && !probe.dotGitIsDir && filepath.Base(records) == "worktrees":
-			owner := filepath.Dir(records)
-			if base := filepath.Base(owner); base == ".git" || base == ".bare" {
-				owner = filepath.Dir(owner)
-			}
-			owners[probe.path] = owner
+		if probe.unreadable {
+			found[probe.comparableKey] = otherWorktree{path: probe.path, owner: "another repository"}
+			continue
 		}
+		// A full clone has a .git folder. A .git file can also belong to a
+		// submodule, or be left over from a worktree that was moved away, so its
+		// record must name this folder in return. A missing record can be on a
+		// drive that is not connected now, and then its name has to be enough.
+		records := filepath.Dir(probe.dotGitTarget)
+		recordMissing := !probe.dotGitTargetIsDir && filepath.Base(records) == "worktrees"
+		if !probe.dotGitExists || probe.dotGitIsDir || probe.owner == nil && !recordMissing {
+			continue
+		}
+		owner := filepath.Dir(records)
+		if base := filepath.Base(owner); base == ".git" || base == ".bare" {
+			owner = filepath.Dir(owner)
+		}
+		found[probe.comparableKey] = otherWorktree{path: probe.path, owner: owner}
 	}
-	if len(owners) == 0 {
+	if len(found) == 0 {
 		return nil
 	}
-	return otherWorktreesError(path, target, owners)
+	return otherWorktreesError(path, target, found)
 }
+
+type otherWorktree struct{ path, owner string }
 
 // otherWorktreesError follows nestedRemovalError: inner paths first, relative
 // where possible.
-func otherWorktreesError(path string, target Entry, owners map[string]string) *ConditionError {
-	shown := make([]string, 0, len(owners))
-	for inner, owner := range owners {
+func otherWorktreesError(path string, target Entry, found map[string]otherWorktree) *ConditionError {
+	shown := make([]string, 0, len(found))
+	for _, other := range found {
+		inner := other.path
 		for _, root := range []string{target.Path, path} {
 			if relative, err := filepath.Rel(filepath.FromSlash(root), inner); err == nil && filepath.IsLocal(relative) {
 				inner = relative
 				break
 			}
 		}
-		shown = append(shown, fmt.Sprintf("'%s' (worktree of %s)", inner, owner))
+		shown = append(shown, fmt.Sprintf("'%s' (worktree of %s)", inner, other.owner))
 	}
 	slices.Sort(shown)
 	pronoun, verb := "it", "it is"

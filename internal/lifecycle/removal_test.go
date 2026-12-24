@@ -1296,9 +1296,19 @@ func TestRemovalKeepsWorktreesOfOtherRepositories(t *testing.T) {
 			_, err = fmt.Fprintf(config, "[[projects]]\nrepository = \"gone\"\nname = \"gone\"\npath = %q\n", filepath.Join(home, "gone"))
 			require.NoError(t, errors.Join(err, config.Close()))
 		}},
-		{name: "registry entry without a project", refused: true, arrange: func(t *testing.T, home, other, inner string) {
+		{name: "registry entry whose repository is on a disconnected drive", refused: true, arrange: func(t *testing.T, home, other, inner string) {
 			runRemovalGit(t, other, "worktree", "add", "--detach", inner)
 			registerRemovalWorktree(t, home, inner)
+			require.NoError(t, os.Rename(other, other+"-away"))
+		}},
+		{name: "leftover .git file of a worktree that was moved away", arrange: func(t *testing.T, home, other, inner string) {
+			runRemovalGit(t, other, "worktree", "add", "--detach", inner)
+			registerRemovalWorktree(t, home, inner)
+			dotGit, err := os.ReadFile(filepath.Join(inner, ".git"))
+			require.NoError(t, err)
+			runRemovalGit(t, other, "worktree", "move", inner, filepath.Join(t.TempDir(), "moved"))
+			require.NoError(t, os.MkdirAll(inner, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(inner, ".git"), dotGit, 0o600))
 		}},
 		{name: "full clone", arrange: func(t *testing.T, home, other, inner string) {
 			runRemovalGit(t, other, "clone", other, inner)

@@ -830,7 +830,8 @@ func (r *Registry) List() []*WorktreeEntry {
 // KnownWorktrees returns a function that lists the linked worktree folders of
 // every repository kwt knows: those in this registry and those that Git records
 // for projects. Each call reads both again, without the registry lock, so that
-// removal can call it while holding that lock. What cannot be read is left out.
+// removal can call it while holding that lock. What cannot be read is left out, and
+// a nil registry lists only what Git records.
 func (r *Registry) KnownWorktrees(ctx context.Context, projects []models.Project) func(context.Context) []string {
 	roots := make([]string, len(projects))
 	for i, project := range projects {
@@ -841,6 +842,9 @@ func (r *Registry) KnownWorktrees(ctx context.Context, projects []models.Project
 	shared.RegisteredPaths(ctx, roots)
 	return func(ctx context.Context) []string {
 		paths := shared.RegisteredPaths(ctx, roots)
+		if r == nil {
+			return paths
+		}
 		entries, _ := loadEntries(r.path)
 		for _, entry := range entries {
 			if !entry.IsMain {
