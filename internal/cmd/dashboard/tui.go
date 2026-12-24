@@ -1,4 +1,4 @@
-package cmd
+package dashboard
 
 import (
 	"context"
@@ -24,14 +24,10 @@ var tuiCmd = &cobra.Command{
 	// Isolation: tui must not merge the caller's cwd .kwt.toml. The dashboard
 	// is global, and target repo layout defaults are read separately at attach.
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error { return cli.RequireConfig() },
-	RunE:              runTUI,
+	RunE:              Run,
 }
 
-func init() {
-	rootCmd.AddCommand(tuiCmd)
-}
-
-func runTUI(cmd *cobra.Command, args []string) error {
+func Run(cmd *cobra.Command, args []string) error {
 	if !cli.StdinIsTerminal() || !cli.StdoutIsTerminal() {
 		return fmt.Errorf("kwt tui requires an interactive terminal")
 	}

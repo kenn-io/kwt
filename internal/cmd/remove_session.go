@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"go.kenn.io/kwt/internal/cmd/cli"
-	"go.kenn.io/kwt/internal/discovery"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/tmux"
-	dashboard "go.kenn.io/kwt/internal/tui"
 	"go.kenn.io/kwt/internal/utils"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 )
@@ -55,21 +56,22 @@ func stopRemovedSessions(
 
 func stopRemovedSession(ctx context.Context, command *cli.CommandContext, worktree removedWorktree) error {
 	protected, provenanceErr := protectedRemovalEndpoint(ctx, worktree)
-	// The generation marker identifies the session, so its name is not needed.
-	row := dashboard.Row{
-		Entry: &discovery.GlobalWorktreeEntry{
-			Path: worktree.path, Generation: worktree.generation,
-			Protected: protected.SocketName != "",
+	names := credentials.ProtectedNames(command.Config)
+	sessions := workspaceRuntime.NewConfigured(command.Config, names, os.Stderr)
+	return errors.Join(provenanceErr, workspaceRuntime.RemovedSessions{
+		// The generation marker identifies the session, so its name is not needed.
+		Request: workspaceRuntime.Request{
+			SessionName:         strings.TrimSpace(protected.SessionName),
+			WorkspacePath:       worktree.path,
+			WorkspaceGeneration: worktree.generation,
 		},
-		Endpoint: protected,
-	}
-	backend := newTUIBackendWithLaunchDir(command.Config, "")
-	return errors.Join(provenanceErr, tuiRemovalOperation{
-		row: row, endpointRequest: removalEndpointRequest(row),
-		liveEndpoints:         backend.liveEndpoints,
-		cleanupEndpoint:       backend.cleanupEndpoint,
-		killProtectedEndpoint: backend.killProtectedEndpoint,
-	}.stopSessions(ctx))
+		Protected:     protected,
+		LiveEndpoints: sessions.LiveEndpoints,
+		Kill:          sessions.KillMatching,
+		KillProtected: func(ctx context.Context, endpoint workspaceRuntime.Endpoint, request workspaceRuntime.Request) error {
+			return workspaceRuntime.KillProtected(ctx, endpoint, request, names)
+		},
+	}.Stop(ctx))
 }
 
 // protectedRemovalEndpoint returns the private tmux endpoint of an imported
