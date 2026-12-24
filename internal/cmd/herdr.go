@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/herdrcore"
@@ -65,7 +66,7 @@ Quote shell syntax as one command. Use --no-detach to attach immediately;
 Ctrl+\ detaches. An ordinary exit retains a finished record and output, not a
 replacement shell. On a launch error, inspect list --all before retrying.`,
 		Args: cobra.MinimumNArgs(1),
-		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+		RunE: cli.WithGracefulSignals(func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load()
 			if err != nil {
 				return err
@@ -74,8 +75,8 @@ replacement shell. On a launch error, inspect list --all before retrying.`,
 			if err != nil {
 				return err
 			}
-			if worktree != "" || commandFlagChanged(cmd, "worktree") {
-				directory, err = resolveWorktreePath(commandContext(cmd), worktree, cfg)
+			if worktree != "" || cli.FlagChanged(cmd, "worktree") {
+				directory, err = cli.ResolveWorktreePath(cli.Context(cmd), worktree, cfg)
 				if err != nil {
 					return err
 				}
@@ -87,9 +88,9 @@ replacement shell. On a launch error, inspect list --all before retrying.`,
 			line := strings.Join(args, " ")
 			id := identifier
 			if id == "" {
-				id = generateIdentifierFromCommand(line, directory)
+				id = cli.CommandIdentifier(line, directory)
 			}
-			terminal, err := client.Run(commandContext(cmd), herdrcore.RunOptions{
+			terminal, err := client.Run(cli.Context(cmd), herdrcore.RunOptions{
 				Executable: executable, Directory: directory, Identifier: id, Context: sessionContext, Command: line,
 				ProtectedNames: credentials.ProtectedNames(cfg), AutoCleanup: cleanup,
 			})
@@ -106,7 +107,7 @@ replacement shell. On a launch error, inspect list --all before retrying.`,
 			}
 			if attach {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created Core terminal: %s (%s)\nWorking directory: %s\n", terminal.Address, id, directory)
-				return client.Attach(commandContext(cmd), terminal.Address)
+				return client.Attach(cli.Context(cmd), terminal.Address)
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created Core terminal: %s\nWorking directory: %s\n", id, directory)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Attach with 'kwt herdr attach %s' (Ctrl+\\ detaches).\n", terminal.Address)
@@ -154,8 +155,8 @@ func newHerdrListCommand(client herdrClient) *cobra.Command {
 	var all, unmanaged, asJSON, asCSV, watch, agentStatus bool
 	command := &cobra.Command{
 		Use: "list", Short: "List local Core terminals", Args: cobra.NoArgs,
-		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
-			ctx := commandContext(cmd)
+		RunE: cli.WithGracefulSignals(func(cmd *cobra.Command, args []string) error {
+			ctx := cli.Context(cmd)
 			render := func(out io.Writer, terminals []herdrcore.Terminal) error {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -264,13 +265,13 @@ func newHerdrAttachCommand(client herdrClient) *cobra.Command {
 	var patternOnly bool
 	command := &cobra.Command{
 		Use: "attach <address-or-pattern>", Short: "Attach to one kwt-managed Core terminal (Ctrl+\\ detaches)", Args: cobra.ExactArgs(1),
-		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+		RunE: cli.WithGracefulSignals(func(cmd *cobra.Command, args []string) error {
 			// A pending launch may be absent from the live list. Attach
 			// checks ownership and protection on the current record.
 			if !patternOnly && herdrcore.ValidAddress(args[0]) {
-				return client.Attach(commandContext(cmd), args[0])
+				return client.Attach(cli.Context(cmd), args[0])
 			}
-			terminals, err := client.List(commandContext(cmd), false, false)
+			terminals, err := client.List(cli.Context(cmd), false, false)
 			if err != nil {
 				return err
 			}
@@ -281,7 +282,7 @@ func newHerdrAttachCommand(client herdrClient) *cobra.Command {
 			if err := terminal.CheckAttach(); err != nil {
 				return err
 			}
-			return client.Attach(commandContext(cmd), terminal.Address)
+			return client.Attach(cli.Context(cmd), terminal.Address)
 		}),
 	}
 	command.Flags().BoolVar(&patternOnly, "pattern", false, herdrPatternHelp)
@@ -300,14 +301,14 @@ func newHerdrKillCommand(client herdrClient) *cobra.Command {
 	var all, force, patternOnly, asJSON bool
 	command := &cobra.Command{
 		Use: "kill [address-or-pattern]", Short: "Stop kwt-managed Core terminals and remove their records", Args: cobra.MaximumNArgs(1),
-		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+		RunE: cli.WithGracefulSignals(func(cmd *cobra.Command, args []string) error {
 			if all && (len(args) > 0 || patternOnly) {
 				return fmt.Errorf("choose a pattern or --all")
 			}
 			if !all && len(args) == 0 {
 				return fmt.Errorf("a terminal address or pattern, or --all, is required")
 			}
-			terminals, err := client.List(commandContext(cmd), true, false)
+			terminals, err := client.List(cli.Context(cmd), true, false)
 			if err != nil {
 				return err
 			}
@@ -346,7 +347,7 @@ func newHerdrKillCommand(client herdrClient) *cobra.Command {
 				return nil
 			}
 			for _, terminal := range terminals {
-				if err := client.Kill(commandContext(cmd), terminal.Address); err != nil {
+				if err := client.Kill(cli.Context(cmd), terminal.Address); err != nil {
 					return err
 				}
 				_, _ = fmt.Fprintf(out, "Removed Core terminal: %s\n", terminal.Address)
@@ -362,7 +363,7 @@ func newHerdrKillCommand(client herdrClient) *cobra.Command {
 }
 
 func killHerdrJSON(cmd *cobra.Command, client herdrClient, terminals []herdrcore.Terminal, confirmed bool) error {
-	ctx := commandContext(cmd)
+	ctx := cli.Context(cmd)
 	results := make([]herdrKillResult, len(terminals))
 	var err error
 	for i, terminal := range terminals {
@@ -394,8 +395,8 @@ func newHerdrRenameCommand(client herdrClient) *cobra.Command {
 	command := &cobra.Command{
 		Use: "rename <address-or-pattern> -- <identifier>", Short: "Rename a kwt-managed Core terminal",
 		Args: cobra.ExactArgs(2),
-		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
-			terminals, err := client.List(commandContext(cmd), true, false)
+		RunE: cli.WithGracefulSignals(func(cmd *cobra.Command, args []string) error {
+			terminals, err := client.List(cli.Context(cmd), true, false)
 			if err != nil {
 				return err
 			}
@@ -403,7 +404,7 @@ func newHerdrRenameCommand(client herdrClient) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			renamed, err := client.Rename(commandContext(cmd), terminal.Address, args[1])
+			renamed, err := client.Rename(cli.Context(cmd), terminal.Address, args[1])
 			if err != nil {
 				return herdrMutationError(err, asJSON)
 			}
@@ -437,9 +438,9 @@ func newHerdrHelperCommand() *cobra.Command {
 			}
 			var shell *exec.Cmd
 			if workspace {
-				shell = herdrLoginShellCommand(commandContext(cmd), stripNames)
+				shell = herdrLoginShellCommand(cli.Context(cmd), stripNames)
 			} else {
-				shell = herdrShellCommand(commandContext(cmd), args[0], stripNames)
+				shell = herdrShellCommand(cli.Context(cmd), args[0], stripNames)
 			}
 			shell.Stdin = os.Stdin
 			shell.Stdout = os.Stdout

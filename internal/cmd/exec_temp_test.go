@@ -13,16 +13,17 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 )
 
 func tempExecCommand(t *testing.T, repo string, args ...string) *exec.Cmd {
 	t.Helper()
-	return tempExecCommandInRoot(t, repo, newShortTUITestRoot(t), args...)
+	return tempExecCommandInRoot(t, repo, cmdtest.NewShortRoot(t), args...)
 }
 
 func tempExecCommandInRoot(t *testing.T, repo, tmp string, args ...string) *exec.Cmd {
 	t.Helper()
-	binary := cachedTestToolBinary(t, "./cmd/kwt", "kwt")
+	binary := cmdtest.ToolBinary(t, "./cmd/kwt", "kwt")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 	command := exec.CommandContext(ctx, binary, append([]string{"exec", "--temp"}, args...)...)
@@ -49,14 +50,14 @@ func TestExecTempConcurrent(t *testing.T) {
 		os.Exit(0)
 	}
 
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	hook := filepath.Join(repo, ".git", "hooks", "post-checkout")
 	require.NoError(t, os.MkdirAll(filepath.Dir(hook), 0700))
 	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0700))
 	readme := filepath.Join(repo, "README.md")
 	require.NoError(t, os.WriteFile(readme, []byte("my edits"), 0600))
 	barrier := t.TempDir()
-	sharedTmp := newShortTUITestRoot(t)
+	sharedTmp := cmdtest.NewShortRoot(t)
 	var commands []*exec.Cmd
 	for _, variant := range []string{"a", "b"} {
 		c := tempExecCommandInRoot(t, repo, sharedTmp, "--", os.Args[0], "-test.run=^TestExecTempConcurrent$")
@@ -92,8 +93,8 @@ func TestExecTempExit(t *testing.T) {
 		fmt.Print("child stdout")
 		os.Exit(42)
 	}
-	repo := newTUITestRepo(t)
-	before := runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain")
+	repo := cmdtest.NewRepo(t)
+	before := cmdtest.GitOutput(t, repo, "worktree", "list", "--porcelain")
 	c := tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempExit$")
 	c.Env = append(c.Env, "KWT_TEST_EXIT_42=1")
 	out, err := c.Output()
@@ -101,18 +102,18 @@ func TestExecTempExit(t *testing.T) {
 	require.ErrorAs(t, err, &exit)
 	require.Equal(t, 42, exit.ExitCode(), string(exit.Stderr))
 	require.Equal(t, "child stdout", string(out))
-	require.Equal(t, before, runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain"))
+	require.Equal(t, before, cmdtest.GitOutput(t, repo, "worktree", "list", "--porcelain"))
 
 	_, err = tempExecCommand(t, repo, "--", "kwt-no-such-program-323").Output()
 	require.ErrorAs(t, err, &exit)
 	require.Contains(t, string(exit.Stderr), "kwt-no-such-program-323")
-	require.Equal(t, before, runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain"))
+	require.Equal(t, before, cmdtest.GitOutput(t, repo, "worktree", "list", "--porcelain"))
 }
 
 func TestExecTempKeepRevision(t *testing.T) {
-	repo := newTUITestRepo(t)
-	first := runTUITestGitOutput(t, repo, "rev-parse", "HEAD")
-	runTUITestGit(t, repo, "commit", "--allow-empty", "-m", "next")
+	repo := cmdtest.NewRepo(t)
+	first := cmdtest.GitOutput(t, repo, "rev-parse", "HEAD")
+	cmdtest.Git(t, repo, "commit", "--allow-empty", "-m", "next")
 	c := tempExecCommand(t, repo, "--keep", "--rev=HEAD~1", "--", "git", "rev-parse", "HEAD", "--show-toplevel")
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
@@ -124,7 +125,7 @@ func TestExecTempKeepRevision(t *testing.T) {
 	path = filepath.FromSlash(path)
 	require.Contains(t, stderr.String(), path)
 	require.DirExists(t, path)
-	require.Empty(t, strings.TrimSpace(runTUITestGitOutput(t, path, "branch", "--show-current")))
+	require.Empty(t, strings.TrimSpace(cmdtest.GitOutput(t, path, "branch", "--show-current")))
 }
 
 func TestExecTempPreservesChangedCheckout(t *testing.T) {
@@ -132,9 +133,9 @@ func TestExecTempPreservesChangedCheckout(t *testing.T) {
 		path, err := os.Getwd()
 		require.NoError(t, err)
 		if os.Getenv("KWT_TEST_CHANGE") == "branch" {
-			runTUITestGit(t, path, "checkout", "-b", "retained")
+			cmdtest.Git(t, path, "checkout", "-b", "retained")
 		} else {
-			runTUITestGit(t, path, "commit", "--allow-empty", "-m", "keep")
+			cmdtest.Git(t, path, "commit", "--allow-empty", "-m", "keep")
 		}
 		fmt.Print(path)
 		if os.Getenv("KWT_TEST_CHANGE") == "branch" {
@@ -142,7 +143,7 @@ func TestExecTempPreservesChangedCheckout(t *testing.T) {
 		}
 		os.Exit(42)
 	}
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	c := tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempPreservesChangedCheckout$")
 	c.Env = append(c.Env, "KWT_TEST_CHANGE=commit")
 	out, err := c.Output()
@@ -161,7 +162,7 @@ func TestExecTempPreservesChangedCheckout(t *testing.T) {
 }
 
 func TestExecTempGitEnvironment(t *testing.T) {
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	// A Git hook may pass its own checkout and index to kwt.
 	c := tempExecCommand(t, repo, "--rev", "HEAD", "--", "git", "rev-parse", "--show-toplevel")
 	c.Env = append(c.Env, "GIT_DIR="+filepath.Join(repo, ".git"), "GIT_WORK_TREE="+repo)
@@ -187,12 +188,12 @@ func TestExecTempCredentialIsolation(t *testing.T) {
 		}
 		os.Exit(0)
 	}
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("README.md filter=probe\n"), 0600))
-	runTUITestGit(t, repo, "add", ".gitattributes")
-	runTUITestGit(t, repo, "commit", "-m", "add filter attributes")
+	cmdtest.Git(t, repo, "add", ".gitattributes")
+	cmdtest.Git(t, repo, "commit", "-m", "add filter attributes")
 	marker := filepath.Join(t.TempDir(), "filter")
-	runTUITestGit(t, repo, "config", "filter.probe.smudge", fmt.Sprintf("KWT_TEST_CREDENTIAL_MODE=filter %q -test.run=^TestExecTempCredentialIsolation$", os.Args[0]))
+	cmdtest.Git(t, repo, "config", "filter.probe.smudge", fmt.Sprintf("KWT_TEST_CREDENTIAL_MODE=filter %q -test.run=^TestExecTempCredentialIsolation$", os.Args[0]))
 	home := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte("[fleet]\ntoken_env = 'CUSTOM_FLEET'\n"), 0600))
 	c := tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempCredentialIsolation$")
@@ -204,7 +205,7 @@ func TestExecTempCredentialIsolation(t *testing.T) {
 }
 
 func TestExecTempUnreadableCredentialPolicy(t *testing.T) {
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	home := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte("[fleet\n"), 0600))
 	c := tempExecCommand(t, repo, "--", "git", "--version")

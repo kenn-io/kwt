@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/tmux"
 )
 
@@ -46,7 +47,7 @@ func (m *recordingTmuxAttachSessionManager) AttachSessionDirect(session *tmux.Se
 func (*recordingTmuxAttachSessionManager) HasSession(string) bool { return false }
 
 func TestRunTmuxAttachPassesConfiguredProtectedNames(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	t.Setenv("CUSTOM_FLEET_TOKEN", "secret")
 	viper.Set("fleet.token_env", "CUSTOM_FLEET_TOKEN")
 	manager := &recordingTmuxAttachSessionManager{sessions: []*tmux.Session{{

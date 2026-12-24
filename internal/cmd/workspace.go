@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/table"
@@ -74,7 +75,7 @@ var workspaceCmd = &cobra.Command{
 	// config and must not merge the caller's cwd .kwt.toml. Skipping the root
 	// cwd merge keeps the global config pristine while still
 	// propagating global config initialization failures.
-	PersistentPreRunE: func(cmd *cobra.Command, args []string) error { return requireConfigInitialization() },
+	PersistentPreRunE: func(cmd *cobra.Command, args []string) error { return cli.RequireConfig() },
 }
 
 var workspaceAddCmd = &cobra.Command{
@@ -139,7 +140,7 @@ func runWorkspaceList(cmd *cobra.Command, args []string) error {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "no workspaces registered")
 		return nil
 	}
-	resolutions, err := listDirectorySessions(commandContext(cmd), cfg.Workspaces)
+	resolutions, err := listDirectorySessions(cli.Context(cmd), cfg.Workspaces)
 	if err != nil {
 		return fmt.Errorf("failed to list tmux sessions: %w", err)
 	}

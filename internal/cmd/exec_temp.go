@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
@@ -42,7 +43,7 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	select {
 	case result = <-created:
 	case sig := <-signals:
-		interrupted = &signalExitError{code: 128 + int(sig.(syscall.Signal))}
+		interrupted = &cli.SignalExitError{Code: 128 + int(sig.(syscall.Signal))}
 		cancel()
 		result = <-created
 	}
@@ -65,7 +66,7 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	}
 	select {
 	case sig := <-signals:
-		return &signalExitError{code: 128 + int(sig.(syscall.Signal))}
+		return &cli.SignalExitError{Code: 128 + int(sig.(syscall.Signal))}
 	default:
 	}
 	return runChild(execChild(ctx, args.commandArgs, checkout.Path(), protected), signals)
@@ -104,7 +105,7 @@ func discardTemporary(ctx context.Context, checkout *worktree.TemporaryCheckout,
 func childSignalError(err error) error {
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			return &signalExitError{code: 128 + int(status.Signal()), cause: err}
+			return &cli.SignalExitError{Code: 128 + int(status.Signal()), Cause: err}
 		}
 	}
 	return err

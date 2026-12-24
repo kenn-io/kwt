@@ -14,7 +14,9 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/hub"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
@@ -410,7 +412,7 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 				outcome.Message = "merged worktree has local files or changes and would require confirmation"
 				outcomes[index] = outcome
 				continue
-			case pruneJSON || !stdinIsTerminal():
+			case pruneJSON || !cli.StdinIsTerminal():
 				outcome.Reason = prunepolicy.ConfirmationRequired
 				outcome.Message = "merged worktree has local files or changes and requires interactive confirmation"
 				outcome.Remediation = "Run kwt prune --merged interactively to review this removal."
@@ -505,7 +507,7 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 		return writeMaintenanceError(cmd, "prune", "output_failed", err.Error(), 2, false)
 	}
 	if removedWorktrees > 0 {
-		publishFleetBestEffortForCommand(cmd, cfg)
+		hub.PublishForCommand(cmd, cfg)
 	}
 	if exitCode := report.ExitCode(); exitCode != 0 {
 		cmd.Root().SilenceUsage = true

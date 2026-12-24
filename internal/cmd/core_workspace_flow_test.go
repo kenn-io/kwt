@@ -12,7 +12,9 @@ import (
 	"testing"
 
 	"github.com/spf13/viper"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/herdrcore"
 	"go.kenn.io/kwt/internal/pullrequest"
@@ -67,7 +69,7 @@ func (f coreCommandFixture) config(root string) *models.Config {
 func TestCoreDirectoryOpenReusesTerminalWithoutTmux(t *testing.T) {
 	f := startCoreCommandFixture(t)
 	root := t.TempDir()
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	viper.Set("workspace.backend", models.WorkspaceBackendHerdrCore)
 	viper.Set("workspace.core_socket", f.fake.Socket())
 	t.Setenv("HC_SOCKET", "/fixture/wrong.sock")
@@ -77,7 +79,7 @@ func TestCoreDirectoryOpenReusesTerminalWithoutTmux(t *testing.T) {
 	t.Cleanup(func() { openLayout, openSelectLayout = originalLayout, originalSelect })
 	var endpoints []workspaceRuntime.Endpoint
 	for range 2 {
-		err := openSelectedDirectoryWorkspaceWithResult(t.Context(), &CommandContext{Config: cfg}, cfg.Workspaces[0], nil, true, false, func(endpoint workspaceRuntime.Endpoint) error {
+		err := openSelectedDirectoryWorkspaceWithResult(t.Context(), &cli.CommandContext{Config: cfg}, cfg.Workspaces[0], nil, true, false, func(endpoint workspaceRuntime.Endpoint) error {
 			endpoints = append(endpoints, endpoint)
 			return nil
 		})
@@ -102,7 +104,7 @@ func TestCoreDirectoryOpenReusesTerminalWithoutTmux(t *testing.T) {
 }
 
 func TestCoreMultipaneLayoutRejectedBeforeLaunch(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	f := startCoreCommandFixture(t)
 	cfg := f.config(t.TempDir())
 	backend := newTUIBackend(cfg)
@@ -170,7 +172,7 @@ func TestCoreEndpointSurvivesPublicProjections(t *testing.T) {
 // configured Core when the user stops the workspace.
 func TestCoreDashboardStopsWorktreeFromDaemonInventory(t *testing.T) {
 	f := startCoreCommandFixture(t)
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	path := t.TempDir()
 	cfg := f.config(t.TempDir())
 	started, err := newConfiguredWorkspaceSessions(cfg, nil, nil).EstablishWithGeneration(t.Context(), "repo-main", path, coreTestGeneration, models.Layout{})
@@ -190,7 +192,7 @@ func TestCoreDashboardStopsWorktreeFromDaemonInventory(t *testing.T) {
 }
 
 func TestCoreAddPreflightUsesSelectedRuntimeAndRejectsGeometry(t *testing.T) {
-	repository := newTUITestRepo(t)
+	repository := cmdtest.NewRepo(t)
 	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +205,7 @@ func TestCoreAddPreflightUsesSelectedRuntimeAndRejectsGeometry(t *testing.T) {
 	oldLayout, oldSelect := addLayout, addSelectLayout
 	addLayout, addSelectLayout = "none", false
 	t.Cleanup(func() { addLayout, addSelectLayout = oldLayout, oldSelect })
-	ctx := &CommandContext{Config: cfg, Git: git.New(repository)}
+	ctx := &cli.CommandContext{Config: cfg, Git: git.New(repository)}
 	if _, _, err := prepareLaunch(ctx); err != nil {
 		t.Fatalf("selected Core still requires tmux: %v", err)
 	}
@@ -219,7 +221,7 @@ func TestCoreAddPreflightUsesSelectedRuntimeAndRejectsGeometry(t *testing.T) {
 
 func TestCoreDashboardPreparesResidentAttachBeforeStartingChild(t *testing.T) {
 	f := startCoreCommandFixture(t)
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	t.Setenv("TMUX", "")
 	cfg := f.config(t.TempDir())
 	backend := newTUIBackend(cfg)
@@ -247,7 +249,7 @@ func TestCoreDashboardPreparesResidentAttachBeforeStartingChild(t *testing.T) {
 }
 
 func TestCoreCachedAttachRefusesReplacementAddress(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	cached := workspaceRuntime.Endpoint{SessionName: "fixture", Runtime: models.WorkspaceBackendHerdrCore, Address: "t91", CreatedMS: 123}
 	replacement := workspaceRuntime.Endpoint{SessionName: "fixture", Runtime: models.WorkspaceBackendHerdrCore, Address: "t92", CreatedMS: 124}
 	row := dashboard.Row{Workspace: &dashboard.WorkspaceInfo{Name: "fixture", Path: t.TempDir()}, SessionName: "fixture", SessionLive: true, Endpoint: cached}

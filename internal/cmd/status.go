@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
@@ -53,8 +54,8 @@ for managing multiple AI coding agents working in parallel across different work
   
   # Global status from anywhere
   kwt status --global`,
-	Args: rejectArguments,
-	RunE: withGracefulSignals(runStatus),
+	Args: cli.RejectArguments,
+	RunE: cli.WithGracefulSignals(runStatus),
 }
 
 func init() {
@@ -112,31 +113,14 @@ func runStatusWatch(cmd *cobra.Command, interval time.Duration) error {
 	printer := ui.New(&cfg.UI)
 
 	// Setup watch mode (cursor control and cancellation)
-	cleanup, ctx := setupWatchMode(cmd.Context())
+	cleanup, ctx := cli.SetupWatchMode(cmd.Context())
 	defer cleanup()
 
 	// Create refresh function for status updates
 	refresh := createRefreshFunction(ctx, cfg, printer)
 
 	// Run the watch loop with periodic refreshes
-	return runWatchLoop(ctx, refresh, interval)
-}
-
-// setupWatchMode initializes cursor control and cancellation handling
-func setupWatchMode(parent context.Context) (func(), context.Context) {
-	hideCursor := "\033[?25l"
-	showCursor := "\033[?25h"
-
-	fmt.Print(hideCursor)
-
-	ctx, cancel := context.WithCancel(parent)
-
-	cleanup := func() {
-		fmt.Print(showCursor)
-		cancel()
-	}
-
-	return cleanup, ctx
+	return cli.RunWatchLoop(ctx, refresh, interval)
 }
 
 // createRefreshFunction creates the refresh function for watch mode
@@ -179,29 +163,6 @@ func displayWatchHeader(statuses []*models.WorktreeStatus) error {
 		summary.Total, summary.Modified, summary.Staged, summary.Conflicted, summary.Clean, summary.Stale)
 
 	return nil
-}
-
-// runWatchLoop runs the main watch loop with periodic refreshes
-func runWatchLoop(ctx context.Context, refresh func() error, interval time.Duration) error {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	// Initial refresh
-	if err := refresh(); err != nil {
-		return err
-	}
-
-	// Main loop
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-			if err := refresh(); err != nil {
-				fmt.Printf("Error: %v\n", err)
-			}
-		}
-	}
 }
 
 func collectWorktreeStatuses(ctx context.Context, cfg *models.Config, printer *ui.Printer) ([]*models.WorktreeStatus, error) {

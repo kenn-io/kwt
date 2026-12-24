@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/tmuxrestore"
 )
 
@@ -28,7 +29,7 @@ func newRestoreAcceptance(t *testing.T) restoreAcceptance {
 	env := newSessionEnv(t)
 	a := restoreAcceptance{
 		sessionEnv: env,
-		kwtPath:    buildDaemonTestBinary(t, daemonTestBuild{Name: "kwt"}),
+		kwtPath:    buildDaemonTestBinary(t, cmdtest.Build{Name: "kwt"}),
 		logs:       t.TempDir(),
 	}
 

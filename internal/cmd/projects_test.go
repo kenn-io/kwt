@@ -14,7 +14,9 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
@@ -87,7 +89,7 @@ func TestProjectsCommandSkipsCwdConfigMerge(t *testing.T) {
 }
 
 func TestRunProjectsJSONEmitsRegistry(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	withProjectsConfig(t, []models.Project{
 		{
 			Repository:  "github.com/wesm/kwt",
@@ -114,7 +116,7 @@ func TestRunProjectsJSONEmitsRegistry(t *testing.T) {
 }
 
 func TestRunProjectsRendersTable(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	withProjectsConfig(t, []models.Project{{
 		Repository:  "github.com/wesm/kwt",
 		Name:        "kwt",
@@ -162,7 +164,7 @@ func TestRunProjectsJSONWritesStableInventoryFailure(t *testing.T) {
 	var coded interface{ ExitCode() int }
 	require.ErrorAs(t, err, &coded)
 	assert.Equal(t, 1, coded.ExitCode())
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.InventoryTimeout, envelope.Error.Code)
 	assert.True(t, envelope.Error.Retryable)
@@ -177,7 +179,7 @@ func TestRunProjectsJSONWritesStableInventoryFailure(t *testing.T) {
 // surfaces). Canonicalization happens at emission time only; the registry
 // itself is not mutated.
 func TestRunProjectsJSONCanonicalizesLegacyAbsolutePathIdentity(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	canonical, err := worktree.RepositoryInfoFromLocalPath(repoPath)
 	require.NoError(t, err)
 
@@ -206,8 +208,8 @@ func TestRunProjectsJSONCanonicalizesLegacyAbsolutePathIdentity(t *testing.T) {
 // resolves the same repository through its origin, so emitting the path
 // fallback here would break joins between the two surfaces.
 func TestRunProjectsResolvesLegacyPathEntryThroughCurrentOrigin(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "git@github.com:org/legacy.git")
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repoPath, "remote", "add", "origin", "git@github.com:org/legacy.git")
 
 	listSide, err := worktree.RepositoryInfoFromGit(git.New(repoPath))
 	require.NoError(t, err)
@@ -236,8 +238,8 @@ func TestRunProjectsResolvesLegacyPathEntryThroughCurrentOrigin(t *testing.T) {
 // slug, and must join with the identity kwt list --json derives for the same
 // repository through the shared resolver.
 func TestRunProjectsRelativeDotlessRemoteJoinsListOnLocalIdentity(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "cache/team/repo.git")
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repoPath, "remote", "add", "origin", "cache/team/repo.git")
 
 	local, err := worktree.RepositoryInfoFromLocalPath(repoPath)
 	require.NoError(t, err)
@@ -267,8 +269,8 @@ func TestRunProjectsRelativeDotlessRemoteJoinsListOnLocalIdentity(t *testing.T) 
 // even when the repository's current origin would fail the remote bar. kwt
 // does not second-guess deliberate registry values against remote provenance.
 func TestRunProjectsConfiguredIdentityIsAuthoritative(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "cache/team/repo.git")
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repoPath, "remote", "add", "origin", "cache/team/repo.git")
 
 	withProjectsConfig(t, []models.Project{{
 		Repository: "cache/team/repo",
@@ -288,7 +290,7 @@ func TestRunProjectsConfiguredIdentityIsAuthoritative(t *testing.T) {
 // already-canonical host/owner/name slug (the common case) is emitted
 // exactly as registered.
 func TestRunProjectsJSONLeavesCanonicalSlugUntouched(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	withProjectsConfig(t, []models.Project{{
 		Repository: "github.com/wesm/kwt",
 		Name:       "kwt",
@@ -324,7 +326,7 @@ func TestRunProjectsNormalizesRemoteURLIdentities(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repoPath := newTUITestRepo(t)
+			repoPath := cmdtest.NewRepo(t)
 			withProjectsConfig(t, []models.Project{{
 				Repository: tt.repository,
 				Name:       "kwt",
@@ -348,7 +350,7 @@ func TestRunProjectsNormalizesRemoteURLIdentities(t *testing.T) {
 // rather than emitted raw.
 func TestRunProjectsNeverEmitsRegistryCredentials(t *testing.T) {
 	const token = "ghp_secret123"
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	local, err := worktree.RepositoryInfoFromLocalPath(repoPath)
 	require.NoError(t, err)
 
@@ -384,7 +386,7 @@ func TestRunProjectsNeverEmitsRegistryCredentials(t *testing.T) {
 }
 
 func TestRunProjectsRetainsRegistrationsWithUnavailableCheckouts(t *testing.T) {
-	livePath := newTUITestRepo(t)
+	livePath := cmdtest.NewRepo(t)
 	missingPath := filepath.Join(t.TempDir(), "missing")
 	nestedPath := filepath.Join(livePath, "nested")
 	require.NoError(t, os.Mkdir(nestedPath, 0o755))
@@ -436,12 +438,12 @@ func TestRunProjectsJSONPathlessRegistrationIsFilteredArray(t *testing.T) {
 
 func TestRunProjectsAddJSONRegistersCanonicalProject(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	canonicalRepoPath, err := filepath.EvalSymlinks(repoPath)
 	require.NoError(t, err)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "git@github.com:acme/widget.git")
+	cmdtest.Git(t, repoPath, "remote", "add", "origin", "git@github.com:acme/widget.git")
 	linkedPath := filepath.Join(t.TempDir(), "linked")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "linked", linkedPath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "linked", linkedPath)
 
 	originalRegister := registerProject
 	t.Cleanup(func() {
@@ -495,7 +497,7 @@ func TestResolveProjectForRegistrationAcceptsBareContainer(t *testing.T) {
 }
 
 func TestResolveProjectForRegistrationPrefersNestedBareContainer(t *testing.T) {
-	outerPath := newTUITestRepo(t)
+	outerPath := cmdtest.NewRepo(t)
 	containerPath := filepath.Join(outerPath, "nested", "widget")
 	mainPath := newTUIBareContainerRepoAt(t, containerPath)
 	canonicalMainPath, err := filepath.EvalSymlinks(mainPath)
@@ -510,8 +512,8 @@ func TestResolveProjectForRegistrationPrefersNestedBareContainer(t *testing.T) {
 }
 
 func TestResolveProjectForRegistrationIgnoresRegularMainRepository(t *testing.T) {
-	projectPath := newTUITestRepo(t)
-	runTUITestGit(
+	projectPath := cmdtest.NewRepo(t)
+	cmdtest.Git(
 		t,
 		projectPath,
 		"remote",
@@ -520,11 +522,11 @@ func TestResolveProjectForRegistrationIgnoresRegularMainRepository(t *testing.T)
 		"git@github.com:acme/project.git",
 	)
 	nestedMainPath := filepath.Join(projectPath, "main")
-	runTUITestGit(t, "", "init", "-b", "main", nestedMainPath)
-	runTUITestGit(t, nestedMainPath, "config", "user.name", "Test User")
-	runTUITestGit(t, nestedMainPath, "config", "user.email", "test@example.com")
-	runTUITestGit(t, nestedMainPath, "commit", "--allow-empty", "-m", "Initial commit")
-	runTUITestGit(
+	cmdtest.Git(t, "", "init", "-b", "main", nestedMainPath)
+	cmdtest.Git(t, nestedMainPath, "config", "user.name", "Test User")
+	cmdtest.Git(t, nestedMainPath, "config", "user.email", "test@example.com")
+	cmdtest.Git(t, nestedMainPath, "commit", "--allow-empty", "-m", "Initial commit")
+	cmdtest.Git(
 		t,
 		nestedMainPath,
 		"remote",
@@ -554,12 +556,12 @@ func newTUIBareContainerRepo(t *testing.T) (string, string) {
 func newTUIBareContainerRepoAt(t *testing.T, containerPath string) string {
 	t.Helper()
 
-	seedPath := newTUITestRepo(t)
+	seedPath := cmdtest.NewRepo(t)
 	barePath := filepath.Join(containerPath, ".bare")
 	mainPath := filepath.Join(containerPath, "main")
 	require.NoError(t, os.MkdirAll(containerPath, 0755))
-	runTUITestGit(t, "", "clone", "--bare", seedPath, barePath)
-	runTUITestGit(
+	cmdtest.Git(t, "", "clone", "--bare", seedPath, barePath)
+	cmdtest.Git(
 		t,
 		barePath,
 		"remote",
@@ -567,7 +569,7 @@ func newTUIBareContainerRepoAt(t *testing.T, containerPath string) string {
 		"origin",
 		"git@github.com:acme/widget.git",
 	)
-	runTUITestGit(t, barePath, "worktree", "add", mainPath, "main")
+	cmdtest.Git(t, barePath, "worktree", "add", mainPath, "main")
 	return mainPath
 }
 
@@ -693,7 +695,7 @@ func TestRunProjectsRemoveJSONReportsMissingProject(t *testing.T) {
 	var exitErr interface{ ExitCode() int }
 	require.ErrorAs(t, err, &exitErr)
 	assert.Equal(t, 2, exitErr.ExitCode())
-	var response jsonErrorEnvelope
+	var response cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &response))
 	assert.Equal(t, service.Code("project_not_found"), response.Error.Code)
 	assert.False(t, response.Error.Retryable)
@@ -765,10 +767,10 @@ func TestProjectsAddArgumentValidationUsesStructuredErrors(t *testing.T) {
 
 	err := projectsExactArgs(1)(cmd, nil)
 
-	var exitErr *commandFailure
+	var exitErr *cli.Failure
 	require.ErrorAs(t, err, &exitErr)
 	assert.Equal(t, 2, exitErr.ExitCode())
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.Code("invalid_repository"), envelope.Error.Code)
 	assert.Contains(t, stderr.String(), "invalid_repository")
@@ -800,7 +802,7 @@ func TestProjectsAddUnknownFlagBeforeJSONUsesStructuredError(t *testing.T) {
 	var exitErr *exec.ExitError
 	require.ErrorAs(t, err, &exitErr)
 	assert.Equal(t, 2, exitErr.ExitCode())
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.Code("invalid_repository"), envelope.Error.Code)
 	assert.Contains(t, stderr.String(), "invalid_repository")
@@ -831,7 +833,7 @@ func TestProjectsConfigInitializationFailureUsesJSONContract(t *testing.T) {
 	var exitErr *exec.ExitError
 	require.ErrorAs(t, err, &exitErr)
 	assert.Equal(t, 1, exitErr.ExitCode())
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.Code("registration_failed"), envelope.Error.Code)
 	assert.Contains(t, stderr.String(), "registration_failed")

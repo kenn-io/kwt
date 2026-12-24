@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 )
 
 var branchesJSON bool
@@ -27,7 +28,7 @@ func init() {
 }
 
 func runBranches(cmd *cobra.Command, _ []string) error {
-	ctx, err := NewGitCommandContext()
+	ctx, err := cli.NewGitCommandContext()
 	if err != nil {
 		return err
 	}

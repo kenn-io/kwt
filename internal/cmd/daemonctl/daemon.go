@@ -1,4 +1,4 @@
-package cmd
+package daemonctl
 
 import (
 	"context"
@@ -8,18 +8,19 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
 )
 
-type daemonController interface {
+type Controller interface {
 	Status(context.Context) (kwtdaemon.Observation, error)
 	Start(context.Context) (kwtdaemon.Observation, error)
 	Stop(context.Context) error
 	Restart(context.Context) (kwtdaemon.Observation, error)
 }
 
-var newDaemonController = func() (daemonController, error) {
+var NewController = func() (Controller, error) {
 	home, err := config.CanonicalHome()
 	if err != nil {
 		return nil, err
@@ -28,7 +29,7 @@ var newDaemonController = func() (daemonController, error) {
 	if err != nil {
 		return nil, err
 	}
-	build := currentBuildInfo()
+	build := cli.CurrentBuildInfo()
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -51,28 +52,28 @@ var daemonCmd = &cobra.Command{
 	Use:               "daemon",
 	Short:             "Manage the local kwt daemon",
 	Args:              cobra.NoArgs,
-	PersistentPreRunE: globalOnlyPreRun,
+	PersistentPreRunE: cli.GlobalOnlyPreRun,
 }
 
 var daemonStartCmd = &cobra.Command{
 	Use:   "start",
 	Short: "Start the local kwt daemon",
 	Args:  cobra.NoArgs,
-	RunE:  withGracefulSignals(runDaemonStart),
+	RunE:  cli.WithGracefulSignals(runDaemonStart),
 }
 
 var daemonStopCmd = &cobra.Command{
 	Use:   "stop",
 	Short: "Stop the local kwt daemon",
 	Args:  cobra.NoArgs,
-	RunE:  withGracefulSignals(runDaemonStop),
+	RunE:  cli.WithGracefulSignals(runDaemonStop),
 }
 
 var daemonRestartCmd = &cobra.Command{
 	Use:   "restart",
 	Short: "Restart the local kwt daemon",
 	Args:  cobra.NoArgs,
-	RunE:  withGracefulSignals(runDaemonRestart),
+	RunE:  cli.WithGracefulSignals(runDaemonRestart),
 }
 
 var daemonStatusJSON bool
@@ -85,7 +86,7 @@ var daemonStatusCmd = &cobra.Command{
 }
 
 func init() {
-	rootCmd.AddCommand(daemonCmd)
+
 	daemonCmd.AddCommand(
 		daemonStartCmd,
 		daemonStopCmd,
@@ -96,7 +97,7 @@ func init() {
 }
 
 func runDaemonStart(cmd *cobra.Command, _ []string) error {
-	controller, err := newDaemonController()
+	controller, err := NewController()
 	if err != nil {
 		return err
 	}
@@ -108,7 +109,7 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 }
 
 func runDaemonStop(cmd *cobra.Command, _ []string) error {
-	controller, err := newDaemonController()
+	controller, err := NewController()
 	if err != nil {
 		return err
 	}
@@ -116,7 +117,7 @@ func runDaemonStop(cmd *cobra.Command, _ []string) error {
 }
 
 func runDaemonRestart(cmd *cobra.Command, _ []string) error {
-	controller, err := newDaemonController()
+	controller, err := NewController()
 	if err != nil {
 		return err
 	}
@@ -128,7 +129,7 @@ func runDaemonRestart(cmd *cobra.Command, _ []string) error {
 }
 
 func runDaemonStatus(cmd *cobra.Command, _ []string) error {
-	controller, err := newDaemonController()
+	controller, err := NewController()
 	if err != nil {
 		return err
 	}

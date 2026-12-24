@@ -9,6 +9,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/tmux"
@@ -21,7 +23,7 @@ var tuiCmd = &cobra.Command{
 	Short: "Open the cross-repo worktree dashboard",
 	// Isolation: tui must not merge the caller's cwd .kwt.toml. The dashboard
 	// is global, and target repo layout defaults are read separately at attach.
-	PersistentPreRunE: func(cmd *cobra.Command, args []string) error { return requireConfigInitialization() },
+	PersistentPreRunE: func(cmd *cobra.Command, args []string) error { return cli.RequireConfig() },
 	RunE:              runTUI,
 }
 
@@ -30,7 +32,7 @@ func init() {
 }
 
 func runTUI(cmd *cobra.Command, args []string) error {
-	if !stdinIsTerminal() || !stdoutIsTerminal() {
+	if !cli.StdinIsTerminal() || !cli.StdoutIsTerminal() {
 		return fmt.Errorf("kwt tui requires an interactive terminal")
 	}
 
@@ -53,7 +55,7 @@ func runTUI(cmd *cobra.Command, args []string) error {
 	}
 
 	backend := newTUIBackend(cfg)
-	backend.queryInventory = queryCLIInventory
+	backend.queryInventory = daemonctl.QueryInventory
 	backend.stderr = os.Stderr
 	model := newTUIModel(cmd.Context(), backend)
 	final, err := tea.NewProgram(model).Run()
@@ -65,7 +67,7 @@ func runTUI(cmd *cobra.Command, args []string) error {
 	if !ok {
 		return nil
 	}
-	return executeTUIHandoff(commandContext(cmd), backend, finalModel.Handoff())
+	return executeTUIHandoff(cli.Context(cmd), backend, finalModel.Handoff())
 }
 
 func newTUIModel(ctx context.Context, backend *tuiBackend) dashboard.Model {
@@ -89,7 +91,7 @@ func executeTUIHandoff(ctx context.Context, backend *tuiBackend, handoff dashboa
 		}
 		return backend.AttachOutsideTmux(ctx, handoff.Row, handoff.LayoutName)
 	case dashboard.HandoffShell:
-		return LaunchShell(ctx, rowPathForHandoff(handoff.Row), backend.protectedNames)
+		return cli.LaunchShell(ctx, rowPathForHandoff(handoff.Row), backend.protectedNames)
 	default:
 		return nil
 	}

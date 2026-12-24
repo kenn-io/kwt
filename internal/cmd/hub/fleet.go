@@ -1,4 +1,4 @@
-package cmd
+package hub
 
 import (
 	"bytes"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/fleet"
 	"go.kenn.io/kwt/pkg/models"
@@ -21,25 +22,25 @@ import (
 
 const syncServiceName = "kwt-sync"
 
-type fleetHubClient interface {
+type Client interface {
 	Publish(context.Context, fleet.Manifest) error
 	State(context.Context, string) (fleet.FleetState, string, bool, error)
 	Forget(context.Context, string) error
 }
 
 var (
-	loadFleetConfig         = config.Load
-	newFleetManifestBuilder = func() fleet.ManifestBuildProvider {
+	LoadConfig         = config.Load
+	NewManifestBuilder = func() fleet.ManifestBuildProvider {
 		return fleet.NewManifestBuilder(fleet.ManifestBuilderOptions{MachineID: fleet.MachineID})
 	}
-	publishFleetBestEffort = func(ctx context.Context, cfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
+	PublishBestEffort = func(ctx context.Context, cfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
 		return fleet.PublishBestEffort(ctx, cfg, builder, warn)
 	}
-	publishFleetBestEffortForCommand = defaultPublishFleetBestEffortForCommand
-	newFleetClientFromConfig         = defaultNewFleetClientFromConfig
-	serveFleetHub                    = defaultServeFleetHub
-	fleetNow                         = time.Now
-	fleetHostname                    = os.Hostname
+	PublishForCommand = defaultPublishFleetBestEffortForCommand
+	NewClient         = defaultNewFleetClientFromConfig
+	serveFleetHub     = defaultServeFleetHub
+	fleetNow          = time.Now
+	fleetHostname     = os.Hostname
 )
 
 var syncCmd = &cobra.Command{
@@ -77,12 +78,12 @@ var syncForgetCmd = &cobra.Command{
 }
 
 func init() {
-	rootCmd.AddCommand(syncCmd)
+
 	syncCmd.AddCommand(syncServeCmd, syncPublishCmd, syncStatusCmd, syncForgetCmd)
 }
 
 func runFleetServe(cmd *cobra.Command, args []string) error {
-	cfg, err := loadFleetConfig()
+	cfg, err := LoadConfig()
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
@@ -93,7 +94,7 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 }
 
 func runFleetPublish(cmd *cobra.Command, args []string) error {
-	cfg, err := loadFleetConfig()
+	cfg, err := LoadConfig()
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
@@ -101,11 +102,11 @@ func runFleetPublish(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	client, err := newFleetClientFromConfig(cfg)
+	client, err := NewClient(cfg)
 	if err != nil {
 		return err
 	}
-	builder := newFleetManifestBuilder()
+	builder := NewManifestBuilder()
 	if builder == nil {
 		return errors.New("sync manifest builder is not configured")
 	}
@@ -120,7 +121,7 @@ func runFleetPublish(cmd *cobra.Command, args []string) error {
 }
 
 func runFleetStatus(cmd *cobra.Command, args []string) error {
-	cfg, err := loadFleetConfig()
+	cfg, err := LoadConfig()
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
@@ -128,9 +129,9 @@ func runFleetStatus(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	publishFleetBestEffortForCommand(cmd, cfg)
+	PublishForCommand(cmd, cfg)
 
-	client, err := newFleetClientFromConfig(cfg)
+	client, err := NewClient(cfg)
 	if err != nil {
 		return err
 	}
@@ -141,7 +142,7 @@ func runFleetStatus(cmd *cobra.Command, args []string) error {
 	if notModified {
 		return nil
 	}
-	currentHost, err := currentFleetHostID(cfg)
+	currentHost, err := CurrentHostID(cfg)
 	if err != nil {
 		return err
 	}
@@ -153,14 +154,14 @@ func runFleetStatus(cmd *cobra.Command, args []string) error {
 }
 
 func runFleetForget(cmd *cobra.Command, args []string) error {
-	cfg, err := loadFleetConfig()
+	cfg, err := LoadConfig()
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 	if err := requireFleetEnabled(cfg); err != nil {
 		return err
 	}
-	client, err := newFleetClientFromConfig(cfg)
+	client, err := NewClient(cfg)
 	if err != nil {
 		return err
 	}
@@ -186,13 +187,13 @@ func defaultPublishFleetBestEffortForCommand(cmd *cobra.Command, cfg *models.Con
 	if cfg == nil || !cfg.Fleet.Enabled {
 		return
 	}
-	builder := newFleetManifestBuilder()
+	builder := NewManifestBuilder()
 	ctx := cmd.Context()
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	var publishWarning bytes.Buffer
-	if publishErr := publishFleetBestEffort(ctx, cfg, builder, &publishWarning); publishErr != nil {
+	if publishErr := PublishBestEffort(ctx, cfg, builder, &publishWarning); publishErr != nil {
 		_, _ = fmt.Fprintf(&publishWarning, "warning: sync publish failed: %v\n", publishErr)
 	}
 	if publishWarning.Len() > 0 {
@@ -200,7 +201,7 @@ func defaultPublishFleetBestEffortForCommand(cmd *cobra.Command, cfg *models.Con
 	}
 }
 
-func defaultNewFleetClientFromConfig(cfg *models.Config) (fleetHubClient, error) {
+func defaultNewFleetClientFromConfig(cfg *models.Config) (Client, error) {
 	if cfg == nil {
 		return nil, errors.New("sync config is not loaded")
 	}
@@ -218,7 +219,7 @@ func defaultNewFleetClientFromConfig(cfg *models.Config) (fleetHubClient, error)
 	return fleet.NewClient(fleet.ClientOptions{HubURL: hubURL, Token: token}), nil
 }
 
-func currentFleetHostID(cfg *models.Config) (string, error) {
+func CurrentHostID(cfg *models.Config) (string, error) {
 	if cfg != nil {
 		if hostID := strings.TrimSpace(cfg.Fleet.HostID); hostID != "" {
 			return fleet.NormalizeHostID(hostID)
@@ -258,7 +259,7 @@ func defaultServeFleetHub(ctx context.Context, cfg *models.Config) error {
 	}
 	defer func() { _ = listener.Close() }()
 
-	record := daemon.NewRuntimeRecord(syncServiceName, version, endpoint)
+	record := daemon.NewRuntimeRecord(syncServiceName, cli.Version, endpoint)
 	record.Address = endpoint.ConfigAddress()
 	runtimePath, err := runtimeStore.Write(record)
 	if err != nil {
@@ -280,7 +281,7 @@ func defaultServeFleetHub(ctx context.Context, cfg *models.Config) error {
 		Store:   fleet.NewFileStore(storePath),
 		Token:   token,
 		Service: syncServiceName,
-		Version: version,
+		Version: cli.Version,
 	})
 	if err := http.Serve(listener, server); err != nil {
 		if ctx.Err() != nil && errors.Is(err, net.ErrClosed) {

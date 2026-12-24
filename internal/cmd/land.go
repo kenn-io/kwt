@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/status"
@@ -19,8 +20,8 @@ uncommitted source files, and target changes that overlap the incoming paths.
 The result is a snapshot. Run Git separately to perform the merge.
 Requires Git 2.31 or newer.`,
 	Example:           "  kwt land --check ../feature --into . --json",
-	PersistentPreRunE: globalOnlyPreRun,
-	RunE:              withGracefulSignals(runLand),
+	PersistentPreRunE: cli.GlobalOnlyPreRun,
+	RunE:              cli.WithGracefulSignals(runLand),
 }
 
 func init() {
@@ -30,9 +31,9 @@ func init() {
 	flags.String("into", "", "Path to the target worktree (required)")
 	flags.Bool("json", false, "Output a JSON snapshot (required)")
 	landCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		return writeCommandFailure(cmd, service.Descriptor{
+		return cli.WriteFailure(cmd, service.Descriptor{
 			Code: service.InvalidRequest, Message: err.Error(),
-		}, 2, inspectionJSONRequested(false), "land")
+		}, 2, cli.JSONRequested(false), "land")
 	})
 }
 
@@ -45,7 +46,7 @@ func runLand(cmd *cobra.Command, args []string) error {
 		if !check {
 			message = "land only checks; run git merge --ff-only yourself"
 		}
-		return writeCommandFailure(cmd, service.Descriptor{Code: service.InvalidRequest, Message: message}, 2, asJSON, "land")
+		return cli.WriteFailure(cmd, service.Descriptor{Code: service.InvalidRequest, Message: message}, 2, asJSON, "land")
 	}
 	source, err := filepath.Abs(args[0])
 	if err != nil {
@@ -57,9 +58,9 @@ func runLand(cmd *cobra.Command, args []string) error {
 	}
 	snapshot, err := config.LoadGlobalSnapshot()
 	if err != nil {
-		return writeCommandFailure(cmd, service.Descriptor{Code: service.InspectionFailed, Message: "failed to read global configuration"}, 1, true, "land")
+		return cli.WriteFailure(cmd, service.Descriptor{Code: service.InspectionFailed, Message: "failed to read global configuration"}, 1, true, "land")
 	}
-	result, err := status.CheckLand(commandContext(cmd), source, target, credentials.ProtectedNames(snapshot.Config))
+	result, err := status.CheckLand(cli.Context(cmd), source, target, credentials.ProtectedNames(snapshot.Config))
 	if err != nil {
 		return writeInspectionFailure(cmd, err, true, "land")
 	}

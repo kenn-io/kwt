@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/hub"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/duration"
@@ -95,7 +97,7 @@ the checkout and explicitly open it. Opening does not run repository setup.`,
   # Create worktree expiring in 1 hour
   kwt add --expires 1h hotfix/quick-test`,
 	RunE:              runAdd,
-	ValidArgsFunction: getBranchCompletions,
+	ValidArgsFunction: cli.BranchCompletions,
 }
 
 func init() {
@@ -128,7 +130,7 @@ func init() {
 	)
 	if err := addCmd.RegisterFlagCompletionFunc(
 		"from",
-		getRemoteBranchCompletions,
+		cli.RemoteBranchCompletions,
 	); err != nil {
 		panic(err)
 	}
@@ -142,9 +144,9 @@ func runAdd(cmd *cobra.Command, args []string) error {
 	if commandContext == nil {
 		commandContext = context.Background()
 	}
-	return ExecuteWithArgs(true, func(ctx *CommandContext, cmd *cobra.Command, args []string) error {
-		hasExpectedRepository := commandFlagChanged(cmd, "expected-repository")
-		hasExpectedRegistration := commandFlagChanged(cmd, "expected-registration")
+	return cli.ExecuteWithArgs(true, func(ctx *cli.CommandContext, cmd *cobra.Command, args []string) error {
+		hasExpectedRepository := cli.FlagChanged(cmd, "expected-repository")
+		hasExpectedRegistration := cli.FlagChanged(cmd, "expected-registration")
 		guardedAdd := hasExpectedRepository || hasExpectedRegistration
 		if hasExpectedRepository != hasExpectedRegistration ||
 			(guardedAdd && (addExpectedRepository == "" || addExpectedRegistration == "")) {
@@ -199,7 +201,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 
 			selectedBranch, err := ctx.GetFinder().SelectBranch(branches)
 			if err != nil {
-				return pickerError("branch", err, "Run 'kwt branches' and pass a branch name instead of -i.")
+				return cli.PickerError("branch", err, "Run 'kwt branches' and pass a branch name instead of -i.")
 			}
 
 			branch = selectedBranch.Name
@@ -363,7 +365,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			if unreviewedSource {
 				_, _ = fmt.Fprintln(os.Stdout, existingBranchReviewMessage())
 			}
-			publishFleetBestEffortForCommand(cmd, ctx.Config)
+			hub.PublishForCommand(cmd, ctx.Config)
 			if launch {
 				projects := []models.Project(nil)
 				if guard.claim != nil {
@@ -509,7 +511,7 @@ func shouldLaunch(autoLaunch, layoutFlagPassed, noLaunch bool) (bool, error) {
 // worktree: a missing tmux binary, invalid layouts config, an unknown
 // --layout/--select-layout pick, or a repository identity failure is caught
 // here rather than after a worktree already exists.
-func prepareLaunch(ctx *CommandContext) (models.Layout, *url.RepositoryInfo, error) {
+func prepareLaunch(ctx *cli.CommandContext) (models.Layout, *url.RepositoryInfo, error) {
 	runtimeCommand := "tmux"
 	if ctx.Config.Workspace.UsesCore() {
 		runtimeCommand = "hc"

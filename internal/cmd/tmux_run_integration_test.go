@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/tmux"
 )
 
@@ -63,7 +64,7 @@ func TestTmuxRunAutoCleanupUsesPaneServer(t *testing.T) {
 	tmuxRunContext = "integration"
 	tmuxRunIdentifier = ""
 	tmuxRunWorktree = ""
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	// tmux would expand "#S" in the folder and in the name derived from it.
 	workingDir := filepath.Join(t.TempDir(), "Team #Sales")
 	require.NoError(t, os.Mkdir(workingDir, 0755))

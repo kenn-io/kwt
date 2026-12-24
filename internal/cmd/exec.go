@@ -14,12 +14,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
-	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/utils"
-	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -84,10 +83,10 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 		}
 
 		if len(args) == 1 && args[0] == "--relative" {
-			return getWorktreeCompletions(cmd, nil, toComplete)
+			return cli.WorktreeCompletions(cmd, nil, toComplete)
 		}
 		if len(args) == 0 || (len(args) == 1 && !strings.HasPrefix(args[0], "-")) {
-			return getWorktreeCompletions(cmd, args, toComplete)
+			return cli.WorktreeCompletions(cmd, args, toComplete)
 		}
 
 		return nil, cobra.ShellCompDirectiveNoFileComp
@@ -221,7 +220,7 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 	if result.temp && (result.pattern != "" || result.global || result.stay || result.relative) {
 		return nil, fmt.Errorf("--temp cannot be combined with a pattern, --global, --stay or --relative")
 	}
-	if err := maximumOneSelector(cmd, selectors); err != nil {
+	if err := cli.MaximumOneSelector(cmd, selectors); err != nil {
 		return nil, err
 	}
 	if !result.temp && (result.rev != "" || result.keep) {
@@ -252,17 +251,17 @@ func runExec(cmd *cobra.Command, args []string) error {
 	}
 
 	if parsedArgs.temp {
-		return reportChild(cmd, runExecTemp(commandContext(cmd), parsedArgs))
+		return reportChild(cmd, runExecTemp(cli.Context(cmd), parsedArgs))
 	}
-	if err := requireConfigInitialization(); err != nil {
+	if err := cli.RequireConfig(); err != nil {
 		return err
 	}
 	if parsedArgs.on != "" {
-		return withGracefulSignals(func(cmd *cobra.Command, _ []string) error {
+		return cli.WithGracefulSignals(func(cmd *cobra.Command, _ []string) error {
 			return runExecOn(cmd, parsedArgs)
 		})(cmd, args)
 	}
-	if err := mergeCwdLocal(); err != nil {
+	if err := cli.MergeCwdLocal(); err != nil {
 		return err
 	}
 
@@ -275,11 +274,11 @@ func runExec(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	target, err := selectExecWorktree(commandContext(cmd), cfg, parsedArgs.pattern, parsedArgs.global)
+	target, err := cli.SelectWorktree(cli.Context(cmd), cfg, parsedArgs.pattern, parsedArgs.global)
 	if err != nil {
 		return err
 	}
-	err = executeInWorktree(commandContext(cmd), target, parsedArgs, credentials.ProtectedNames(cfg))
+	err = executeInWorktree(cli.Context(cmd), target, parsedArgs, credentials.ProtectedNames(cfg))
 	if parsedArgs.stay {
 		// The interrupt ended the command, not the shell opened after it.
 		return silenceChildFailure(cmd, err)
@@ -292,8 +291,8 @@ func runExec(cmd *cobra.Command, args []string) error {
 // by the interrupt: only then does a shell stop its loop or script.
 func reportChild(cmd *cobra.Command, err error) error {
 	err = silenceChildFailure(cmd, err)
-	interrupted, ok := errors.AsType[*signalExitError](err)
-	if !ok || interrupted.code != 128+int(syscall.SIGINT) || signal.Ignored(os.Interrupt) {
+	interrupted, ok := errors.AsType[*cli.SignalExitError](err)
+	if !ok || interrupted.Code != 128+int(syscall.SIGINT) || signal.Ignored(os.Interrupt) {
 		return err
 	}
 	if !cmd.SilenceErrors {
@@ -314,67 +313,10 @@ func silenceChildFailure(cmd *cobra.Command, err error) error {
 	switch err := err.(type) {
 	case *exec.ExitError:
 		cmd.SilenceErrors = true
-	case *signalExitError:
-		cmd.SilenceErrors = err.cause != nil
+	case *cli.SignalExitError:
+		cmd.SilenceErrors = err.Cause != nil
 	}
 	return err
-}
-
-func selectExecWorktree(ctx context.Context, cfg *models.Config, pattern string, global bool) (*models.Worktree, error) {
-	if global {
-		return selectGlobalExecWorktree(ctx, cfg, pattern)
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return selectGlobalExecWorktree(ctx, cfg, pattern)
-	}
-	g := git.NewWithContext(ctx, cwd)
-	wm := worktree.New(g, cfg)
-	var matches []models.Worktree
-	if pattern == "" {
-		matches, err = wm.ListContext(ctx)
-	} else {
-		matches, err = wm.FindWorktrees(ctx, pattern)
-	}
-	if err != nil {
-		if outsideRepository(ctx, g, cwd) {
-			return selectGlobalExecWorktree(ctx, cfg, pattern)
-		}
-		return nil, err
-	}
-	if len(matches) == 0 {
-		if pattern == "" {
-			return nil, fmt.Errorf("no worktrees found")
-		}
-		return nil, fmt.Errorf("no worktree found matching pattern: %s", pattern)
-	}
-	if len(matches) == 1 {
-		return &matches[0], nil
-	}
-	return chooseWorktree(CreateFinder(g, cfg), pattern, matches)
-}
-
-func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern string) (*models.Worktree, error) {
-	entries, err := discovery.DiscoverGlobalWorktreesContext(ctx, cfg.Worktree.BaseDir, cfg.Projects)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(entries) == 0 {
-		return nil, fmt.Errorf("no worktrees found across all repositories")
-	}
-
-	if pattern != "" {
-		entries = discovery.FilterGlobalWorktrees(entries, pattern)
-		if len(entries) == 0 {
-			return nil, fmt.Errorf("no worktree matches pattern: %s", pattern)
-		}
-		if len(entries) == 1 {
-			selected := entries[0].Model()
-			return &selected, nil
-		}
-	}
-	return chooseWorktree(CreateGlobalFinder(cfg), pattern, discovery.ConvertToWorktreeModels(entries, true))
 }
 
 // execDirectory returns where a command for target starts. With relative, that
@@ -479,8 +421,8 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 	}
 	cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 	cmd.Dir = dir
-	cmd.Env = checkoutEnvironment(protectedNames)
-	cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
+	cmd.Env = cli.CheckoutEnvironment(protectedNames)
+	cmd.Env = cli.UpdateEnvVar(cmd.Env, "PWD", dir)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -496,8 +438,8 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 		if dirErr != nil {
 			return errors.Join(err, dirErr)
 		}
-		shell := shellCommand(ctx, dir, protectedNames)
-		shell.Env = updateEnvVar(shell.Env, "PWD", dir)
+		shell := cli.ShellCommand(ctx, dir, protectedNames)
+		shell.Env = cli.UpdateEnvVar(shell.Env, "PWD", dir)
 		// Run the shell regardless of the original command's exit status
 		_ = shell.Run()
 	}

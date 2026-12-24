@@ -1,7 +1,8 @@
-package cmd
+package daemonctl
 
 import (
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
 )
@@ -19,7 +20,7 @@ var loadServeOptions = func() (kwtdaemon.ServeOptions, error) {
 	if err != nil {
 		return kwtdaemon.ServeOptions{}, err
 	}
-	build := currentBuildInfo()
+	build := cli.CurrentBuildInfo()
 	return kwtdaemon.ServeOptions{
 		Home: home,
 		Build: kwtdaemon.Build{
@@ -35,12 +36,12 @@ var serveCmd = &cobra.Command{
 	Use:               "serve",
 	Short:             "Run the kwt service host in the foreground",
 	Args:              cobra.NoArgs,
-	PersistentPreRunE: globalOnlyPreRun,
-	RunE:              withGracefulSignals(runServe),
+	PersistentPreRunE: cli.GlobalOnlyPreRun,
+	RunE:              cli.WithGracefulSignals(runServe),
 }
 
 func init() {
-	rootCmd.AddCommand(serveCmd)
+
 	serveCmd.Flags().BoolVar(&serveDaemonChild, "daemon-child", false, "")
 	serveFlagErr = serveCmd.Flags().MarkHidden("daemon-child")
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/ui"
 )
@@ -48,7 +49,7 @@ Configuration keys follow a dot notation format (e.g., worktree.basedir).`,
 	// other commands refuse to load.
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 	RunE:              runConfigSet,
-	ValidArgsFunction: getConfigKeyCompletions,
+	ValidArgsFunction: configKeyCompletions,
 }
 
 // configGetCmd represents the config get command.
@@ -63,7 +64,7 @@ var configGetCmd = &cobra.Command{
   kwt config get naming.template`,
 	Args:              cobra.ExactArgs(1),
 	RunE:              runConfigGet,
-	ValidArgsFunction: getConfigKeyCompletions,
+	ValidArgsFunction: configKeyCompletions,
 }
 
 var configSetLocal bool
@@ -87,7 +88,7 @@ current checkout, or to the current directory outside a checkout.`,
   # Trust a workspace's .kwt.toml without the review prompt
   kwt config trust ~/notes --yes`,
 	Args:              cobra.MaximumNArgs(1),
-	PersistentPreRunE: globalOnlyPreRun,
+	PersistentPreRunE: cli.GlobalOnlyPreRun,
 	RunE:              runConfigTrust,
 }
 
@@ -212,4 +213,38 @@ func runConfigTrust(cmd *cobra.Command, args []string) error {
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "trusted the current .kwt.toml in %s\n", path)
 	return nil
+}
+
+// configKeyCompletions returns config key names for shell completion
+func configKeyCompletions(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+
+	keys := []struct {
+		name string
+		desc string
+	}{
+		{"worktree.basedir", "Base directory for worktrees"},
+		{"worktree.auto_mkdir", "Automatically create directories"},
+		{"finder.preview", "Enable preview window"},
+		{"naming.template", "Directory name template"},
+		{"ui.icons", "Enable icon display"},
+		{"ui.tilde_home", "Display home directory as ~"},
+		{"cd.launch_shell", "Launch new shell on cd (default: true)"},
+		{"agents.codex", "Codex agent command used by layouts"},
+		{"agents.claude", "Claude agent command used by layouts"},
+		{"agents.roborev", "Roborev command used by layouts"},
+		{"layouts.default", "Default workspace layout preset; unset or 'none' means a blank session"},
+		{"layouts.auto_launch_on_add", "Launch a tmux workspace on 'kwt add' (default: true)"},
+	}
+
+	var completions []string
+	for _, key := range keys {
+		if strings.HasPrefix(key.name, toComplete) {
+			completions = append(completions, fmt.Sprintf("%s\t%s", key.name, key.desc))
+		}
+	}
+
+	return completions, cobra.ShellCompDirectiveNoFileComp
 }
