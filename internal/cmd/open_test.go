@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
+	"go.kenn.io/kwt/internal/cmd/remote"
 	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/cmd/safeguard/safeguardtest"
 	"go.kenn.io/kwt/internal/config"
@@ -1811,7 +1812,7 @@ func TestOpenStartSessionRecordsReviewAndReportsFailure(t *testing.T) {
 	require.NoError(t, openSelectedWorktree(t.Context(), &cli.CommandContext{Config: &models.Config{}}, entry, nil, true, false))
 	snapshot, err := config.LoadGlobalSnapshot()
 	require.NoError(t, err)
-	_, err = resolveExecOnTarget(t.Context(), snapshot, "widget", "feature")
+	_, err = remote.ResolveExecTarget(t.Context(), snapshot, "widget", "feature")
 	require.NoError(t, err)
 	completions, _ := cli.GlobalWorktreeCompletions(nil, nil, "")
 	require.Contains(t, completions, "github.com/acme/widget:feature\tPath: "+checkout)
@@ -1832,7 +1833,7 @@ func TestFailedOpenDoesNotAuthorizeRemoteExec(t *testing.T) {
 	require.Error(t, openSelectedWorktree(t.Context(), &cli.CommandContext{Config: &models.Config{}}, entry, nil, true, false))
 	snapshot, err := config.LoadGlobalSnapshot()
 	require.NoError(t, err)
-	_, err = resolveExecOnTarget(t.Context(), snapshot, "widget", "feature")
+	_, err = remote.ResolveExecTarget(t.Context(), snapshot, "widget", "feature")
 	require.ErrorContains(t, err, "unreviewed")
 }
 
@@ -1855,7 +1856,7 @@ func TestOpenLegacyRegistryEntryStillAttaches(t *testing.T) {
 	require.True(t, runner.attached)
 	snapshot, err := config.LoadGlobalSnapshot()
 	require.NoError(t, err)
-	_, err = resolveExecOnTarget(t.Context(), snapshot, "widget", "feature")
+	_, err = remote.ResolveExecTarget(t.Context(), snapshot, "widget", "feature")
 	require.ErrorContains(t, err, "missing registry generation")
 	reg, err = registry.New()
 	require.NoError(t, err)

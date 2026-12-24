@@ -1,4 +1,4 @@
-package cmd
+package remote
 
 import (
 	"context"
@@ -94,7 +94,7 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 }
 
 func init() {
-	rootCmd.AddCommand(execCmd)
+
 	execCmd.Flags().String("host-key-policy", "strict", "SSH host key policy with --on: strict or review")
 	execCmd.Flags().String("on", "", "Run in an existing reviewed checkout on this SSH host")
 	execCmd.Flags().Bool("relative", false, "Run from the matching subdirectory of the selected worktree")
