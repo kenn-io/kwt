@@ -380,8 +380,9 @@ func (m *Manager) FindWorktrees(ctx context.Context, pattern string) ([]models.W
 func (m *Manager) MatchRemovalWorktrees(worktrees []models.Worktree, pattern string) ([]models.Worktree, error) {
 	var matches []models.Worktree
 	exact := false
+	upperPattern := strings.ToUpper(pattern)
 	for _, wt := range worktrees {
-		if strings.ToUpper(wt.Branch) == strings.ToUpper(pattern) {
+		if strings.ToUpper(wt.Branch) == upperPattern {
 			matches = append(matches, wt)
 			exact = exact || wt.Branch == pattern || wt.Branch == "HEAD"
 		}
