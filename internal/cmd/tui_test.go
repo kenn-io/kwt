@@ -2253,7 +2253,7 @@ func useInProcessTUIRemoval(t *testing.T, backend *tuiBackend) {
 	}
 	backend.removeWorktree = kwt.NewRemovalService(
 		kwt.RemovalServiceOptions{
-			Home: home, ProcessGuard: allowTestRemovalProcesses,
+			Home: home, ProcessGuard: cmdtest.AllowProcesses,
 		},
 	).Remove
 }
@@ -4248,7 +4248,7 @@ func TestTUIWorktreeAttachCannotRaceGuardedRemoval(t *testing.T) {
 	go func() {
 		_, removeErr := lifecycle.NewRemovalService(lifecycle.RemovalServiceOptions{
 			Home: home, SessionGuard: removalGuard,
-			ProcessGuard: allowTestRemovalProcesses,
+			ProcessGuard: cmdtest.AllowProcesses,
 		}).Remove(t.Context(), lifecycle.RemovalRequest{
 			RepositoryPath: repoPath,
 			Path:           worktreePath, ExpectedGeneration: generation,

@@ -1,4 +1,4 @@
-package cmd
+package maintain
 
 import (
 	"encoding/json"
@@ -80,7 +80,7 @@ var projectsRemoveCmd = &cobra.Command{
 }
 
 func init() {
-	rootCmd.AddCommand(projectsCmd)
+
 	projectsCmd.Flags().BoolVar(&projectsJSON, "json", false, "Output in JSON format")
 	projectsAddCmd.Flags().BoolVar(&projectsAddJSON, "json", false, "Output a machine-readable result")
 	projectsRemoveCmd.Flags().BoolVar(&projectsRemoveJSON, "json", false, "Output a machine-readable result")
