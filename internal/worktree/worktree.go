@@ -381,7 +381,7 @@ func (m *Manager) MatchRemovalWorktrees(worktrees []models.Worktree, pattern str
 	var matches []models.Worktree
 	exact := false
 	for _, wt := range worktrees {
-		if strings.EqualFold(wt.Branch, pattern) {
+		if strings.ToUpper(wt.Branch) == strings.ToUpper(pattern) {
 			matches = append(matches, wt)
 			exact = exact || wt.Branch == pattern || wt.Branch == "HEAD"
 		}

@@ -662,6 +662,7 @@ func TestMatchRemovalWorktrees(t *testing.T) {
 	const decomposed = "cre\u0300me"
 	first := models.Worktree{Branch: composed}
 	second := models.Worktree{Branch: decomposed}
+	angstroms := []models.Worktree{{Branch: "\u00c5"}, {Branch: "\u212b"}}
 	defaults := []models.Worktree{
 		{Path: "/path/to/feature-test", Branch: "feature/test"},
 		{Path: "/path/to/main", Branch: "main"},
@@ -684,6 +685,8 @@ func TestMatchRemovalWorktrees(t *testing.T) {
 		{"decomposed branch", composed, []models.Worktree{second}, []string{decomposed}},
 		{"exact composed", composed, []models.Worktree{first, second}, []string{composed}},
 		{"exact decomposed", decomposed, []models.Worktree{first, second}, []string{decomposed}},
+		{"exact A with ring", "\u00c5", angstroms, []string{"\u00c5"}},
+		{"exact angstrom sign", "\u212b", angstroms, []string{"\u212b"}},
 		{"case folded", "CRE\u0300ME", []models.Worktree{first, second}, []string{decomposed}},
 		{"substring", "CRÈ", []models.Worktree{{Branch: "topic/" + decomposed}}, nil},
 		{"case siblings", "fix", []models.Worktree{{Branch: "fix"}, {Branch: "Fix"}}, []string{"fix", "Fix"}},
