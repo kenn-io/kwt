@@ -90,7 +90,7 @@ func executeTUIHandoff(ctx context.Context, backend *tuiBackend, handoff dashboa
 		}
 		return backend.AttachOutsideTmux(ctx, handoff.Row, handoff.LayoutName)
 	case dashboard.HandoffShell:
-		return LaunchShell(ctx, rowPathForHandoff(handoff.Row))
+		return LaunchShell(ctx, rowPathForHandoff(handoff.Row), backend.protectedNames)
 	default:
 		return nil
 	}

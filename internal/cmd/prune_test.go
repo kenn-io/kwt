@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/git"
@@ -720,4 +721,27 @@ func TestPruneOutcomeReportsVanishedCandidateAsGenerationChange(t *testing.T) {
 	require.Equal(t, prunepolicy.GenerationChanged, outcome.Reason)
 	require.Equal(t, "/repo/feature", outcome.Path)
 	require.Equal(t, "feature", outcome.Branch)
+}
+
+func TestPruneExpiredHidesCredentialsFromCheckoutPrograms(t *testing.T) {
+	script, seen := tokenProbe(t)
+	resetFleetCommandDeps(t)
+	resetPruneCommandFlags(t)
+	repoPath := newTUITestRepo(t)
+	initCommandTestConfig(t, t.TempDir())
+	viper.Set("fleet.token_env", "CUSTOM_FLEET_TOKEN")
+	worktreePath := filepath.Join(t.TempDir(), "expired")
+	runTUITestGit(t, repoPath, "worktree", "add", "-b", "expired", worktreePath)
+	generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	registerExpiredWorktree(t, worktreePath, generation)
+	runTUITestGit(t, repoPath, "config", "core.fsmonitor", script)
+	pruneExpired = true
+	cmd, _, _ := fleetTestCommand()
+
+	require.NoError(t, runPrune(cmd, nil))
+
+	got, err := os.ReadFile(seen)
+	require.NoError(t, err, "the file system monitor did not run")
+	assert.NotContains(t, string(got), "secret")
 }

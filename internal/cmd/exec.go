@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/utils"
@@ -278,7 +279,7 @@ func runExec(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	err = executeInWorktree(commandContext(cmd), target, parsedArgs)
+	err = executeInWorktree(commandContext(cmd), target, parsedArgs, credentials.ProtectedNames(cfg))
 	if parsedArgs.stay {
 		// The interrupt ended the command, not the shell opened after it.
 		return silenceChildFailure(cmd, err)
@@ -471,14 +472,14 @@ func runChild(child *exec.Cmd, signals <-chan os.Signal) error {
 	}
 }
 
-func executeInWorktree(ctx context.Context, target *models.Worktree, args *execArgs) error {
+func executeInWorktree(ctx context.Context, target *models.Worktree, args *execArgs, protectedNames []string) error {
 	dir, err := execDirectory(ctx, target, args.relative)
 	if err != nil {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 	cmd.Dir = dir
-	cmd.Env = git.WithoutRepositoryBindings(os.Environ())
+	cmd.Env = checkoutEnvironment(protectedNames)
 	cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
@@ -495,7 +496,7 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 		if dirErr != nil {
 			return errors.Join(err, dirErr)
 		}
-		shell := shellCommand(ctx, dir)
+		shell := shellCommand(ctx, dir, protectedNames)
 		shell.Env = updateEnvVar(shell.Env, "PWD", dir)
 		// Run the shell regardless of the original command's exit status
 		_ = shell.Run()

@@ -149,6 +149,11 @@ kwt generates completions for Bash, Zsh, Fish, and PowerShell:
     kwt completion powershell | Out-String | Invoke-Expression
     ```
 
+Completion leaves out names that contain shell syntax, such as spaces, quotes,
+`$`, or parentheses. Type such a name yourself, in single quotes, as in
+`kwt open 'feat(api)'`. In double quotes, the shell still runs a command inside
+`$( )`.
+
 When `cd.launch_shell = false`, the Bash, Zsh, and Fish scripts also install the
 shell wrapper that lets `kwt cd` change your current shell's working directory.
 The PowerShell script contains only completions. After you set
