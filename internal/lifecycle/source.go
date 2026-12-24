@@ -461,7 +461,7 @@ func (s *currentSource) loadDashboard(
 	launchDirectory := request.LaunchDirectory
 	for _, entry := range entries {
 		// Reading a folder inside it would wait for the same repository again.
-		if launchDirectory != "" && entry.Unreadable && utils.IsSameOrChildPath(launchDirectory, entry.Path) {
+		if launchDirectory != "" && entry.Unreadable && belongsToCheckout(ctx, launchDirectory, entry.Path) {
 			launchEntries = []Entry{{Path: entry.Path, Unreadable: true, UnreadableReason: entry.UnreadableReason}}
 			launchDirectory = ""
 		}
@@ -496,6 +496,26 @@ func (s *currentSource) loadDashboard(
 		return nil, nil, err
 	}
 	return entries, launchEntries, nil
+}
+
+// belongsToCheckout reports whether directory lies in the checkout at root and
+// not in another one nested there. A folder that cannot be read counts as part
+// of root.
+func belongsToCheckout(ctx context.Context, directory, root string) bool {
+	if !utils.IsSameOrChildPath(directory, root) {
+		return false
+	}
+	rootKey := utils.PathKey(root)
+	for current := utils.CanonicalPath(directory); utils.PathKey(current) != rootKey; current = filepath.Dir(current) {
+		gitDir, err := shared.ReadWorktreeBacklink(ctx, current)
+		if shared.IsBacklinkUnreadable(err) {
+			return true
+		}
+		if gitDir != "" || current == filepath.Dir(current) {
+			return false
+		}
+	}
+	return true
 }
 
 // unreadableProjectEntry keeps a registered repository that kwt cannot read in
@@ -580,23 +600,21 @@ func entriesForRepository(
 		return nil, nil
 	}
 	err = discovery.ReadRepository(ctx, path, func(ctx context.Context) error {
-		g := git.NewForInventory(ctx, path, protectedNames)
-		repo, err := g.WorktreeRepository(ctx, nil)
+		repo, err := git.NewForInventory(ctx, path, protectedNames).WorktreeRepository(ctx, nil)
 		if err != nil {
 			return err
 		}
-		listed, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+		listed, identities, err := discovery.ListRepository(ctx, repo, []string{path}, projects, protectedNames)
 		if err != nil {
 			return err
 		}
-		info, err := internalworktree.RepositoryInfoWithProjects(g, projects)
-		if err != nil {
-			return err
+		identity := identities[0]
+		if identity.RepositoryInfo == nil {
+			return fmt.Errorf("resolve repository identity of %s", path)
 		}
-		repositoryURL, _ := g.GetRepositoryURL()
 		entries = make([]Entry, 0, len(listed))
 		for _, worktree := range models.WorktreeModels(listed) {
-			entries = append(entries, modelEntry(worktree, repositoryURL, info))
+			entries = append(entries, modelEntry(worktree, identity.RepositoryURL, identity.RepositoryInfo))
 		}
 		return nil
 	})

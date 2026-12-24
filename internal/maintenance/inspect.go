@@ -69,6 +69,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	creating := make(map[string]bool)
 	inventoryComplete := true
 
+	unread := "" // the first repository that could not be read
 	inspected := make(map[string]RepositorySnapshot)
 	inspectRepo := func(path string) (RepositorySnapshot, error) {
 		var snapshot RepositorySnapshot
@@ -79,6 +80,10 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		})
 		if snapshot.CreatingWorktree != "" {
 			creating[pathKey(snapshot.CreatingWorktree)] = true
+		}
+		if _, ok := errors.AsType[*shared.BacklinkUnreadableError](err); ok && unread == "" {
+			gitDir, _ := shared.ReadWorktreeBacklink(ctx, path)
+			unread = discovery.RepositoryFolder(path, gitDir)
 		}
 		return snapshot, err
 	}
@@ -372,7 +377,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	if err := ctx.Err(); err != nil {
 		return Report{}, err
 	}
-	i.classifyRegistry(reports, liveRepositoryIdentities, knownUnreadable,
+	i.classifyRegistry(reports, liveRepositoryIdentities, knownUnreadable, unread,
 		uncheckedReplacementAdvice(reports, missingProjects, inventoryComplete))
 
 	result := Report{SchemaVersion: SchemaVersion, Command: "doctor"}
@@ -973,6 +978,7 @@ func (i *Inspector) classifyRegistry(
 	reports map[string]*RepositoryReport,
 	liveRepositoryIdentities map[string]string,
 	knownUnreadable map[string]string,
+	unreadRepository string,
 	uncheckedReplacement string,
 ) {
 	byPath := make(map[string]*RepositoryReport)
@@ -1107,7 +1113,7 @@ func (i *Inspector) classifyRegistry(
 		case !exists:
 			message = "multiple registry paths resolve to the same confirmed-absent worktree but their policy metadata differs"
 			remediation = "Review the conflicting stale registry records and remove only the policies that are no longer needed."
-			if kept := i.keptRegistryAdvice(byPath[key], retained.Path); kept != "" {
+			if kept := i.keptRegistryAdvice(byPath[key], retained.Path, unreadRepository); kept != "" {
 				message = "multiple registry paths resolve to the same absent worktree"
 				remediation = kept
 			} else if equivalent {
@@ -1189,7 +1195,7 @@ func (i *Inspector) classifyRegistry(
 		}
 		if !exists {
 			remediation := "Run kwt doctor --fix to remove the unchanged stale registry record."
-			kept := i.keptRegistryAdvice(byPath[key], entry.Path)
+			kept := i.keptRegistryAdvice(byPath[key], entry.Path, unreadRepository)
 			if kept != "" {
 				remediation = kept
 			}

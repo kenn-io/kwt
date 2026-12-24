@@ -144,9 +144,13 @@ type candidateRepository struct {
 	candidates []worktreeCandidate
 }
 
-// folder is how messages name the repository.
-func (r candidateRepository) folder() string {
-	commonDir := commonGitDir(r.candidates[0].gitDir)
+// RepositoryFolder is how messages name the repository of the checkout at path.
+// gitDir is the checkout's Git directory, or "" when path holds the Git files.
+func RepositoryFolder(path, gitDir string) string {
+	if gitDir == "" {
+		return path
+	}
+	commonDir := commonGitDir(gitDir)
 	if base := filepath.Base(commonDir); base == ".git" || base == ".bare" {
 		return filepath.Dir(commonDir)
 	}
@@ -197,7 +201,7 @@ func readCandidateRepositories(
 			results[index] = make(map[string]snapshottedWorktree, len(repository.candidates))
 			for _, candidate := range repository.candidates {
 				snapshot := unreadableSnapshot(candidate.path, unreadable.Reason)
-				snapshot.unresponsive = repository.folder()
+				snapshot.unresponsive = RepositoryFolder(candidate.path, candidate.gitDir)
 				results[index][utils.PathKey(candidate.path)] = snapshot
 			}
 			return
