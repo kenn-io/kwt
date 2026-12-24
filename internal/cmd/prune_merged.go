@@ -542,7 +542,7 @@ func defaultRemovePruneMergedWorktree(
 	if err != nil {
 		return false, err
 	}
-	result, err := repo.Remove(ctx, shared.RemovalRequest{Path: candidate.Policy.Path, Force: force, Conditions: &conditions,
+	result, err := repo.Remove(ctx, shared.RemovalRequest{Path: candidate.Policy.Path, Force: force, ProtectHiddenChanges: true, Conditions: &conditions,
 		Claim: func(_ context.Context, _ func() error, remove func() (shared.RemovalResult, error)) (bool, error) {
 			return claim(remove)
 		}})
@@ -600,7 +600,13 @@ func defaultValidatePruneMergedWorktree(ctx context.Context, candidate pruneMerg
 func defaultValidatePruneMergedDirtyWorktree(ctx context.Context, candidate pruneMergedCandidate) error {
 	conditions := pruneMergedRemovalConditions(candidate)
 	conditions.RequireClean = false
-	return inspectPruneRemoval(ctx, git.NewForInventory(ctx, candidate.RepositoryRoot, candidate.ProtectedNames), candidate.Policy.Path, conditions)
+	repo, err := git.NewForInventory(ctx, candidate.RepositoryRoot, candidate.ProtectedNames).WorktreeRepository(ctx, nil)
+	if err != nil {
+		return err
+	}
+	// The prompt asks about files in general, so report hidden changes instead.
+	_, err = repo.InspectRemoval(ctx, shared.RemovalRequest{Path: candidate.Policy.Path, Force: true, ProtectHiddenChanges: true, Conditions: &conditions})
+	return err
 }
 
 func withPruneMergedOwnershipGuard(

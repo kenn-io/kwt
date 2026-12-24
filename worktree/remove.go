@@ -38,6 +38,11 @@ type RemovalRequest struct {
 	// Force accepts losing the worktree's own changes. It never permits deleting
 	// another registered worktree inside it, or one that Git marks as locked.
 	Force, IncludeIgnored, DeleteObservedBranch, ForceObservedBranch bool
+	// ProtectHiddenChanges refuses, even with Force, to delete changes that Git
+	// status does not report because the file is marked skip-worktree or
+	// assume-unchanged. Set it when the user agreed to lose the changes they
+	// were shown, which cannot include these. Without Force they always refuse.
+	ProtectHiddenChanges bool
 	// DeferNativePreflight lets Git enforce its ordinary dirty/submodule rules
 	// during cleanup, after Claim, instead of before admission. Explicit
 	// RequireClean conditions still run before admission; Force is unchanged.
@@ -92,6 +97,7 @@ func (r *Repository) InspectRemoval(ctx context.Context, req RemovalRequest) (ch
 }
 
 // InspectRemoval reports dirty state separately from identity/structural errors.
+// Hidden changes are an error, because only the error can name the files.
 // Force skips ordinary dirty inspection; an explicit RequireClean still applies.
 func (s *Scope) InspectRemoval(ctx context.Context, req RemovalRequest) (RemovalCheck, error) {
 	return s.inspectRemoval(ctx, req, nil)
@@ -266,6 +272,15 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 				return check, err
 			}
 			check.Dirty = strings.TrimSpace(string(status)) != ""
+		}
+		if !check.Dirty && (!req.Force || req.ProtectHiddenChanges || req.Conditions != nil && req.Conditions.RequireClean) {
+			hidden, err := s.repo.hiddenChanges(ctx, req.Path)
+			if err != nil {
+				return check, err
+			}
+			if len(hidden) > 0 {
+				return check, hiddenChangesError(req.Path, hidden)
+			}
 		}
 	}
 	return check, nil
@@ -534,6 +549,8 @@ func (s *Scope) removeRequestedBranches(ctx context.Context, branches []managed.
 func (s *Scope) removalPreflight(ctx context.Context, req RemovalRequest, probes map[string]checkoutProbe) (RemovalCheck, error) {
 	preflightReq := req
 	if req.DeferNativePreflight {
+		// Git's own dirty check cannot see hidden changes.
+		preflightReq.ProtectHiddenChanges = req.ProtectHiddenChanges || !req.Force
 		preflightReq.Force = true
 	}
 	check, err := s.inspectRemoval(ctx, preflightReq, probes)

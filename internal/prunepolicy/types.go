@@ -29,6 +29,7 @@ const (
 	MainWorktree                Reason = "main_worktree"
 	LockedWorktree              Reason = "locked_worktree"
 	NestedWorktree              Reason = "nested_worktree"
+	HiddenChanges               Reason = "hidden_changes"
 	PathUnavailable             Reason = "path_unavailable"
 	RemovalFailed               Reason = "removal_failed"
 	CleanupIncomplete           Reason = "cleanup_incomplete"
