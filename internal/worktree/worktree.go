@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
+	"golang.org/x/text/unicode/norm"
 )
 
 // GitInterface defines the git operations used by Manager.
@@ -326,7 +327,8 @@ func ExactMatches[T any](
 	colon := strings.LastIndex(pattern, ":")
 	exactOnly = colon >= 0
 	wantBranch := pattern[colon+1:]
-	var exactBranch, folded []T
+	var exactBranch, equivalent, folded, foldedEquivalent []T
+	normalized := norm.NFC.String(wantBranch)
 	for _, item := range items {
 		project, branch, _ := identify(item)
 		// Inventory labels a detached worktree HEAD. That names no branch.
@@ -341,28 +343,59 @@ func ExactMatches[T any](
 			matches = append(matches, item)
 		case branch == wantBranch:
 			exactBranch = append(exactBranch, item)
+		case norm.NFC.String(branch) == normalized:
+			equivalent = append(equivalent, item)
 		case strings.EqualFold(branch, wantBranch):
 			folded = append(folded, item)
+		case strings.EqualFold(norm.NFC.String(branch), normalized):
+			foldedEquivalent = append(foldedEquivalent, item)
 		}
 	}
 	if len(matches) == 0 {
 		matches = exactBranch
 	}
 	if len(matches) == 0 {
+		matches = equivalent
+	}
+	if len(matches) == 0 {
 		matches = folded
+	}
+	if len(matches) == 0 {
+		matches = foldedEquivalent
 	}
 	return matches, exactOnly
 }
 
 // FindWorktrees resolves a name given to a command that acts on a worktree:
-// first by ExactMatches, then by the partial rules of GetMatchingWorktrees.
+// first by exact name, then by branch substring, then by path.
 func (m *Manager) FindWorktrees(ctx context.Context, pattern string) ([]models.Worktree, error) {
 	worktrees, err := m.ListContext(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return m.matchWorktrees(worktrees, pattern)
+}
+
+// MatchRemovalWorktrees offers all case variants of a literal branch and includes detached HEAD.
+func (m *Manager) MatchRemovalWorktrees(worktrees []models.Worktree, pattern string) ([]models.Worktree, error) {
+	var matches []models.Worktree
+	exact := false
+	upperPattern := strings.ToUpper(pattern)
+	for _, wt := range worktrees {
+		if strings.ToUpper(wt.Branch) == upperPattern {
+			matches = append(matches, wt)
+			exact = exact || wt.Branch == pattern || wt.Branch == "HEAD"
+		}
+	}
+	if exact {
+		return matches, nil
+	}
+	return m.matchWorktrees(worktrees, pattern)
+}
+
+func (m *Manager) matchWorktrees(worktrees []models.Worktree, pattern string) ([]models.Worktree, error) {
 	project := ""
-	if strings.Contains(pattern, ":") {
+	if !filepath.IsAbs(pattern) && strings.Contains(pattern, ":") {
 		info, err := RepositoryInfoWithProjects(m.git, m.config.Projects)
 		if err != nil {
 			return nil, err
@@ -375,64 +408,17 @@ func (m *Manager) FindWorktrees(ctx context.Context, pattern string) ([]models.W
 	if exactOnly || len(matches) > 0 {
 		return matches, nil
 	}
-	if strings.EqualFold(pattern, "HEAD") {
-		// GetMatchingWorktrees would let detached worktrees hide branches.
-		for _, wt := range worktrees {
-			if strings.Contains(strings.ToLower(wt.Branch), "head") {
-				matches = append(matches, wt)
-			}
-		}
-		if len(matches) > 0 {
-			return matches, nil
-		}
-	}
-	// Reuse this listing: GetMatchingWorktrees takes no context.
-	listed := *m
-	listed.listGit = func(context.Context) ([]models.Worktree, error) { return worktrees, nil }
-	return listed.GetMatchingWorktrees(pattern)
-}
 
-// GetMatchingWorktrees returns all worktrees matching the given pattern.
-func (m *Manager) GetMatchingWorktrees(pattern string) ([]models.Worktree, error) {
-	worktrees, err := m.List()
-	if err != nil {
-		return nil, err
-	}
-
-	var exactBranchMatches []models.Worktree
-	for _, wt := range worktrees {
-		if strings.EqualFold(wt.Branch, pattern) {
-			exactBranchMatches = append(exactBranchMatches, wt)
-		}
-	}
-	if len(exactBranchMatches) > 0 {
-		return exactBranchMatches, nil
-	}
-
-	if filepath.IsAbs(pattern) {
-		canonicalPattern := utils.PathKey(pattern)
-		var exactPathMatches []models.Worktree
-		for _, wt := range worktrees {
-			if utils.PathKey(wt.Path) == canonicalPattern {
-				exactPathMatches = append(exactPathMatches, wt)
-			}
-		}
-		if len(exactPathMatches) > 0 {
-			return exactPathMatches, nil
-		}
-	}
-
+	// Composition can erase a prefix ending just before a combining mark.
 	lowerPattern := strings.ToLower(pattern)
-	var branchMatches []models.Worktree
 	for _, wt := range worktrees {
 		if strings.Contains(strings.ToLower(wt.Branch), lowerPattern) {
-			branchMatches = append(branchMatches, wt)
+			matches = append(matches, wt)
 		}
 	}
-	if len(branchMatches) > 0 {
-		return branchMatches, nil
+	if len(matches) > 0 {
+		return matches, nil
 	}
-
 	pathPattern := strings.ToLower(filepath.ToSlash(pattern))
 	var pathMatches []models.Worktree
 	for _, wt := range worktrees {

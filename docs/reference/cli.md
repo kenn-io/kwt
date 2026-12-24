@@ -64,6 +64,15 @@ underlying tmux error.
 | `kwt completion` | Generate shell completion and integration.                                       |
 | `kwt version`    | Show version and build information.                                              |
 
+When you enter a full branch name, `kwt get`, `exec`, `cd`, and `open` accept
+either Unicode spelling of an accented letter. In `project:branch`, only the branch name accepts either spelling.
+If both spellings exist, the exact spelling wins. Partial patterns still
+match the original spelling.
+
+Local `kwt remove` asks before removing a worktree matched by the other
+spelling or by `project:branch`. Without a terminal, use the exact branch
+name or absolute path. Global removal is unchanged.
+
 ## Examples
 
 ```sh
