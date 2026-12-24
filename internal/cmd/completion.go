@@ -3,12 +3,27 @@ package cmd
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/worktree"
 )
+
+// appendCompletion adds a candidate unless its name has characters that a shell
+// treats specially. Anyone who can push a branch chooses its name, and the Bash
+// script that Cobra generates puts the shared start of several candidates on the
+// command line without quoting it.
+func appendCompletion(completions []string, name, description string) []string {
+	special := strings.ContainsFunc(name, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("._-/+=@,%#:", r)
+	})
+	if special {
+		return completions
+	}
+	return append(completions, name+"\t"+description)
+}
 
 // getWorktreeCompletions returns worktree names for shell completion
 func getWorktreeCompletions(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
@@ -34,7 +49,7 @@ func getWorktreeCompletions(_ *cobra.Command, args []string, toComplete string) 
 			if wt.Path != "" {
 				desc += fmt.Sprintf(" | Path: %s", wt.Path)
 			}
-			completions = append(completions, fmt.Sprintf("%s\t%s", wt.Branch, desc))
+			completions = appendCompletion(completions, wt.Branch, desc)
 		}
 	}
 
@@ -60,10 +75,7 @@ func getBranchCompletions(_ *cobra.Command, args []string, toComplete string) ([
 	var completions []string
 	for _, branch := range branches {
 		if strings.HasPrefix(branch.Name, toComplete) {
-			completions = append(
-				completions,
-				fmt.Sprintf("%s\tLocal branch", branch.Name),
-			)
+			completions = appendCompletion(completions, branch.Name, "Local branch")
 		}
 	}
 
@@ -99,10 +111,7 @@ func getRemoteBranchCompletions(
 		shortSource := strings.TrimPrefix(source, "refs/remotes/")
 		if strings.HasPrefix(source, toComplete) ||
 			strings.HasPrefix(shortSource, toComplete) {
-			completions = append(
-				completions,
-				fmt.Sprintf("%s\tRemote branch", source),
-			)
+			completions = appendCompletion(completions, source, "Remote branch")
 		}
 	}
 	return completions, cobra.ShellCompDirectiveNoFileComp
@@ -128,7 +137,7 @@ func getGlobalWorktreeCompletions(_ *cobra.Command, args []string, toComplete st
 		}
 		fullName := fmt.Sprintf("%s:%s", entry.Repository, entry.Branch)
 		if strings.HasPrefix(fullName, toComplete) || strings.HasPrefix(entry.Repository, toComplete) || strings.HasPrefix(entry.Branch, toComplete) {
-			completions = append(completions, fmt.Sprintf("%s\tPath: %s", fullName, entry.Path))
+			completions = appendCompletion(completions, fullName, "Path: "+entry.Path)
 		}
 	}
 
@@ -194,7 +203,7 @@ func getRemoveCompletions(cmd *cobra.Command, args []string, toComplete string) 
 			if wt.Path != "" {
 				desc += fmt.Sprintf(" | Path: %s", wt.Path)
 			}
-			completions = append(completions, fmt.Sprintf("%s\t%s", wt.Branch, desc))
+			completions = appendCompletion(completions, wt.Branch, desc)
 		}
 	}
 
