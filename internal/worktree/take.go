@@ -409,7 +409,16 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, rest
 		return nil
 	}
 	// Git would create these files readable by others, so it leaves them out and
-	// placeRestricted writes them afterwards.
+	// placeRestricted writes them afterwards. Git does create .gitattributes files,
+	// because it needs their rules to convert the other files.
+	var attributes []restrictedFile
+	restricted = slices.DeleteFunc(restricted, func(file restrictedFile) bool {
+		if path.Base(file.name) != ".gitattributes" {
+			return false
+		}
+		attributes = append(attributes, file)
+		return true
+	})
 	fullIndex := filepath.Join(filepath.Dir(patch), "full-index")
 	if len(restricted) > 0 {
 		if err := copyIndex(privateIndex, fullIndex); err != nil {
@@ -439,6 +448,11 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, rest
 	}
 	if _, err := run("read-tree", "-m", "-u", head, strings.TrimSpace(string(tree))); err != nil {
 		return clash(err)
+	}
+	for _, file := range attributes {
+		if err := os.Chmod(filepath.Join(dst, filepath.FromSlash(file.name)), file.mode); err != nil {
+			return err
+		}
 	}
 	if copied {
 		// read-tree skips files whose selected version equals HEAD.

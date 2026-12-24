@@ -108,6 +108,10 @@ func TestTakeSetup(t *testing.T) {
 	write("ignored", "secret")
 	write("extra", "new")
 	write("private", "token")
+	write(".gitattributes", "*.txt text eol=crlf\n")
+	write("rules.txt", "line\n")
+	require.NoError(t, os.Chmod(filepath.Join(r.Path, ".gitattributes"), 0600))
+	require.NoError(t, os.Chmod(filepath.Join(r.Path, "rules.txt"), 0666))
 	// One private file is new and one is tracked.
 	require.NoError(t, os.Chmod(filepath.Join(r.Path, "private"), 0600))
 	require.NoError(t, os.Chmod(filepath.Join(r.Path, "binary"), 0640))
@@ -120,11 +124,14 @@ func TestTakeSetup(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dst, "observed"))
 	require.NoError(t, err)
 	require.Equal(t, []byte("new\x00data"), got)
-	for file, want := range map[string]os.FileMode{"private": 0600, "binary": 0640} {
+	for file, want := range map[string]os.FileMode{"private": 0600, "binary": 0640, ".gitattributes": 0600} {
 		info, err := os.Stat(filepath.Join(dst, file))
 		require.NoError(t, err)
 		require.Equal(t, want, info.Mode().Perm(), file)
 	}
+	got, err = os.ReadFile(filepath.Join(dst, "rules.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "line\r\n", string(got), "a private .gitattributes still applies")
 }
 
 func TestTakeInvalid(t *testing.T) {

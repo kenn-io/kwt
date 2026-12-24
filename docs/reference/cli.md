@@ -562,7 +562,11 @@ On Linux and macOS, a new file never gets more access than the file on disk in
 the source checkout has, so a private key that you add with `--take` stays
 private. A file that `HEAD` already has gets Git's usual permissions, unless
 that would let more users read it than the source does; then it keeps the
-source's permissions too.
+source's permissions too. A private `.gitattributes` file can be readable for a
+moment, because Git must create it before the files that use its rules.
+
+kwt does not carry folder permissions, so restrict the file itself if only a
+private folder protects it.
 
 Use literal paths from the repository root with forward slashes. Omit the
 path (`:` or `.:`) to select the whole checkout. Paths cannot overlap or
@@ -575,11 +579,8 @@ changes outside the sparse area from the new worktree without a message.
 Submodule changes are not supported. You cannot combine `--take` with `--from`
 or `-i`. kwt refuses `--take` in an imported pull request, and in a branch
 checkout that you have not opened yet with `kwt open`, because setup commands and
-layouts would run code you have not reviewed. When you open a new checkout at the
-path of an earlier one, kwt replaces the earlier review record once Git no longer
-has the earlier checkout; until then kwt can still refuse `--take`. If kwt cannot
-establish checkout identity, it keeps the worktree without applying the selection
-or running setup.
+layouts would run code you have not reviewed. If kwt cannot establish checkout identity, it keeps the worktree
+without applying the selection or running setup.
 
 Commands that create, open, or register worktrees take turns within one project,
 and `kwt add` keeps its turn until repository setup ends. A command that has to

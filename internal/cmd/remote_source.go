@@ -4,17 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 
-	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
-	"go.kenn.io/kwt/internal/lifecycle"
-	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/registry"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	shared "go.kenn.io/kwt/worktree"
@@ -45,18 +39,19 @@ func rejectUnreviewedTake(ctx context.Context, g *git.Git) error {
 	if err != nil {
 		return fmt.Errorf("check whether %s was reviewed: %w", path, err)
 	}
-	// A moved checkout keeps its generation. The record at its old path can stay
-	// unreviewed after the checkout was opened at the new one.
-	entry, recorded := reg.Get(path)
-	if recorded && generation != "" && entry.Generation == generation && !entry.UnreviewedRemoteSource {
+	if entry, ok := reg.Get(path); ok && generation != "" && entry.Generation == generation && !entry.UnreviewedRemoteSource {
 		return nil
 	}
-	unreviewed := reg.IsUnreviewedRemoteSource(path) || slices.ContainsFunc(reg.List(), func(entry *registry.WorktreeEntry) bool {
-		return entry.UnreviewedRemoteSource && generation != "" && entry.Generation == generation
-	})
-	if unreviewed {
-		if recorded && entry.Generation != generation {
-			return fmt.Errorf("--take would run setup commands and layouts on code you have not reviewed; review %s, run kwt open there, then retry\nkwt has a record of an earlier worktree at this path. If kwt open does not replace it, run kwt doctor to see why", path)
+	for _, entry := range reg.List() {
+		// A moved checkout keeps its generation, but its record stays at the old
+		// path. So a record of another generation says nothing about this checkout.
+		sameCheckout := generation != "" && entry.Generation == generation
+		unknown := (generation == "" || entry.Generation == "") && registry.PathKey(entry.Path) == registry.PathKey(path)
+		if !entry.UnreviewedRemoteSource || !sameCheckout && !unknown {
+			continue
+		}
+		if entry.Generation == "" {
+			return fmt.Errorf("--take would run setup commands and layouts on code you have not reviewed; review %s, run kwt doctor --fix to complete its record, run kwt open there, then retry", path)
 		}
 		return fmt.Errorf("--take would run setup commands and layouts on code you have not reviewed; review %s, run kwt open there, then retry", path)
 	}
@@ -78,7 +73,10 @@ func recordOpenedWorktree(ctx context.Context, path, generation string) error {
 	}
 	entry, _ := reg.Get(path)
 	replacement := registry.WorktreeEntry{Path: path, Generation: generation}
-	if entry != nil && entry.Generation == generation {
+	if entry != nil {
+		if entry.Generation != generation {
+			return nil
+		}
 		if branch == "" && !entry.UnreviewedRemoteSource {
 			return nil
 		}
@@ -97,15 +95,6 @@ func recordOpenedWorktree(ctx context.Context, path, generation string) error {
 	if entry != nil && reflect.DeepEqual(*entry, replacement) {
 		return nil
 	}
-	if entry != nil && entry.Generation != generation {
-		gone, err := earlierWorktreeGone(ctx, entry, &replacement)
-		if err != nil {
-			return fmt.Errorf("workspace opened, but review could not be recorded: %w", err)
-		}
-		if !gone {
-			return nil
-		}
-	}
 	replaced, err := reg.CompareAndSwap(path, entry, &replacement)
 	if err != nil {
 		return fmt.Errorf("workspace opened, but review could not be recorded: %w", err)
@@ -114,66 +103,6 @@ func recordOpenedWorktree(ctx context.Context, path, generation string) error {
 		return fmt.Errorf("workspace opened, but review changed concurrently; retry open")
 	}
 	return nil
-}
-
-// earlierWorktreeGone reports whether the worktree that earlier records is gone,
-// so that the live one at its path can take the record. A moved worktree keeps
-// its generation, and the record can be the only sign that nobody reviewed it.
-// It may belong to another clone, so every registered project must be readable.
-// The caller holds the worktree identity guard of the live worktree.
-func earlierWorktreeGone(ctx context.Context, earlier, live *registry.WorktreeEntry) (bool, error) {
-	if earlier.CreationToken != "" || shared.ValidateWorktreeGeneration(earlier.Generation) != nil {
-		return false, nil
-	}
-	if earlier.Repository != "" && !lifecycle.EqualProjectIdentity(earlier.Repository, live.Repository) {
-		return false, nil
-	}
-	imported := false
-	err := pullrequest.NewFileStore(prStorePath()).View(ctx, func(records map[string]pullrequest.Provenance) error {
-		for _, record := range records {
-			workspace := record.Workspace
-			imported = imported || samePRPath(workspace.Path, live.Path) ||
-				workspace.Generation == live.Generation || workspace.Generation == earlier.Generation
-		}
-		return nil
-	})
-	if err != nil || imported {
-		return false, err
-	}
-	snapshot, err := config.LoadGlobalSnapshot()
-	if err != nil {
-		return false, err
-	}
-	checkouts := []string{live.Path}
-	for _, project := range snapshot.Projects {
-		checkouts = append(checkouts, project.Effective.Path)
-	}
-	for _, checkout := range checkouts {
-		// Reading the files directly avoids waiting for another repository's
-		// lock while the caller holds this one's.
-		commonDir, err := git.NewForInventory(ctx, checkout, nil).GetCommonDir()
-		if err != nil {
-			return false, ctx.Err()
-		}
-		gitDirs := []string{commonDir}
-		linked, err := os.ReadDir(filepath.Join(commonDir, "worktrees"))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		for _, dir := range linked {
-			gitDirs = append(gitDirs, filepath.Join(commonDir, "worktrees", dir.Name()))
-		}
-		for _, gitDir := range gitDirs {
-			data, err := os.ReadFile(filepath.Join(gitDir, "kwt-generation"))
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return false, nil
-			}
-			if strings.TrimSpace(string(data)) == earlier.Generation {
-				return false, nil
-			}
-		}
-	}
-	return true, nil
 }
 
 // exactWorktreeBranch returns an empty branch for a detached HEAD.
