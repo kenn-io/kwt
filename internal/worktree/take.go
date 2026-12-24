@@ -449,11 +449,6 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, rest
 	if _, err := run("read-tree", "-m", "-u", head, strings.TrimSpace(string(tree))); err != nil {
 		return clash(err)
 	}
-	for _, file := range attributes {
-		if err := os.Chmod(filepath.Join(dst, filepath.FromSlash(file.name)), file.mode); err != nil {
-			return err
-		}
-	}
 	if copied {
 		// read-tree skips files whose selected version equals HEAD.
 		args := []string{"diff-files", "--name-only", "--ignore-submodules=all", "--"}
@@ -466,6 +461,12 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, rest
 		}
 		if len(changed) > 0 {
 			return fmt.Errorf("copy_files replaced selected files:\n%s", changed)
+		}
+	}
+	// After the check above, which takes a changed mode for a replaced file.
+	for _, file := range attributes {
+		if err := os.Chmod(filepath.Join(dst, filepath.FromSlash(file.name)), file.mode); err != nil {
+			return err
 		}
 	}
 	if len(restricted) > 0 {
