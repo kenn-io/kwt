@@ -81,7 +81,8 @@ completed local mutation into a failure.
 
 Each machine reports the Git facts it can see locally: branch or detached head,
 head commit, ahead and behind counts against its own remote-tracking refs, dirty
-counts, path, and last activity.
+counts, path, and last activity. It leaves out checkouts made by
+`kwt exec --temp`, also those kept with `--keep`.
 
 The combined view does not claim ancestry that no machine proved. If two hosts
 report different heads, kwt says they differ. It says one is behind only when
@@ -102,6 +103,10 @@ own, then forget the shared ID to clear the warning. kwt tells machines apart by
 a random ID in `~/.config/kwt/machine-id` (or `$KWT_HOME/machine-id`), so a new
 hostname alone does not cause the warning. Do not copy that file to another
 machine, for example with synced dotfiles.
+
+A reinstall or a deleted kwt home also gives the machine a new ID, and kwt then
+warns that the machine ID changed. If no other machine uses that host ID, run
+`kwt sync forget <host_id>` to clear the warning.
 
 See [Multi-machine sync architecture](design/multi-machine-sync.md) for the
 manifest identity, merge, freshness, and trust model.

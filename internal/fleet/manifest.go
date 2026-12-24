@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/kwt/internal/status"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	localworktree "go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 	"golang.org/x/sync/errgroup"
@@ -342,6 +343,9 @@ func readWorktrees(
 func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdentity string, worktree models.Worktree) (WorktreeManifest, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return WorktreeManifest{}, false, err
+	}
+	if localworktree.IsTemporary(ctx, worktree.Path) {
+		return WorktreeManifest{}, false, nil
 	}
 
 	g := git.New(worktree.Path)
