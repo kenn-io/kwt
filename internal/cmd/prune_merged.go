@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/hub"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
@@ -69,7 +70,7 @@ var (
 		return registry.New()
 	}
 	openPruneMergedProvenanceStore = func() pruneMergedProvenanceStore {
-		return pullrequest.NewFileStore(prStorePath())
+		return pullrequest.NewFileStore(pullrequest.DefaultStorePath())
 	}
 	inspectPruneMergedCandidates = defaultInspectPruneMergedCandidates
 	findPruneMergedGlobalPaths   func(string) ([]string, error)
@@ -111,13 +112,13 @@ func defaultRunPruneMergedProtectedOperation(
 	if err != nil {
 		return err
 	}
-	guard, err := observeRequiredGuardedProjectOperation(
+	guard, err := safeguard.ObserveRequiredProject(
 		ctx, home, candidate.RepositoryRoot, expansion, expected...,
 	)
 	if err != nil {
 		return err
 	}
-	return guard.run(ctx, func() error {
+	return guard.Run(ctx, func() error {
 		workspace := record.Workspace
 		if workspace.Path == "" || workspace.SessionName == "" ||
 			workspace.Generation == "" {
@@ -326,7 +327,7 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 	sort.Slice(candidates, func(left, right int) bool {
 		return utils.PathKey(candidates[left].Policy.Path) < utils.PathKey(candidates[right].Policy.Path)
 	})
-	otherWorktrees := knownWorktrees(ctx)
+	otherWorktrees := safeguard.KnownWorktrees(ctx)
 	for index := range candidates {
 		candidates[index].OtherWorktrees = otherWorktrees
 	}
@@ -601,7 +602,7 @@ func pruneMergedDirtyInspectionOutcome(
 }
 
 func defaultValidatePruneMergedWorktree(ctx context.Context, candidate pruneMergedCandidate) error {
-	return inspectPruneRemoval(ctx, git.NewForInventory(ctx, candidate.RepositoryRoot, candidate.ProtectedNames), candidate.Policy.Path, pruneMergedRemovalConditions(candidate))
+	return safeguard.InspectRemoval(ctx, git.NewForInventory(ctx, candidate.RepositoryRoot, candidate.ProtectedNames), candidate.Policy.Path, pruneMergedRemovalConditions(candidate))
 }
 func defaultValidatePruneMergedDirtyWorktree(ctx context.Context, candidate pruneMergedCandidate) error {
 	conditions := pruneMergedRemovalConditions(candidate)
@@ -1229,7 +1230,7 @@ func mergedRepositoryIdentityMatchesAny(identity string, candidates ...string) b
 // recorded path is wrong. An older record has only the path.
 func recordsCandidate(workspace pullrequest.Workspace, candidate prunepolicy.MergedCandidate) bool {
 	if workspace.Generation == "" {
-		return samePRPath(workspace.Path, candidate.Path)
+		return safeguard.SamePath(workspace.Path, candidate.Path)
 	}
 	return workspace.Generation == candidate.Generation
 }

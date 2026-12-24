@@ -1,4 +1,4 @@
-package cmd
+package pr
 
 import (
 	"bytes"
@@ -24,6 +24,8 @@ import (
 	"go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
+	"go.kenn.io/kwt/internal/cmd/safeguard/safeguardtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	gitadapter "go.kenn.io/kwt/internal/git"
@@ -95,7 +97,7 @@ func withPRCommandDeps(t *testing.T, cfg *models.Config, service prService) {
 	oldStartWorkspaceSession := ensurePRWorkspaceSession
 	oldAttachWorkspaceSession := attachExistingPRWorkspaceSession
 	oldInspectProjectClone := inspectPRProjectClone
-	oldReadWorkspaceGeneration := readPRWorkspaceGeneration
+	oldReadWorkspaceGeneration := safeguard.ReadGeneration
 	oldWithWorkspaceGeneration := withPRWorkspaceGeneration
 	oldRecordReview := recordPRWorkspaceReview
 	t.Cleanup(func() {
@@ -119,7 +121,7 @@ func withPRCommandDeps(t *testing.T, cfg *models.Config, service prService) {
 		ensurePRWorkspaceSession = oldStartWorkspaceSession
 		attachExistingPRWorkspaceSession = oldAttachWorkspaceSession
 		inspectPRProjectClone = oldInspectProjectClone
-		readPRWorkspaceGeneration = oldReadWorkspaceGeneration
+		safeguard.ReadGeneration = oldReadWorkspaceGeneration
 		withPRWorkspaceGeneration = oldWithWorkspaceGeneration
 		recordPRWorkspaceReview = oldRecordReview
 	})
@@ -169,16 +171,6 @@ func withPRCommandDeps(t *testing.T, cfg *models.Config, service prService) {
 		establish func() error,
 	) error {
 		return establish()
-	}
-}
-
-func stubPRWorkspaceGeneration(t *testing.T, path, generation string) {
-	t.Helper()
-	oldRead := readPRWorkspaceGeneration
-	t.Cleanup(func() { readPRWorkspaceGeneration = oldRead })
-	readPRWorkspaceGeneration = func(_, gotPath string) (string, error) {
-		assert.Equal(t, path, gotPath)
-		return generation, nil
 	}
 }
 
@@ -351,37 +343,6 @@ func TestGuardedCoreResolutionClassifiesOnlyMissingEndpointAsChanged(t *testing.
 	assert.True(t, service.AsError(err).Retryable)
 	unavailable := errors.New("Core unavailable")
 	assert.ErrorIs(t, guardedCoreResolutionError(unavailable), unavailable)
-}
-
-func TestPRConfigInitializationFailureUsesJSONContract(t *testing.T) {
-	if os.Getenv("KWT_TEST_PR_CONFIG_INIT_FAILURE") == "1" {
-		rootCmd.SetArgs([]string{"pr", "list", "--project", "widget"})
-		rootCmd.SetOut(os.Stdout)
-		rootCmd.SetErr(os.Stderr)
-		Execute()
-		return
-	}
-
-	kwtHome := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte("invalid = [\n"), 0o600))
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPRConfigInitializationFailureUsesJSONContract$")
-	cmd.Env = append(os.Environ(),
-		"KWT_TEST_PR_CONFIG_INIT_FAILURE=1",
-		"KWT_HOME="+kwtHome,
-	)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-
-	var exitErr *exec.ExitError
-	require.ErrorAs(t, err, &exitErr)
-	assert.Equal(t, 9, exitErr.ExitCode())
-	var envelope pullrequest.ErrorEnvelope
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
-	assert.Equal(t, pullrequest.CodeWorkspaceCreation, envelope.Error.Code)
-	assert.Contains(t, stderr.String(), "workspace_creation_failed")
 }
 
 func TestRunPRListWritesStructuredOutput(t *testing.T) {
@@ -719,10 +680,10 @@ func TestRunPRImportStartsValidatedWorkspaceSessionOnRequest(t *testing.T) {
 }
 
 func TestRunPRImportCoreLaunchRequiresGenerationGuard(t *testing.T) {
-	f := startCoreCommandFixture(t)
-	cfg := f.config(t.TempDir())
+	f := cmdtest.StartCore(t)
+	cfg := f.Config(t.TempDir())
 	cfg.Projects = testPRConfig().Projects
-	workspace := corePRWorkspace(cfg)
+	workspace := cmdtest.CorePRWorkspace(cfg)
 	service := &fakePRService{result: pullrequest.ImportResult{Status: pullrequest.ImportCreated, Workspace: workspace}}
 	withPRCommandDeps(t, cfg, service)
 	prStartSession = true
@@ -742,7 +703,7 @@ func TestRunPRImportCoreLaunchRequiresGenerationGuard(t *testing.T) {
 	assert.Equal(t, pullrequest.CodeWorkspaceCreation, result.SessionStartError.Code)
 	assert.Equal(t, "failed to start imported Core workspace", result.SessionStartError.Message)
 	assert.False(t, result.SessionStartError.Retryable)
-	assert.Zero(t, f.fake.Calls("terminal.run"), "rejected generation guard launched Core")
+	assert.Zero(t, f.Fake.Calls("terminal.run"), "rejected generation guard launched Core")
 }
 
 func TestRunPRImportRejectsSessionStartWithoutValidatedEndpoint(t *testing.T) {
@@ -791,9 +752,9 @@ func TestRegisteredPRImportLosesToProjectRemoval(t *testing.T) {
 	}}}
 	serviceImpl := &fakePRService{}
 	withPRCommandDeps(t, cfg, serviceImpl)
-	oldBeforeAcquire := beforeProjectGuardAcquire
-	t.Cleanup(func() { beforeProjectGuardAcquire = oldBeforeAcquire })
-	beforeProjectGuardAcquire = func() {
+	oldBeforeAcquire := safeguard.BeforeAcquire
+	t.Cleanup(func() { safeguard.BeforeAcquire = oldBeforeAcquire })
+	safeguard.BeforeAcquire = func() {
 		snapshot, snapshotErr := config.LoadGlobalSnapshotAt(home)
 		require.NoError(t, snapshotErr)
 		changed, removeErr := config.CompareAndSwapProjectAt(
@@ -873,9 +834,9 @@ func TestGuardedPRImportRejectsRegistrationReplacementBeforeMutation(t *testing.
 		"expected-repository",
 		"expected-registration",
 	)
-	oldBeforeAcquire := beforeProjectGuardAcquire
-	t.Cleanup(func() { beforeProjectGuardAcquire = oldBeforeAcquire })
-	beforeProjectGuardAcquire = func() {
+	oldBeforeAcquire := safeguard.BeforeAcquire
+	t.Cleanup(func() { safeguard.BeforeAcquire = oldBeforeAcquire })
+	safeguard.BeforeAcquire = func() {
 		replacement := models.Project{
 			Repository: "github.com/other/widget",
 			Name:       "widget",
@@ -1105,7 +1066,7 @@ func TestRunPRAttachUsesPersistedWorkspaceIdentity(t *testing.T) {
 		Identity: "github.com/acme/widget",
 		Path:     "/repos/widget",
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-32"] = pullrequest.Provenance{
@@ -1119,7 +1080,7 @@ func TestRunPRAttachUsesPersistedWorkspaceIdentity(t *testing.T) {
 	cfg := testPRConfig()
 	cfg.Fleet.TokenEnv = "CUSTOM_FLEET_TOKEN"
 	withPRCommandDeps(t, cfg, &fakePRService{})
-	stubPRWorkspaceGeneration(
+	safeguardtest.StubGeneration(
 		t, workspace.Path, "0123456789abcdef0123456789abcdef",
 	)
 	inspectPRProjectClone = func(
@@ -1149,7 +1110,7 @@ func TestRunPRAttachUsesPersistedWorkspaceIdentity(t *testing.T) {
 
 	// An import that never finished has no source, and its push route is unchecked.
 	attached = false
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			unfinished := records["pr-32"]
@@ -1176,7 +1137,7 @@ func TestRunPRAttachPreservesLegacyGenerationForUnguardedSession(t *testing.T) {
 		Identity: recorded.Repository,
 		Path:     "/repos/widget",
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records[recorded.Branch] = pullrequest.Provenance{
@@ -1188,7 +1149,7 @@ func TestRunPRAttachPreservesLegacyGenerationForUnguardedSession(t *testing.T) {
 	))
 	cfg := testPRConfig()
 	withPRCommandDeps(t, cfg, &fakePRService{})
-	stubPRWorkspaceGeneration(t, recorded.Path, live.Generation)
+	safeguardtest.StubGeneration(t, recorded.Path, live.Generation)
 	inspectPRProjectClone = func(
 		context.Context,
 		pullrequest.Provenance,
@@ -1257,7 +1218,7 @@ func TestRunPRAttachGuardUsesVerifiedLiveWorkspaceIdentity(t *testing.T) {
 		recorded.SessionName,
 		recorded.Path,
 	)
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-verified"] = pullrequest.Provenance{
@@ -1271,7 +1232,7 @@ func TestRunPRAttachGuardUsesVerifiedLiveWorkspaceIdentity(t *testing.T) {
 		Repository: project.Identity, Name: project.Name, Path: project.Path,
 	}}}
 	withPRCommandDeps(t, cfg, &fakePRService{})
-	stubPRWorkspaceGeneration(t, recorded.Path, live.Generation)
+	safeguardtest.StubGeneration(t, recorded.Path, live.Generation)
 	inspectPRProjectClone = func(
 		context.Context,
 		pullrequest.Provenance,
@@ -1339,7 +1300,7 @@ func TestRunPRAttachRejectsStaleGuardBeforeEnsuringSession(t *testing.T) {
 		SessionName:    "kwt-workspace-pr-guarded",
 		TmuxSocketName: "kwt-pr-protected",
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-guarded"] = pullrequest.Provenance{
@@ -1353,7 +1314,7 @@ func TestRunPRAttachRejectsStaleGuardBeforeEnsuringSession(t *testing.T) {
 		Repository: project.Identity, Name: project.Name, Path: project.Path,
 	}}}
 	withPRCommandDeps(t, cfg, &fakePRService{})
-	stubPRWorkspaceGeneration(t, workspace.Path, workspace.Generation)
+	safeguardtest.StubGeneration(t, workspace.Path, workspace.Generation)
 	inspectPRProjectClone = func(
 		context.Context,
 		pullrequest.Provenance,
@@ -1412,7 +1373,7 @@ func TestRunPRAttachRejectsRemovedRegistrationBeforeEnsuringSession(t *testing.T
 		Identity: "github.com/acme/widget",
 		Path:     "/repos/widget",
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-removed"] = pullrequest.Provenance{
@@ -1426,7 +1387,7 @@ func TestRunPRAttachRejectsRemovedRegistrationBeforeEnsuringSession(t *testing.T
 		Repository: project.Identity, Name: "widget", Path: project.Path,
 	}}}
 	withPRCommandDeps(t, cfg, &fakePRService{})
-	stubPRWorkspaceGeneration(
+	safeguardtest.StubGeneration(
 		t, workspace.Path, "0123456789abcdef0123456789abcdef",
 	)
 	inspectPRProjectClone = func(
@@ -1486,7 +1447,7 @@ func TestRunPRAttachRejectsProvenanceReplacementWhileWaitingForProjectFence(t *t
 	recordB := recordA
 	recordB.Project = projectB
 	recordB.Workspace.Repository = projectB.Identity
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["reused"] = recordA
@@ -1497,7 +1458,7 @@ func TestRunPRAttachRejectsProvenanceReplacementWhileWaitingForProjectFence(t *t
 		Repository: projectA.Identity, Name: projectA.Name, Path: projectA.Path,
 	}}}
 	withPRCommandDeps(t, cfg, &fakePRService{})
-	stubPRWorkspaceGeneration(
+	safeguardtest.StubGeneration(
 		t, workspace.Path, "0123456789abcdef0123456789abcdef",
 	)
 	inspectPRProjectClone = func(
@@ -1506,10 +1467,10 @@ func TestRunPRAttachRejectsProvenanceReplacementWhileWaitingForProjectFence(t *t
 	) (pullrequest.Project, []pullrequest.Workspace, error) {
 		return got.Project, []pullrequest.Workspace{got.Workspace}, nil
 	}
-	oldBeforeAcquire := beforeProjectGuardAcquire
-	t.Cleanup(func() { beforeProjectGuardAcquire = oldBeforeAcquire })
-	beforeProjectGuardAcquire = func() {
-		require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	oldBeforeAcquire := safeguard.BeforeAcquire
+	t.Cleanup(func() { safeguard.BeforeAcquire = oldBeforeAcquire })
+	safeguard.BeforeAcquire = func() {
+		require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 			t.Context(),
 			func(records map[string]pullrequest.Provenance) error {
 				records["reused"] = recordB
@@ -1564,7 +1525,7 @@ func TestRunPRAttachClassifiesDisappearanceWhileWaitingAsRegistrationChanged(t *
 			"/worktrees/pr-disappeared",
 		),
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-disappeared"] = pullrequest.Provenance{
@@ -1579,7 +1540,7 @@ func TestRunPRAttachClassifiesDisappearanceWhileWaitingAsRegistrationChanged(t *
 	}}}
 	withPRCommandDeps(t, cfg, &fakePRService{})
 	disappeared := false
-	readPRWorkspaceGeneration = func(string, string) (string, error) {
+	safeguard.ReadGeneration = func(string, string) (string, error) {
 		if disappeared {
 			return "", fmt.Errorf(
 				"read worktree identity: %w",
@@ -1594,9 +1555,9 @@ func TestRunPRAttachClassifiesDisappearanceWhileWaitingAsRegistrationChanged(t *
 	) (pullrequest.Project, []pullrequest.Workspace, error) {
 		return project, []pullrequest.Workspace{workspace}, nil
 	}
-	oldBeforeAcquire := beforeProjectGuardAcquire
-	t.Cleanup(func() { beforeProjectGuardAcquire = oldBeforeAcquire })
-	beforeProjectGuardAcquire = func() { disappeared = true }
+	oldBeforeAcquire := safeguard.BeforeAcquire
+	t.Cleanup(func() { safeguard.BeforeAcquire = oldBeforeAcquire })
+	safeguard.BeforeAcquire = func() { disappeared = true }
 	snapshot, err := config.LoadGlobalSnapshotAt(home)
 	require.NoError(t, err)
 	require.Len(t, snapshot.Projects, 1)
@@ -1665,7 +1626,7 @@ func TestRunPRAttachClassifiesDeletedWorkspaceAsRegistrationChanged(t *testing.T
 		Generation:  generation,
 		SessionName: "kwt-workspace-pr-deleted",
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records[branch] = pullrequest.Provenance{
@@ -1742,7 +1703,7 @@ func TestRunPRAttachClassifiesDeletedProjectCheckoutAsChanged(t *testing.T) {
 		Generation:  generation,
 		SessionName: "kwt-workspace-pr-project-deleted",
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records[branch] = pullrequest.Provenance{
@@ -1819,7 +1780,7 @@ func TestRunPRAttachClassifiesReplacedProjectRegistrationAsChanged(t *testing.T)
 		Generation:  generation,
 		SessionName: "kwt-workspace-pr-replaced-registration",
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records[branch] = pullrequest.Provenance{
@@ -1904,7 +1865,7 @@ func TestRunPRAttachHoldsWorktreeGenerationThroughSessionEstablishment(t *testin
 		Generation:  generation,
 		SessionName: "kwt-workspace-pr-attach-removal-race",
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records[branch] = pullrequest.Provenance{
@@ -2019,7 +1980,7 @@ func TestImportedWorkspaceProvenanceEvaluatesEachCandidateProject(t *testing.T) 
 			Generation: staleGeneration, SessionName: "kwt-workspace-stale",
 		},
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["current"] = current
@@ -2027,14 +1988,14 @@ func TestImportedWorkspaceProvenanceEvaluatesEachCandidateProject(t *testing.T) 
 			return nil
 		},
 	))
-	oldRead := readPRWorkspaceGeneration
+	oldRead := safeguard.ReadGeneration
 	oldInspect := inspectPRProjectClone
 	t.Cleanup(func() {
-		readPRWorkspaceGeneration = oldRead
+		safeguard.ReadGeneration = oldRead
 		inspectPRProjectClone = oldInspect
 	})
 	inspectedProjects := map[string]bool{}
-	readPRWorkspaceGeneration = func(projectPath, gotWorkspacePath string) (string, error) {
+	safeguard.ReadGeneration = func(projectPath, gotWorkspacePath string) (string, error) {
 		assert.Equal(t, workspacePath, gotWorkspacePath)
 		inspectedProjects[projectPath] = true
 		if projectPath == stale.Project.Path {
@@ -2110,7 +2071,7 @@ func TestImportedWorkspaceProvenanceInitializesOwnedLegacyGeneration(
 			SessionName: tmux.WorkspaceSessionName(info, branch, worktreePath),
 		},
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records[branch] = record
@@ -2197,7 +2158,7 @@ func testImportedWorkspaceProvenanceDiscardsAnotherRepositoryOwner(
 			Generation: currentGeneration, SessionName: "kwt-workspace-current",
 		},
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["stale"] = stale
@@ -2246,7 +2207,7 @@ func TestProtectedAttachReleasesFenceBeforeBlockingClient(t *testing.T) {
 		[]byte("[[projects]]\nrepository = 'github.com/acme/widget'\nname = 'widget'\npath = '"+projectPath+"'\n"),
 		0o600,
 	))
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-34"] = pullrequest.Provenance{
@@ -2260,7 +2221,7 @@ func TestProtectedAttachReleasesFenceBeforeBlockingClient(t *testing.T) {
 		Repository: project.Identity, Name: project.Name, Path: project.Path,
 	}}}
 	withPRCommandDeps(t, cfg, &fakePRService{})
-	stubPRWorkspaceGeneration(
+	safeguardtest.StubGeneration(
 		t, workspace.Path, "0123456789abcdef0123456789abcdef",
 	)
 	inspectPRProjectClone = func(
@@ -2332,7 +2293,7 @@ func TestProtectedAttachEstablishesSessionBeforeRemovalProbes(t *testing.T) {
 		[]byte("[[projects]]\nrepository = 'github.com/acme/widget'\nname = 'widget'\npath = '"+projectPath+"'\n"),
 		0o600,
 	))
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-guarded"] = pullrequest.Provenance{
@@ -2347,7 +2308,7 @@ func TestProtectedAttachEstablishesSessionBeforeRemovalProbes(t *testing.T) {
 		Repository: project.Identity, Name: project.Name, Path: project.Path,
 	}}}
 	withPRCommandDeps(t, cfg, &fakePRService{})
-	stubPRWorkspaceGeneration(t, workspace.Path, workspace.Generation)
+	safeguardtest.StubGeneration(t, workspace.Path, workspace.Generation)
 	inspectPRProjectClone = func(
 		context.Context,
 		pullrequest.Provenance,
@@ -2459,7 +2420,7 @@ func TestRunPRAttachUsesTransferredProvenanceAliasHistory(t *testing.T) {
 			),
 		},
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records[record.PullRequestID] = record
@@ -2469,7 +2430,7 @@ func TestRunPRAttachUsesTransferredProvenanceAliasHistory(t *testing.T) {
 	cfg := testPRConfig()
 	cfg.Projects[0].Repository = registeredIdentity
 	withPRCommandDeps(t, cfg, &fakePRService{})
-	stubPRWorkspaceGeneration(
+	safeguardtest.StubGeneration(
 		t, workspacePath, "0123456789abcdef0123456789abcdef",
 	)
 	inspectPRProjectClone = func(
@@ -2523,7 +2484,7 @@ func TestRunPRAttachRejectsStaleProvenanceAgainstLiveInventory(t *testing.T) {
 		Identity: "github.com/acme/widget",
 		Path:     "/repos/widget",
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-32"] = pullrequest.Provenance{
@@ -2534,7 +2495,7 @@ func TestRunPRAttachRejectsStaleProvenanceAgainstLiveInventory(t *testing.T) {
 		},
 	))
 	withPRCommandDeps(t, testPRConfig(), &fakePRService{})
-	stubPRWorkspaceGeneration(
+	safeguardtest.StubGeneration(
 		t, recorded.Path, "0123456789abcdef0123456789abcdef",
 	)
 	inspectPRProjectClone = func(
@@ -2617,7 +2578,7 @@ func TestRunPRAttachFollowsMatchingGeneration(t *testing.T) {
 				TmuxSocketName: expectedSocket,
 				TmuxAttachMode: models.TmuxAttachProtected,
 			}
-			require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+			require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 				t.Context(),
 				func(records map[string]pullrequest.Provenance) error {
 					records["github:github.com/acme/widget#32"] = pullrequest.Provenance{
@@ -2645,7 +2606,7 @@ func TestRunPRAttachFollowsMatchingGeneration(t *testing.T) {
 				Path:       project.Path,
 			}}}
 			withPRCommandDeps(t, cfg, &fakePRService{})
-			readPRWorkspaceGeneration = func(projectPath, path string) (string, error) {
+			safeguard.ReadGeneration = func(projectPath, path string) (string, error) {
 				r, openErr := gitadapter.New(projectPath).WorktreeRepository(t.Context(), nil)
 				if openErr != nil {
 					return "", openErr
@@ -2686,11 +2647,11 @@ func TestRunPRAttachFollowsMatchingGeneration(t *testing.T) {
 			) (string, error) {
 				ensuredWorkspace = got
 				// Protection of the session relies on the stored paths.
-				require.NoError(t, pullrequest.NewFileStore(prStorePath()).View(
+				require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).View(
 					t.Context(),
 					func(records map[string]pullrequest.Provenance) error {
 						stored := records["github:github.com/acme/widget#32"].Workspace
-						assert.True(t, samePRPath(workspacePath, stored.Path), stored.Path)
+						assert.True(t, safeguard.SamePath(workspacePath, stored.Path), stored.Path)
 						assert.Equal(t, recordedSession, stored.SessionName)
 						return nil
 					},
@@ -2735,7 +2696,7 @@ func TestRunPRAttachRejectsBranchSwitchWhenRecordedSessionIsUnrecognized(t *test
 		Identity: "github.com/acme/widget",
 		Path:     "/repos/widget",
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-32"] = pullrequest.Provenance{
@@ -2748,7 +2709,7 @@ func TestRunPRAttachRejectsBranchSwitchWhenRecordedSessionIsUnrecognized(t *test
 		},
 	))
 	withPRCommandDeps(t, testPRConfig(), &fakePRService{})
-	stubPRWorkspaceGeneration(t, recorded.Path, generation)
+	safeguardtest.StubGeneration(t, recorded.Path, generation)
 	inspectPRProjectClone = func(
 		context.Context,
 		pullrequest.Provenance,
@@ -2787,7 +2748,7 @@ func TestRunPRAttachIgnoresStaleGenerationBeforeCounting(t *testing.T) {
 	stale := live
 	stale.Generation = "fedcba9876543210fedcba9876543210"
 	record := pullrequest.Provenance{Project: project, Workspace: live, SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test"}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["current"] = record
@@ -2796,7 +2757,7 @@ func TestRunPRAttachIgnoresStaleGenerationBeforeCounting(t *testing.T) {
 		},
 	))
 	withPRCommandDeps(t, testPRConfig(), &fakePRService{})
-	readPRWorkspaceGeneration = func(string, string) (string, error) {
+	safeguard.ReadGeneration = func(string, string) (string, error) {
 		return live.Generation, nil
 	}
 	inspectPRProjectClone = func(
@@ -2830,16 +2791,16 @@ func TestImportedWorkspaceProvenanceRejectsUnreadableLiveGeneration(t *testing.T
 		Path: "/worktrees/pr-32", Branch: "pr-32",
 		Generation: "0123456789abcdef0123456789abcdef",
 	}
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["record"] = pullrequest.Provenance{Workspace: workspace}
 			return nil
 		},
 	))
-	oldRead := readPRWorkspaceGeneration
-	t.Cleanup(func() { readPRWorkspaceGeneration = oldRead })
-	readPRWorkspaceGeneration = func(string, string) (string, error) {
+	oldRead := safeguard.ReadGeneration
+	t.Cleanup(func() { safeguard.ReadGeneration = oldRead })
+	safeguard.ReadGeneration = func(string, string) (string, error) {
 		return "", errors.New("generation unavailable")
 	}
 
@@ -2875,7 +2836,7 @@ func TestProtectedWorkspaceOpenMatchesGeneration(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("KWT_HOME", t.TempDir())
 			path := "/worktrees/reused"
-			require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+			require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 				t.Context(),
 				func(records map[string]pullrequest.Provenance) error {
 					records["record"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{
@@ -2884,16 +2845,16 @@ func TestProtectedWorkspaceOpenMatchesGeneration(t *testing.T) {
 					return nil
 				},
 			))
-			oldRead := readPRWorkspaceGeneration
-			t.Cleanup(func() { readPRWorkspaceGeneration = oldRead })
+			oldRead := safeguard.ReadGeneration
+			t.Cleanup(func() { safeguard.ReadGeneration = oldRead })
 			readCalls := 0
-			readPRWorkspaceGeneration = func(_, gotPath string) (string, error) {
+			safeguard.ReadGeneration = func(_, gotPath string) (string, error) {
 				readCalls++
 				assert.Equal(t, path, gotPath)
 				return tt.liveGeneration, nil
 			}
 
-			err := rejectProtectedWorkspaceOpen(t.Context(), path, "")
+			err := safeguard.RejectProtectedOpen(t.Context(), path, "")
 
 			if tt.wantProtected {
 				assert.Error(t, err)
@@ -2909,7 +2870,7 @@ func TestProtectedWorkspaceOpenFailsClosedWhenLiveGenerationIsUnavailable(t *tes
 	t.Setenv("KWT_HOME", t.TempDir())
 	path := "/worktrees/protected"
 	recordedGeneration := "0123456789abcdef0123456789abcdef"
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["record"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{
@@ -2918,13 +2879,13 @@ func TestProtectedWorkspaceOpenFailsClosedWhenLiveGenerationIsUnavailable(t *tes
 			return nil
 		},
 	))
-	oldRead := readPRWorkspaceGeneration
-	t.Cleanup(func() { readPRWorkspaceGeneration = oldRead })
-	readPRWorkspaceGeneration = func(string, string) (string, error) {
+	oldRead := safeguard.ReadGeneration
+	t.Cleanup(func() { safeguard.ReadGeneration = oldRead })
+	safeguard.ReadGeneration = func(string, string) (string, error) {
 		return "", errors.New("generation unavailable")
 	}
 
-	err := rejectProtectedWorkspaceOpen(t.Context(), path, "")
+	err := safeguard.RejectProtectedOpen(t.Context(), path, "")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "live generation")
@@ -2938,7 +2899,7 @@ func TestProtectedWorkspaceOpenUsesPlatformPathIdentity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "protected-workspace")
 	recordedPath := strings.ToUpper(path)
 	generation := "0123456789abcdef0123456789abcdef"
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["record"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{
@@ -2947,14 +2908,14 @@ func TestProtectedWorkspaceOpenUsesPlatformPathIdentity(t *testing.T) {
 			return nil
 		},
 	))
-	oldRead := readPRWorkspaceGeneration
-	t.Cleanup(func() { readPRWorkspaceGeneration = oldRead })
-	readPRWorkspaceGeneration = func(_, gotPath string) (string, error) {
+	oldRead := safeguard.ReadGeneration
+	t.Cleanup(func() { safeguard.ReadGeneration = oldRead })
+	safeguard.ReadGeneration = func(_, gotPath string) (string, error) {
 		assert.Equal(t, path, gotPath)
 		return generation, nil
 	}
 
-	err := rejectProtectedWorkspaceOpen(t.Context(), path, "")
+	err := safeguard.RejectProtectedOpen(t.Context(), path, "")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "protected pull-request workspace")
@@ -2969,37 +2930,28 @@ func TestProtectedWorkspaceOpenCoversFoldersInsideAnImport(t *testing.T) {
 	generation := cmdtest.EnsureGeneration(t, repo, imported)
 	inside := filepath.Join(imported, "docs", "guide")
 	require.NoError(t, os.MkdirAll(inside, 0o755))
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
 		records["record"] = pullrequest.Provenance{Number: 1, Workspace: pullrequest.Workspace{Path: imported, Generation: generation}}
 		return nil
 	}))
 
-	require.ErrorContains(t, rejectProtectedWorkspaceOpen(t.Context(), inside, ""), "kwt pr attach "+imported)
-	require.NoError(t, rejectProtectedWorkspaceOpen(t.Context(), repo, ""), "another checkout stays ordinary")
+	require.ErrorContains(t, safeguard.RejectProtectedOpen(t.Context(), inside, ""), "kwt pr attach "+imported)
+	require.NoError(t, safeguard.RejectProtectedOpen(t.Context(), repo, ""), "another checkout stays ordinary")
 
 	moved := filepath.Join(root, "moved")
 	cmdtest.Git(t, repo, "worktree", "move", imported, moved)
-	require.ErrorContains(t, rejectProtectedWorkspaceOpen(t.Context(), filepath.Join(moved, "docs"), ""), "kwt pr attach "+moved)
-	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), moved, ""))
+	require.ErrorContains(t, safeguard.RejectProtectedOpen(t.Context(), filepath.Join(moved, "docs"), ""), "kwt pr attach "+moved)
+	require.Error(t, safeguard.RejectProtectedOpen(t.Context(), moved, ""))
 
 	// Both copies hold the contributor's files and the import's generation.
 	folderCopy, repoCopy := filepath.Join(root, "folder-copy"), filepath.Join(root, "repo-copy")
 	require.NoError(t, os.CopyFS(folderCopy, os.DirFS(moved)))
-	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), folderCopy, ""))
+	require.Error(t, safeguard.RejectProtectedOpen(t.Context(), folderCopy, ""))
 	nested := filepath.Join(repo, "nested")
 	cmdtest.Git(t, repo, "worktree", "move", moved, nested)
 	require.NoError(t, os.CopyFS(repoCopy, os.DirFS(repo)))
-	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), filepath.Join(repoCopy, "nested"), ""))
-	require.NoError(t, rejectProtectedWorkspaceOpen(t.Context(), repoCopy, ""))
-}
-
-func TestProtectedAncestorCheckStopsWhenCanceled(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err := importedAncestor(ctx, cmdtest.NewRepo(t), []pullrequest.Provenance{{Workspace: pullrequest.Workspace{
-		Path: "/worktrees/elsewhere", Generation: "0123456789abcdef0123456789abcdef",
-	}}})
-	require.ErrorIs(t, err, context.Canceled)
+	require.Error(t, safeguard.RejectProtectedOpen(t.Context(), filepath.Join(repoCopy, "nested"), ""))
+	require.NoError(t, safeguard.RejectProtectedOpen(t.Context(), repoCopy, ""))
 }
 
 func TestProtectedWorkspaceOpenRecognizesMovedWorkspaceByGeneration(t *testing.T) {
@@ -3007,7 +2959,7 @@ func TestProtectedWorkspaceOpenRecognizesMovedWorkspaceByGeneration(t *testing.T
 	originalPath := "/worktrees/original"
 	movedPath := "/worktrees/moved"
 	generation := "0123456789abcdef0123456789abcdef"
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["record"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{
@@ -3016,13 +2968,13 @@ func TestProtectedWorkspaceOpenRecognizesMovedWorkspaceByGeneration(t *testing.T
 			return nil
 		},
 	))
-	oldRead := readPRWorkspaceGeneration
-	t.Cleanup(func() { readPRWorkspaceGeneration = oldRead })
-	readPRWorkspaceGeneration = func(_, gotPath string) (string, error) {
+	oldRead := safeguard.ReadGeneration
+	t.Cleanup(func() { safeguard.ReadGeneration = oldRead })
+	safeguard.ReadGeneration = func(_, gotPath string) (string, error) {
 		return "", fmt.Errorf("unexpected generation read for %s", gotPath)
 	}
 
-	err := rejectProtectedWorkspaceOpen(t.Context(), movedPath, generation)
+	err := safeguard.RejectProtectedOpen(t.Context(), movedPath, generation)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "kwt pr attach")
@@ -3030,15 +2982,15 @@ func TestProtectedWorkspaceOpenRecognizesMovedWorkspaceByGeneration(t *testing.T
 
 func TestProtectedWorkspaceOpenSkipsGenerationReadWithoutProvenance(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
-	oldRead := readPRWorkspaceGeneration
-	t.Cleanup(func() { readPRWorkspaceGeneration = oldRead })
+	oldRead := safeguard.ReadGeneration
+	t.Cleanup(func() { safeguard.ReadGeneration = oldRead })
 	readCalls := 0
-	readPRWorkspaceGeneration = func(string, string) (string, error) {
+	safeguard.ReadGeneration = func(string, string) (string, error) {
 		readCalls++
 		return "", errors.New("must not be called")
 	}
 
-	err := rejectProtectedWorkspaceOpen(
+	err := safeguard.RejectProtectedOpen(
 		t.Context(),
 		"/worktrees/ordinary",
 		"",
@@ -3642,7 +3594,7 @@ func TestSamePRPathUsesPlatformPathIdentity(t *testing.T) {
 		t.Skip("Windows path identity is case-insensitive")
 	}
 	root := t.TempDir()
-	assert.True(t, samePRPath(root, strings.ToUpper(root)))
+	assert.True(t, safeguard.SamePath(root, strings.ToUpper(root)))
 }
 
 func TestValidatePRProjectRejectsEmptyPath(t *testing.T) {
@@ -3712,7 +3664,7 @@ func TestPRImportRunsSetupOnlyForCreated(t *testing.T) {
 	provider := &setupPRProvider{request: pullrequest.PullRequest{ID: pullrequest.OpaqueID(project.Identity, 17), Provider: "github", Repository: repository, Number: 17, URL: "https://github.com/acme/widget/pull/17", State: "open", HeadSHA: head, Source: pullrequest.Branch{Repository: repository, Name: "feature/test"}, Target: pullrequest.Branch{Repository: repository, Name: "main"}}}
 	g := gitadapter.New(repo)
 	backend := pullrequest.NewGitBackend(g, worktree.New(g, cfg), project, nil, "", nil)
-	service := pullrequest.NewService(provider, backend, pullrequest.NewFileStore(prStorePath()))
+	service := pullrequest.NewService(provider, backend, pullrequest.NewFileStore(pullrequest.DefaultStorePath()))
 	withPRCommandDeps(t, cfg, service)
 	inspectPRProjectClone = defaultInspectPRProjectClone
 

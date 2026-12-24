@@ -18,8 +18,10 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/agentstate"
 	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
+	"go.kenn.io/kwt/internal/pullrequest"
 	kwttmux "go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/tmuxrestore"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
@@ -200,7 +202,7 @@ func saveSessions(cmd *cobra.Command, store tmuxrestore.Store, executable string
 		Executable: executable,
 		Store:      store,
 		Processes:  tmuxrestore.SystemProcesses(),
-		Protection: tmuxrestore.ProvenanceProtection(prStorePath()),
+		Protection: tmuxrestore.ProvenanceProtection(pullrequest.DefaultStorePath()),
 		ClaudeDir:  claudeDir(),
 		Home:       userHomeDir(),
 	}, sockets)
@@ -277,7 +279,7 @@ func sessionRestoreDeps(cfg *models.Config) (tmuxrestore.RestoreDeps, error) {
 		Agents:     cfg.Agents,
 		StripNames: credentials.ProtectedNames(cfg),
 		Home:       home,
-		Protection: tmuxrestore.ProvenanceProtection(prStorePath()),
+		Protection: tmuxrestore.ProvenanceProtection(pullrequest.DefaultStorePath()),
 		Continue:   sessionContinue,
 	}, nil
 }
@@ -300,10 +302,10 @@ func restoreSavedWorktreeSession(ctx context.Context, req kwttmux.SkeletonReques
 
 // newSavedWorktreeSessions returns the worktree sessions restore opens a
 // saved worktree session through. Tests replace it to keep off kwt's server.
-var newSavedWorktreeSessions = func(names []string, restore kwttmux.SkeletonRestorer) openWorkspaceRunner {
+var newSavedWorktreeSessions = func(names []string, restore kwttmux.SkeletonRestorer) workspaceRuntime.Runner {
 	return workspaceRuntime.New(nil, kwttmux.WorkspaceSessionsOptions{
 		StripNames:       names,
-		ReportDiagnostic: tmuxDiagnosticReporter(os.Stderr),
+		ReportDiagnostic: workspaceRuntime.DiagnosticReporter(os.Stderr),
 		Restore:          restore,
 	})
 }
@@ -339,7 +341,7 @@ func openSavedWorktreeSession(names []string, workspaces []models.Workspace) fun
 			_, err := sessions.EstablishWithGeneration(ctx, entry.Session.Name, path, "", kwttmux.BlankLayout())
 			return err
 		}
-		_, err := runWorktreeSessionEstablishment(ctx, path, generation, names, func(session string) error {
+		_, err := safeguard.EstablishWorktreeSession(ctx, path, generation, names, func(session string) error {
 			_, err := sessions.EstablishWithGeneration(ctx, session, path, generation, kwttmux.BlankLayout())
 			return err
 		})
