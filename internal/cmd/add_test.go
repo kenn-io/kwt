@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 func TestRegisteredAddLosesToProjectRemoval(t *testing.T) {
@@ -907,10 +908,10 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 		assert.NoDirExists(t, dst)
 		assert.Empty(t, runTUITestGitOutput(t, source, "branch", "--list", "spike"))
 
-		// Opening the checkout records that it was reviewed.
+		// Opening the checkout is the review.
 		generation, err := readPRWorkspaceGeneration(source, source)
 		require.NoError(t, err)
-		require.NoError(t, recordOpenedWorktree(t.Context(), source, generation))
+		require.NoError(t, openReviewedWorktree(t.Context(), source, generation, nil, func() error { return nil }))
 		dst, err = take()
 		require.NoError(t, err)
 		assert.FileExists(t, filepath.Join(dst, "extra"))
@@ -926,7 +927,7 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 
 		generation, err := readPRWorkspaceGeneration(moved, moved)
 		require.NoError(t, err)
-		require.NoError(t, recordOpenedWorktree(t.Context(), moved, generation))
+		require.NoError(t, openReviewedWorktree(t.Context(), moved, generation, nil, func() error { return nil }))
 		require.NoError(t, rejectUnreviewedTake(t.Context(), git.New(moved)))
 	})
 
@@ -948,11 +949,90 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 		require.ErrorContains(t, rejectUnreviewedTake(t.Context(), git.New(source)), "kwt open")
 	})
 
+	fixRecords := func(t *testing.T) {
+		t.Helper()
+		oldFix := doctorFix
+		t.Cleanup(func() { doctorFix = oldFix })
+		doctorFix = true
+		cmd, stdout, stderr := doctorTestCommand()
+		// Findings that remain do not matter here, only the records it changed.
+		if err := runDoctor(cmd, nil); err != nil {
+			assertExitCode(t, err, 1)
+		}
+		t.Log(stdout.String(), stderr.String())
+	}
+
+	t.Run("new generation", func(t *testing.T) {
+		source, _ := setup(t)
+		marker := runTUITestGitOutput(t, source, "rev-parse", "--path-format=absolute", "--git-path", "kwt-generation")
+		require.NoError(t, os.Remove(filepath.FromSlash(strings.TrimSpace(marker))))
+		_, err := worktree.New(git.New(source), &models.Config{}).List()
+		require.NoError(t, err)
+		_, err = readPRWorkspaceGeneration(source, source)
+		require.NoError(t, err, "listing writes a new generation")
+		require.ErrorContains(t, rejectUnreviewedTake(t.Context(), git.New(source)), "kwt open")
+	})
+
+	t.Run("swapped paths", func(t *testing.T) {
+		first, _ := setup(t)
+		root := newShortTUITestRoot(t)
+		second, parked := filepath.Join(root, "second"), filepath.Join(root, "parked")
+		runTUITestGit(t, ".", "branch", "second")
+		cmd, _, _ := fleetTestCommand()
+		addBranch = false
+		require.NoError(t, runAdd(cmd, []string{"second", second}))
+		runTUITestGit(t, ".", "worktree", "move", first, parked)
+		runTUITestGit(t, ".", "worktree", "move", second, first)
+		runTUITestGit(t, ".", "worktree", "move", parked, second)
+		fixRecords(t)
+		for _, path := range []string{first, second} {
+			require.ErrorContains(t, rejectUnreviewedTake(t.Context(), git.New(path)), "kwt open")
+		}
+	})
+
+	t.Run("old record without a generation", func(t *testing.T) {
+		source, _ := setup(t)
+		reg, err := registry.New()
+		require.NoError(t, err)
+		entry, ok := reg.Get(source)
+		require.True(t, ok)
+		old := *entry
+		old.Generation, old.UnreviewedRemoteSource = "", false
+		replaced, err := reg.CompareAndSwap(source, entry, &old)
+		require.NoError(t, err)
+		require.True(t, replaced)
+		fixRecords(t)
+		reg, err = registry.New()
+		require.NoError(t, err)
+		entry, ok = reg.Get(source)
+		require.True(t, ok)
+		require.NotEmpty(t, entry.Generation, "doctor adopts the record")
+		require.ErrorContains(t, rejectUnreviewedTake(t.Context(), git.New(source)), "kwt open")
+	})
+
+	t.Run("kept temporary checkout", func(t *testing.T) {
+		setup(t)
+		root := newShortTUITestRoot(t)
+		for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+			t.Setenv(name, root)
+		}
+		checkout, err := worktree.CreateTemporary(t.Context(), git.New("."), "contributor", nil)
+		require.NoError(t, err)
+		require.ErrorContains(t, rejectUnreviewedTake(t.Context(), git.New(checkout.Path())), "kwt open")
+
+		generation, err := readPRWorkspaceGeneration(checkout.Path(), checkout.Path())
+		if err != nil {
+			require.ErrorIs(t, err, shared.ErrWorktreeGenerationNotFound)
+		}
+		require.NoError(t, openReviewedWorktree(t.Context(), checkout.Path(), generation, nil, func() error { return nil }))
+		require.NoError(t, rejectUnreviewedTake(t.Context(), git.New(checkout.Path())))
+	})
+
 	t.Run("pull request", func(t *testing.T) {
 		source, take := setup(t)
 		generation, err := readPRWorkspaceGeneration(source, source)
 		require.NoError(t, err)
-		require.NoError(t, recordOpenedWorktree(t.Context(), source, generation))
+		require.NoError(t, openReviewedWorktree(t.Context(), source, generation, nil, func() error { return nil }))
 		// A moved import keeps its generation but not its recorded path.
 		require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
 			records["pr"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{Path: filepath.Join(t.TempDir(), "before-move"), Generation: generation}}

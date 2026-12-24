@@ -49,6 +49,16 @@ func rejectUnreviewedTake(ctx context.Context, g *git.Git) error {
 	if imported {
 		return fmt.Errorf("--take cannot start from an imported pull request, because setup commands and layouts would run its code: %s", path)
 	}
+	unreviewed := fmt.Errorf("--take would run setup commands and layouts on code you have not reviewed; review %s, run kwt open there, then retry", path)
+	// The checkout's own mark decides first. A registry record can be lost when a
+	// new worktree reuses the path, and doctor adopts old records as reviewed.
+	unopened, err := git.IsUnreviewedCheckout(ctx, path)
+	if err != nil {
+		return fmt.Errorf("check whether %s was reviewed: %w", path, err)
+	}
+	if unopened {
+		return unreviewed
+	}
 	reg, err := newRemoteSourceRegistry()
 	if err != nil {
 		return fmt.Errorf("check whether %s was reviewed: %w", path, err)
@@ -58,17 +68,10 @@ func rejectUnreviewedTake(ctx context.Context, g *git.Git) error {
 	if entry, ok := reg.Get(path); ok && generation != "" && entry.Generation == generation && !entry.UnreviewedRemoteSource {
 		return nil
 	}
-	// The registry has one record per path. A new worktree at the old path of a
-	// moved checkout replaces its record, but not what the checkout says itself.
-	unopened, err := git.IsUnreviewedCheckout(ctx, path)
-	if err != nil {
-		return fmt.Errorf("check whether %s was reviewed: %w", path, err)
-	}
-	unreviewed := unopened || reg.IsUnreviewedRemoteSource(path) || slices.ContainsFunc(reg.List(), func(entry *registry.WorktreeEntry) bool {
+	if reg.IsUnreviewedRemoteSource(path) || slices.ContainsFunc(reg.List(), func(entry *registry.WorktreeEntry) bool {
 		return entry.UnreviewedRemoteSource && generation != "" && entry.Generation == generation
-	})
-	if unreviewed {
-		return fmt.Errorf("--take would run setup commands and layouts on code you have not reviewed; review %s, run kwt open there, then retry", path)
+	}) {
+		return unreviewed
 	}
 	return nil
 }
