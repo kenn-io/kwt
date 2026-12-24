@@ -235,12 +235,13 @@ and `--start-session` opens never ask; they skip an untrusted file.
 path is the repository or workspace directory, or the `.kwt.toml` itself. It
 defaults to the root of the current checkout, or to the current directory outside
 a checkout. Without a terminal, the command requires `--yes`, which records trust
-without showing the file. A file with a syntax error is refused, and the message
-names the line.
+without showing the file.
 
 The prompt numbers the lines, folds long runs of blank lines and spaces, and shows invisible
 characters as codes such as `\u202e`. It cannot show a whole file over 4 KiB, so it
 does not offer to trust one. Read such a file yourself, then use `--yes`.
+
+The command refuses a file with a syntax error, and the message names the line.
 
 `kwt projects --json` and `kwt workspace list --json` report each entry's
 `config_trust`:
