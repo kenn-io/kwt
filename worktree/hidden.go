@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	gitenv "go.kenn.io/kit/git/env"
 	"go.kenn.io/kwt/internal/utils"
@@ -108,7 +110,13 @@ func (r *Repository) hiddenChanges(ctx context.Context, path, gitDir string) ([]
 			return nil, err
 		}
 	}
-	out, err = private.run(ctx, path, slices.Concat(settings, []string{"ls-files", "--modified", "-z"})...)
+	args := slices.Concat(settings, []string{"--literal-pathspecs", "ls-files", "--modified", "-z", "--"})
+	// Naming the files keeps Git from comparing and filtering all others. That
+	// is only possible while they fit on a command line.
+	if skipWorktree.Len()+assumeUnchanged.Len() < 16<<10 {
+		args = slices.AppendSeq(args, maps.Keys(marked))
+	}
+	out, err = private.run(ctx, path, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +134,8 @@ func (r *Repository) submoduleDirty(ctx context.Context, path string, settings [
 	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
 		return false, nil
 	}
-	out, err := r.run(ctx, path, slices.Concat(settings, []string{"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"})...)
+	// Without optional locks, status leaves the submodule's own index alone.
+	out, err := r.run(ctx, path, slices.Concat(settings, []string{"--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"})...)
 	return len(out) > 0, err
 }
 
@@ -134,7 +143,7 @@ func (r *Repository) submoduleDirty(ctx context.Context, path string, settings [
 // lines.
 func hiddenChangesError(path string, files []string) *ConditionError {
 	printable := func(name string) bool {
-		return !strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) })
+		return utf8.ValidString(name) && !strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) })
 	}
 	const limit = 3
 	shown := make([]string, 0, limit)
