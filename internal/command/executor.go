@@ -16,9 +16,6 @@ type CommandExecutor interface {
 	// ExecuteInDir runs a command in a specific directory
 	ExecuteInDir(ctx context.Context, dir, name string, args ...string) error
 
-	// ExecuteInDirWithOutput runs a command in a specific directory and returns output
-	ExecuteInDirWithOutput(ctx context.Context, dir, name string, args ...string) (string, error)
-
 	// ExecuteWithStreams runs a command with custom input/output streams
 	ExecuteWithStreams(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error
 
@@ -42,7 +39,4 @@ type CommandOptions struct {
 type AdvancedCommandExecutor interface {
 	// ExecuteWithOptions runs a command with comprehensive options
 	ExecuteWithOptions(ctx context.Context, name string, args []string, opts *CommandOptions) error
-
-	// ExecuteWithOptionsAndOutput runs a command with options and returns output
-	ExecuteWithOptionsAndOutput(ctx context.Context, name string, args []string, opts *CommandOptions) (string, error)
 }

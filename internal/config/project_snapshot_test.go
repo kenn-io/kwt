@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/spf13/viper"
+	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/pkg/models"
@@ -285,10 +285,9 @@ future_policy = "observed"
 
 func writePersistedProjects(t *testing.T, path string, projects []models.Project) {
 	t.Helper()
-	current := viper.New()
-	current.SetConfigType(configType)
-	current.Set("projects", projects)
-	require.NoError(t, writeGlobalViperAtomically(path, current))
+	data, err := toml.Marshal(map[string]any{"projects": projects})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
 }
 
 func strconvQuote(value string) string {

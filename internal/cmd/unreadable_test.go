@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,10 +135,10 @@ func TestCollectWorktreeStatusesRetainsHealthyAndUnknownOnUnreadableWorktree(t *
 	require.NoError(t, os.Chmod(blockedDotGit, 0o000))
 	t.Cleanup(func() { _ = os.Chmod(blockedDotGit, 0o600) })
 
-	prevGlobal, prevNoFetch, prevJSON, prevCSV := statusGlobal, statusNoFetch, statusJSON, statusCSV
-	statusGlobal, statusNoFetch, statusJSON, statusCSV = true, true, true, false
+	prevGlobal, prevJSON, prevCSV := statusGlobal, statusJSON, statusCSV
+	statusGlobal, statusJSON, statusCSV = true, true, false
 	t.Cleanup(func() {
-		statusGlobal, statusNoFetch, statusJSON, statusCSV = prevGlobal, prevNoFetch, prevJSON, prevCSV
+		statusGlobal, statusJSON, statusCSV = prevGlobal, prevJSON, prevCSV
 	})
 
 	cfg := &models.Config{
@@ -149,25 +150,22 @@ func TestCollectWorktreeStatusesRetainsHealthyAndUnknownOnUnreadableWorktree(t *
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 	os.Stderr = w
-	t.Cleanup(func() { os.Stderr = origStderr })
+	t.Cleanup(func() { os.Stderr = origStderr; _ = w.Close(); _ = r.Close() })
+	type captureResult struct {
+		data []byte
+		err  error
+	}
+	captured := make(chan captureResult, 1)
+	go func() { data, readErr := io.ReadAll(r); captured <- captureResult{data, readErr} }()
 
 	statuses, err := collectWorktreeStatuses(t.Context(), cfg, nil)
 	require.NoError(t, w.Close())
 	os.Stderr = origStderr
-	var stderrBuf []byte
-	buf := make([]byte, 4096)
-	for {
-		n, readErr := r.Read(buf)
-		if n > 0 {
-			stderrBuf = append(stderrBuf, buf[:n]...)
-		}
-		if readErr != nil {
-			break
-		}
-	}
+	capture := <-captured
+	require.NoError(t, capture.err)
 	require.NoError(t, r.Close())
 	require.NoError(t, err)
-	assert.Contains(t, string(stderrBuf), "warning: status unavailable")
+	assert.Contains(t, string(capture.data), "warning: status unavailable")
 
 	byPath := make(map[string]*models.WorktreeStatus, len(statuses))
 	for _, st := range statuses {

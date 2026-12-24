@@ -2566,11 +2566,11 @@ func TestTUIBackendCompletesBookkeepingAfterGitDeregistersWithResidualFiles(
 	wrapperDir := t.TempDir()
 	wrapperPath := filepath.Join(wrapperDir, "git")
 	wrapper := `#!/bin/sh
-if [ "$1" = "worktree" ] && [ "$2" = "remove" ]; then
+if [ "$3" = "worktree" ] && [ "$4" = "remove" ]; then
 	"$REAL_GIT" "$@" || exit $?
-	mkdir -p "$3"
-	printf 'created during removal\n' > "$3/residual"
-	printf "error: failed to delete '%s': Directory not empty\n" "$3" >&2
+	mkdir -p "$5"
+	printf 'created during removal\n' > "$5/residual"
+	printf "error: failed to delete '%s': Directory not empty\n" "$5" >&2
 	exit 1
 fi
 exec "$REAL_GIT" "$@"
@@ -2878,10 +2878,19 @@ func TestTUIBackendRemoveWorktreeDirtyErrorDoesNotSuggestCLIForce(t *testing.T) 
 	}}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
 	useInProcessTUIRemoval(t, backend)
+	backend.liveEndpoints = func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error) {
+		return []workspaceRuntime.Endpoint{testCanonicalSessionEndpoint("topic")}, nil
+	}
+	sessionStopped := false
+	backend.cleanupEndpoint = func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error {
+		sessionStopped = true
+		return nil
+	}
 
 	err := backend.RemoveWorktree(t.Context(), row, false)
 
 	require.Error(t, err)
+	assert.False(t, sessionStopped, "a refused removal must leave the session running")
 	assert.Contains(t, err.Error(), "uncommitted changes")
 	assert.NotContains(t, err.Error(), "kwt remove --force")
 	var refreshRequired interface{ RefreshRequired() bool }
@@ -2926,10 +2935,19 @@ func TestTUIBackendForceRemoveDeletesDirtyWorktree(t *testing.T) {
 	}}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
 	useInProcessTUIRemoval(t, backend)
+	processesChecked := false
+	backend.removeWorktree = kwt.NewRemovalService(kwt.RemovalServiceOptions{
+		Home: os.Getenv("KWT_HOME"),
+		ProcessGuard: func(context.Context, string) error {
+			processesChecked = true
+			return nil
+		},
+	}).Remove
 
 	err := backend.RemoveWorktree(t.Context(), row, true)
 
 	require.NoError(t, err)
+	assert.True(t, processesChecked, "discarding changes must not skip the live-process check")
 	assert.NoDirExists(t, worktreePath)
 }
 
@@ -4355,15 +4373,13 @@ func TestTUIWorktreeAttachUsesBranchObservedInsideLifecycleGuard(t *testing.T) {
 	assert.Equal(t, expected, attachedSession)
 }
 
-func TestTUIBackendAttachAcknowledgesRemoteSourceBeforeWorkspaceLaunch(t *testing.T) {
+func TestTUIBackendDirectoryAttachDoesNotAcknowledgeWorktreeReview(t *testing.T) {
 	isolateCommandTestHome(t)
 	workspacePath := t.TempDir()
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
-	var acknowledged string
-	backend.acknowledgeRemoteSource = func(path string) error {
-		acknowledged = path
-		return nil
-	}
+	reg, err := registry.New()
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: workspacePath, UnreviewedRemoteSource: true}))
 	launched := false
 	backend.ensureDirectory = func(
 		_ context.Context,
@@ -4373,12 +4389,11 @@ func TestTUIBackendAttachAcknowledgesRemoteSourceBeforeWorkspaceLaunch(t *testin
 		_ models.Layout,
 	) (workspaceRuntime.Endpoint, error) {
 		launched = true
-		assert.Equal(t, workspacePath, acknowledged)
 		return testCanonicalSessionEndpoint(session), nil
 	}
 	backend.attachSession = func(context.Context, workspaceRuntime.Endpoint) error { return nil }
 
-	err := backend.attachWorkspace(
+	err = backend.attachWorkspace(
 		t.Context(),
 		dashboard.Row{Workspace: &dashboard.WorkspaceInfo{
 			Name: "remote",
@@ -4390,7 +4405,9 @@ func TestTUIBackendAttachAcknowledgesRemoteSourceBeforeWorkspaceLaunch(t *testin
 
 	require.NoError(t, err)
 	assert.True(t, launched)
-	assert.Equal(t, workspacePath, acknowledged)
+	reg, err = registry.New()
+	require.NoError(t, err)
+	require.True(t, reg.IsUnreviewedRemoteSource(workspacePath))
 }
 
 func TestTUIBackendRefusesProtectedPullRequestWorkspace(t *testing.T) {
@@ -4517,6 +4534,10 @@ func TestTUIBackendOpenResidentPreparesResidentAttach(t *testing.T) {
 
 func TestCachedLiveAttachNeverEstablishes(t *testing.T) {
 	isolateCommandTestHome(t)
+	repo := newTUITestRepo(t)
+	checkout := filepath.Join(t.TempDir(), "topic")
+	runTUITestGit(t, repo, "worktree", "add", "-b", "topic", checkout)
+	generation := tuiTestWorktreeGeneration(t, repo, checkout)
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	endpoint := workspaceRuntime.Endpoint{SessionName: "topic", SocketName: tmux.KWTServerSocketName}
 	backend.resolveLive = func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
@@ -4532,7 +4553,7 @@ func TestCachedLiveAttachNeverEstablishes(t *testing.T) {
 		return workspaceRuntime.Endpoint{}, nil
 	}
 	row := dashboard.Row{
-		Entry:       &discovery.GlobalWorktreeEntry{Path: "/work/topic", Branch: "topic", Generation: "0123456789abcdef0123456789abcdef"},
+		Entry:       &discovery.GlobalWorktreeEntry{Path: checkout, Branch: "topic", Generation: generation},
 		SessionName: "topic", SessionLive: true, Endpoint: endpoint,
 	}
 
@@ -4839,4 +4860,21 @@ func TestTUIBackendUnregisterWorkspace(t *testing.T) {
 func reportsWorktreeRemoved(err error) bool {
 	var removed interface{ WorktreeRemoved() bool }
 	return errors.As(err, &removed) && removed.WorktreeRemoved()
+}
+
+func TestCachedLiveAttachRejectsStaleGeneration(t *testing.T) {
+	isolateCommandTestHome(t)
+	repo := newTUITestRepo(t)
+	checkout := filepath.Join(t.TempDir(), "topic")
+	runTUITestGit(t, repo, "worktree", "add", "-b", "topic", checkout)
+	generation := tuiTestWorktreeGeneration(t, repo, checkout)
+	endpoint := workspaceRuntime.Endpoint{SessionName: "topic", SocketName: tmux.KWTServerSocketName}
+	row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{Path: checkout, Generation: generation}, SessionName: "topic", Endpoint: endpoint}
+	runTUITestGit(t, repo, "worktree", "remove", "--force", checkout)
+	runTUITestGit(t, repo, "worktree", "add", "-b", "replacement", checkout)
+	tuiTestWorktreeGeneration(t, repo, checkout)
+	_, err := resolveExistingWorkspaceEndpoint(t.Context(), row, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
+		return endpoint, nil
+	})
+	require.Error(t, err)
 }

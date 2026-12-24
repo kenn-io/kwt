@@ -128,7 +128,11 @@ func init() {
 }
 
 func changesJSONRequested() bool {
-	if changesJSON {
+	return inspectionJSONRequested(changesJSON)
+}
+
+func inspectionJSONRequested(enabled bool) bool {
+	if enabled {
 		return true
 	}
 	// pflag stops at the first parse error, so a later --json never reaches
@@ -155,6 +159,22 @@ func changesJSONRequested() bool {
 }
 
 func runChanges(cmd *cobra.Command, args []string) error {
+	// An empty value usually comes from a failed lookup. Treating it as omitted
+	// would report on the wrong worktree or skip a requested guard.
+	empty := ""
+	switch {
+	case len(args) == 1 && args[0] == "":
+		empty = "worktree path"
+	case changesExpectedRepository == "" && commandFlagChanged(cmd, "expected-repository"):
+		empty = "expected repository"
+	case changesExpectedGeneration == "" && commandFlagChanged(cmd, "expected-generation"):
+		empty = "expected generation"
+	}
+	if empty != "" {
+		return writeChangesFailure(cmd, service.NewError(
+			service.InvalidRequest, empty+" must not be empty", false, nil, nil,
+		))
+	}
 	path, err := changesPath(args)
 	if err != nil {
 		return writeChangesFailure(cmd, err)
@@ -179,6 +199,10 @@ func runChanges(cmd *cobra.Command, args []string) error {
 }
 
 func writeChangesFailure(cmd *cobra.Command, err error) error {
+	return writeInspectionFailure(cmd, err, changesJSON, "changes")
+}
+
+func writeInspectionFailure(cmd *cobra.Command, err error, jsonRequested bool, name string) error {
 	var typed *service.Error
 	if !errors.As(err, &typed) {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -194,8 +218,8 @@ func writeChangesFailure(cmd *cobra.Command, err error) error {
 		cmd,
 		typed.Descriptor,
 		exitCode,
-		changesJSON,
-		"changes",
+		jsonRequested,
+		name,
 	)
 	failure.cause = typed.Err
 	return failure

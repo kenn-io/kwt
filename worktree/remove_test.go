@@ -3,10 +3,12 @@ package worktree_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,7 +33,7 @@ func removalFixture(t *testing.T) (string, *worktree.Repository, worktree.Remova
 
 func TestRemovalRevalidatesConditionsInsideClaim(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"generation", "head", "backlink", "branch", "repository", "upstream repository", "upstream branch", "staged", "ignored"} {
+	for _, kind := range []string{"generation", "head", "backlink", "branch", "repository", "upstream repository", "upstream branch", "staged", "ignored", "nested"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			root, repo, req := removalFixture(t)
@@ -76,6 +78,9 @@ func TestRemovalRevalidatesConditionsInsideClaim(t *testing.T) {
 					require.NoError(t, os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte("ignored.txt\n"), 0o600))
 					require.NoError(t, os.WriteFile(filepath.Join(req.Path, "ignored.txt"), []byte("keep"), 0o600))
 					reason = worktree.ReasonDirty
+				case "nested":
+					nestWorktree(t, root, filepath.Join(req.Path, "nested"))
+					reason = worktree.ReasonNestedWorktree
 				}
 				_, err := remove()
 				return true, err
@@ -190,6 +195,55 @@ func TestForceRemovalRetainsIdentityGuard(t *testing.T) {
 	require.FileExists(t, filepath.Join(req.Path, "untracked"))
 }
 
+// status.showUntrackedFiles=no also hides untracked files from the check that
+// makes "git worktree remove" refuse a dirty checkout.
+func TestRemovalRefusesUntrackedFilesHiddenByGitConfig(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"repository", "environment"} {
+		for _, customGit := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/custom git=%t", source, customGit), func(t *testing.T) {
+				t.Parallel()
+				root, path := fixture(t)
+				runner := testGitRunner()
+				if source == "repository" {
+					git(t, root, "config", "status.showUntrackedFiles", "no")
+				} else {
+					// "git -c" passes its settings to child processes this way.
+					runner = runner.WithEnv(append(os.Environ(), "GIT_CONFIG_PARAMETERS='status.showUntrackedFiles=no'"))
+					runner.StripEnv = false
+				}
+				opts := worktree.RepositoryOptions{Path: root, Runner: runner}
+				if customGit {
+					opts.RunGit = func(ctx context.Context, r gitcmd.Runner, dir string, args ...string) ([]byte, error) {
+						return r.Output(ctx, dir, args...)
+					}
+				}
+				coordinator, err := worktree.NewCoordinator(kwtPolicy())
+				require.NoError(t, err)
+				repo, err := coordinator.Open(t.Context(), opts)
+				require.NoError(t, err)
+				untracked := filepath.Join(path, "nested", "untracked")
+				require.NoError(t, os.Mkdir(filepath.Dir(untracked), 0o700))
+				require.NoError(t, os.WriteFile(untracked, []byte("keep"), 0o600))
+				req := worktree.RemovalRequest{Path: path, DeferNativePreflight: true, DeleteObservedBranch: true, ForceObservedBranch: true}
+
+				result, err := repo.Remove(t.Context(), req)
+
+				require.ErrorContains(t, err, "contains modified or untracked files")
+				require.False(t, result.CheckoutRemoved)
+				require.False(t, result.RegistrationRemoved)
+				require.FileExists(t, untracked)
+				require.NotEmpty(t, git(t, root, "rev-parse", "refs/heads/topic"))
+
+				require.NoError(t, os.RemoveAll(filepath.Dir(untracked)))
+				result, err = repo.Remove(t.Context(), req)
+				require.NoError(t, err)
+				require.True(t, result.CheckoutRemoved)
+			})
+		}
+	}
+}
+
 func TestRemovalReportsPartialEffectsWithoutDeletingBranches(t *testing.T) {
 	t.Parallel()
 	for _, variant := range []string{"checkout remnant", "branch failure"} {
@@ -206,7 +260,7 @@ func TestRemovalReportsPartialEffectsWithoutDeletingBranches(t *testing.T) {
 					return nil, boundaryFailure
 				}
 				out, err := r.Output(ctx, dir, args...)
-				if variant == "checkout remnant" && len(args) > 1 && args[0] == "worktree" && args[1] == "remove" && err == nil {
+				if variant == "checkout remnant" && slices.Contains(args, "worktree") && slices.Contains(args, "remove") && err == nil {
 					require.NoError(t, os.Mkdir(path, 0o700))
 					require.NoError(t, os.WriteFile(filepath.Join(path, "keep"), []byte("residue"), 0o600))
 					return out, boundaryFailure
@@ -237,7 +291,7 @@ func TestRemovalReportsPartialEffectsWithoutDeletingBranches(t *testing.T) {
 	}
 }
 
-func TestMaintenanceRepairsBeforePruningAndRejectsUnreviewedChanges(t *testing.T) {
+func TestMaintenanceRepairsBeforePruningOnlyReviewedRecords(t *testing.T) {
 	t.Parallel()
 	for _, unexpected := range []bool{false, true} {
 		t.Run(map[bool]string{true: "unexpected", false: "reviewed"}[unexpected], func(t *testing.T) {
@@ -261,14 +315,14 @@ func TestMaintenanceRepairsBeforePruningAndRejectsUnreviewedChanges(t *testing.T
 				require.NoError(t, os.RemoveAll(extra))
 			}
 			after, err := repo.Maintain(t.Context(), worktree.MaintenanceRequest{Expected: expected, Repair: true, Prune: true})
+			require.NoError(t, err)
+			require.Equal(t, "topic", git(t, live, "branch", "--show-current"))
+			require.NoDirExists(t, filepath.Join(moved, ".git", "worktrees", "missing"))
 			if unexpected {
-				require.Error(t, err)
-				require.DirExists(t, filepath.Join(moved, ".git", "worktrees", "missing"))
+				require.Len(t, after.Entries, 3)
+				require.DirExists(t, filepath.Join(moved, ".git", "worktrees", "extra"))
 			} else {
-				require.NoError(t, err)
 				require.Len(t, after.Entries, 2)
-				require.Equal(t, "topic", git(t, live, "branch", "--show-current"))
-				require.NoDirExists(t, filepath.Join(moved, ".git", "worktrees", "missing"))
 			}
 		})
 	}
@@ -295,7 +349,7 @@ func TestRemovalReportsEffectsAfterCancellation(t *testing.T) {
 	require.NoError(t, err)
 	repo, err := c.Open(ctx, worktree.RepositoryOptions{Path: root, Runner: testGitRunner(), RunGit: func(ctx context.Context, r gitcmd.Runner, dir string, args ...string) ([]byte, error) {
 		out, err := r.Output(ctx, dir, args...)
-		if len(args) > 1 && args[0] == "worktree" && args[1] == "remove" && err == nil {
+		if slices.Contains(args, "worktree") && slices.Contains(args, "remove") && err == nil {
 			cancel()
 			return out, ctx.Err()
 		}
@@ -492,4 +546,209 @@ func TestRemovalLockedWorktreeReportsReasonAndRecovery(t *testing.T) {
 			require.True(t, result.CheckoutRemoved)
 		})
 	}
+}
+
+// nestWorktree adds a worktree that Git ignores from the outside and that holds
+// uncommitted work, then returns the uncommitted file.
+func nestWorktree(t *testing.T, root, path string) string {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte(filepath.Base(path)+"/\n"), 0o600))
+	git(t, root, "worktree", "add", "--detach", path)
+	work := filepath.Join(path, "uncommitted.txt")
+	require.NoError(t, os.WriteFile(work, []byte("keep"), 0o600))
+	return work
+}
+
+func TestRemovalRefusesToDeleteNestedWorktree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		set  func(*worktree.RemovalRequest)
+	}{
+		{name: "default", set: func(*worktree.RemovalRequest) {}},
+		{name: "deferred preflight", set: func(req *worktree.RemovalRequest) { req.DeferNativePreflight = true }},
+		{name: "force", set: func(req *worktree.RemovalRequest) { req.Force = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, path := fixture(t)
+			nested := filepath.Join(path, "agents", "nested")
+			work := nestWorktree(t, root, nested)
+			repo := open(t, root, kwtPolicy())
+			before := git(t, root, "worktree", "list", "--porcelain")
+			req := worktree.RemovalRequest{Path: path, Claim: func(context.Context, func() error, func() (worktree.RemovalResult, error)) (bool, error) {
+				t.Error("a refused removal must not reach the caller's claim")
+				return false, nil
+			}}
+			tc.set(&req)
+
+			_, err := repo.InspectRemoval(t.Context(), req)
+			requireNestedRefusal(t, err, path, "'"+filepath.Join("agents", "nested")+"'")
+			_, err = repo.Remove(t.Context(), req)
+			requireNestedRefusal(t, err, path, "'"+filepath.Join("agents", "nested")+"'")
+			require.FileExists(t, work)
+			require.Equal(t, before, git(t, root, "worktree", "list", "--porcelain"))
+
+			_, err = repo.Remove(t.Context(), worktree.RemovalRequest{Path: nested, Force: true})
+			require.NoError(t, err)
+			req.Claim = nil
+			result, err := repo.Remove(t.Context(), req)
+			require.NoError(t, err)
+			require.True(t, result.CheckoutRemoved)
+		})
+	}
+}
+
+func requireNestedRefusal(t *testing.T, err error, path, shown string) {
+	t.Helper()
+	var condition *worktree.ConditionError
+	require.ErrorAs(t, err, &condition)
+	require.Equal(t, worktree.ReasonNestedWorktree, condition.Reason)
+	require.Equal(t, path, condition.Path)
+	require.Contains(t, condition.Error(), shown)
+}
+
+func TestRemovalFindsNestedWorktreeThroughPathAliases(t *testing.T) {
+	t.Parallel()
+	recordThrough := func(t *testing.T, outer, nested string) {
+		recorded := filepath.Join(outer, "sub", "agents", "nested")
+		gitDir := git(t, nested, "rev-parse", "--absolute-git-dir")
+		require.NoError(t, os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(filepath.ToSlash(recorded)+"/.git\n"), 0o600))
+	}
+	for _, tc := range []struct {
+		name string
+		// arrange returns the path to remove.
+		arrange func(t *testing.T, path, nested string) string
+	}{
+		{name: "removal requested through a symlinked parent", arrange: func(t *testing.T, path, nested string) string {
+			alias := filepath.Join(resolvedTempDir(t), "alias")
+			symlink(t, filepath.Dir(path), alias)
+			return filepath.Join(alias, filepath.Base(path))
+		}},
+		{name: "nested registration records a symlinked parent", arrange: func(t *testing.T, path, nested string) string {
+			alias := filepath.Join(resolvedTempDir(t), "alias")
+			symlink(t, filepath.Dir(path), alias)
+			recordThrough(t, filepath.Join(alias, filepath.Base(path)), nested)
+			return path
+		}},
+		{name: "symlinked parent and an unreadable folder on the way", arrange: func(t *testing.T, path, nested string) string {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("needs a folder that its permissions close")
+			}
+			alias := filepath.Join(resolvedTempDir(t), "alias")
+			symlink(t, filepath.Dir(path), alias)
+			recordThrough(t, filepath.Join(alias, filepath.Base(path)), nested)
+			sub := filepath.Join(path, "sub")
+			require.NoError(t, os.Chmod(sub, 0))
+			t.Cleanup(func() { _ = os.Chmod(sub, 0o700) })
+			return path
+		}},
+		{name: "different letter case", arrange: func(t *testing.T, path, nested string) string {
+			upper := filepath.Join(filepath.Dir(path), strings.ToUpper(filepath.Base(path)))
+			if _, err := os.Stat(upper); err != nil {
+				t.Skip("filesystem distinguishes letter case")
+			}
+			recordThrough(t, upper, nested)
+			return path
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, path := fixture(t)
+			nested := filepath.Join(path, "sub", "agents", "nested")
+			nestWorktree(t, root, nested)
+			target := tc.arrange(t, path, nested)
+
+			_, err := open(t, root, kwtPolicy()).Remove(t.Context(), worktree.RemovalRequest{
+				Path: target, Force: true,
+				Claim: func(context.Context, func() error, func() (worktree.RemovalResult, error)) (bool, error) {
+					t.Error("a refused removal must not reach the caller's claim")
+					return false, nil
+				},
+			})
+
+			requireNestedRefusal(t, err, target, "nested'")
+		})
+	}
+}
+
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+}
+
+func TestRemovalIgnoresWorktreesItWouldNotDelete(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		arrange func(t *testing.T, root, path string)
+	}{
+		{name: "sibling sharing a name prefix", arrange: func(t *testing.T, root, path string) {
+			nestWorktree(t, root, path+"-2")
+		}},
+		{name: "worktree inside a sibling that differs only by case", arrange: func(t *testing.T, root, path string) {
+			sibling := filepath.Join(filepath.Dir(path), strings.ToUpper(filepath.Base(path)))
+			if _, err := os.Stat(sibling); err == nil {
+				t.Skip("filesystem ignores letter case")
+			}
+			nestWorktree(t, root, filepath.Join(sibling, "nested"))
+		}},
+		{name: "registration whose folder is gone", arrange: func(t *testing.T, root, path string) {
+			nested := filepath.Join(path, "nested")
+			nestWorktree(t, root, nested)
+			require.NoError(t, os.RemoveAll(nested))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, path := fixture(t)
+			tc.arrange(t, root, path)
+
+			result, err := open(t, root, kwtPolicy()).Remove(t.Context(), worktree.RemovalRequest{Path: path})
+
+			require.NoError(t, err)
+			require.True(t, result.CheckoutRemoved)
+		})
+	}
+}
+
+// The checkout probes taken before the repository lock can be older than the
+// removal, so a nested folder restored in between must still be found.
+func TestRemovalFindsNestedFolderRestoredInsideClaim(t *testing.T) {
+	t.Parallel()
+	root, path := fixture(t)
+	nested := filepath.Join(path, "nested")
+	work := nestWorktree(t, root, nested)
+	away := filepath.Join(resolvedTempDir(t), "away")
+	require.NoError(t, os.Rename(nested, away))
+
+	_, err := open(t, root, kwtPolicy()).Remove(t.Context(), worktree.RemovalRequest{
+		Path: path,
+		Claim: func(_ context.Context, _ func() error, remove func() (worktree.RemovalResult, error)) (bool, error) {
+			require.NoError(t, os.Rename(away, nested))
+			_, err := remove()
+			return true, err
+		},
+	})
+
+	requireNestedRefusal(t, err, path, "'nested'")
+	require.FileExists(t, work)
+}
+
+// The record of a replaced checkout is the only thing that lets removal find it.
+func TestRemovalKeepsNestedCheckoutOfAnotherRepository(t *testing.T) {
+	t.Parallel()
+	root, path := fixture(t)
+	other, _ := fixture(t)
+	nested := filepath.Join(path, "nested")
+	nestWorktree(t, root, nested)
+	require.NoError(t, os.RemoveAll(nested))
+	work := nestWorktree(t, other, nested)
+
+	_, err := open(t, root, kwtPolicy()).Remove(t.Context(), worktree.RemovalRequest{Path: path, Force: true})
+
+	requireNestedRefusal(t, err, path, "'nested'")
+	require.FileExists(t, work)
 }

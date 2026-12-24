@@ -1,37 +1,76 @@
 package worktree
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
+	"go.kenn.io/kit/safefileio"
 	"go.kenn.io/kwt/internal/command"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/filesystem"
+	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
 
+// QuietSetup is for a caller that owns the terminal, such as the dashboard.
+// Setup then prints nothing, and problem receives each step that failed or was
+// skipped. When a command fails, its output stays in a file that problem names.
+func (m *Manager) QuietSetup(problem func(message string)) {
+	m.setupProblem = problem
+}
+
+// noteSetup prints setup progress and advice, unless setup is quiet.
+func (m *Manager) noteSetup(format string, args ...any) {
+	if m.setupProblem == nil {
+		fmt.Fprintf(os.Stderr, "[kwt] "+format+"\n", args...)
+	}
+}
+
+// reportSetupProblem reports a setup step that failed or was skipped.
+func (m *Manager) reportSetupProblem(format string, args ...any) {
+	if m.setupProblem != nil {
+		m.setupProblem(fmt.Sprintf(format, args...))
+		return
+	}
+	fmt.Fprintf(os.Stderr, "[kwt] "+format+"\n", args...)
+}
+
 // runPostWorktreeSetup runs file copy and setup commands for the new worktree.
 // branch is used as the raw value for {{.Branch}} in templated setup commands.
-func (m *Manager) runPostWorktreeSetup(branch, worktreePath string) {
-	m.runPostWorktreeSetupWithExecutor(context.Background(), command.NewStandardExecutor(), branch, worktreePath)
+func (m *Manager) runPostWorktreeSetup(ctx context.Context, branch, worktreePath string) {
+	m.runPostWorktreeSetupWithExecutor(ctx, command.NewStandardExecutor(), branch, worktreePath)
 }
 
 // runPostWorktreeSetupWithExecutor is the test seam for runPostWorktreeSetup.
 // It returns the SetupResult slice so tests can assert on per-command outcomes.
 func (m *Manager) runPostWorktreeSetupWithExecutor(ctx context.Context, executor Executor, branch, worktreePath string) []SetupResult {
+	setting := m.copySetupFiles(ctx, worktreePath)
+	if setting == nil {
+		return nil
+	}
+	// A canceled caller stops the copy; setup commands always run to the end.
+	return m.runSetupCommands(context.WithoutCancel(ctx), executor, branch, worktreePath, setting.SetupCommands)
+}
+
+// copySetupFiles copies the repository's copy_files matches and returns the
+// matching setting, or nil when none applies.
+func (m *Manager) copySetupFiles(ctx context.Context, worktreePath string) *models.RepositorySetting {
 	if len(m.config.RepositorySettings) == 0 {
 		return nil
 	}
 
 	repoRoot, err := m.git.GetMainRepositoryPath()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[kwt] warning: failed to get repository path: %v\n", err)
+		m.reportSetupProblem("warning: failed to get repository path: %v", err)
 		return nil
 	}
 
@@ -40,33 +79,88 @@ func (m *Manager) runPostWorktreeSetupWithExecutor(ctx context.Context, executor
 		return nil
 	}
 
-	for _, err := range CopyFilesWithGlob(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, repoSetting.CopyFiles) {
-		fmt.Fprintf(os.Stderr, "[kwt] file copy error: %v\n", err)
+	if len(repoSetting.CopyFiles) == 0 {
+		return repoSetting
 	}
+	protected, err := copyProtection(ctx, repoRoot, worktreePath)
+	if err != nil {
+		m.reportSetupProblem("warning: skipped copy_files: %v", err)
+		return repoSetting
+	}
+	for _, err := range CopyFilesWithGlob(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, repoSetting.CopyFiles, protected) {
+		m.reportSetupProblem("warning: copy_files: %v", err)
+	}
+	return repoSetting
+}
 
-	data := buildSetupTemplateData(m.git, branch, worktreePath)
-	return runRenderedSetup(ctx, executor, worktreePath, repoSetting.SetupCommands, data)
+// copyProtection reads the repository's registered worktrees and the files Git
+// tracks in the new one.
+func copyProtection(ctx context.Context, repoRoot, worktreePath string) (CopyProtection, error) {
+	var protected CopyProtection
+	// Inherited variables such as GIT_INDEX_FILE could name another checkout's index.
+	source := git.NewForInventory(ctx, repoRoot, nil)
+	inside, err := source.RunWithContext(ctx, "rev-parse", "--is-inside-git-dir")
+	if err != nil {
+		return protected, err
+	}
+	if strings.TrimSpace(inside) == "true" {
+		return protected, fmt.Errorf("%s is a bare repository, so it has no local files", repoRoot)
+	}
+	// Only the primary checkout can name itself when its Git directory is elsewhere.
+	repo, err := source.WorktreeRepository(ctx, nil)
+	if err != nil {
+		return protected, err
+	}
+	inventory, err := repo.Inspect(ctx)
+	if err != nil {
+		return protected, fmt.Errorf("list worktrees: %w", err)
+	}
+	for _, entry := range inventory.Entries {
+		// Reading an unreachable checkout can hang, so ask for it only where the
+		// copy itself would go.
+		rel, relErr := filepath.Rel(repoRoot, entry.Path)
+		if !entry.Unreadable || (relErr == nil && filepath.IsLocal(rel)) {
+			protected.Worktrees = append(protected.Worktrees, entry.Path)
+		}
+	}
+	var tracked bytes.Buffer
+	if err := git.NewForInventory(ctx, worktreePath, nil).RunToWriterWithEnvironment(&tracked, nil, "ls-files", "-z"); err != nil {
+		return protected, fmt.Errorf("list tracked files: %w", err)
+	}
+	protected.Tracked = strings.FieldsFunc(tracked.String(), func(r rune) bool { return r == 0 })
+	return protected, nil
+}
+
+// setupEnvironment leaves out kwt's tokens: setup commands such as package
+// installs run programs that the user did not write.
+func (m *Manager) setupEnvironment() []string {
+	return credentials.StripEnvironment(os.Environ(), credentials.ProtectedNames(m.config))
+}
+
+func (m *Manager) runSetupCommands(ctx context.Context, executor Executor, branch, worktreePath string, commands []string) []SetupResult {
+	data := m.buildSetupTemplateData(branch, worktreePath)
+	return m.runRenderedSetup(ctx, executor, setupRun{dir: worktreePath, env: m.setupEnvironment()}, commands, data)
 }
 
 // buildSetupTemplateData assembles the data for rendering setup commands.
 // When the repository has no resolvable origin URL, Host/Owner/Repository/FullPath/Hash
 // are left empty and a warning is logged — commands that only reference
 // {{.Branch}} / {{.Path}} still work.
-func buildSetupTemplateData(git GitInterface, branch, worktreePath string) *template.TemplateData {
+func (m *Manager) buildSetupTemplateData(branch, worktreePath string) *template.TemplateData {
 	data := &template.TemplateData{
 		Branch: branch,
 		Path:   worktreePath,
 	}
 
-	repoURL, err := git.GetRepositoryURL()
+	repoURL, err := m.git.GetRepositoryURL()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[kwt] warning: origin URL unavailable, Host/Owner/Repository/FullPath/Hash will be empty: %v\n", err)
+		m.reportSetupProblem("warning: origin URL unavailable, Host/Owner/Repository/FullPath/Hash will be empty: %v", err)
 		return data
 	}
 
 	repoInfo, err := url.ParseRepositoryURL(repoURL)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "[kwt] warning: could not parse the origin URL; Host/Owner/Repository/FullPath/Hash will be empty")
+		m.reportSetupProblem("warning: could not parse the origin URL; Host/Owner/Repository/FullPath/Hash will be empty")
 		return data
 	}
 
@@ -95,17 +189,16 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 	}
 	root, err := m.git.GetMainRepositoryPath()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[kwt] warning: failed to get repository path: %v\n", err)
+		m.reportSetupProblem("warning: failed to get repository path: %v", err)
 		return
 	}
 	setting := findRepoSetting(m.config.RepositorySettings, root)
 	if setting == nil || !setting.SetupUnreviewedCheckouts || len(setting.SetupCommands) == 0 {
 		return
 	}
-	data := buildSetupTemplateData(m.git, branch, path)
-	env := credentials.StripEnvironment(os.Environ(), credentials.ProtectedNames(m.config))
-	executor := &safeSetupExecutor{env: env}
-	runRenderedSetup(ctx, executor, path, branchSafeCommands(setting.SetupCommands, data), data)
+	data := m.buildSetupTemplateData(branch, path)
+	commands := m.branchSafeCommands(setting.SetupCommands, data)
+	m.runRenderedSetup(ctx, command.NewStandardExecutor(), setupRun{dir: path, env: m.setupEnvironment()}, commands, data)
 }
 
 // branchSafeCommands drops, with a warning, each command whose rendering
@@ -116,7 +209,7 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 // when rendering with them changed alters its text; Hash is hex and never
 // unsafe. Commands that fail to render stay so runRenderedSetup reports the
 // template error.
-func branchSafeCommands(commands []string, data *template.TemplateData) []string {
+func (m *Manager) branchSafeCommands(commands []string, data *template.TemplateData) []string {
 	// A NUL on both sides differs from every real value, which cannot hold one.
 	altered := *data
 	altered.Branch, altered.Path = "\x00"+data.Branch+"\x00", "\x00"+data.Path+"\x00"
@@ -137,10 +230,10 @@ func branchSafeCommands(commands []string, data *template.TemplateData) []string
 		kept = append(kept, cmd)
 	}
 	if unsafe > 0 {
-		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d setup command(s) that use the branch or path: branch name contains characters unsafe for shell commands\n", unsafe)
+		m.reportSetupProblem("warning: skipped %d setup command(s) that use the branch or path: branch name contains characters unsafe for shell commands", unsafe)
 	}
 	if laterLine > 0 {
-		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d multi-line setup command(s) that use the branch or path after their first line\n", laterLine)
+		m.reportSetupProblem("warning: skipped %d multi-line setup command(s) that use the branch or path after their first line", laterLine)
 	}
 	return kept
 }
@@ -175,33 +268,61 @@ func shellSafeBranch(branch string) bool {
 	return branch != ""
 }
 
-type safeSetupExecutor struct{ env []string }
-
-func (e *safeSetupExecutor) ExecuteInDirWithOutput(ctx context.Context, dir, name string, args ...string) (string, error) {
-	return command.NewStandardExecutor().ExecuteWithOptionsAndOutput(ctx, name, args, &command.CommandOptions{WorkingDir: dir, Environment: e.env})
-}
-
-// runRenderedSetup renders setup commands, runs them in path, and reports
-// template errors, output, and command failures as warnings.
-func runRenderedSetup(ctx context.Context, executor Executor, path string, commands []string, data *template.TemplateData) []SetupResult {
+// runRenderedSetup renders setup commands, runs them, and reports template
+// errors and command failures as warnings.
+func (m *Manager) runRenderedSetup(ctx context.Context, executor Executor, run setupRun, commands []string, data *template.TemplateData) []SetupResult {
 	toRun := make([]string, 0, len(commands))
 	for _, rc := range template.RenderCommands(commands, data) {
 		if rc.Err != nil {
-			fmt.Fprintf(os.Stderr, "[kwt] setup command template error: %v\n", rc.Err)
+			m.reportSetupProblem("setup command template error: %v", rc.Err)
 			continue
 		}
 		toRun = append(toRun, rc.Rendered)
 	}
 
-	results := RunSetupCommands(ctx, executor, path, toRun)
-	for _, r := range results {
-		if r.Output != "" {
-			fmt.Fprintf(os.Stderr, "[kwt] setup command output: %s\n", r.Output)
-		}
-		if r.Err != nil {
-			fmt.Fprintf(os.Stderr, "[kwt] setup command error: %s: %v\n", r.Command, r.Err)
-		}
+	run.output = os.Stderr
+	var logErr error
+	if m.setupProblem != nil {
+		// Without a log, setup still runs and its output is discarded.
+		run.output, logErr = createSetupLog()
 	}
-
+	run.started = func(command string) { m.noteSetup("running setup command: %s", command) }
+	run.failed = func(command string, err error) {
+		m.reportSetupProblem("setup command error: %s: %v", command, err)
+	}
+	results := RunSetupCommands(ctx, executor, run, toRun)
+	if m.setupProblem != nil {
+		m.finishSetupLog(run.output, logErr, results)
+	}
 	return results
+}
+
+// createSetupLog opens a private file for the output of quiet setup.
+func createSetupLog() (*os.File, error) {
+	home, err := filepath.Abs(utils.KWTHome())
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(home, "cache")
+	if err := safefileio.EnsurePrivateDir(dir); err != nil {
+		return nil, err
+	}
+	return os.CreateTemp(dir, "setup-*.log")
+}
+
+// finishSetupLog keeps the output of a failed setup and says where it is.
+func (m *Manager) finishSetupLog(log *os.File, logErr error, results []SetupResult) {
+	failed := slices.ContainsFunc(results, func(r SetupResult) bool { return r.Err != nil })
+	if logErr != nil {
+		if failed {
+			m.reportSetupProblem("could not save its output: %v", logErr)
+		}
+		return
+	}
+	_ = log.Close()
+	if failed {
+		m.reportSetupProblem("output saved in %s", log.Name())
+		return
+	}
+	_ = os.Remove(log.Name())
 }

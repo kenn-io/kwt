@@ -16,6 +16,19 @@ import (
 	"go.kenn.io/kwt/service"
 )
 
+// acquireProjectFence stands in for another command that holds one project.
+func acquireProjectFence(ctx context.Context, home string, identity string) (func() error, error) {
+	transition, err := acquireProjectTransitionFence(ctx, home)
+	if err != nil {
+		return nil, err
+	}
+	projects, err := acquireProjectIdentitySet(ctx, home, transition, identity, []string{identity})
+	if err != nil {
+		return nil, errors.Join(err, transition.Unlock())
+	}
+	return func() error { return releaseProjectIdentitySet(projects) }, transition.Unlock()
+}
+
 func TestProjectFenceWaitHonorsCancellation(t *testing.T) {
 	home := t.TempDir()
 	release, err := acquireProjectFence(t.Context(), home, "github.com/acme/widget")
@@ -24,9 +37,19 @@ func TestProjectFenceWaitHonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
 
-	_, err = acquireProjectFence(ctx, home, "github.com/acme/widget")
+	transition, err := acquireProjectTransitionFence(ctx, home)
+	require.NoError(t, err)
+
+	_, err = acquireProjectIdentitySet(ctx, home, transition, "widget",
+		[]string{"github.com/acme/free", "github.com/acme/widget"})
 
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	// The canceled wait keeps neither the free project nor the project list.
+	after, cancelAfter := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancelAfter()
+	releaseFree, err := acquireProjectFence(after, home, "github.com/acme/free")
+	require.NoError(t, err)
+	require.NoError(t, releaseFree())
 }
 
 func TestProjectFenceRepositoryCaseVariantsContend(t *testing.T) {
@@ -71,14 +94,17 @@ func TestProjectClaimRejectsRegistrationRemovedWhileWaiting(t *testing.T) {
 	release, err := acquireProjectFence(t.Context(), home, claim.Identity)
 	require.NoError(t, err)
 
+	waiting := make(chan string, 1)
+	ctx := WithWaitNotice(t.Context(), func(target string) { waiting <- target })
 	done := make(chan error, 1)
 	go func() {
-		acquired, acquireErr := AcquireProjectClaim(t.Context(), home, claim)
+		acquired, acquireErr := AcquireProjectClaim(ctx, home, claim)
 		if acquired != nil {
 			_ = acquired()
 		}
 		done <- acquireErr
 	}()
+	<-waiting
 	snapshot, err := config.LoadGlobalSnapshotAtWithExpansion(home, expansion.expandPath)
 	require.NoError(t, err)
 	changed, err := config.CompareAndSwapProjectAt(home, snapshot.Projects[0], nil)
@@ -288,6 +314,8 @@ func TestProjectRegistrationTransitionReacquiresChangedIdentitySet(t *testing.T)
 	releaseA, err := acquireProjectFence(t.Context(), home, "github.com/acme/a")
 	require.NoError(t, err)
 
+	waiting := make(chan string, 2)
+	ctx := WithWaitNotice(t.Context(), func(target string) { waiting <- target })
 	mutationStarted := make(chan struct{})
 	done := make(chan error, 1)
 	replacementB := models.Project{
@@ -295,7 +323,7 @@ func TestProjectRegistrationTransitionReacquiresChangedIdentitySet(t *testing.T)
 	}
 	go func() {
 		done <- TransitionProjectRegistration(
-			t.Context(), home, expansion, replacementB,
+			ctx, home, expansion, replacementB,
 			func() error {
 				close(mutationStarted)
 				snapshot, loadErr := config.LoadGlobalSnapshotAtWithExpansion(
@@ -315,16 +343,7 @@ func TestProjectRegistrationTransitionReacquiresChangedIdentitySet(t *testing.T)
 		)
 	}()
 
-	require.Eventually(t, func() bool {
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
-		defer cancel()
-		release, lockErr := acquireProjectTransitionFence(ctx, home)
-		if lockErr != nil {
-			return errors.Is(lockErr, context.DeadlineExceeded)
-		}
-		require.NoError(t, release())
-		return false
-	}, time.Second, 5*time.Millisecond)
+	<-waiting
 	snapshot, err := config.LoadGlobalSnapshotAtWithExpansion(home, expansion.expandPath)
 	require.NoError(t, err)
 	replacementC := models.Project{
@@ -339,7 +358,7 @@ func TestProjectRegistrationTransitionReacquiresChangedIdentitySet(t *testing.T)
 	select {
 	case <-mutationStarted:
 		t.Fatal("registration mutated without owning the replacement identity")
-	case <-time.After(50 * time.Millisecond):
+	case <-waiting:
 	}
 	require.NoError(t, releaseC())
 	require.NoError(t, <-done)

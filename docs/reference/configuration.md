@@ -23,6 +23,32 @@ the platform config directory automatically. To move an existing installation,
 stop other kwt processes and copy its `registry.json` into `KWT_HOME` before
 running kwt with the new home. Do not combine two registry files.
 
+kwt works without a global file: it uses the settings below, plus the `grid` and
+`focus` layout presets. Reading configuration never creates or changes the
+file. A setting that the file leaves out uses its default. The built-in layout
+presets are the exception: they apply only when there is no file.
+
+Commands that change configuration, such as `kwt config set`,
+`kwt projects add`, `kwt workspace add` and `kwt add`, create or rewrite the
+file. They keep every setting, including ones kwt does not know, but they drop
+comments and may reorder keys. When the file has a syntax error, they stop and
+leave it unchanged.
+
+A syntax error in the file stops every command. The message names the file and
+the line, except in `kwt pr` and `kwt changes`, which report only that kwt could
+not initialize its configuration. A key that kwt does not know has no effect:
+each command prints one warning to stderr with the file and the unknown keys.
+`kwt completion` and `kwt agent-hook` leave the warning out.
+
+`kwt config set` also refuses a value that does not fit the setting, such as a
+duration without a unit or a global `layouts.default` without a matching preset.
+It does not set tables or lists, or the `projects`, `workspaces` and
+`pull_request` sections. With `--local` it refuses the global-only sections and
+a symlinked `.kwt.toml`. Changing `.kwt.toml` makes it untrusted, so
+run `kwt config trust` afterwards. Inside a checkout, `--local` writes the file
+at the checkout's root. `kwt config get` fails when a setting has no
+value, and says whether the setting is unset or unknown.
+
 The global file is the source of truth for worktree naming, tmux layouts, agent
 commands, repository setup rules, and the known project registry.
 
@@ -70,6 +96,13 @@ arrange = "even-vertical"
 panes = ["agent:codex", "agent:claude", "agent:roborev", ""]
 ```
 
+Write durations as text with a unit, such as `"30s"`, `"5m"` or `"2h"`. kwt
+refuses a bare number other than `0`.
+
+When kwt cannot use `naming.template`, for example because of a misspelled
+variable, it stops before creating a worktree and shows the template error.
+Listing and removing worktrees keep working.
+
 The default places newly created worktrees under `~/.kwt/worktrees`. Relative
 paths in a trusted repository-local `.kwt.toml` are resolved from that
 repository's root; a repository-local `worktree.basedir` cannot be empty.
@@ -86,6 +119,13 @@ command-line paths. In a global naming template, expansion applies only to
 literal template text, preserving Go template variables inside actions.
 Global `naming.sanitize_chars` replacement values expand before branch
 sanitization.
+
+Each `naming.sanitize_chars` key is literal, case-sensitive text, so `"."`
+replaces dots and `"X"` leaves `x` alone. Rules in the global file replace the
+two defaults. Rules in a trusted `.kwt.toml` add to the global rules and win
+when both name the same text. To set one from the command line, put the text
+after the setting name: `kwt config set naming.sanitize_chars.. -` replaces dots
+with dashes.
 
 Daemon and SSH lifecycle policy is global-only. Repository-local `.kwt.toml`
 files never control daemon lifetime, replacement, connection persistence, or
@@ -145,9 +185,9 @@ without opening the dashboard by running `kwt projects add <path> --json`.
 They can unregister that metadata with `kwt projects remove <path> --json`;
 the command never deletes repository, worktree, or tmux-session data. The
 project registry is structured metadata, so `kwt config set projects ...`
-refuses direct scalar writes that would corrupt it. On startup, kwt also
-repairs the historical string-encoded empty value `projects = '[]'` to the
-canonical empty array. Other malformed project values still fail validation.
+refuses direct scalar writes that would corrupt it. kwt reads the historical
+string-encoded value `projects = '[]'` as an empty list. Other malformed project
+values still fail validation.
 
 Project entries are discovery metadata, not worktree-creation policy:
 
@@ -184,12 +224,15 @@ never published over multi-machine sync. Manage entries with
 kwt ignores a repository's or directory workspace's `.kwt.toml` until you trust
 its current contents. Trust is stored by file path and SHA-256 in
 `trusted_configs.json` in the kwt config directory, so editing the file makes
-it untrusted again. In a terminal, `kwt open` shows the file and asks. Guarded
+it untrusted again. Commands that use the current repository's settings read the
+`.kwt.toml` at the root of the current checkout, from any folder inside it. They
+ignore a `.kwt.toml` in a subfolder, and one that is a symlink. In a terminal, `kwt open` shows the file and asks. Guarded
 and `--start-session` opens never ask; they skip an untrusted file.
 
 `kwt config trust [path]` shows the file and records trust if you agree. The
-path is the repository or workspace directory, or the `.kwt.toml` itself, and
-defaults to the current directory. `--yes` records trust without showing the
+path is the repository or workspace directory, or the `.kwt.toml` itself. It
+defaults to the root of the current checkout, or to the current directory outside
+a checkout. `--yes` records trust without showing the
 file. Without a terminal, the command requires `--yes`.
 
 `kwt projects --json` and `kwt workspace list --json` report each entry's
@@ -213,18 +256,96 @@ creates a new branch and worktree:
 [[repository_settings]]
 repository = "~/code/myapp"
 basedir = "./worktrees"
-copy_files = ["templates/.env.example"]
+copy_files = ["config/local.toml", ".vscode"]
 setup_commands = [
   "npm install",
   'printf "branch=%s\npath=%s\n" "{{.Branch}}" "{{.Path}}" > .worktree-info',
 ]
 ```
 
+`basedir` overrides `worktree.basedir` for the matching repository. A relative
+`basedir` starts at the repository's main checkout, so the example always uses
+`~/code/myapp/worktrees`, even when you run `kwt add` in a subfolder or in
+another worktree. If `basedir` is inside the checkout, tell Git to ignore it. For
+the example above, add `worktrees/` to `.gitignore`.
+
+kwt refuses to create a worktree inside the repository's Git directory, such as
+`.git` or `.bare`, when any `basedir` leads there, relative or absolute. Git
+keeps its own files there and can delete worktrees placed among them.
+
+In a bare repository without a main checkout, a relative `basedir` starts at the
+repository's own folder, which is also its Git directory. There kwt refuses only
+the `worktrees` folder, in any letter case, so `./worktrees` does not work. Use
+another folder, such as `../worktrees`.
+
+kwt also refuses a `basedir` that goes through a symlink committed to the
+repository, because the repository's contents would then choose where kwt writes.
+Your own symlinks work if you do not add them to Git and they do not lead through
+a committed symlink.
+
 Template variables include `Host`, `Owner`, `Repository`, `FullPath`, `Branch`,
 `Hash`, and `Path`. Quote variables in shell commands when values may contain
-spaces. `repository` may also be a glob such as `**/acme/widget`; trusted
-repository-local glob selectors remain repository selectors rather than being
-resolved as paths beneath that repository.
+spaces. `repository` may also be a glob such as `**/acme/widget` or `~/code/*`;
+trusted repository-local glob selectors remain repository selectors rather than
+being resolved as paths beneath that repository. In the global config, a glob may
+also start with a variable, as in `$HOME/code/*`. When the variable is not set,
+such a glob matches nothing.
+
+Only the first entry that matches a repository applies, and entries are not
+combined. When a project's trusted `.kwt.toml` has entries, kwt tries them in
+this order:
+
+1. Global entries that name one repository, without a wildcard.
+2. Entries in the project's `.kwt.toml`.
+3. Global entries with a wildcard, such as `~/code/*`.
+
+An entry in the project's file replaces a global entry for the same `repository`.
+Within each group, and in every other project, the order in the file decides, so
+put an entry for one project above a general one.
+
+Setup commands run without `KWT_GITHUB_TOKEN`, `KWT_FLEET_TOKEN`, and the
+configured fleet token variable, because tools such as package installers run
+programs you did not write.
+
+kwt prints each setup command when it starts and streams its output to stderr. A
+failing command is a warning, and the remaining commands still run. kwt goes on
+as soon as the command itself exits, so a server started with `&` keeps running
+and does not hold up `kwt add`. If a script captures kwt's stderr through a pipe,
+redirect that server's output, or the pipe stays open until the server stops.
+The dashboard hides setup output and shows only what failed or was skipped. When
+a command fails, the message names a private log in `$KWT_HOME/cache` with the
+output of that setup run. kwt keeps the log until you delete it.
+
+`copy_files` takes paths and glob patterns from the root of the primary checkout.
+A matching folder is copied with everything in it, so `*` and `.*` also bring
+whole folders such as `node_modules` or `.venv`. New files and folders get no
+more access than the originals, so a private file stays private, and executable
+bits are kept. kwt prints a warning for a pattern that matches nothing and for
+a match that is not a regular file, such as a named pipe. Wildcards and folder
+copies do not follow links to folders; name the link itself, as in
+`copy_files = ["shared-config"]`, to copy what it leads to. That works only for a
+link that Git does not track. A tracked link is already in the new worktree, so
+name the folder it leads to instead.
+
+These are never copied, and kwt prints no message for them:
+
+- Files that Git tracks in the new worktree. They keep the version from the
+  branch you started from.
+- The `.git` at the top of the primary checkout, and everything below it.
+- Other worktrees of the same repository, such as those under `./worktrees`,
+  even when a link leads into them.
+
+A bare repository has no checkout to copy from, so kwt prints a warning and
+copies nothing.
+
+kwt writes only inside the new worktree. If a symlink in the new worktree leads a
+match outside it, kwt skips that file and prints a warning.
+
+With `kwt add -b --take`, kwt copies `copy_files` from the primary checkout,
+then applies the selected changes, then runs `setup_commands`. If a copy changes
+or adds a file you selected, kwt names that file, removes the new worktree and
+branch, and skips `setup_commands`.
+Ignored, untracked files are not selected and can still be copied.
 
 Existing local and remote branches and PR imports skip `copy_files` and
 `setup_commands` by default, including when you later open or attach to the

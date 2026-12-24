@@ -682,7 +682,7 @@ func TestAttachWorkspaceEndpointRejectsNonNumericServerPIDWithoutVersionProbe(t 
 		"/tmp/default,42,0",
 	)
 
-	require.ErrorContains(t, err, "tmux 2.1")
+	require.ErrorContains(t, err, "tmux 2.6")
 	assert.Equal(t, []string{"display-message -p #{pid}"}, canonical.calls)
 }
 

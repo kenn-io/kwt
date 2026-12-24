@@ -195,6 +195,11 @@ func TestWorkspaceSessionsKillSucceedsWhenCapturedSessionAlreadyExited(t *testin
 func TestWorkspaceSessionsKillMatchingLeavesReplacementGeneration(t *testing.T) {
 	fixture := newRealWorkspaceSessionsFixture(t)
 	fixture.createMatching(t, fixture.servers.kwtServer())
+	// Keep the server alive while replacing its workspace session. Killing its
+	// last session would race server shutdown against the replacement.
+	require.NoError(t, fixture.servers.kwtServer().RunCommandContext(
+		fixture.ctx, "new-session", "-d", "-s", "keep-server",
+	))
 	request := fixture.request()
 	endpoints, err := fixture.sessions.LiveEndpoints(fixture.ctx, request)
 	require.NoError(t, err)

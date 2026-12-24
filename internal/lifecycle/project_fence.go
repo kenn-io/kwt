@@ -2,8 +2,6 @@ package lifecycle
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -39,51 +37,56 @@ func pathLifecycleIdentity(path string) (string, error) {
 	return info.FullPath, nil
 }
 
-func acquireProjectFence(
-	ctx context.Context,
-	home string,
-	identity string,
-) (func() error, error) {
-	identity, err := foldProjectIdentity(identity)
-	if err != nil {
-		return nil, service.NewError(service.InvalidRequest, err.Error(), false, nil, err)
+// projectLockRetryDelay is how often a waiting command tries a lock again.
+const projectLockRetryDelay = 10 * time.Millisecond
+
+type waitNoticeKey struct{}
+
+// WithWaitNotice returns a context whose project lock waits call notice with
+// what they wait for, once the first attempt at a lock fails. Waits under any
+// other context are silent, so a caller that owns the terminal stays in control
+// of it.
+func WithWaitNotice(ctx context.Context, notice func(waitingFor string)) context.Context {
+	return context.WithValue(ctx, waitNoticeKey{}, notice)
+}
+
+func noticeWait(ctx context.Context, waitingFor string) {
+	if notice, ok := ctx.Value(waitNoticeKey{}).(func(string)); ok {
+		notice(waitingFor)
 	}
-	digest := sha256.Sum256([]byte(identity))
-	return acquireProjectLock(
-		ctx,
-		home,
-		hex.EncodeToString(digest[:])+".lock",
-	)
 }
 
-func acquireProjectTransitionFence(
-	ctx context.Context,
-	home string,
-) (func() error, error) {
-	return acquireProjectLock(ctx, home, "registry.lock")
-}
-
-func acquireProjectLock(
-	ctx context.Context,
-	home string,
-	name string,
-) (func() error, error) {
+func openProjectLock(home string, name string) (*flock.Flock, error) {
 	dir := filepath.Join(home, "project-locks")
 	if err := safefileio.EnsurePrivateDir(dir); err != nil {
 		return nil, fmt.Errorf("secure project lock directory: %w", err)
 	}
-	lock := flock.New(
-		filepath.Join(dir, name),
-		flock.SetPermissions(0o600),
-	)
-	locked, err := lock.TryLockContext(ctx, 10*time.Millisecond)
+	return flock.New(filepath.Join(dir, name), flock.SetPermissions(0o600)), nil
+}
+
+// acquireProjectTransitionFence takes the machine-wide lock that every project
+// operation passes through and every registration change holds. Hold it only for
+// short work: anything that waits while holding it blocks every project.
+func acquireProjectTransitionFence(ctx context.Context, home string) (*flock.Flock, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	transition, err := openProjectLock(home, "registry.lock")
 	if err != nil {
-		return nil, errors.Join(err, ctx.Err())
+		return nil, err
 	}
-	if !locked {
-		return nil, errors.Join(fmt.Errorf("project lifecycle lock unavailable"), ctx.Err())
+	locked, err := transition.TryLock()
+	if err != nil {
+		return nil, err
 	}
-	return lock.Unlock, nil
+	if locked {
+		return transition, nil
+	}
+	noticeWait(ctx, "another kwt command that is using the project list")
+	if _, err := transition.TryLockContext(ctx, projectLockRetryDelay); err != nil {
+		return nil, err
+	}
+	return transition, nil
 }
 
 func ObserveProjectClaim(
@@ -176,7 +179,7 @@ func AcquireProjectClaim(
 	home string,
 	claim *ProjectClaim,
 ) (func() error, error) {
-	return acquireProjectClaim(ctx, home, claim, false)
+	return acquireProjectClaim(ctx, home, claim, false, false)
 }
 
 func AcquireRequiredProjectClaim(
@@ -184,7 +187,13 @@ func AcquireRequiredProjectClaim(
 	home string,
 	claim *ProjectClaim,
 ) (func() error, error) {
-	return acquireProjectClaim(ctx, home, claim, true)
+	return acquireProjectClaim(ctx, home, claim, true, false)
+}
+
+// AcquireRequiredProjectClaimWithTransition keeps project registration changes fenced
+// until the caller completes its short operation.
+func AcquireRequiredProjectClaimWithTransition(ctx context.Context, home string, claim *ProjectClaim) (func() error, error) {
+	return acquireProjectClaim(ctx, home, claim, true, true)
 }
 
 func acquireProjectClaim(
@@ -192,6 +201,7 @@ func acquireProjectClaim(
 	home string,
 	claim *ProjectClaim,
 	required bool,
+	holdTransition bool,
 ) (func() error, error) {
 	if claim == nil {
 		if required {
@@ -199,30 +209,33 @@ func acquireProjectClaim(
 		}
 		return func() error { return nil }, nil
 	}
-	releaseTransition, err := acquireProjectTransitionFence(ctx, home)
+	transition, err := acquireProjectTransitionFence(ctx, home)
 	if err != nil {
 		return nil, err
 	}
 	matched, matchErr := projectClaimMatches(ctx, home, claim)
 	if matchErr != nil || !matched {
-		_ = releaseTransition()
+		_ = transition.Unlock()
 		return nil, registrationChanged(matchErr)
 	}
 	identities := claim.Identities
 	if len(identities) == 0 {
 		identities = []string{claim.Identity}
 	}
-	releases, err := acquireProjectIdentitySet(ctx, home, identities)
+	projects, err := acquireProjectIdentitySet(ctx, home, transition, claim.MainPath, identities)
 	if err != nil {
-		_ = releaseTransition()
+		_ = transition.Unlock()
 		return nil, err
 	}
 	matched, matchErr = projectClaimMatches(ctx, home, claim)
-	transitionErr := releaseTransition()
-	if matchErr == nil && matched && transitionErr == nil {
-		return func() error { return releaseProjectIdentitySet(releases) }, nil
+	if matchErr == nil && matched && holdTransition {
+		return func() error { return errors.Join(releaseProjectIdentitySet(projects), transition.Unlock()) }, nil
 	}
-	_ = releaseProjectIdentitySet(releases)
+	transitionErr := transition.Unlock()
+	if matchErr == nil && matched && transitionErr == nil {
+		return func() error { return releaseProjectIdentitySet(projects) }, nil
+	}
+	_ = releaseProjectIdentitySet(projects)
 	return nil, registrationChanged(errors.Join(matchErr, transitionErr))
 }
 

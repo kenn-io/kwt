@@ -1,7 +1,9 @@
 # Variables
 BINARY_NAME := kwt
 PACKAGE := go.kenn.io/kwt
-VERSION = $(shell git describe --tags --always --dirty)
+# Recipes pass the version to a shell. A tag fetched from a fork can hold shell
+# syntax, so use the commit when the name has anything unusual in it.
+VERSION = $(shell git describe --tags --always --dirty | grep -xE '[0-9A-Za-z._/+-]+' || git rev-parse --short HEAD)
 LDFLAGS = -s -w -X $(PACKAGE)/internal/cmd.version=$(VERSION)
 GO_FILES := $(shell find . -name '*.go' -type f -not -path './vendor/*')
 
@@ -29,8 +31,10 @@ endif
 export GOFLAGS
 
 INSTALL_DIR ?= $(GO_PATH_FIRST)/bin
-# .custom-gcl.yml owns the golangci-lint and kit plugin versions.
-GOLANGCI_LINT_VERSION := $(shell sed -n 's/^version: //p' .custom-gcl.yml)
+# fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
+# faster engine. Each fastgcl release supports exactly one golangci-lint version,
+# so update both together.
+FASTGCL_VERSION := v0.0.3
 CUSTOM_GCL := ./custom-gcl
 # Keep the renderer pin explicit so the sibling-pins check can validate it.
 KENNLINT := go run go.kenn.io/kit/cmd/kennlint@v0.63.1-0.20261204120028-b78c0022f2f4
@@ -90,24 +94,24 @@ all: clean build
 ## build: Build the binary
 build:
 	@echo "Building $(BINARY_NAME)..."
-	@go build -ldflags "$(LDFLAGS)" -o $(BINARY_NAME) cmd/kwt/main.go
+	@go build -ldflags "$(LDFLAGS)" -o $(BINARY_NAME) ./cmd/kwt
 
 ## build-all: Build for multiple platforms
 build-all: clean
 	@echo "Building for multiple platforms..."
 	@mkdir -p $(BUILD_DIR)
 	# macOS AMD64
-	@GOOS=darwin GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-amd64 cmd/kwt/main.go
+	@GOOS=darwin GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-amd64 ./cmd/kwt
 	# macOS ARM64 (Apple Silicon)
-	@GOOS=darwin GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-arm64 cmd/kwt/main.go
+	@GOOS=darwin GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY_NAME)-darwin-arm64 ./cmd/kwt
 	# Linux AMD64
-	@GOOS=linux GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY_NAME)-linux-amd64 cmd/kwt/main.go
+	@GOOS=linux GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY_NAME)-linux-amd64 ./cmd/kwt
 	# Linux ARM64
-	@GOOS=linux GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY_NAME)-linux-arm64 cmd/kwt/main.go
+	@GOOS=linux GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY_NAME)-linux-arm64 ./cmd/kwt
 	# Windows AMD64
-	@GOOS=windows GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY_NAME)-windows-amd64.exe cmd/kwt/main.go
+	@GOOS=windows GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY_NAME)-windows-amd64.exe ./cmd/kwt
 	# Windows ARM64
-	@GOOS=windows GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY_NAME)-windows-arm64.exe cmd/kwt/main.go
+	@GOOS=windows GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(BINARY_NAME)-windows-arm64.exe ./cmd/kwt
 	@echo "Build complete. Binaries are in $(BUILD_DIR)/"
 
 ## clean: Clean build files
@@ -116,6 +120,12 @@ clean:
 	@rm -f $(BINARY_NAME)
 	@rm -rf $(BUILD_DIR)
 	@rm -f coverage.out coverage.html
+
+.PHONY: clean-worktree
+## clean-worktree: Clean build files and worktree-local dependencies
+clean-worktree: clean
+	@rm -f custom-gcl
+	@rm -rf docs/.venv docs/site
 
 ## test: Run tests
 test:
@@ -199,8 +209,7 @@ lint-config-check:
 
 ## custom-gcl: Build golangci-lint with the kit analyzers in .custom-gcl.yml
 custom-gcl:
-	@go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) custom \
-		--destination . --name custom-gcl --version $(GOLANGCI_LINT_VERSION)
+	@$(DOWNLOAD_RETRY) go run go.kenn.io/fastgcl@$(FASTGCL_VERSION) -destination . -name custom-gcl
 
 ## fmt: Format code
 fmt:

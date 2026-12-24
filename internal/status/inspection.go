@@ -3,6 +3,8 @@ package status
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -49,7 +51,7 @@ type inspectionService struct {
 	now              func() time.Time
 }
 
-func NewInspectionService(options InspectionServiceOptions) Inspector {
+func NewInspectionService(options InspectionServiceOptions) *inspectionService {
 	return &inspectionService{
 		inventory:        options.Inventory,
 		captureExpansion: lifecycle.CaptureExpansionContext,
@@ -73,6 +75,24 @@ func NewInspectionService(options InspectionServiceOptions) Inspector {
 func (s *inspectionService) Inspect(
 	ctx context.Context,
 	request InspectionRequest,
+) (InspectionResult, error) {
+	var changes ChangeSet
+	result, err := s.inspect(ctx, request, func(ctx context.Context, path string, protected []string) error {
+		var err error
+		changes, err = s.collectChanges(ctx, path, protected)
+		return err
+	})
+	if err == nil {
+		result.Changes = changes
+	}
+	return result, err
+}
+
+// inspect only releases a successful read after verifying the generation again.
+func (s *inspectionService) inspect(
+	ctx context.Context,
+	request InspectionRequest,
+	collect func(context.Context, string, []string) error,
 ) (InspectionResult, error) {
 	if !filepath.IsAbs(request.Path) {
 		return InspectionResult{}, inspectionInvalid("worktree path must be absolute")
@@ -111,6 +131,15 @@ func (s *inspectionService) Inspect(
 		return InspectionResult{}, contextErr
 	}
 	if err != nil {
+		if _, statErr := os.Stat(request.Path); errors.Is(statErr, os.ErrNotExist) {
+			return InspectionResult{}, service.NewError(
+				service.NotFound,
+				fmt.Sprintf("worktree path does not exist: %q", request.Path),
+				false,
+				nil,
+				err,
+			)
+		}
 		var typed *service.Error
 		if errors.As(err, &typed) {
 			return InspectionResult{}, err
@@ -196,7 +225,7 @@ func (s *inspectionService) Inspect(
 			nil,
 		)
 	}
-	changes, err := s.collectChanges(gitContext, entry.Path, protectedNames)
+	err = collect(gitContext, entry.Path, protectedNames)
 	if err != nil {
 		if cancellation := inspectionContextError(ctx, gitContext, err); cancellation != nil {
 			return InspectionResult{}, cancellation
@@ -264,7 +293,6 @@ func (s *inspectionService) Inspect(
 			Path:       entry.Path,
 			Generation: entry.Generation,
 		},
-		Changes:    changes,
 		ObservedAt: s.now().UTC(),
 	}, nil
 }

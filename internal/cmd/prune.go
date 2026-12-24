@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/prunepolicy"
@@ -191,7 +192,7 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 				candidate.outcome.Remediation = "Restore filesystem access and retry."
 				break
 			}
-			candidate.git = git.NewWithContext(cmd.Context(), entry.Path)
+			candidate.git = git.NewForInventory(cmd.Context(), entry.Path, credentials.ProtectedNames(cfg))
 			expectedGitDir, gitDirErr := expiredWorktreeGitDir(cmd.Context(), candidate.git, entry.Path)
 			if gitDirErr != nil {
 				candidate.outcome = pruneOutcomeForError(entry.Path, entry.Branch, gitDirErr)
@@ -400,6 +401,10 @@ func pruneOutcomeForError(path string, branch string, err error) prunepolicy.Out
 			outcome.Reason = prunepolicy.LockedWorktree
 			outcome.Message = "worktree is locked"
 			outcome.Remediation = "Unlock the worktree with git worktree unlock, then retry."
+		case shared.ReasonNestedWorktree:
+			outcome.Reason = prunepolicy.NestedWorktree
+			outcome.Message = conditionErr.Error()
+			outcome.Remediation = "Then run the same kwt prune command again."
 		case shared.ReasonMainWorktree:
 			outcome.Reason = prunepolicy.MainWorktree
 			outcome.Message = "main worktrees are never eligible for policy removal"

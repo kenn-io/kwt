@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -447,7 +450,45 @@ func TestSSHExecResolvesAcquiresAndRunsThroughLease(t *testing.T) {
 	assert.Equal(t, int32(1), control.releases.Load())
 }
 
+type disconnectedExecLease struct{ *fakeSSHLeaseControl }
+
+func (c disconnectedExecLease) Hold(context.Context, string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader("")), nil
+}
+
 func TestSSHExecHoldsLeaseWhileClientRuns(t *testing.T) {
+	for _, tc := range []string{"cancel", "disconnect"} {
+		t.Run(tc, func(t *testing.T) {
+			fake := &fakeSSHLeaseControl{}
+			var lease sshLeaseControl = fake
+			if tc == "disconnect" {
+				lease = disconnectedExecLease{fake}
+			}
+			stubShortSSHLease(t, lease)
+			old := runSSHClientProcess
+			t.Cleanup(func() { runSSHClientProcess = old })
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			calls := 0
+			runSSHClientProcess = func(process context.Context, _ string, _ []string, _ string, _ []string, _ io.Reader, _ io.Writer, _ io.Writer) (int, bool, error) {
+				calls++
+				if tc == "cancel" {
+					cancel()
+				}
+				<-process.Done()
+				return -1, true, process.Err()
+			}
+			cmd, _, _ := sshResolveTestCommand()
+			cmd.SetContext(ctx)
+			err := runExec(cmd, []string{"--on", "build.example.test", "widget:feature", "--", "true"})
+			require.Error(t, err)
+			require.Equal(t, 1, calls)
+			require.EqualValues(t, 1, fake.releases.Load())
+			if tc == "disconnect" {
+				require.True(t, service.IsCode(err, service.SSHConnectionChanged), "%v", err)
+			}
+		})
+	}
 	oldRun := runSSHClientProcess
 	t.Cleanup(func() {
 		runSSHClientProcess = oldRun
@@ -606,9 +647,9 @@ func TestSSHCopyUsesStructuredSFTPBatch(t *testing.T) {
 		got = append([]string(nil), arguments...)
 		batch, err := io.ReadAll(stdin)
 		require.NoError(t, err)
-		expectedSource := strings.NewReplacer(
-			`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`,
-		).Replace(filepath.Join(workingDirectory, `-kwt *[build]?`))
+		expectedSource := strings.ReplaceAll(
+			filepath.Join(workingDirectory, `-kwt *[build]?`), `\`, `\\`,
+		)
 		assert.Equal(t, "put \""+expectedSource+"\" \"C:/staging/kwt.exe; touch /tmp/pwn\"\n", string(batch))
 		return 0, true, nil
 	}
@@ -622,6 +663,55 @@ func TestSSHCopyUsesStructuredSFTPBatch(t *testing.T) {
 		"-b", "-", "runner@[2001:db8::8]",
 	}, got)
 	assert.Equal(t, int32(1), control.releases.Load())
+}
+
+func TestSFTPPutBatchCopiesLiteralFileNames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows file names cannot contain these characters")
+	}
+	sftp, err := exec.LookPath("sftp")
+	if err != nil {
+		t.Skip("sftp is not installed")
+	}
+	server := ""
+	for _, candidate := range []string{
+		"/usr/lib/openssh/sftp-server",
+		"/usr/libexec/openssh/sftp-server",
+		"/usr/libexec/sftp-server",
+		"/usr/lib/ssh/sftp-server",
+	} {
+		if _, err := os.Stat(candidate); err == nil {
+			server = candidate
+			break
+		}
+	}
+	if server == "" {
+		t.Skip("sftp-server is not installed")
+	}
+	names := []string{"[id].tsx", "a*b", "a?b", `a\b`, `a\[b`, `quo"te`, "sp ace"}
+	source, destination := t.TempDir(), t.TempDir()
+	var batch strings.Builder
+	for _, name := range names {
+		path := filepath.Join(source, name)
+		require.NoError(t, os.WriteFile(path, []byte(name), 0o600))
+		put, err := sftpPutBatch(path, filepath.Join(destination, name))
+		require.NoError(t, err)
+		batch.WriteString(put)
+	}
+	command := exec.CommandContext(t.Context(), sftp, "-b", "-", "-D", server)
+	command.Stdin = strings.NewReader(batch.String())
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+
+	entries, err := os.ReadDir(destination)
+	require.NoError(t, err)
+	assert.Len(t, entries, len(names))
+	for _, name := range names {
+		content, err := os.ReadFile(filepath.Join(destination, name))
+		if assert.NoError(t, err) {
+			assert.Equal(t, name, string(content))
+		}
+	}
 }
 
 func TestSSHExecJSONKeepsRemoteOutputUnmodifiedWhenReleaseFails(t *testing.T) {
@@ -962,4 +1052,32 @@ func sshResolveTestCommand() (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
 	return command, &stdout, &stderr
+}
+
+func TestExecOnPreservesChildStatusWhenLeaseReleaseFails(t *testing.T) {
+	oldRun := runSSHClientProcess
+	t.Cleanup(func() { runSSHClientProcess = oldRun })
+	for _, code := range []int{0, 42} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			control := &fakeSSHLeaseControl{releaseErr: service.NewError(service.SSHCleanupFailed, "release failed", true, nil, nil)}
+			stubShortSSHLease(t, control)
+			runSSHClientProcess = func(_ context.Context, _ string, _ []string, _ string, _ []string, _ io.Reader, _ io.Writer, _ io.Writer) (int, bool, error) {
+				if code != 0 {
+					return code, true, errors.New("child failed")
+				}
+				return 0, true, nil
+			}
+			command, _, stderr := sshResolveTestCommand()
+			err := runLeasedSSHCommand(command, kwt.SSHTarget{Hostname: "fixture.example"}, kwt.SSHHostKeyPolicyStrict, "", true, false, "exec --on", []string{"true"})
+			if code == 0 {
+				require.NoError(t, err)
+			} else {
+				var exitErr *sshClientExitError
+				require.ErrorAs(t, err, &exitErr)
+				assert.Equal(t, code, exitErr.ExitCode())
+				assert.NotContains(t, err.Error(), "release failed")
+			}
+			assert.Equal(t, 1, strings.Count(stderr.String(), "release failed"))
+		})
+	}
 }

@@ -926,24 +926,17 @@ func TestOpenSelectedWorktreeRefusesProtectedPullRequestWorkspace(
 func TestOpenSelectedWorktreeStartsSessionWithoutAttaching(t *testing.T) {
 	runner := &recordingOpenWorkspaceRunner{}
 	var protectedNames []string
-	var acknowledgedPath string
 	oldNewRunner := newOpenWorkspaceRunner
-	oldAcknowledge := acknowledgeRemoteSourcePath
 	oldLayout := openLayout
 	oldSelectLayout := openSelectLayout
 	t.Cleanup(func() {
 		newOpenWorkspaceRunner = oldNewRunner
-		acknowledgeRemoteSourcePath = oldAcknowledge
 		openLayout = oldLayout
 		openSelectLayout = oldSelectLayout
 	})
 	newOpenWorkspaceRunner = func(_ *models.Config, names []string, _ bool) openWorkspaceRunner {
 		protectedNames = append([]string(nil), names...)
 		return runner
-	}
-	acknowledgeRemoteSourcePath = func(path string) error {
-		acknowledgedPath = path
-		return nil
 	}
 	openLayout = tmux.BlankLayoutName
 	openSelectLayout = false
@@ -971,7 +964,6 @@ func TestOpenSelectedWorktreeStartsSessionWithoutAttaching(t *testing.T) {
 	)
 
 	require.NoError(t, err)
-	assert.Equal(t, worktreePath, acknowledgedPath)
 	assert.True(t, runner.ensured)
 	assert.False(t, runner.attached)
 	assert.ElementsMatch(
@@ -1286,6 +1278,45 @@ func TestExpectedOpenRejectsStaleDiscoveryAfterWorktreeReplacement(t *testing.T)
 
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 	assert.False(t, runner.ensured)
+}
+
+func TestOpenSelectedWorktreeRecordsExplicitReview(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	repoPath := newTUITestRepo(t)
+	worktreePath := filepath.Join(t.TempDir(), "feature-review")
+	runTUITestGit(t, repoPath, "worktree", "add", "-b", "feature/review", worktreePath)
+	generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	runner := &recordingOpenWorkspaceRunner{}
+	oldRunner, oldLayout, oldSelect := newOpenWorkspaceRunner, openLayout, openSelectLayout
+	t.Cleanup(func() { newOpenWorkspaceRunner, openLayout, openSelectLayout = oldRunner, oldLayout, oldSelect })
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
+	openLayout, openSelectLayout = tmux.BlankLayoutName, false
+	selected := &discovery.GlobalWorktreeEntry{Path: worktreePath, Branch: "feature/review", Generation: generation, RepositoryInfo: &url.RepositoryInfo{FullPath: "github.com/acme/widget"}}
+	err = openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, selected, nil, true, false)
+	require.NoError(t, err)
+	reg, err := registry.New()
+	require.NoError(t, err)
+	_, ok := reg.Get(worktreePath)
+	require.True(t, ok, "explicit session start records review")
+	err = openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, selected, nil, false, false)
+	require.NoError(t, err)
+	reg, err = registry.New()
+	require.NoError(t, err)
+	entry, ok := reg.Get(worktreePath)
+	require.True(t, ok)
+	require.Equal(t, "feature/review", entry.Branch)
+	require.Equal(t, generation, entry.Generation)
+	require.Nil(t, entry.ExpiresAt)
+	entry.Hash = "preserved-metadata"
+	require.NoError(t, reg.Register(entry))
+	err = openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, selected, nil, false, false)
+	require.NoError(t, err)
+	reg, err = registry.New()
+	require.NoError(t, err)
+	entry, ok = reg.Get(worktreePath)
+	require.True(t, ok)
+	require.Equal(t, "preserved-metadata", entry.Hash)
 }
 
 func TestOpenSelectedWorktreeAcknowledgesPersistedRemoteSource(t *testing.T) {
@@ -1762,5 +1793,115 @@ func TestExpectedOpenRejectsStaleGenerationAfterBranchChange(t *testing.T) {
 			assert.False(t, guarded.runner.attached)
 			assert.True(t, guarded.remoteSourceUnreviewed(t))
 		})
+	}
+}
+
+func TestOpenStartSessionRecordsReviewAndReportsFailure(t *testing.T) {
+	primary, checkout := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, primary)
+	t.Setenv("KWT_HOME", home)
+	runTUITestGit(t, primary, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	generation := ensureTestGeneration(t, primary, checkout)
+	runner := &recordingOpenWorkspaceRunner{}
+	previousRunner, previousLayout := newOpenWorkspaceRunner, openLayout
+	t.Cleanup(func() { newOpenWorkspaceRunner, openLayout = previousRunner, previousLayout })
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
+	openLayout = tmux.BlankLayoutName
+	entry := &discovery.GlobalWorktreeEntry{Path: checkout, Branch: "feature", Generation: generation, RepositoryInfo: &url.RepositoryInfo{FullPath: "github.com/acme/widget"}}
+	registryPath := filepath.Join(home, "registry.json")
+	require.NoError(t, os.Mkdir(registryPath, 0700))
+	err := openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, entry, nil, true, false)
+	require.ErrorContains(t, err, "workspace opened, but review could not be recorded")
+	require.True(t, runner.ensured)
+	require.NoError(t, os.Remove(registryPath))
+	require.NoError(t, openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, entry, nil, true, false))
+	snapshot, err := config.LoadGlobalSnapshot()
+	require.NoError(t, err)
+	_, err = resolveExecOnTarget(t.Context(), snapshot, "widget", "feature")
+	require.NoError(t, err)
+	completions, _ := getGlobalWorktreeCompletions(nil, nil, "")
+	require.Contains(t, completions, "github.com/acme/widget:feature\tPath: "+checkout)
+}
+
+func TestFailedOpenDoesNotAuthorizeRemoteExec(t *testing.T) {
+	primary, checkout := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, primary)
+	t.Setenv("KWT_HOME", home)
+	generation := ensureTestGeneration(t, primary, checkout)
+	reg, err := registry.New()
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: checkout, Branch: "feature", Generation: generation, UnreviewedRemoteSource: true}))
+	oldLayout := openLayout
+	t.Cleanup(func() { openLayout = oldLayout })
+	openLayout = "no-such-layout"
+	entry := &discovery.GlobalWorktreeEntry{Path: checkout, Branch: "feature", Generation: generation, RepositoryInfo: &url.RepositoryInfo{FullPath: "github.com/acme/widget"}}
+	require.Error(t, openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, entry, nil, true, false))
+	snapshot, err := config.LoadGlobalSnapshot()
+	require.NoError(t, err)
+	_, err = resolveExecOnTarget(t.Context(), snapshot, "widget", "feature")
+	require.ErrorContains(t, err, "unreviewed")
+}
+
+func TestOpenLegacyRegistryEntryStillAttaches(t *testing.T) {
+	primary, checkout := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, primary)
+	t.Setenv("KWT_HOME", home)
+	generation := ensureTestGeneration(t, primary, checkout)
+	reg, err := registry.New()
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: checkout, Branch: "feature", UnreviewedRemoteSource: true}))
+	runner := &recordingOpenWorkspaceRunner{}
+	oldRunner, oldLayout := newOpenWorkspaceRunner, openLayout
+	t.Cleanup(func() { newOpenWorkspaceRunner, openLayout = oldRunner, oldLayout })
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
+	openLayout = tmux.BlankLayoutName
+	entry := &discovery.GlobalWorktreeEntry{Path: checkout, Branch: "feature", Generation: generation, RepositoryInfo: &url.RepositoryInfo{FullPath: "github.com/acme/widget"}}
+	require.NoError(t, openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, entry, nil, false, false))
+	require.True(t, runner.ensured)
+	require.True(t, runner.attached)
+	snapshot, err := config.LoadGlobalSnapshot()
+	require.NoError(t, err)
+	_, err = resolveExecOnTarget(t.Context(), snapshot, "widget", "feature")
+	require.ErrorContains(t, err, "missing registry generation")
+	reg, err = registry.New()
+	require.NoError(t, err)
+	require.True(t, reg.IsUnreviewedRemoteSource(checkout))
+}
+
+func TestOpenReviewPreservesFutureRegistryFields(t *testing.T) {
+	primary, checkout := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, primary)
+	t.Setenv("KWT_HOME", home)
+	generation := ensureTestGeneration(t, primary, checkout)
+	records := []map[string]any{
+		{"path": checkout, "branch": "feature", "generation": generation, "unreviewed_remote_source": true, "future_field": map[string]any{"x": 1}},
+		{"path": filepath.Join(t.TempDir(), "other"), "future_field": []string{"retain"}},
+	}
+	raw, err := json.Marshal(records)
+	require.NoError(t, err)
+	filename := filepath.Join(home, "registry.json")
+	require.NoError(t, os.WriteFile(filename, raw, 0600))
+	runner := &recordingOpenWorkspaceRunner{}
+	previousRunner, previousLayout := newOpenWorkspaceRunner, openLayout
+	t.Cleanup(func() { newOpenWorkspaceRunner, openLayout = previousRunner, previousLayout })
+	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
+	openLayout = tmux.BlankLayoutName
+	entry := &discovery.GlobalWorktreeEntry{Path: checkout, Branch: "feature", Generation: generation, RepositoryInfo: &url.RepositoryInfo{FullPath: "github.com/acme/widget"}}
+	require.NoError(t, openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, entry, nil, false, false))
+	require.True(t, runner.attached)
+	data, err := os.ReadFile(filename)
+	require.NoError(t, err)
+	var after []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &after))
+	require.Len(t, after, 2)
+	for _, row := range after {
+		var path string
+		require.NoError(t, json.Unmarshal(row["path"], &path))
+		if path == checkout {
+			require.JSONEq(t, `{"x":1}`, string(row["future_field"]))
+			require.NotContains(t, row, "unreviewed_remote_source")
+		} else {
+			require.JSONEq(t, `["retain"]`, string(row["future_field"]))
+		}
 	}
 }

@@ -624,15 +624,11 @@ func (r *WorkspaceRunner) create(
 			paneIDs := make([]string, 0, len(layout.Panes))
 			paneIDs = append(paneIDs, firstPane)
 			for _, args := range BuildRemainingPaneSequence(session, worktreeDir, layout) {
-				if args[0] == "split-window" {
-					out, err := r.tmux.RunCommandOutputContext(ctx, args...)
-					if err != nil {
-						return wrapTmuxErr(args, err)
-					}
-					paneIDs = append(paneIDs, strings.TrimSpace(out))
-				} else if err := r.tmux.RunCommandContext(ctx, args...); err != nil {
+				out, err := r.tmux.RunCommandOutputContext(ctx, args...)
+				if err != nil {
 					return wrapTmuxErr(args, err)
 				}
+				paneIDs = append(paneIDs, strings.TrimSpace(out))
 			}
 			for _, args := range BuildPaneCommandSequence(paneIDs, layout.Panes, layout.Agents) {
 				err := r.tmux.RunCommandContext(ctx, args...)
@@ -694,6 +690,14 @@ func (r *WorkspaceRunner) createWith(
 	createCmd := append(BuildSessionCreateCommand(session, worktreeDir),
 		";", "set-option", "-t", "="+session+":", CreationTokenOption, token)
 	createCmd = append(createCmd, holdWorkspaceLifetime(session, executable)...)
+	// tmux starts a session in the home directory when its folder is
+	// missing, and the layout's agent would run there. Check as late as
+	// possible: the folder can go after the caller looked.
+	if info, err := os.Stat(worktreeDir); err != nil {
+		return fmt.Errorf("workspace folder is unavailable: %w", err)
+	} else if !info.IsDir() {
+		return fmt.Errorf("workspace path %s is not a folder", worktreeDir)
+	}
 	firstPane, err := r.tmux.RunCommandOutputContext(ctx, createCmd...)
 	if err != nil {
 		return r.removeOwnedSession(ctx, session, token, wrapTmuxErr(createCmd, err))

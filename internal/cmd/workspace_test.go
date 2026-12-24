@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -31,11 +32,13 @@ func resetWorkspaceCommandDeps(t *testing.T) {
 	origUnregister := unregisterWorkspace
 	origLoad := loadWorkspaceConfig
 	origSessions := resolveDirectorySessions
+	origList := listDirectorySessions
 	t.Cleanup(func() {
 		registerWorkspace = origRegister
 		unregisterWorkspace = origUnregister
 		loadWorkspaceConfig = origLoad
 		resolveDirectorySessions = origSessions
+		listDirectorySessions = origList
 	})
 }
 
@@ -88,8 +91,8 @@ func TestWorkspaceListShowsLiveState(t *testing.T) {
 			{Name: "scratch", Path: "/Users/me/scratch"},
 		}}, nil
 	}
-	resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
-		return testDirectorySessions(
+	listDirectorySessions = func(_ context.Context, workspaces []models.Workspace) ([]workspaceRuntime.Resolution, error) {
+		return testDirectoryResolutions(
 			workspaces,
 			tmuxDirSessionNameForTest("notes", "/Users/me/notes"),
 		), nil
@@ -118,8 +121,8 @@ func TestWorkspaceListJSONReportsCanonicalAndEffectiveSessions(t *testing.T) {
 		return &models.Config{Workspaces: workspaces}, nil
 	}
 	oldLiveName := tmux.DirWorkspaceSessionName("old-name", workspaces[0].Path)
-	resolveDirectorySessions = func(got []models.Workspace) ([]workspaceRuntime.Session, error) {
-		return testDirectorySessions(got, oldLiveName), nil
+	listDirectorySessions = func(_ context.Context, got []models.Workspace) ([]workspaceRuntime.Resolution, error) {
+		return testDirectoryResolutions(got, oldLiveName), nil
 	}
 
 	cmd, stdout, _ := fleetTestCommand()
@@ -377,6 +380,14 @@ func testDirectorySessions(
 	return sessions
 }
 
+func testDirectoryResolutions(workspaces []models.Workspace, liveName string) []workspaceRuntime.Resolution {
+	var resolutions []workspaceRuntime.Resolution
+	for _, session := range testDirectorySessions(workspaces, liveName) {
+		resolutions = append(resolutions, workspaceRuntime.Resolution{Session: session})
+	}
+	return resolutions
+}
+
 // TestWorkspaceCmdIsolatesFromCwdConfig guards the config-isolation invariant:
 // workspaceCmd overrides the root PersistentPreRunE (which merges the
 // caller's cwd .kwt.toml) with a no-op, since workspace commands manage
@@ -395,7 +406,7 @@ func TestWorkspaceListPropagatesSessionError(t *testing.T) {
 	loadWorkspaceConfig = func() (*models.Config, error) {
 		return &models.Config{Workspaces: []models.Workspace{{Name: "notes", Path: "/Users/me/notes"}}}, nil
 	}
-	resolveDirectorySessions = func([]models.Workspace) ([]workspaceRuntime.Session, error) {
+	listDirectorySessions = func(context.Context, []models.Workspace) ([]workspaceRuntime.Resolution, error) {
 		return nil, errors.New("tmux: no such file or directory")
 	}
 
@@ -446,8 +457,8 @@ func TestWorkspaceListJSONReportsConfigTrust(t *testing.T) {
 	loadWorkspaceConfig = func() (*models.Config, error) {
 		return &models.Config{Workspaces: workspaces}, nil
 	}
-	resolveDirectorySessions = func(got []models.Workspace) ([]workspaceRuntime.Session, error) {
-		return testDirectorySessions(got, ""), nil
+	listDirectorySessions = func(_ context.Context, got []models.Workspace) ([]workspaceRuntime.Resolution, error) {
+		return testDirectoryResolutions(got, ""), nil
 	}
 
 	cmd, stdout, _ := fleetTestCommand()

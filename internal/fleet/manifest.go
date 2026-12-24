@@ -20,12 +20,17 @@ import (
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
+	"golang.org/x/sync/errgroup"
 )
+
+// maxParallelWorktreeReads bounds how many worktrees run Git at once.
+const maxParallelWorktreeReads = 8
 
 // ManifestBuilderOptions contains dependencies used by ManifestBuilder.
 type ManifestBuilderOptions struct {
 	Now                     func() time.Time
 	Hostname                func() (string, error)
+	MachineID               func() string // nil omits the ID
 	DiscoverGlobalWorktrees func(
 		baseDir string,
 		projects []models.Project,
@@ -37,6 +42,7 @@ type ManifestBuilderOptions struct {
 type ManifestBuilder struct {
 	now                     func() time.Time
 	hostname                func() (string, error)
+	machineID               func() string
 	discoverGlobalWorktrees func(
 		baseDir string,
 		projects []models.Project,
@@ -49,6 +55,7 @@ func NewManifestBuilder(opts ManifestBuilderOptions) *ManifestBuilder {
 	builder := &ManifestBuilder{
 		now:                     opts.Now,
 		hostname:                opts.Hostname,
+		machineID:               opts.MachineID,
 		discoverGlobalWorktrees: opts.DiscoverGlobalWorktrees,
 		listProjectWorktrees:    opts.ListProjectWorktrees,
 	}
@@ -103,19 +110,23 @@ func (b *ManifestBuilder) Build(ctx context.Context, cfg *models.Config) (*Manif
 		},
 		ObservedAt: b.now().UTC(),
 	}
+	if b.machineID != nil {
+		manifest.Host.MachineID = b.machineID()
+	}
 
 	projectIndexes := make(map[string]int)
 	seenWorktreePaths := make(map[string]struct{})
+	var pending []pendingWorktree
 
 	for _, project := range cfg.Projects {
-		if err := b.addConfiguredProject(ctx, cfg, project, manifest, projectIndexes, seenWorktreePaths); err != nil {
+		if err := b.addConfiguredProject(ctx, project, manifest, projectIndexes, seenWorktreePaths, &pending); err != nil {
 			return nil, err
 		}
 	}
-	if err := b.addGlobalWorktrees(ctx, cfg, manifest, projectIndexes, seenWorktreePaths); err != nil {
+	if err := b.addGlobalWorktrees(ctx, cfg, manifest, projectIndexes, seenWorktreePaths, &pending); err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := readWorktrees(ctx, cfg, pending, manifest); err != nil {
 		return nil, err
 	}
 
@@ -170,11 +181,11 @@ func (b *ManifestBuilder) resolveHost(cfg *models.Config) (string, string, error
 
 func (b *ManifestBuilder) addConfiguredProject(
 	ctx context.Context,
-	cfg *models.Config,
 	project models.Project,
 	manifest *Manifest,
 	projectIndexes map[string]int,
 	seenWorktreePaths map[string]struct{},
+	pending *[]pendingWorktree,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -210,9 +221,7 @@ func (b *ManifestBuilder) addConfiguredProject(
 	})
 
 	for _, worktree := range worktrees {
-		if _, err := b.addWorktree(ctx, cfg, identity, worktree, manifest, seenWorktreePaths); err != nil {
-			return err
-		}
+		addPendingWorktree(pending, identity, worktree, seenWorktreePaths)
 	}
 	return nil
 }
@@ -223,6 +232,7 @@ func (b *ManifestBuilder) addGlobalWorktrees(
 	manifest *Manifest,
 	projectIndexes map[string]int,
 	seenWorktreePaths map[string]struct{},
+	pending *[]pendingWorktree,
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -270,46 +280,63 @@ func (b *ManifestBuilder) addGlobalWorktrees(
 			LocalRoot: localRoot,
 		})
 
-		worktree := models.Worktree{
+		addPendingWorktree(pending, identity, models.Worktree{
 			Path:       path,
 			Branch:     entry.Branch,
 			CommitHash: entry.CommitHash,
 			IsMain:     entry.IsMain,
-		}
-		if _, err := b.addWorktree(ctx, cfg, identity, worktree, manifest, seenWorktreePaths); err != nil {
-			return err
-		}
+		}, seenWorktreePaths)
 	}
 	return nil
 }
 
-func (b *ManifestBuilder) addWorktree(
-	ctx context.Context,
-	cfg *models.Config,
+type pendingWorktree struct {
+	projectIdentity string
+	worktree        models.Worktree
+}
+
+func addPendingWorktree(
+	pending *[]pendingWorktree,
 	projectIdentity string,
 	worktree models.Worktree,
-	manifest *Manifest,
 	seenWorktreePaths map[string]struct{},
-) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
+) {
 	path, ok := observablePath(worktree.Path)
 	if !ok || hasSeenPath(seenWorktreePaths, path) {
-		return false, nil
+		return
 	}
 	worktree.Path = path
-
-	row, ok, err := buildWorktreeManifest(ctx, cfg, projectIdentity, worktree)
-	if err != nil {
-		return false, err
-	}
-	if !ok {
-		return false, nil
-	}
 	seenWorktreePaths[canonicalPathKey(path)] = struct{}{}
-	manifest.Worktrees = append(manifest.Worktrees, row)
-	return true, nil
+	*pending = append(*pending, pendingWorktree{projectIdentity: projectIdentity, worktree: worktree})
+}
+
+func readWorktrees(
+	ctx context.Context,
+	cfg *models.Config,
+	pending []pendingWorktree,
+	manifest *Manifest,
+) error {
+	rows := make([]*WorktreeManifest, len(pending))
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(maxParallelWorktreeReads)
+	for i, item := range pending {
+		group.Go(func() error {
+			row, ok, err := buildWorktreeManifest(groupCtx, cfg, item.projectIdentity, item.worktree)
+			if err == nil && ok {
+				rows[i] = &row
+			}
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row != nil {
+			manifest.Worktrees = append(manifest.Worktrees, *row)
+		}
+	}
+	return ctx.Err()
 }
 
 func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdentity string, worktree models.Worktree) (WorktreeManifest, bool, error) {

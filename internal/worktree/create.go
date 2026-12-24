@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 // NewBranch=false attaches an existing local branch.
 type CreateOptions struct {
 	Branch, Path, Source                    string
+	Takes                                   []string
+	baseRef                                 string
 	NewBranch, RequireGeneration, SkipSetup bool
 }
 
@@ -32,37 +35,43 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 	}
 	opts.Path = path
 	if opts.Source != "" || !opts.NewBranch {
+		if len(opts.Takes) > 0 {
+			return shared.CreateResult{}, errors.New("--take requires a new branch without --from")
+		}
 		result, err := m.addUnreviewedSource(ctx, path, opts.Branch, func() (shared.CreateResult, error) { return m.createGit(ctx, opts) })
 		if err == nil && !opts.SkipSetup {
 			m.RunUnreviewedSetup(ctx, opts.Branch, path)
 		}
 		return result, err
 	}
+	if len(opts.Takes) > 0 {
+		return m.createWithTakes(ctx, opts)
+	}
 	result, err := m.createGit(ctx, opts)
 	if err != nil {
 		return result, err
 	}
 	if !opts.SkipSetup {
-		m.runPostWorktreeSetup(opts.Branch, path)
+		m.runPostWorktreeSetup(ctx, opts.Branch, path)
 	}
 	return result, nil
 }
 
 func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts CreateOptions) (result shared.CreateResult, err error) {
 	isolated := opts.Source != "" || !opts.NewBranch
-	var protected []string
 	var config []gitcmd.Config
-	if isolated {
-		protected = credentials.ProtectedNames(cfg)
-	}
 	// This is command-scoped, matching the old explicit --track behavior even
 	// when the user's default disables automatic remote tracking.
 	if opts.Source != "" {
 		config = []gitcmd.Config{{Key: "branch.autoSetupMerge", Value: "true"}}
 	}
-	execution, err := g.WorktreeExecution(protected, config)
+	// Hooks and filters can run programs from the checkout in either mode.
+	execution, err := g.WorktreeExecution(credentials.ProtectedNames(cfg), config)
 	if err != nil {
 		return result, err
+	}
+	if !isolated {
+		execution.Runner.Env = append(slices.Clip(execution.Runner.Env), git.CreatingWorktreeEnv+"=1")
 	}
 	repo, err := git.OpenWorktrees(ctx, execution)
 	if err != nil {
@@ -70,9 +79,12 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 	}
 	req := shared.CreateRequest{Git: managed.CreateWorktreeOptions{Path: opts.Path, Branch: opts.Branch, Mode: managed.CheckoutNewBranch}, Identity: shared.IdentityPolicy{FileName: "kwt-generation", Generate: true}}
 	if !isolated {
-		req.Git.BaseRef, err = defaultWorktreeBase(ctx, repo, execution)
-		if err != nil {
-			return result, err
+		req.Git.BaseRef = opts.baseRef
+		if req.Git.BaseRef == "" {
+			req.Git.BaseRef, err = defaultWorktreeBase(ctx, repo, execution)
+			if err != nil {
+				return result, err
+			}
 		}
 		req.Serialization = shared.CreateHookReentrant
 		result, err = repo.Create(ctx, req)
@@ -108,7 +120,19 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 		result = shared.CreateResult{}
 		return createErr
 	})
-	return result, err
+	return result, explainIsolatedCheckout(ctx, execution, "kwt add for an existing or remote branch", err)
+}
+
+// explainIsolatedCheckout names the command that needs a newer Git and says
+// what to do about a shared setting that blocks the checkout.
+func explainIsolatedCheckout(ctx context.Context, execution shared.RepositoryOptions, command string, err error) error {
+	if changeRequest, ok := errors.AsType[*managed.ChangeRequestError](err); ok && changeRequest.Kind == managed.ChangeRequestUnsupportedGit {
+		return fmt.Errorf("%s: %w", command, err)
+	}
+	if hint := git.WorktreeConfigHint(ctx, execution, err); hint != "" {
+		return fmt.Errorf("%w\n%s", err, hint)
+	}
+	return err
 }
 
 func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions) (string, error) {

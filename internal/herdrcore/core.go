@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	hc "go.kenn.io/kwt/herdrcore"
 	"go.kenn.io/kwt/internal/credentials"
 )
 
@@ -22,13 +22,10 @@ const (
 	labelContainingGeneration = "kwt.containing_generation"
 )
 
-// operationTimeout bounds one connection to Core, including every call on it.
-const operationTimeout = 10 * time.Second
-
 var (
 	// ErrUnavailable means the configured Core socket could not be reached. An
 	// unreachable Core is not proof that no workspace survives.
-	ErrUnavailable = errors.New("herdr Core is unavailable")
+	ErrUnavailable = hc.ErrUnavailable
 	// ErrIdentityChanged means the live workspace is not the one the caller
 	// expected, or the expected terminal was replaced.
 	ErrIdentityChanged = errors.New("herdr Core workspace identity changed")
@@ -52,47 +49,43 @@ func recoverable(format string, args ...any) error {
 // It dials that socket directly, so observation never starts Core, and runs hc
 // only to attach. It never retries mutations.
 type Core struct {
-	socket         string
-	protectedNames []string
-	executable     string // kwt binary the helper runs; os.Executable when empty
+	socket           string
+	operationTimeout time.Duration // Includes the handshake and every call on the connection.
+	protectedNames   []string
+	executable       string // kwt binary the helper runs; os.Executable when empty
 }
 
 func NewCore(socket string, protectedNames []string) *Core {
-	return &Core{socket: socket, protectedNames: append([]string(nil), protectedNames...)}
+	return &Core{
+		socket:           socket,
+		operationTimeout: 10 * time.Second,
+		protectedNames:   append([]string(nil), protectedNames...),
+	}
 }
 
 func (c *Core) Socket() string { return c.socket }
 
-func (c *Core) do(ctx context.Context, operation func(*session) error) error {
+func (c *Core) do(ctx context.Context, operation func(context.Context, *hc.Client) error) error {
 	if !filepath.IsAbs(c.socket) {
 		return fmt.Errorf("workspace.core_socket must be absolute")
 	}
-	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	ctx, cancel := context.WithTimeout(ctx, c.operationTimeout)
 	defer cancel()
-	var dialer net.Dialer
-	connection, err := dialer.DialContext(ctx, "unix", c.socket)
-	if err != nil {
-		return fmt.Errorf("%w at %s; start it and retry: %v", ErrUnavailable, c.socket, err)
-	}
-	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
-	s, err := newSession(ctx, connection, connection, func() error {
-		stop()
-		return connection.Close()
-	})
+	s, err := hc.Dial(ctx, c.socket)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = s.close() }()
-	return operation(s)
+	defer func() { _ = s.Close() }()
+	return operation(ctx, s)
 }
 
 // List returns every kwt-managed terminal on the configured Core, finished
 // records included.
 func (c *Core) List(ctx context.Context) ([]Terminal, error) {
 	var terminals []Terminal
-	err := c.do(ctx, func(s *session) error {
+	err := c.do(ctx, func(ctx context.Context, s *hc.Client) error {
 		var err error
-		terminals, err = s.managed(ctx)
+		terminals, err = listOn(ctx, s, true, false)
 		return err
 	})
 	return terminals, err
@@ -246,7 +239,7 @@ func missingStrips(argv, names []string) []string {
 	return missing
 }
 
-func (c *Core) launchParams(w Workspace, executable string) map[string]any {
+func (c *Core) launchParams(w Workspace, executable string) hc.RunOptions {
 	labels := map[string]string{
 		labelManaged:      "true",
 		labelIdentifier:   w.Identifier,
@@ -256,9 +249,9 @@ func (c *Core) launchParams(w Workspace, executable string) map[string]any {
 	if w.ContainingGeneration != "" {
 		labels[labelContainingGeneration] = w.ContainingGeneration
 	}
-	return map[string]any{
-		"argv": workspaceHelperArgv(executable, c.requiredNames()), "cwd": w.Directory,
-		"name": w.name(), "labels": labels, "no_parent": true, "no_notify": true,
+	return hc.RunOptions{
+		Argv: workspaceHelperArgv(executable, c.requiredNames()), Directory: w.Directory,
+		Name: w.name(), Labels: labels, NoParent: true, NoNotify: true,
 	}
 }
 
@@ -278,7 +271,7 @@ func (c *Core) Establish(ctx context.Context, w Workspace, expected string) (*Te
 		}
 	}
 	var result *Terminal
-	err := c.do(ctx, func(s *session) error {
+	err := c.do(ctx, func(ctx context.Context, s *hc.Client) error {
 		existing, err := c.selectLive(ctx, s, w)
 		if err != nil {
 			return err
@@ -287,12 +280,12 @@ func (c *Core) Establish(ctx context.Context, w Workspace, expected string) (*Te
 			if expected != "" && w.Identifier != expected {
 				return ErrIdentityChanged
 			}
-			launched, err := s.run(ctx, c.launchParams(w, executable))
+			launched, err := s.Run(ctx, c.launchParams(w, executable))
 			if err == nil {
-				result = launched
+				result = (*Terminal)(launched)
 				return c.deliverCommand(ctx, s, w, launched.Address)
 			}
-			if !IsKind(err, "name_taken") {
+			if !hc.IsKind(err, "name_taken") {
 				return fmt.Errorf("herdr Core workspace launch is uncertain; inspect Core before retrying: %w", err)
 			}
 			// Another opener won the race, or a terminal kwt does not own holds the name.
@@ -315,18 +308,18 @@ func (c *Core) Establish(ctx context.Context, w Workspace, expected string) (*Te
 	return result, nil
 }
 
-func (c *Core) deliverCommand(ctx context.Context, s *session, w Workspace, address string) error {
+func (c *Core) deliverCommand(ctx context.Context, s *hc.Client, w Workspace, address string) error {
 	if w.Command == "" {
 		return nil
 	}
-	if err := s.call(ctx, "terminal.send", map[string]string{"terminal": address, "text": w.Command}, nil); err != nil {
+	if err := s.Send(ctx, address, w.Command); err != nil {
 		return fmt.Errorf("herdr Core workspace %s started, but its layout command may not have been delivered; attach to check it: %w", address, err)
 	}
 	return nil
 }
 
-func (c *Core) selectLive(ctx context.Context, s *session, w Workspace) (*Terminal, error) {
-	terminals, err := s.managed(ctx)
+func (c *Core) selectLive(ctx context.Context, s *hc.Client, w Workspace) (*Terminal, error) {
+	terminals, err := listOn(ctx, s, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +330,7 @@ func (c *Core) selectLive(ctx context.Context, s *session, w Workspace) (*Termin
 // created at createdMS, live or finished.
 func (c *Core) Current(ctx context.Context, w Workspace, address string, createdMS int64) (*Terminal, error) {
 	var terminal *Terminal
-	err := c.do(ctx, func(s *session) error {
+	err := c.do(ctx, func(ctx context.Context, s *hc.Client) error {
 		var err error
 		terminal, err = c.current(ctx, s, w, address, createdMS)
 		return err
@@ -345,9 +338,10 @@ func (c *Core) Current(ctx context.Context, w Workspace, address string, created
 	return terminal, err
 }
 
-func (c *Core) current(ctx context.Context, s *session, w Workspace, address string, createdMS int64) (*Terminal, error) {
-	terminal, err := s.get(ctx, address)
-	if IsKind(err, "not_found") {
+func (c *Core) current(ctx context.Context, s *hc.Client, w Workspace, address string, createdMS int64) (*Terminal, error) {
+	record, err := s.Get(ctx, address)
+	terminal := (*Terminal)(record)
+	if hc.IsKind(err, "not_found") {
 		return nil, fmt.Errorf("%w: terminal %s was removed", ErrNotLive, address)
 	}
 	if err != nil {
@@ -364,21 +358,21 @@ func (c *Core) current(ctx context.Context, s *session, w Workspace, address str
 
 // Stop ends the expected workspace terminal and keeps its record as history.
 func (c *Core) Stop(ctx context.Context, w Workspace, address string, createdMS int64) error {
-	return c.do(ctx, func(s *session) error {
+	return c.do(ctx, func(ctx context.Context, s *hc.Client) error {
 		terminal, err := c.current(ctx, s, w, address, createdMS)
 		if err != nil || terminal.Finished() {
 			return err
 		}
-		return s.kill(ctx, address)
+		return s.Kill(ctx, address)
 	})
 }
 
 // RemoveFinished deletes a finished record captured before a worktree removal.
 // A record that is gone already is fine; one that restarted is left alone.
 func (c *Core) RemoveFinished(ctx context.Context, captured Terminal) error {
-	return c.do(ctx, func(s *session) error {
-		terminal, err := s.get(ctx, captured.Address)
-		if IsKind(err, "not_found") {
+	return c.do(ctx, func(ctx context.Context, s *hc.Client) error {
+		terminal, err := s.Get(ctx, captured.Address)
+		if hc.IsKind(err, "not_found") {
 			return nil
 		}
 		if err != nil {
@@ -387,10 +381,10 @@ func (c *Core) RemoveFinished(ctx context.Context, captured Terminal) error {
 		if terminal.CreatedMS != captured.CreatedMS {
 			return fmt.Errorf("herdr Core terminal %s changed before cleanup", captured.Address)
 		}
-		if !terminal.Finished() {
+		if !Terminal(*terminal).Finished() {
 			return fmt.Errorf("herdr Core terminal %s is running again; leaving it in place", captured.Address)
 		}
-		return s.remove(ctx, captured.Address)
+		return s.Remove(ctx, captured.Address)
 	})
 }
 

@@ -128,7 +128,7 @@ func TestCoreProtectedAttachUsesBlankShellAndCurrentPolicy(t *testing.T) {
 	workspace := pullrequest.Workspace{Path: cfg.Workspaces[0].Path, Branch: "pr-32", Repository: "github.com/acme/widget", SessionName: "kwt-workspace-pr-32", Generation: coreTestGeneration}
 	project := pullrequest.Project{Identity: "github.com/acme/widget", Path: "/repos/widget"}
 	if err := pullrequest.NewFileStore(prStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
-		records["pr-32"] = pullrequest.Provenance{Project: project, Workspace: workspace}
+		records["pr-32"] = pullrequest.Provenance{Project: project, Workspace: workspace, SourceRepo: project.Identity, SourceBranch: "feature/test"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -253,7 +253,7 @@ func TestCoreCachedAttachRefusesReplacementAddress(t *testing.T) {
 	row := dashboard.Row{Workspace: &dashboard.WorkspaceInfo{Name: "fixture", Path: t.TempDir()}, SessionName: "fixture", SessionLive: true, Endpoint: cached}
 	_, err := resolveExistingWorkspaceEndpoint(t.Context(), row, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
 		return replacement, nil
-	}, func(string) error { return nil })
+	})
 	if err == nil {
 		t.Fatal("cached attach switched to a replacement workspace")
 	}

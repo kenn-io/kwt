@@ -134,7 +134,11 @@ func runProjects(cmd *cobra.Command, args []string) error {
 
 	t := table.New().SetOutput(cmd.OutOrStdout()).Headers("NAME", "REPOSITORY", "PATH", "LAST TOUCHED")
 	for _, project := range projects {
-		t.Row(project.Name, project.Repository, project.Path, project.LastTouched)
+		path := project.Path
+		if project.PathIssue != "" {
+			path += " (" + project.PathIssue + ")"
+		}
+		t.Row(project.Name, project.Repository, path, project.LastTouched)
 	}
 	return t.Println()
 }
@@ -214,6 +218,10 @@ func runProjectsAdd(cmd *cobra.Command, args []string) error {
 		)
 	}
 
+	if missing := missingOriginMessage(git.NewWithContext(cmd.Context(), project.Path)); missing != "" {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", missing)
+	}
+
 	if projectsAddJSON {
 		encoder := json.NewEncoder(cmd.OutOrStdout())
 		encoder.SetIndent("", "  ")
@@ -229,6 +237,18 @@ func runProjectsAdd(cmd *cobra.Command, args []string) error {
 		project.Path,
 	)
 	return err
+}
+
+// missingOriginMessage explains that kwt reads only the remote called origin,
+// or returns an empty string when that is not what is wrong.
+func missingOriginMessage(g *git.Git) string {
+	remotes := g.RemotesWithoutOrigin()
+	if len(remotes) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(
+		"kwt needs a remote called origin, but this repository has only %s; rename it with git remote rename <name> origin, then run kwt projects add again",
+		strings.Join(remotes, ", "))
 }
 
 func runProjectsRemove(cmd *cobra.Command, args []string) error {

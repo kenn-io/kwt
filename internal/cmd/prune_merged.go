@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -191,9 +192,13 @@ func pruneMergedOutcomeForError(
 		outcome.Remediation = "Refresh project inventory and retry."
 		return outcome
 	default:
-		return pruneOutcomeForError(
+		outcome = pruneOutcomeForError(
 			candidate.Policy.Path, candidate.Policy.Branch, err,
 		)
+		if outcome.Reason == prunepolicy.DirtyWorktree {
+			outcome.Remediation = "Commit or discard the changes, then retry; merged pruning has no force mode."
+		}
+		return outcome
 	}
 }
 
@@ -375,24 +380,32 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 			outcomes[index] = outcome
 			continue
 		}
+		if dirty || pruneDryRun {
+			// Report a removal that cannot happen before asking to approve it.
+			// Removal repeats these checks, because the answer can take a while.
+			validate := validatePruneMergedWorktree
+			if dirty {
+				validate = validatePruneMergedDirtyWorktree
+			}
+			if err := runPruneMergedProtectedOperation(ctx, cfg, candidate, func() error {
+				return withPruneMergedOwnershipGuard(ctx, reg, store, candidate, func() error {
+					if err := validate(cmd.Context(), candidate); err != nil {
+						return err
+					}
+					return checkCoreWorkspaceRemoval(ctx, cfg, candidate.Policy.Path, candidate.Policy.Generation)
+				})
+			}); err != nil {
+				providerEvidence := outcome.Evidence
+				outcome = pruneMergedOutcomeForError(candidate, err)
+				mergePruneEvidence(&outcome, providerEvidence)
+				outcomes[index] = outcome
+				continue
+			}
+		}
 		force := false
 		if dirty {
 			switch {
 			case pruneDryRun:
-				if err := runPruneMergedProtectedOperation(ctx, cfg, candidate, func() error {
-					return withPruneMergedOwnershipGuard(ctx, reg, store, candidate, func() error {
-						if err := validatePruneMergedDirtyWorktree(cmd.Context(), candidate); err != nil {
-							return err
-						}
-						return checkCoreWorkspaceRemoval(ctx, cfg, candidate.Policy.Path, candidate.Policy.Generation)
-					})
-				}); err != nil {
-					providerEvidence := outcome.Evidence
-					outcome = pruneMergedOutcomeForError(candidate, err)
-					mergePruneEvidence(&outcome, providerEvidence)
-					outcomes[index] = outcome
-					continue
-				}
 				outcome.Reason = prunepolicy.WouldRequireConfirmation
 				outcome.Message = "merged worktree has local files or changes and would require confirmation"
 				outcomes[index] = outcome
@@ -428,29 +441,6 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 			}
 		}
 		if pruneDryRun {
-			if err := runPruneMergedProtectedOperation(
-				ctx, cfg, candidate,
-				func() error {
-					return withPruneMergedOwnershipGuard(
-						ctx, reg, store, candidate,
-						func() error {
-							if err := validatePruneMergedWorktree(cmd.Context(), candidate); err != nil {
-								return err
-							}
-							return checkCoreWorkspaceRemoval(ctx, cfg, candidate.Policy.Path, candidate.Policy.Generation)
-						},
-					)
-				},
-			); err != nil {
-				providerEvidence := outcome.Evidence
-				outcome = pruneMergedOutcomeForError(candidate, err)
-				mergePruneEvidence(&outcome, providerEvidence)
-				if outcome.Reason == prunepolicy.DirtyWorktree {
-					outcome.Remediation = "Commit or discard the changes, then retry; merged pruning has no force mode."
-				}
-				outcomes[index] = outcome
-				continue
-			}
 			outcome.Reason = prunepolicy.WouldRemove
 			outcome.Message = "worktree satisfies merged pull-request removal preconditions"
 			outcomes[index] = outcome
@@ -472,9 +462,6 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 			providerEvidence := outcome.Evidence
 			outcome = pruneMergedOutcomeForError(candidate, removeErr)
 			mergePruneEvidence(&outcome, providerEvidence)
-			if outcome.Reason == prunepolicy.DirtyWorktree {
-				outcome.Remediation = "Commit or discard the changes, then retry; merged pruning has no force mode."
-			}
 			outcomes[index] = outcome
 			continue
 		}
@@ -920,7 +907,10 @@ func defaultInspectPruneMergedCandidates(
 		if err == nil {
 			inventory, err = repo.Inspect(ctx)
 		}
-		inspections := inventory.Entries
+		// The repository that owns a replaced checkout decides about it.
+		inspections := slices.DeleteFunc(inventory.Entries, func(entry shared.Entry) bool {
+			return entry.StaleGitDir != ""
+		})
 		if err != nil {
 			if root.configured {
 				configuredInventoryIncomplete = true

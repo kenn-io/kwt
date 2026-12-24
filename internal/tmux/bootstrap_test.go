@@ -101,7 +101,8 @@ func TestCanonicalStripExactNamesIsSortedAndComplete(t *testing.T) {
 	got := CanonicalStripExactNames()
 
 	want := []string{
-		"EDITOR", "KWT_FLEET_TOKEN", "KWT_GITHUB_TOKEN", "KWT_TMUX_CLIENT_FEATURES", "OLDPWD", "PROMPT", "PROMPT_COMMAND",
+		"EDITOR", "GIT_COMMON_DIR", "GIT_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_WORK_TREE",
+		"KWT_CREATING_WORKTREE", "KWT_FLEET_TOKEN", "KWT_GITHUB_TOKEN", "KWT_TMUX_CLIENT_FEATURES", "OLDPWD", "PROMPT", "PROMPT_COMMAND",
 		"PWD", "RPROMPT", "SHLVL", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "VISUAL",
 		"WINDOWID", "_", "__CFBundleIdentifier",
 	}
@@ -388,7 +389,8 @@ func TestBuildSessionCreateCommandUsesInertPlaceholder(t *testing.T) {
 	got := BuildSessionCreateCommand("s", "/wt")
 
 	want := []string{
-		"new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "s", "-c", "/wt", "sleep", "2147483647",
+		"new-session", "-d", "-x", "161", "-y", "49",
+		"-P", "-F", "#{pane_id}", "-s", "s", "-c", "/wt", "sleep", "2147483647",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("BuildSessionCreateCommand() = %v, want %v", got, want)

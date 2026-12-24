@@ -138,7 +138,7 @@ func (s *Scope) activeCreation() (string, error) {
 	}
 	data, err := fslink.ReadFile(record)
 	if err != nil || strings.TrimSpace(string(data)) == "" {
-		return "", fmt.Errorf("worktree creation in progress: %w", errors.Join(errors.New("reservation unavailable"), err))
+		return "", fmt.Errorf("%w: %w", ErrCreationInProgress, errors.Join(errors.New("reservation unavailable"), err))
 	}
 	return strings.TrimSpace(string(data)), nil
 }

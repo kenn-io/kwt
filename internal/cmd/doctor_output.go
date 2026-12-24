@@ -47,7 +47,7 @@ func renderDoctorHuman(report maintenance.Report, options doctorRenderOptions) s
 	}
 	if (report.Summary.Healthy || report.Summary.Findings == 0) && report.Summary.FixedFindings == 0 {
 		return doctorStyled(options.Color, lipgloss.NewStyle().Foreground(lipgloss.Color("10")).Bold(true),
-			"✓ Worktree maintenance is healthy.") + "\n"
+			"✓ Worktree maintenance is healthy.") + "\n" + doctorCreations(report, options)
 	}
 
 	styles := newDoctorStyles()
@@ -88,6 +88,21 @@ func renderDoctorHuman(report maintenance.Report, options doctorRenderOptions) s
 		writeDoctorLine(&output, "")
 		footer := fmt.Sprintf("Run kwt doctor --fix to repair confirmed issues. (%d available)", report.Summary.FixableFindings)
 		writeDoctorWrapped(&output, "", doctorStyled(options.Color, styles.action, footer), options.Width)
+	}
+	if creations := doctorCreations(report, options); creations != "" {
+		output.WriteString("\n" + creations)
+	}
+	return output.String()
+}
+
+func doctorCreations(report maintenance.Report, options doctorRenderOptions) string {
+	const prefix = "Worktree creation in progress: "
+	var output strings.Builder
+	for _, repository := range report.Repositories {
+		if repository.CreatingWorktree != "" {
+			writeDoctorLine(&output, prefix+doctorDisplayPath(
+				repository.CreatingWorktree, max(8, options.Width-runewidth.StringWidth(prefix)), options))
+		}
 	}
 	return output.String()
 }
@@ -308,19 +323,20 @@ func doctorHumanEvidence(finding maintenance.Finding) []string {
 
 func doctorPresentation(code maintenance.FindingCode) doctorFindingPresentation {
 	presentations := map[maintenance.FindingCode]doctorFindingPresentation{
-		maintenance.ProjectPathMoved:           {Rank: 10, Title: "Project moved", Action: "Update the registration to the verified repository path.", Known: true},
-		maintenance.StaleProjectRegistration:   {Rank: 20, Title: "Stale project registration", Action: "Remove the confirmed stale project registration.", Known: true},
-		maintenance.BrokenWorktreeBacklink:     {Rank: 30, Title: "Outdated worktree backlink", Action: "Repair the verified worktree backlink.", Known: true},
-		maintenance.MissingWorktreeDirectory:   {Rank: 40, Title: "Missing worktree directory", Action: "Prune the confirmed stale Git worktree record.", Known: true},
-		maintenance.StaleRegistryEntry:         {Rank: 50, Title: "Stale registry entry", Action: "Remove the confirmed stale registry record.", Known: true},
-		maintenance.RegistryGenerationMismatch: {Rank: 60, Title: "Registry generation mismatch", Action: "Reconcile only the verified legacy registry record.", Known: true},
-		maintenance.DuplicateRegistryEntry:     {Rank: 70, Title: "Duplicate registry paths", Action: "Collapse equivalent aliases to one registry record.", Known: true},
-		maintenance.AmbiguousProjectRelocation: {Rank: 10, Title: "Project location is ambiguous", Action: "Choose the intended repository path and update the registration manually.", Known: true},
-		maintenance.ProjectUnreachable:         {Rank: 20, Title: "Repository could not be inspected", Action: "Restore access or update the registration, then rerun kwt doctor.", Known: true},
-		maintenance.AmbiguousWorktreeBacklink:  {Rank: 30, Title: "Worktree backlink is ambiguous", Action: "Choose the intended worktree and repair the conflicting copy manually.", Known: true},
-		maintenance.RepositoryIdentityMismatch: {Rank: 40, Title: "Repository identity mismatch", Action: "Review the configured, registry, and live repository identities.", Known: true},
-		maintenance.UnverifiedRegistryEntry:    {Rank: 45, Title: "Unverified registry path", Action: "Review or remove the unverified registry policy manually.", Known: true},
-		maintenance.MissingGeneration:          {Rank: 50, Title: "Missing worktree generation", Action: "Initialize the Git generation from the verified repository, then rerun doctor.", Known: true},
+		maintenance.ProjectPathMoved:             {Rank: 10, Title: "Project moved", Action: "Update the registration to the verified repository path.", Known: true},
+		maintenance.StaleProjectRegistration:     {Rank: 20, Title: "Stale project registration", Action: "Remove the confirmed stale project registration.", Known: true},
+		maintenance.BrokenWorktreeBacklink:       {Rank: 30, Title: "Outdated worktree backlink", Action: "Repair the verified worktree backlink.", Known: true},
+		maintenance.MissingWorktreeDirectory:     {Rank: 40, Title: "Missing worktree directory", Action: "Prune the confirmed stale Git worktree record.", Known: true},
+		maintenance.ReplacedWorktreeRegistration: {Rank: 45, Title: "Path taken over by another repository", Action: "Remove the stale Git worktree record and keep the files at the path.", Known: true},
+		maintenance.StaleRegistryEntry:           {Rank: 50, Title: "Stale registry entry", Action: "Remove the confirmed stale registry record.", Known: true},
+		maintenance.RegistryGenerationMismatch:   {Rank: 60, Title: "Registry generation mismatch", Action: "Update the registry record to the live worktree and clear its old expiration.", Known: true},
+		maintenance.DuplicateRegistryEntry:       {Rank: 70, Title: "Duplicate registry paths", Action: "Collapse equivalent aliases to one registry record.", Known: true},
+		maintenance.AmbiguousProjectRelocation:   {Rank: 10, Title: "Project location is ambiguous", Action: "Choose the intended repository path and update the registration manually.", Known: true},
+		maintenance.ProjectUnreachable:           {Rank: 20, Title: "Repository could not be inspected", Action: "Restore access or update the registration, then rerun kwt doctor.", Known: true},
+		maintenance.AmbiguousWorktreeBacklink:    {Rank: 30, Title: "Worktree backlink is ambiguous", Action: "Choose the intended worktree and repair the conflicting copy manually.", Known: true},
+		maintenance.RepositoryIdentityMismatch:   {Rank: 40, Title: "Repository identity mismatch", Action: "Review the configured, registry, and live repository identities.", Known: true},
+		maintenance.UnverifiedRegistryEntry:      {Rank: 45, Title: "Unverified registry path", Action: "Review or remove the unverified registry policy manually.", Known: true},
+		maintenance.MissingGeneration:            {Rank: 50, Title: "Missing worktree generation", Action: "Initialize the Git generation from the verified repository, then rerun doctor.", Known: true},
 	}
 	if presentation, ok := presentations[code]; ok {
 		return presentation

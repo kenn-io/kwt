@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -73,6 +75,12 @@ func NewWithContext(ctx context.Context, workDir string) *Git {
 	return &Git{workDir: workDir, ctx: ctx}
 }
 
+// NewWithoutCredentials creates a Git instance with kwt's environment except
+// protectedNames. Hooks and filters that Git starts then cannot read them.
+func NewWithoutCredentials(ctx context.Context, workDir string, protectedNames []string) *Git {
+	return &Git{workDir: workDir, ctx: ctx, environment: credentials.StripEnvironment(os.Environ(), protectedNames)}
+}
+
 // NewForInventory creates a Git instance isolated from repository-routing
 // variables and credentials inherited by a long-lived daemon.
 func NewForInventory(
@@ -93,24 +101,27 @@ func NewForInventory(
 func inventoryEnvironment(env, protectedNames []string) []string {
 	names := append(credentials.ProtectedNames(nil), protectedNames...)
 	filtered := credentials.StripEnvironment(env, names)
-	result := make([]string, 0, len(filtered)+1)
-	for _, entry := range filtered {
+	return append(WithoutRepositoryBindings(filtered), "GIT_TERMINAL_PROMPT=0")
+}
+
+// WithoutRepositoryBindings lets Git discover the checkout from a child's working directory.
+func WithoutRepositoryBindings(env []string) []string {
+	result := make([]string, 0, len(env)+1)
+	for _, entry := range env {
 		name, _, ok := strings.Cut(entry, "=")
-		if ok && isInventoryGitRedirect(name) {
+		if ok && slices.Contains(RepositoryBindings(), strings.ToUpper(name)) {
 			continue
 		}
 		result = append(result, entry)
 	}
-	return append(result, "GIT_TERMINAL_PROMPT=0")
+	return result
 }
 
-func isInventoryGitRedirect(name string) bool {
-	switch strings.ToUpper(name) {
-	case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE":
-		return true
-	default:
-		return false
-	}
+// RepositoryBindings names the variables that point Git at one repository
+// regardless of the working directory. Git sets some of them for hooks and
+// for aliases that run a shell command.
+func RepositoryBindings() []string {
+	return []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE"}
 }
 
 // NewFromCwd creates a new Git instance using the current working directory.
@@ -141,6 +152,31 @@ func (g *Git) RunCommandWithoutCredentials(
 // RunWithContext executes a git command with context support for cancellation and timeout.
 func (g *Git) RunWithContext(ctx context.Context, args ...string) (string, error) {
 	return g.runWithContext(ctx, args...)
+}
+
+// RunToWriterWithEnvironment streams Git stdout while keeping stderr bounded.
+func (g *Git) RunToWriterWithEnvironment(dst io.Writer, overrides map[string]string, args ...string) error {
+	cmd := g.command(args...)
+	cmd.Dir = g.workDir
+	environment := os.Environ()
+	if g.environment != nil {
+		environment = g.environment
+	}
+	cmd.Env = environmentWithOverrides(environment, overrides)
+	cmd.Stdout = dst
+	stderr := boundedBuffer{limit: commandOutputLimit}
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if stderr.exceeded {
+		err = errors.Join(err, ErrStderrLimitExceeded)
+	}
+	if err != nil {
+		if g.ctx != nil && g.ctx.Err() != nil {
+			err = errors.Join(err, g.ctx.Err())
+		}
+		return fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, stderr.String())
+	}
+	return nil
 }
 
 // RunBytesWithEnvironment executes a Git command with deterministic
@@ -324,8 +360,17 @@ func (g *Git) runWithContext(ctx context.Context, args ...string) (string, error
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), ctx.Err())
 		}
-		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), stderr.String())
+		return "", &commandError{message: fmt.Sprintf("git %s: %s", strings.Join(args, " "), stderr.String()), cause: err}
 	}
 
 	return stdout.String(), nil
 }
+
+// commandError retains Git's original diagnostic while exposing the process error.
+type commandError struct {
+	message string
+	cause   error
+}
+
+func (e *commandError) Error() string { return e.message }
+func (e *commandError) Unwrap() error { return e.cause }

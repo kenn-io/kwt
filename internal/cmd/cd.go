@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
 )
 
 var cdGlobal bool
@@ -31,6 +32,7 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 
   # Change to global worktree
   kwt cd -g project:feature`,
+	Args: maximumOneSelector,
 	RunE: runCd,
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		if len(args) > 0 {
@@ -70,7 +72,7 @@ func runCd(cmd *cobra.Command, args []string) error {
 To enable shell integration, add this to your shell configuration:
 
   # bash (~/.bashrc)
-  source <(kwt completion bash)
+  eval "$(kwt completion bash)"
 
   # zsh (~/.zshrc)
   source <(kwt completion zsh)
@@ -90,23 +92,17 @@ Or, to use the old behavior (launching a new shell), run:
 		pattern = args[0]
 	}
 
-	var worktreePath string
-	if cdGlobal {
-		worktreePath, err = getGlobalWorktreePathForExec(cfg, pattern)
-	} else {
-		worktreePath, err = getLocalWorktreePathForExec(cfg, pattern)
-	}
-
+	target, err := selectExecWorktree(commandContext(cmd), cfg, pattern, cdGlobal)
 	if err != nil {
 		return err
 	}
 
 	// Called from shell wrapper: print path to stdout
 	if isCdShimActive() {
-		fmt.Println(worktreePath)
+		fmt.Println(target.Path)
 		return nil
 	}
 
 	// Default behavior: launch a new shell
-	return LaunchShell(commandContext(cmd), worktreePath)
+	return LaunchShell(commandContext(cmd), target.Path, credentials.ProtectedNames(cfg))
 }

@@ -28,6 +28,7 @@ func TestChangesSubprocessInspectsPrimaryAndLinkedWorktreesWithGuards(t *testing
 
 	primaryResult := runChangesSubprocessJSON(t, binary, home, primary, primary)
 	linkedResult := runChangesSubprocessJSON(t, binary, home, linked, linked)
+	assert.Equal(t, linkedResult.Worktree, runChangesSubprocessJSON(t, binary, home, linked, "").Worktree)
 	assert.Equal(t, "github.com/acme/widget", primaryResult.Worktree.Repository)
 	assert.Equal(t, "github.com/acme/widget", linkedResult.Worktree.Repository)
 	assert.Equal(
@@ -217,9 +218,11 @@ func runChangesSubprocessJSON(
 	path string,
 ) kwt.InspectionResult {
 	t.Helper()
-	stdout, stderr, err := runInventoryCommand(
-		t, binary, home, directory, "changes", path, "--json",
-	)
+	args := []string{"changes", "--json"}
+	if path != "" {
+		args = append(args, path)
+	}
+	stdout, stderr, err := runInventoryCommand(t, binary, home, directory, args...)
 	require.NoError(t, err, "stdout=%s stderr=%s", stdout, stderr)
 	var result kwt.InspectionResult
 	require.NoError(t, json.Unmarshal(stdout, &result), "stdout=%s", stdout)

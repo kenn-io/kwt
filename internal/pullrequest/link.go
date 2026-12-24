@@ -23,8 +23,8 @@ func (s *Service) WithLinkStore(store Store) *Service {
 }
 
 // Link associates a PR with a verified existing checkout without changing Git
-// refs, push configuration, files, or terminal sessions. Lock order is project
-// fence (caller), import store, link store, repository scope.
+// refs, push configuration, files, or terminal sessions. Wait for the repository
+// before taking either machine-wide record lock.
 func (s *Service) Link(ctx context.Context, project Project, selector, path string) (result ImportResult, err error) {
 	repository, err := RepositoryFromProject(project)
 	if err != nil {
@@ -39,11 +39,12 @@ func (s *Service) Link(ctx context.Context, project Project, selector, path stri
 	if !ok || s.links == nil {
 		return result, NewError(CodeWorkspaceCreation, "workspace linking is unavailable", false, nil)
 	}
-	err = s.store.Update(ctx, func(imports map[string]Provenance) error {
-		return s.links.Update(ctx, func(records map[string]Provenance) error {
-			return backend.WithLinkWorkspace(ctx, path, pr, func(ws Workspace, inventory []Workspace) error {
+	err = backend.WithLinkWorkspace(ctx, path, pr, func(ws Workspace, inventory []Workspace) error {
+		paths := workspacePaths(inventory)
+		return s.store.View(ctx, func(imports map[string]Provenance) error {
+			return s.links.Update(ctx, func(records map[string]Provenance) error {
 				var linkErr error
-				result, linkErr = s.recordLink(project, pr, ws, workspacePaths(inventory), imports, records)
+				result, linkErr = s.recordLink(project, pr, ws, paths, imports, records)
 				return linkErr
 			})
 		})
@@ -59,7 +60,7 @@ func (s *Service) recordLink(
 	imports, records map[string]Provenance,
 ) (ImportResult, error) {
 	var result ImportResult
-	if _, record, found := s.findProvenance(imports, pr); found {
+	if _, record, found := s.findProvenance(imports, paths, project, pr); found {
 		if !s.sameProjectClone(record, project) {
 			return result, NewError(CodeConflict, "pull request is recorded for a different project clone", false, nil)
 		}
@@ -79,7 +80,7 @@ func (s *Service) recordLink(
 		return result, NewError(CodeConflict, "workspace has no durable generation", false, nil)
 	}
 	alreadyLinked := false
-	if key, record, found := s.findProvenance(records, pr); found {
+	if key, record, found := s.findProvenance(records, paths, project, pr); found {
 		if !s.sameProjectClone(record, project) {
 			return result, NewError(CodeConflict, "pull request is linked in a different project clone", false, nil)
 		}
@@ -99,7 +100,7 @@ func (s *Service) recordLink(
 			delete(records, otherKey)
 		}
 	}
-	records[pr.ID] = s.newProvenance(project, pr, ws)
+	records[pr.ID] = s.newProvenance(pr, project, ws)
 	result = linkedResult(pr, project, ws)
 	if !alreadyLinked {
 		result.Status = LinkCreated
@@ -129,7 +130,8 @@ func matchingLinkedWorkspace(paths map[string]Workspace, record Provenance) (Wor
 	// PR discovery does not resolve ordinary runtime endpoints. Callers open
 	// these workspaces through the normal workspace command, never PR attach.
 	ws.TmuxAttachMode = models.TmuxAttachNone
-	return ws, ok && record.Workspace.Generation != "" && ws.Generation == record.Workspace.Generation && ws.Branch == record.Workspace.Branch
+	return ws, ok && ws.State != workspaceMissing && record.Workspace.Generation != "" &&
+		ws.Generation == record.Workspace.Generation && ws.Branch == record.Workspace.Branch
 }
 
 func linkedResult(pr PullRequest, project Project, ws Workspace) ImportResult {
@@ -160,7 +162,7 @@ func (s *Service) linkedWorkspaceFromRecords(records map[string]Provenance, proj
 	if len(records) == 0 {
 		return Workspace{}, false
 	}
-	_, record, ok := s.findProvenance(records, pr)
+	_, record, ok := s.findProvenance(records, paths, project, pr)
 	if ok && s.sameProjectClone(record, project) && s.provenanceSourceMatches(record, pr) {
 		return matchingLinkedWorkspace(paths, record)
 	}

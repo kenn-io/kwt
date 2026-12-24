@@ -123,6 +123,9 @@ func getGlobalWorktreeCompletions(_ *cobra.Command, args []string, toComplete st
 
 	var completions []string
 	for _, entry := range entries {
+		if entry.Repository == "" || entry.Branch == "" {
+			continue
+		}
 		fullName := fmt.Sprintf("%s:%s", entry.Repository, entry.Branch)
 		if strings.HasPrefix(fullName, toComplete) || strings.HasPrefix(entry.Repository, toComplete) || strings.HasPrefix(entry.Branch, toComplete) {
 			completions = append(completions, fmt.Sprintf("%s\tPath: %s", fullName, entry.Path))
@@ -145,11 +148,7 @@ func getConfigKeyCompletions(_ *cobra.Command, args []string, toComplete string)
 		{"worktree.basedir", "Base directory for worktrees"},
 		{"worktree.auto_mkdir", "Automatically create directories"},
 		{"finder.preview", "Enable preview window"},
-		{"finder.preview_size", "Preview window size"},
-		{"finder.keybind_select", "Key binding for selection"},
-		{"finder.keybind_cancel", "Key binding for cancellation"},
 		{"naming.template", "Directory name template"},
-		{"ui.color", "Enable colored output"},
 		{"ui.icons", "Enable icon display"},
 		{"ui.tilde_home", "Display home directory as ~"},
 		{"cd.launch_shell", "Launch new shell on cd (default: true)"},
