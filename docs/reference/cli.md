@@ -578,8 +578,9 @@ projects are not held up.
 
 `kwt add` gives up its turn while `setup_commands` run, so you can create and open
 other worktrees of the project meanwhile. The worktree being set up stays
-protected: `kwt open` waits for its setup to end, and removing it is refused until
-then. `kwt pr import` keeps its turn until its setup ends.
+protected: `kwt open` waits for its setup to end, while opening it inside the
+dashboard or removing it is refused until then. `kwt pr import` keeps its turn
+until its setup ends.
 
 `kwt add <branch>` checks out an existing local branch. Use
 `kwt add --from <remote-ref> <branch>` when a remote candidate must become a

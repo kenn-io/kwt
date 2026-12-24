@@ -86,6 +86,8 @@ func TestOpeningWorktreeInSetupWaitsWithoutBlockingOthers(t *testing.T) {
 	}
 
 	require.NoError(t, runGuardedWorktreeOperation(t.Context(), repoPath, func(string, []models.Project) error { return nil }))
+	// Opening the dashboard does this for the project it starts in.
+	require.NoError(t, config.RegisterProject(models.Project{Repository: "github.com/acme/widget", Path: repoPath}))
 
 	setupFinished.Store(true)
 	require.NoError(t, finishSetup())

@@ -2135,7 +2135,8 @@ func (b *tuiBackend) OpenResident(
 ) (*exec.Cmd, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	endpoint, err := b.establishWorkspaceEndpoint(ctx, row, layoutName, false)
+	// Key handling needs b.mu too, so a setup must not be waited for under it.
+	endpoint, err := b.establishWorkspaceEndpoint(lifecycle.WithoutSetupWait(ctx), row, layoutName, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2150,7 +2151,7 @@ func (b *tuiBackend) OpenExistingResident(
 	resolveLive := b.resolveLive
 	prepare := b.prepareResidentAttach
 	b.mu.Unlock()
-	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, resolveLive)
+	endpoint, err := resolveExistingWorkspaceEndpoint(lifecycle.WithoutSetupWait(ctx), row, resolveLive)
 	if err != nil {
 		return nil, err
 	}

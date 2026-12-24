@@ -371,26 +371,33 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		if launch {
-			// Setup gave up the project claim, so the project may have been
-			// registered again since. Like kwt open, this checks the current
-			// registration and that the worktree is still the one created here.
-			_, err = runWorktreeSessionEstablishment(
-				commandContext,
-				worktreePath,
-				worktreeGeneration,
-				protectedNames,
-				func(sessionName string) error {
-					var establishErr error
-					launchEndpoint, establishErr = launchRunner.EstablishWithGeneration(
-						commandContext,
-						sessionName,
-						worktreePath,
-						worktreeGeneration,
-						layout,
+			establish := func(sessionName string) error {
+				var establishErr error
+				launchEndpoint, establishErr = launchRunner.EstablishWithGeneration(
+					commandContext,
+					sessionName,
+					worktreePath,
+					worktreeGeneration,
+					layout,
+				)
+				return establishErr
+			}
+			// Setup gave up the project claim, so the registration may have
+			// changed. That matters only to a caller that named the one it expects.
+			if guardedAdd {
+				err = guard.runOnWorktree(commandContext, worktreePath, func() error {
+					_, sessionErr := withCurrentWorktreeSession(
+						commandContext, mainPath, worktreePath, worktreeGeneration,
+						[]models.Project{guard.claim.Registration.Effective},
+						protectedNames, establish,
 					)
-					return establishErr
-				},
-			)
+					return sessionErr
+				})
+			} else {
+				_, err = runWorktreeSessionEstablishment(
+					commandContext, worktreePath, worktreeGeneration, protectedNames, establish,
+				)
+			}
 			if err != nil {
 				return err
 			}

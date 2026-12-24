@@ -188,15 +188,13 @@ func runGuardedWorktreeOperation(ctx context.Context, worktreePath string, opera
 	if err != nil {
 		return err
 	}
-	guard, err := observeGuardedProjectOperation(ctx, home, mainPath, expansion)
-	if err != nil {
-		return err
-	}
-	projects := []models.Project(nil)
-	if guard.claim != nil {
-		projects = []models.Project{guard.claim.Registration.Effective}
-	}
-	return guard.runOnWorktree(ctx, worktreePath, func() error {
+	return runOnWorktree(ctx, worktreePath, func() (*guardedProjectOperation, error) {
+		return observeGuardedProjectOperation(ctx, home, mainPath, expansion)
+	}, func(guard *guardedProjectOperation) error {
+		projects := []models.Project(nil)
+		if guard.claim != nil {
+			projects = []models.Project{guard.claim.Registration.Effective}
+		}
 		return operation(mainPath, projects)
 	})
 }
@@ -349,24 +347,43 @@ func (g *guardedProjectOperation) run(
 	return g.runReleasable(ctx, func(func()) error { return mutation() })
 }
 
-// runOnWorktree runs mutation under the project claim once no other command is
-// setting up the checkout at path. New setups start under the claim, so none
-// can begin while mutation runs.
+// runOnWorktree is run for a mutation of the checkout at path. It waits for a
+// running setup of that checkout, and then still requires the registration that
+// g observed.
 func (g *guardedProjectOperation) runOnWorktree(ctx context.Context, path string, mutation func() error) error {
-	reg, err := newRemoteSourceRegistry()
-	if err != nil {
-		// Setup keeps the project claim when it cannot open the registry either,
-		// so the claim is enough here.
-		return g.run(ctx, mutation)
-	}
+	return runOnWorktree(ctx, path,
+		func() (*guardedProjectOperation, error) { return g, nil },
+		func(*guardedProjectOperation) error { return mutation() },
+	)
+}
+
+// runOnWorktree runs operation under the project claim once no other command is
+// setting up the checkout at path. New setups start under the claim, so none
+// can begin while operation runs. observe runs again after each wait, because
+// the registration can change in the meantime.
+func runOnWorktree(
+	ctx context.Context,
+	path string,
+	observe func() (*guardedProjectOperation, error),
+	operation func(*guardedProjectOperation) error,
+) error {
+	reg, registryErr := newRemoteSourceRegistry()
 	for {
+		guard, err := observe()
+		if err != nil {
+			return err
+		}
 		active := false
-		err := g.run(ctx, func() error {
-			var err error
-			if active, err = reg.CreationActive(path); err != nil || active {
-				return err
+		err = guard.run(ctx, func() error {
+			// Setup keeps the project claim when it cannot open the registry
+			// either, so the claim is enough then.
+			if registryErr == nil {
+				var err error
+				if active, err = reg.CreationActive(path); err != nil || active {
+					return err
+				}
 			}
-			return mutation()
+			return operation(guard)
 		})
 		if err != nil || !active {
 			return err
