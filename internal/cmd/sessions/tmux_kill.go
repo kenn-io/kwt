@@ -1,4 +1,4 @@
-package cmd
+package sessions
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/tmux"
+	"go.kenn.io/kwt/internal/tmuxrestore"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -140,7 +141,7 @@ func killSessions(ctx context.Context, sessionManager *tmux.SessionManager, sess
 	for _, session := range sessions {
 		fmt.Printf("Terminating session %s...", formatTmuxSessionLabel(session))
 
-		if err := killAndForgetSession(ctx, session.SocketName,
+		if err := tmuxrestore.KillAndForget(ctx, session.SocketName,
 			func() (tmux.SessionInstance, error) { return sessionManager.InspectSession(ctx, session) },
 			func() error { return sessionManager.KillSessionDirect(session) },
 			func(err error) { fmt.Fprintf(os.Stderr, "\nwarning: %v\n", err) },

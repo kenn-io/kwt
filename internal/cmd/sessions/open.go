@@ -1,4 +1,4 @@
-package cmd
+package sessions
 
 import (
 	"context"
@@ -98,7 +98,7 @@ Add --pane inside tmux to split the current pane and open a shell in the worktre
 }
 
 func init() {
-	rootCmd.AddCommand(openCmd)
+
 	openCmd.Flags().BoolVar(&openPaneMode, "pane", false, "open a worktree in a new tmux pane")
 	openCmd.Flags().StringVar(&openAgent, "agent", "", "run a configured agent in the new pane")
 
@@ -524,7 +524,7 @@ func openSelectedWorktreeWithResult(
 	// avoids trust-prompting on, or failing over, a malformed target
 	// config whose default would be ignored anyway.
 	targetDefault := ""
-	if shouldLoadTargetDefault(openLayout, openSelectLayout) {
+	if safeguard.LoadsTargetDefault(openLayout, openSelectLayout) {
 		repoRoot, err := git.NewWithContext(commandCtx, entry.Path).GetMainRepositoryPath()
 		if err != nil {
 			return fmt.Errorf("failed to find repository root: %w", err)
@@ -555,7 +555,7 @@ func openSelectedWorktreeWithResult(
 
 	protectedNames := credentials.ProtectedNames(ctx.Config)
 	// A layout the user chose wins over the saved session.
-	restoreSaved := shouldLoadTargetDefault(openLayout, openSelectLayout)
+	restoreSaved := safeguard.LoadsTargetDefault(openLayout, openSelectLayout)
 	runner := newOpenWorkspaceRunner(ctx.Config, protectedNames, restoreSaved)
 	if openExpectedRepository != "" {
 		return openExpectedWorktree(
@@ -743,7 +743,7 @@ func openSelectedDirectoryWorkspaceWithResult(
 	if len(directoryWorkspaceRecordsFromSessions([]models.Workspace{workspace}, sessions)) != 1 {
 		return fmt.Errorf("could not resolve directory workspace %s", workspace.Path)
 	}
-	layout, err := resolveDirectoryWorkspaceLayout(
+	layout, err := safeguard.ResolveDirectoryLayout(
 		ctx.Config,
 		workspace,
 		openLayout,
@@ -755,7 +755,7 @@ func openSelectedDirectoryWorkspaceWithResult(
 		return err
 	}
 	protectedNames := credentials.ProtectedNames(ctx.Config)
-	restoreSaved := shouldLoadTargetDefault(openLayout, openSelectLayout)
+	restoreSaved := safeguard.LoadsTargetDefault(openLayout, openSelectLayout)
 	runner := newOpenWorkspaceRunner(ctx.Config, protectedNames, restoreSaved)
 	sessionChanged := func(cause error) error {
 		return service.NewError(service.RegistrationChanged,
@@ -800,46 +800,6 @@ func openSelectedDirectoryWorkspaceWithResult(
 		return nil
 	}
 	return runner.Attach(commandCtx, endpoint)
-}
-
-func resolveDirectoryWorkspaceLayout(
-	cfg *models.Config,
-	workspace models.Workspace,
-	layoutName string,
-	selectLayout bool,
-	chooseLayout func([]models.Layout) (models.Layout, error),
-	interactive bool,
-) (models.Layout, error) {
-	targetDefault := ""
-	if shouldLoadTargetDefault(layoutName, selectLayout) {
-		var err error
-		targetDefault, err = config.LoadRepoLayoutDefault(
-			workspace.Path,
-			interactive,
-		)
-		if err != nil {
-			return models.Layout{}, err
-		}
-	}
-	layout, err := tmux.ResolveLayout(
-		cfg.Layouts,
-		layoutName,
-		selectLayout,
-		targetDefault,
-		chooseLayout,
-	)
-	if err != nil {
-		return models.Layout{}, err
-	}
-	return tmux.ResolvePaneCommands(layout, cfg.Agents)
-}
-
-// shouldLoadTargetDefault reports whether kwt open must consult the target
-// repo's .kwt.toml layouts.default: only when no explicit layout flag was
-// given (an explicit --layout/--select-layout overrides the target default
-// anyway).
-func shouldLoadTargetDefault(layoutFlag string, selectLayout bool) bool {
-	return layoutFlag == "" && !selectLayout
 }
 
 // allowOpenTargetTrustPrompt reports whether kwt open may prompt on stdin to

@@ -1,4 +1,4 @@
-package cmd
+package sessions
 
 import (
 	"os/exec"
@@ -23,7 +23,7 @@ type savedWorktree struct {
 	path       string
 	generation string
 	session    string
-	runner     *recordingOpenWorkspaceRunner
+	runner     *cmdtest.RecordingRunner
 }
 
 func newSavedWorktree(t *testing.T) savedWorktree {
@@ -37,7 +37,7 @@ func newSavedWorktree(t *testing.T) savedWorktree {
 	session, _, err := lifecycle.ResolveCurrentWorktreeSessionIdentity(t.Context(), repo, nil, nil)
 	require.NoError(t, err)
 
-	w := savedWorktree{path: repo, generation: generation, session: session, runner: &recordingOpenWorkspaceRunner{}}
+	w := savedWorktree{path: repo, generation: generation, session: session, runner: &cmdtest.RecordingRunner{}}
 	old := newSavedWorktreeSessions
 	t.Cleanup(func() { newSavedWorktreeSessions = old })
 	newSavedWorktreeSessions = func([]string, kwttmux.SkeletonRestorer) workspaceRuntime.Runner { return w.runner }
@@ -57,10 +57,10 @@ func TestSavedWorktreeSessionOpensThroughKwt(t *testing.T) {
 	err := openSavedWorktreeSession(nil, nil)(t.Context(), w.entry("kwt-wt-old-branch", w.path, w.generation), nil)
 
 	require.NoError(t, err)
-	assert.True(t, w.runner.ensured)
-	assert.Equal(t, w.session, w.runner.sessionName)
-	assert.Equal(t, w.path, w.runner.workingDirectory)
-	assert.Equal(t, w.generation, w.runner.generation)
+	assert.True(t, w.runner.Ensured)
+	assert.Equal(t, w.session, w.runner.SessionName)
+	assert.Equal(t, w.path, w.runner.WorkingDirectory)
+	assert.Equal(t, w.generation, w.runner.Generation)
 }
 
 func TestSavedWorktreeSessionThatNoLongerMatchesIsLeftAlone(t *testing.T) {
@@ -78,7 +78,7 @@ func TestSavedWorktreeSessionThatNoLongerMatchesIsLeftAlone(t *testing.T) {
 			err := openSavedWorktreeSession(nil, nil)(t.Context(), entry(w), nil)
 
 			require.ErrorIs(t, err, tmuxrestore.ErrWorktreeChanged)
-			assert.False(t, w.runner.ensured, "no session is created in its place")
+			assert.False(t, w.runner.Ensured, "no session is created in its place")
 		})
 	}
 }
@@ -92,10 +92,10 @@ func TestSavedDirectoryWorkspaceSessionOpensThroughKwt(t *testing.T) {
 	err := openSavedWorktreeSession(nil, workspaces)(t.Context(), w.entry(session, dir, ""), nil)
 
 	require.NoError(t, err)
-	assert.True(t, w.runner.ensured)
-	assert.Equal(t, session, w.runner.sessionName)
-	assert.Equal(t, dir, w.runner.workingDirectory)
-	assert.Empty(t, w.runner.generation)
+	assert.True(t, w.runner.Ensured)
+	assert.Equal(t, session, w.runner.SessionName)
+	assert.Equal(t, dir, w.runner.WorkingDirectory)
+	assert.Empty(t, w.runner.Generation)
 }
 
 func TestSavedDirectoryWorkspaceSessionThatIsNoLongerRegisteredIsLeftAlone(t *testing.T) {
@@ -111,7 +111,7 @@ func TestSavedDirectoryWorkspaceSessionThatIsNoLongerRegisteredIsLeftAlone(t *te
 			err := openSavedWorktreeSession(nil, workspaces)(t.Context(), w.entry(session, dir, ""), nil)
 
 			require.ErrorIs(t, err, tmuxrestore.ErrWorktreeChanged)
-			assert.False(t, w.runner.ensured, "no session is created in its place")
+			assert.False(t, w.runner.Ensured, "no session is created in its place")
 		})
 	}
 }

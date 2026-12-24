@@ -1,4 +1,4 @@
-package cmd
+package sessions
 
 import (
 	"context"
@@ -104,7 +104,7 @@ func init() {
 	workspaceListCmd.Flags().BoolVar(&workspaceJSON, "json", false, "Output in JSON format")
 	workspaceRemoveCmd.Flags().String("if-path", "", "Require the absolute path reported by workspace list")
 	workspaceCmd.AddCommand(workspaceAddCmd, workspaceListCmd, workspaceRemoveCmd)
-	rootCmd.AddCommand(workspaceCmd)
+
 }
 
 func runWorkspaceAdd(cmd *cobra.Command, args []string) error {
