@@ -141,6 +141,11 @@ func (s *Sessions) InspectTmuxSession(ctx context.Context, e Endpoint) (tmux.Ses
 	return s.tmux.sessions.InspectSession(ctx, e.Tmux())
 }
 
+// TmuxSessionPanes describes the panes that KillMatching would end.
+func (s *Sessions) TmuxSessionPanes(ctx context.Context, e Endpoint) (tmux.SessionPanes, error) {
+	return s.tmux.sessions.SessionPanes(ctx, e.Tmux())
+}
+
 // tmuxBackend adapts tmux workspace sessions to runtime-neutral endpoints.
 type tmuxBackend struct{ sessions *tmux.WorkspaceSessions }
 

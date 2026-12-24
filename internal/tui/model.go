@@ -1860,12 +1860,38 @@ func (m Model) startDelete() (Model, tea.Cmd) {
 		return m, nil
 	}
 	dirty := rowHasUncommittedChanges(row)
-	text := fmt.Sprintf("delete %s and stop any matching workspace sessions? [y/N]", m.rowLabel(row))
-	if dirty {
-		text = fmt.Sprintf("discard changes, delete %s, and stop any matching workspace sessions? [y/N]", m.rowLabel(row))
-	}
+	text := m.deletionQuestion(row, dirty)
 	m.confirm = confirmState{kind: confirmDelete, row: row, text: text, force: dirty}
 	return m, nil
+}
+
+// sessionLookupTimeout bounds how long the deletion question waits for tmux.
+const sessionLookupTimeout = 2 * time.Second
+
+func (m Model) deletionQuestion(row Row, dirty bool) string {
+	label := m.rowLabel(row)
+	question := "delete " + label
+	closing := question + " and close its running session"
+	if dirty {
+		question = "discard changes and delete " + label
+		closing = "discard changes, delete " + label + ", and close its running session"
+	}
+	if !row.SessionLive {
+		return question + "? [y/N]"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sessionLookupTimeout)
+	defer cancel()
+	session := m.backend.DescribeDeletion(ctx, row)
+	switch {
+	case session.HoldsDashboard:
+		return question + "? this dashboard runs in its session, so kwt may refuse; use another terminal [y/N]"
+	case !session.Closes:
+		return question + "? its session is running; kwt may refuse until you close it with K [y/N]"
+	case session.WorkingAgent != "":
+		return fmt.Sprintf("%s, where %s is at work? [y/N]", closing, session.WorkingAgent)
+	default:
+		return closing + "? [y/N]"
+	}
 }
 
 func rowHasUncommittedChanges(row Row) bool {

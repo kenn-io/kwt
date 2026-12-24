@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	managed "go.kenn.io/kit/git/managed"
@@ -60,18 +61,21 @@ type tuiBackend struct {
 	attachSession             func(context.Context, workspaceRuntime.Endpoint) error
 	prepareResidentAttach     func(context.Context, workspaceRuntime.Endpoint) (*exec.Cmd, error)
 	cleanupEndpoint           func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
-	killProtectedEndpoint     func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
-	registerProject           func(context.Context, models.Project) error
-	registerWorkspace         func(models.Workspace) (models.Workspace, error)
-	unregisterWorkspace       func(name string) error
-	readFleetState            func(context.Context, *models.Config) (fleet.FleetState, error)
-	loadTargetConfig          func(string, bool) (*models.Config, error)
-	now                       func() time.Time
-	queryInventory            func(context.Context, kwt.Request, bool, io.Writer) (kwt.Result, error)
-	removeWorktree            func(context.Context, kwt.RemovalRequest) (kwt.RemovalResult, error)
-	resolveRemovalRoot        func(context.Context, dashboard.Row, *models.Config) (string, error)
-	runProjectOperation       func(context.Context, string, bool, []string, func() error) error
-	stderr                    io.Writer
+	// sessionPanes needs no mu, which a running creation holds, so that the
+	// deletion question can use it at any time.
+	sessionPanes          atomic.Pointer[sessionPanesFunc]
+	killProtectedEndpoint func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
+	registerProject       func(context.Context, models.Project) error
+	registerWorkspace     func(models.Workspace) (models.Workspace, error)
+	unregisterWorkspace   func(name string) error
+	readFleetState        func(context.Context, *models.Config) (fleet.FleetState, error)
+	loadTargetConfig      func(string, bool) (*models.Config, error)
+	now                   func() time.Time
+	queryInventory        func(context.Context, kwt.Request, bool, io.Writer) (kwt.Result, error)
+	removeWorktree        func(context.Context, kwt.RemovalRequest) (kwt.RemovalResult, error)
+	resolveRemovalRoot    func(context.Context, dashboard.Row, *models.Config) (string, error)
+	runProjectOperation   func(context.Context, string, bool, []string, func() error) error
+	stderr                io.Writer
 }
 
 type tuiRemovalEndpoint struct {
@@ -88,6 +92,8 @@ type tuiRemovalOperation struct {
 	liveEndpoints         func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error)
 	cleanupEndpoint       func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
 	killProtectedEndpoint func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
+	sessionPanes          sessionPanesFunc
+	killSession           func(dashboard.Row) error
 }
 
 type removedWorktreeCleanupError struct{ err error }
@@ -162,6 +168,7 @@ func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBacken
 		now:                   time.Now,
 	}
 	backend.cleanupEndpoint = sessions.KillMatching
+	backend.setSessionPanes(sessions.TmuxSessionPanes)
 	backend.killProtectedEndpoint = backend.killProtectedTUIEndpoint
 	backend.loadTargetConfig = func(repoRoot string, interactive bool) (*models.Config, error) {
 		return config.LoadForTargetFrom(backend.cfg, repoRoot, interactive)
@@ -517,6 +524,7 @@ func (b *tuiBackend) applyInventoryConfigLocked(effective *models.Config) error 
 	b.attachSession = b.workspaceSessions.Attach
 	b.prepareResidentAttach = b.workspaceSessions.PrepareResidentAttach
 	b.cleanupEndpoint = b.workspaceSessions.KillMatching
+	b.setSessionPanes(b.workspaceSessions.TmuxSessionPanes)
 	return nil
 }
 
@@ -1784,11 +1792,14 @@ func (b *tuiBackend) prepareRemoval(
 			RepositoryPath: repoRoot,
 			Path:           row.Entry.Path, ExpectedGeneration: generation,
 			ExpectedBranch: branch, ExpectedHead: head, DiscardChanges: force,
+			ProcessCheckLast: true,
 		},
 		row: row, endpointRequest: removalEndpointRequest(row), config: cfg,
 		remove: removeWorktree, liveEndpoints: liveEndpoints,
 		cleanupEndpoint:       cleanupEndpoint,
 		killProtectedEndpoint: killProtectedEndpoint,
+		sessionPanes:          *b.sessionPanes.Load(),
+		killSession:           b.KillSession,
 	}, nil
 }
 
@@ -1815,11 +1826,20 @@ func cloneTUIConfig(value *models.Config) *models.Config {
 
 func (operation tuiRemovalOperation) run(ctx context.Context) error {
 	result, removalErr := operation.remove(ctx, operation.request)
+	sessionClosed := false
+	var closeErr error
+	if !result.WorktreeRemoved && lifecycle.OnlyProcessesBlockRemoval(removalErr) {
+		sessionClosed, closeErr = operation.closeBlockingSession(ctx)
+		if sessionClosed {
+			result, removalErr = operation.remove(ctx, operation.request)
+		}
+	}
 	if removalErr != nil && !result.WorktreeRemoved {
 		dirtyConflict := strings.Contains(
 			removalErr.Error(), "contains modified or untracked files",
-		) || strings.Contains(removalErr.Error(), "has local changes")
-		refreshRequired := daemonMutationRequiresRefresh(removalErr) ||
+		) || strings.Contains(removalErr.Error(), "has local changes") ||
+			removalRefusalReason(removalErr) == string(shared.ReasonDirty)
+		refreshRequired := sessionClosed || daemonMutationRequiresRefresh(removalErr) ||
 			service.IsCode(removalErr, service.Conflict) || dirtyConflict
 		if refreshRequired {
 			publishTUIFleetBestEffort(ctx, operation.config)
@@ -1828,13 +1848,17 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 			removalErr = errors.New("worktree has uncommitted changes")
 		}
 		removalErr = explainRemovalRefusal(ctx, removalErr, operation.endpointRequest, operation.liveEndpoints)
+		if sessionClosed {
+			removalErr = fmt.Errorf("its session was closed, but the worktree was not deleted: %w", removalErr)
+		}
+		removalErr = errors.Join(removalErr, closeErr)
 		if refreshRequired {
 			return &tuiRemovalRefreshRequiredError{err: removalErr}
 		}
 		return removalErr
 	}
 
-	joinedErr := errors.Join(removalErr, operation.stopSessions(ctx))
+	joinedErr := errors.Join(removalErr, closeErr, operation.stopSessions(ctx))
 	publishTUIFleetBestEffort(ctx, operation.config)
 	if joinedErr != nil && result.WorktreeRemoved {
 		return &removedWorktreeCleanupError{err: joinedErr}

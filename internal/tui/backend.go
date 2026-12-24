@@ -87,6 +87,17 @@ type FleetInfo struct {
 	MaterializeLabel string
 }
 
+// SessionDeletion says what deleting a worktree does to its running session. The
+// zero value means that kwt does not close one before the deletion.
+type SessionDeletion struct {
+	Closes bool
+	// HoldsDashboard means that this dashboard runs in the session, so the
+	// session stays open.
+	HoldsDashboard bool
+	// WorkingAgent names the agent at work in the session, if one says so.
+	WorkingAgent string
+}
+
 type Backend interface {
 	LoadInventory(context.Context, InventoryRequest) (InventoryResult, error)
 	// ListFast returns enough local metadata to paint dashboard rows without
@@ -109,7 +120,11 @@ type Backend interface {
 	// when the worktree exists but its repository setup had problems.
 	CreateWorktree(ctx context.Context, row Row, branch, source string) (string, error)
 	MaterializeWorktree(ctx context.Context, row Row) (string, error)
+	// RemoveWorktree closes the row's live session if that is the only thing in
+	// the way of the deletion.
 	RemoveWorktree(ctx context.Context, row Row, force bool) error
+	// DescribeDeletion lets the question name what RemoveWorktree would close.
+	DescribeDeletion(ctx context.Context, row Row) SessionDeletion
 	UnregisterWorkspace(row Row) error
 	KillSession(row Row) error
 	// OpenResident and OpenExistingResident prepare an attach command the

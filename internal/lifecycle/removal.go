@@ -40,6 +40,10 @@ type RemovalRequest struct {
 	DeleteBranch       bool                     `json:"delete_branch,omitempty"`
 	ForceDeleteBranch  bool                     `json:"force_delete_branch,omitempty"`
 	Session            *RemovalSessionCondition `json:"session,omitempty"`
+	// ProcessCheckLast runs the uncommitted-changes and submodule checks before
+	// the live-process check instead of leaving them to Git. OnlyProcessesBlockRemoval
+	// then recognizes a refusal that ends when those processes do.
+	ProcessCheckLast bool `json:"process_check_last,omitempty"`
 }
 
 type RemovalResult struct {
@@ -183,6 +187,7 @@ func (s *removalService) Remove(
 
 	record, registered := reg.Get(request.Path)
 	var mutationErr error
+	blockedByProcesses := false
 	repo, err := newRemovalInventoryGit(ctx, root, protectedNames).WorktreeRepository(ctx, nil)
 	if err != nil {
 		return result, classifyRemovalError(err, result)
@@ -191,7 +196,7 @@ func (s *removalService) Remove(
 		Path: request.Path, Authority: shared.MatchingIdentity,
 		Identity:             shared.IdentityPolicy{FileName: "kwt-generation", Value: request.ExpectedGeneration},
 		Conditions:           &shared.RemovalConditions{Generation: request.ExpectedGeneration, Branch: request.ExpectedBranch, Head: request.ExpectedHead},
-		DeferNativePreflight: request.Session == nil,
+		DeferNativePreflight: request.Session == nil && !request.ProcessCheckLast,
 		Force:                request.Force || request.DiscardChanges, DeleteObservedBranch: request.DeleteBranch, ForceObservedBranch: request.ForceDeleteBranch,
 		Claim: func(_ context.Context, preflight func() error, remove func() (shared.RemovalResult, error)) (bool, error) {
 			return reg.RemoveIfMatchAfter(request.Path, record, func() error {
@@ -236,6 +241,7 @@ func (s *removalService) Remove(
 					}
 				} else if !request.Force {
 					if err := s.processGuard(ctx, request.Path); err != nil {
+						blockedByProcesses = true
 						return err
 					}
 				}
@@ -256,7 +262,12 @@ func (s *removalService) Remove(
 	result.WorktreeRemoved = transaction.RegistrationRemoved
 	result.BranchDeleted = len(transaction.BranchesRemoved) > 0
 	if err != nil {
-		return result, classifyRemovalError(err, result)
+		refusal := classifyRemovalError(err, result)
+		if details := service.AsError(refusal).Details; request.ProcessCheckLast && blockedByProcesses &&
+			service.IsCode(refusal, service.Conflict) && details != nil {
+			details[onlyProcessesDetail] = true
+		}
+		return result, refusal
 	}
 	if !transaction.Claimed {
 		return result, service.NewError(

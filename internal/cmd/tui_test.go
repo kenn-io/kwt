@@ -2875,12 +2875,22 @@ func TestTUIBackendRemoveWorktreeDirtyErrorDoesNotSuggestCLIForce(t *testing.T) 
 			repoPath,
 			worktreePath,
 		),
-	}}
+	}, SessionLive: true}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
 	useInProcessTUIRemoval(t, backend)
 	backend.liveEndpoints = func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error) {
 		return []workspaceRuntime.Endpoint{testCanonicalSessionEndpoint("topic")}, nil
 	}
+	// The session's processes are in the way too, but closing it would not help.
+	backend.removeWorktree = kwt.NewRemovalService(kwt.RemovalServiceOptions{
+		Home: os.Getenv("KWT_HOME"),
+		ProcessGuard: func(context.Context, string) error {
+			return service.NewError(service.Conflict, "in use", true, map[string]any{}, nil)
+		},
+	}).Remove
+	backend.setSessionPanes(func(context.Context, workspaceRuntime.Endpoint) (tmux.SessionPanes, error) {
+		return tmux.SessionPanes{}, nil
+	})
 	sessionStopped := false
 	backend.cleanupEndpoint = func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error {
 		sessionStopped = true
