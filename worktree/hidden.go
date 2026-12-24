@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,94 +15,154 @@ import (
 	"go.kenn.io/kwt/internal/utils"
 )
 
+// ErrHiddenChangesUnknown reports that Git could not compare the files that its
+// status hides, so removing the worktree might lose edits.
+var ErrHiddenChangesUnknown = errors.New("cannot check for changes hidden from Git status")
+
 // hiddenChanges returns the files in the checkout that differ from the index
 // but that Git reports as clean, because they are marked skip-worktree or
 // assume-unchanged. A marked file that is absent is not a change: a sparse
-// checkout marks every file it leaves out.
-func (r *Repository) hiddenChanges(ctx context.Context, path string) ([]string, error) {
-	out, err := r.run(ctx, path, "ls-files", "-v", "--stage", "-z")
+// checkout marks every file it leaves out. gitDir is the worktree's own
+// administrative directory.
+func (r *Repository) hiddenChanges(ctx context.Context, path, gitDir string) ([]string, error) {
+	// An empty core.fsmonitor turns the monitor off in every Git version. The
+	// built-in one would leave a daemon watching the folder being deleted.
+	// core.ignoreStat would mark files again, and the other two settings keep
+	// shared index files and the user's hooks out of this.
+	settings := []string{"-c", "core.fsmonitor=", "-c", "core.ignoreStat=false", "-c", "core.splitIndex=false", "-c", "core.hooksPath=" + os.DevNull}
+	out, err := r.run(ctx, path, slices.Concat(settings, []string{"ls-files", "-v", "--stage", "-z"})...)
 	if err != nil {
-		return nil, fmt.Errorf("list files hidden from Git status: %w", err)
+		return nil, err
 	}
-	var entries strings.Builder
+	marked := make(map[string]bool)
+	var skipWorktree, assumeUnchanged strings.Builder
+	var changed []string
 	for record := range strings.SplitSeq(string(out), "\x00") {
-		tag, entry, ok := strings.Cut(record, " ")
-		if !ok || tag != "S" && tag == strings.ToUpper(tag) {
+		entry, name, ok := strings.Cut(record, "\t")
+		if !ok || entry[0] != 'S' && !unicode.IsLower(rune(entry[0])) {
 			continue
 		}
-		_, name, _ := strings.Cut(entry, "\t")
+		file := filepath.Join(path, filepath.FromSlash(name))
 		// Git needs the same access to delete a file, so one that cannot be
 		// inspected here is not lost.
-		if _, err := os.Lstat(filepath.Join(path, filepath.FromSlash(name))); err == nil {
-			entries.WriteString(entry)
-			entries.WriteByte(0)
+		if _, err := os.Lstat(file); err != nil {
+			continue
+		}
+		if strings.HasPrefix(entry[2:], "160000 ") {
+			dirty, err := r.submoduleDirty(ctx, file, settings)
+			if err != nil {
+				return nil, err
+			}
+			if dirty {
+				changed = append(changed, name)
+				continue
+			}
+		}
+		marked[name] = true
+		if entry[0] == 'S' || entry[0] == 's' {
+			skipWorktree.WriteString(name + "\x00")
+		}
+		if entry[0] != 'S' {
+			assumeUnchanged.WriteString(name + "\x00")
 		}
 	}
-	if entries.Len() == 0 {
-		return nil, nil
+	if len(marked) == 0 {
+		return changed, nil
 	}
 
-	// Git compares unmarked entries only. Give it an index with just these
-	// files, unmarked, so that its own rules for line endings, filters, modes,
-	// and symlinks decide what counts as a change.
+	// Git compares unmarked files only, so unmark these in a copy of the index.
+	// The copy keeps what a new index would lack: file times, so that unchanged
+	// files are not read or filtered again, and attribute files that a sparse
+	// checkout leaves out.
 	dir, err := os.MkdirTemp("", "kwt-index-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	scratch := *r
-	environment := scratch.runner.Env
+	index := filepath.Join(dir, "index")
+	if err := utils.CopyIndex(filepath.Join(gitDir, "index"), index); err != nil {
+		return nil, err
+	}
+	private := *r
+	environment := private.runner.Env
 	if environment == nil {
 		environment = os.Environ()
 	}
-	if scratch.runner.StripEnv {
+	if private.runner.StripEnv {
 		// The runner would strip GIT_INDEX_FILE too.
 		environment = gitenv.StripAll(environment)
-		scratch.runner.StripEnv = false
+		private.runner.StripEnv = false
 	}
-	scratch.runner = scratch.runner.WithEnv(append(slices.Clone(environment), "GIT_INDEX_FILE="+filepath.Join(dir, "index")))
-	// core.ignoreStat would mark the new entries assume-unchanged again. The
-	// other settings keep the user's hooks and shared index files out of this.
-	args := []string{"-c", "core.ignoreStat=false", "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false", "-c", "core.hooksPath=" + os.DevNull}
-	// RunGit cannot pass standard input.
-	if _, _, err := scratch.runner.Run(ctx, path, strings.NewReader(entries.String()), append(slices.Clone(args), "update-index", "-z", "--index-info")...); err != nil {
-		return nil, fmt.Errorf("compare files hidden from Git status: %w", err)
+	private.runner = private.runner.WithEnv(append(slices.Clone(environment), "GIT_INDEX_FILE="+index))
+	// Git clears only one kind of mark per call.
+	for _, pass := range []struct{ option, names string }{
+		{"--no-skip-worktree", skipWorktree.String()},
+		{"--no-assume-unchanged", assumeUnchanged.String()},
+	} {
+		if pass.names == "" {
+			continue
+		}
+		// RunGit cannot pass standard input.
+		args := slices.Concat(settings, []string{"update-index", pass.option, "-z", "--stdin"})
+		if _, _, err := private.runner.Run(ctx, path, strings.NewReader(pass.names), args...); err != nil {
+			return nil, err
+		}
 	}
-	out, err = scratch.run(ctx, path, append(args, "ls-files", "--modified", "-z")...)
+	out, err = private.run(ctx, path, slices.Concat(settings, []string{"ls-files", "--modified", "-z"})...)
 	if err != nil {
-		return nil, fmt.Errorf("compare files hidden from Git status: %w", err)
+		return nil, err
 	}
-	if len(out) == 0 {
-		return nil, nil
+	for name := range strings.SplitSeq(string(out), "\x00") {
+		if marked[name] {
+			changed = append(changed, name)
+		}
 	}
-	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
+	return changed, nil
+}
+
+// submoduleDirty reports whether a checked-out submodule has changes inside.
+// Comparing it with the index finds only a different commit.
+func (r *Repository) submoduleDirty(ctx context.Context, path string, settings []string) (bool, error) {
+	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
+		return false, nil
+	}
+	out, err := r.run(ctx, path, slices.Concat(settings, []string{"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"})...)
+	return len(out) > 0, err
 }
 
 // hiddenChangesError puts the file names first because the dashboard cuts long
 // lines.
 func hiddenChangesError(path string, files []string) *ConditionError {
-	quote := func(name string) string {
-		if strings.ContainsFunc(name, unicode.IsControl) {
-			return strconv.Quote(name)
-		}
-		return utils.QuoteShellPath(name)
+	printable := func(name string) bool {
+		return !strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) })
 	}
 	const limit = 3
 	shown := make([]string, 0, limit)
 	for _, file := range files[:min(limit, len(files))] {
-		shown = append(shown, quote(file))
+		if printable(file) {
+			shown = append(shown, utils.QuoteShellPath(file))
+		} else {
+			shown = append(shown, strconv.Quote(file))
+		}
 	}
-	names := strings.Join(shown, ", ")
+	message := strings.Join(shown, ", ")
 	if extra := len(files) - limit; extra > 0 {
-		names += fmt.Sprintf(" and %d more", extra)
+		message += fmt.Sprintf(" and %d more", extra)
 	}
 	verb := "has"
 	if len(files) > 1 {
 		verb = "have"
 	}
-	return &ConditionError{
-		Reason: ReasonHiddenChanges, Path: path,
-		message: fmt.Sprintf("%s %s changes that Git status hides (skip-worktree or assume-unchanged); see them, one file at a time, with: git -C %s diff %s %s",
-			names, verb, quote(path), quote(":"+files[0]), quote(files[0])),
+	message += " " + verb + " changes that Git status hides (skip-worktree or assume-unchanged)"
+	// Escaped names are not safe to paste into a shell, and a contributor may
+	// have chosen them, so print no command for those.
+	file := files[0]
+	if target := filepath.Join(path, filepath.FromSlash(file)); printable(target) {
+		command := fmt.Sprintf("git -C %s diff %s -- %s", utils.QuoteShellPath(path), utils.QuoteShellPath(":"+file), utils.QuoteShellPath(file))
+		if info, err := os.Lstat(target); err == nil && info.IsDir() {
+			command = fmt.Sprintf("git -C %s status", utils.QuoteShellPath(target))
+		}
+		message += "; see them, one at a time, with: " + command
 	}
+	return &ConditionError{Reason: ReasonHiddenChanges, Path: path, message: message}
 }

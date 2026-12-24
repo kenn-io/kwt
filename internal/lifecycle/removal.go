@@ -405,7 +405,7 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		isRemovalCommand = len(args) >= 2 &&
 			(args[0] == "worktree" && args[1] == "remove" || args[0] == "branch" && (args[1] == "-d" || args[1] == "-D"))
 	}
-	if isRemovalCommand || errors.Is(err, managed.ErrWorktreeCleanupIncomplete) {
+	if isRemovalCommand || errors.Is(err, managed.ErrWorktreeCleanupIncomplete) || errors.Is(err, shared.ErrHiddenChangesUnknown) {
 		message := boundedDiagnostic(err)
 		// Plain "git status" can hide the files that made Git refuse.
 		if strings.Contains(err.Error(), "contains modified or untracked files") {

@@ -274,9 +274,9 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 			check.Dirty = strings.TrimSpace(string(status)) != ""
 		}
 		if !check.Dirty && (!req.Force || req.ProtectHiddenChanges || req.Conditions != nil && req.Conditions.RequireClean) {
-			hidden, err := s.repo.hiddenChanges(ctx, req.Path)
+			hidden, err := s.repo.hiddenChanges(ctx, req.Path, entry.GitDir)
 			if err != nil {
-				return check, err
+				return check, fmt.Errorf("%w: %w", ErrHiddenChangesUnknown, err)
 			}
 			if len(hidden) > 0 {
 				return check, hiddenChangesError(req.Path, hidden)
