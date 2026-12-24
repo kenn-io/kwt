@@ -219,7 +219,7 @@ func TestTakePrivateObjects(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "new"), []byte("unique new content"), 0644))
 	dir := t.TempDir()
-	_, _, err = captureTakes(t.Context(), r.Path, dir, []take{{path: "new", disk: true}}, filepath.Join(dir, "patch"), nil)
+	_, err = captureTakes(t.Context(), r.Path, dir, []take{{path: "new", disk: true}}, filepath.Join(dir, "patch"), nil)
 	require.NoError(t, err)
 	after, err := g.RunWithContext(t.Context(), "count-objects")
 	require.NoError(t, err)
@@ -583,7 +583,7 @@ func TestTakeIndexFlagsAndSubmodules(t *testing.T) {
 		require.NoError(t, r.run("commit", "-am", "add submodule"))
 		require.NoError(t, os.WriteFile(filepath.Join(r.Path, "sub", "README.md"), []byte("dirty"), 0644))
 		dir := t.TempDir()
-		_, _, err := captureTakes(t.Context(), r.Path, dir, []take{{path: "", disk: true}}, filepath.Join(dir, "patch"), nil)
+		_, err := captureTakes(t.Context(), r.Path, dir, []take{{path: "", disk: true}}, filepath.Join(dir, "patch"), nil)
 		require.ErrorContains(t, err, "submodule")
 	})
 	t.Run("raw filename", func(t *testing.T) {
@@ -594,7 +594,7 @@ func TestTakeIndexFlagsAndSubmodules(t *testing.T) {
 		name := ":160000 filename"
 		require.NoError(t, os.WriteFile(filepath.Join(r.Path, name), []byte("new"), 0644))
 		dir := t.TempDir()
-		_, _, err := captureTakes(t.Context(), r.Path, dir, []take{{path: name, disk: true}}, filepath.Join(dir, "patch"), nil)
+		_, err := captureTakes(t.Context(), r.Path, dir, []take{{path: name, disk: true}}, filepath.Join(dir, "patch"), nil)
 		require.NoError(t, err)
 	})
 }
