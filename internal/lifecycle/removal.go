@@ -190,7 +190,7 @@ func (s *removalService) Remove(
 	transaction, err := repo.Remove(ctx, shared.RemovalRequest{
 		Path: request.Path, Authority: shared.MatchingIdentity,
 		Identity:             shared.IdentityPolicy{FileName: "kwt-generation", Value: request.ExpectedGeneration},
-		Conditions:           &shared.RemovalConditions{Generation: request.ExpectedGeneration, Branch: request.ExpectedBranch, Head: request.ExpectedHead},
+		Conditions:           &shared.RemovalConditions{Generation: request.ExpectedGeneration, Branch: request.ExpectedBranch, Head: request.ExpectedHead, OtherWorktrees: reg.KnownWorktrees(ctx, configSnapshot.Config.Projects)},
 		DeferNativePreflight: request.Session == nil,
 		Force:                request.Force || request.DiscardChanges, DeleteObservedBranch: request.DeleteBranch, ForceObservedBranch: request.ForceDeleteBranch,
 		Claim: func(_ context.Context, preflight func() error, remove func() (shared.RemovalResult, error)) (bool, error) {

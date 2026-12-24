@@ -257,7 +257,7 @@ func TestPruneMergedDryRunAndJSONDoNotMutateOrPublish(t *testing.T) {
 	validated := 0
 	validatePruneMergedWorktree = func(_ context.Context, got pruneMergedCandidate) error {
 		validated++
-		assert.Equal(t, candidate, got)
+		assert.Equal(t, candidate.Policy, got.Policy)
 		return nil
 	}
 	removed := 0

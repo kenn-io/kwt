@@ -1,6 +1,9 @@
 package worktree
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
 // ConditionReason identifies the observation that invalidated cleanup.
 type ConditionReason string
@@ -44,4 +47,10 @@ type RemovalConditions struct {
 	Branch, UpstreamRepository, UpstreamBranch           string
 	RequireClean, IncludeIgnored                         bool
 	MatchRepositoryIdentity                              func(remoteURL, expected string) bool
+
+	// OtherWorktrees lists linked worktree folders of any repository that the
+	// caller knows. Removal refuses while one of them exists inside the target,
+	// even with Force. It runs at every check, under the repository lock, so it
+	// must bound its own time; it leaves out what it cannot read.
+	OtherWorktrees func(context.Context) []string
 }

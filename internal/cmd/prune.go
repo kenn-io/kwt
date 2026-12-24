@@ -166,6 +166,7 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 		eligible   bool
 	}
 	prepared := make([]preparedExpiredCandidate, 0, len(expired))
+	otherWorktrees := knownWorktrees(cmd.Context())
 	progress.Phase("validate candidates", len(expired))
 	for index, entry := range expired {
 		candidate := preparedExpiredCandidate{
@@ -203,6 +204,7 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 				Generation:     entry.Generation,
 				RequireClean:   !pruneForce,
 			}
+			candidate.conditions.OtherWorktrees = otherWorktrees
 			if err := validatePruneExpiredWorktree(cmd.Context(), candidate.git, entry.Path, candidate.conditions); err != nil {
 				candidate.outcome = pruneOutcomeForError(entry.Path, entry.Branch, err)
 				break
@@ -350,6 +352,20 @@ func expiredWorktreeGitDir(ctx context.Context, g *git.Git, path string) (string
 		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
 	}
 	return inspection.GitDir, nil
+}
+
+// knownWorktrees lists the worktrees of every repository kwt knows, so that
+// removal keeps those that lie inside its target.
+func knownWorktrees(ctx context.Context) func(context.Context) []string {
+	reg, err := registry.New()
+	if err != nil {
+		return nil
+	}
+	var projects []models.Project
+	if snapshot, err := config.LoadGlobalSnapshot(); err == nil {
+		projects = snapshot.Config.Projects
+	}
+	return reg.KnownWorktrees(ctx, projects)
 }
 
 func expirationPolicyChangedOutcome(entry *registry.WorktreeEntry) prunepolicy.Outcome {

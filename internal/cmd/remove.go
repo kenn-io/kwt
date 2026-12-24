@@ -427,7 +427,7 @@ func primaryCheckoutRemovalError(pattern, path string) error {
 // with --force, such as when Git has it locked, and prints the reason.
 func printRemovalRefusal(ctx context.Context, g *git.Git, path string) bool {
 	var refusal *shared.ConditionError
-	if !errors.As(inspectPruneRemoval(ctx, g, path, shared.RemovalConditions{}), &refusal) {
+	if !errors.As(inspectPruneRemoval(ctx, g, path, shared.RemovalConditions{OtherWorktrees: knownWorktrees(ctx)}), &refusal) {
 		return false
 	}
 	fmt.Printf("    - Would be refused: %v\n", refusal)

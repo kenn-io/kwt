@@ -255,6 +255,11 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 			if err := rejectNestedWorktrees(inventory, activeProbes, req.Path, entry, targetComparableKey); err != nil {
 				return check, err
 			}
+			if req.Conditions != nil && req.Conditions.OtherWorktrees != nil {
+				if err := s.rejectOtherWorktrees(ctx, req.Conditions.OtherWorktrees(ctx), req.Path, entry, targetComparableKey); err != nil {
+					return check, err
+				}
+			}
 		}
 		if !req.Force || req.Conditions != nil && req.Conditions.RequireClean {
 			args := []string{"status", "--porcelain", "--untracked-files=normal"}
