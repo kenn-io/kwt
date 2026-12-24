@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -298,12 +299,14 @@ func restrictedFiles(root, dir string) ([]restrictedFile, error) {
 			created &^= 0111
 			mode &^= 0111
 		}
-		wider := created &^ mode
+		// A folder can pass on access rules that replace the umask, so check who
+		// may read the file without relying on the umask.
+		wider := (created | 0444) &^ mode
 		if fields[0] != ":000000" {
 			wider &= 0444
 		}
 		if wider != 0 {
-			files = append(files, restrictedFile{name: name, mode: mode})
+			files = append(files, restrictedFile{name: name, mode: mode & created})
 		}
 	}
 	return files, nil
@@ -470,7 +473,8 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, rest
 	}
 	// After the check above, which takes a changed mode for a replaced file.
 	for _, file := range attributes {
-		if err := os.Chmod(filepath.Join(dst, filepath.FromSlash(file.name)), file.mode); err != nil {
+		// A sparse checkout can leave the file out.
+		if err := os.Chmod(filepath.Join(dst, filepath.FromSlash(file.name)), file.mode); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
@@ -489,8 +493,7 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, rest
 	return ctx.Err()
 }
 
-// placeRestricted copies files from the private folder staged to dst. Each one
-// is created without access for others and then gets its source mode.
+// placeRestricted copies files from the private folder staged to dst.
 func placeRestricted(staged, dst string, files []restrictedFile) error {
 	root, err := os.OpenRoot(dst)
 	if err != nil {
@@ -499,17 +502,31 @@ func placeRestricted(staged, dst string, files []restrictedFile) error {
 	defer root.Close()
 	for _, file := range files {
 		rel := filepath.FromSlash(file.name)
-		if _, err := root.Lstat(rel); err == nil {
-			return fmt.Errorf("untracked file would be overwritten: %s", file.name)
-		} else if !errors.Is(err, os.ErrNotExist) {
+		if err := copyParents(filesystem.NewStandardFileSystem(), root, filepath.Dir(filepath.Join(staged, rel)), filepath.Dir(rel)); err != nil {
 			return err
 		}
-		if err := copySingleFile(filesystem.NewStandardFileSystem(), root, filepath.Join(staged, rel), rel, 0600); err != nil {
-			return err
-		}
-		if err := root.Chmod(rel, file.mode); err != nil {
+		if err := placeRestrictedFile(root, filepath.Join(staged, rel), rel, file.mode); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// placeRestrictedFile creates rel for the user alone and gives it mode only
+// through the open file, so nobody can put another file in its place.
+func placeRestrictedFile(root *os.Root, src, rel string, mode os.FileMode) error {
+	content, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer content.Close()
+	dst, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("untracked file would be overwritten: %s", filepath.ToSlash(rel))
+	}
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(dst, content)
+	return errors.Join(err, dst.Chmod(mode), dst.Close())
 }
