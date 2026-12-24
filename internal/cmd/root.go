@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/cmd/hub"
+	"go.kenn.io/kwt/internal/cmd/maintain"
 	"go.kenn.io/kwt/internal/cmd/pr"
 	"go.kenn.io/kwt/internal/cmd/remote"
 	"go.kenn.io/kwt/internal/config"
@@ -145,6 +146,7 @@ func init() {
 	for _, commands := range [][]*cobra.Command{
 		daemonctl.Commands(),
 		hub.Commands(),
+		maintain.Commands(),
 		pr.Commands(),
 		remote.Commands(),
 	} {

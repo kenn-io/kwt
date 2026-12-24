@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
+	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
 
@@ -184,7 +185,10 @@ path = %q
 		"--expected-registration", fingerprint, "--json",
 	)
 	require.NoError(t, err, "stderr=%s", stderr)
-	var removed projectMutationResult
+	var removed struct {
+		Status  string         `json:"status"`
+		Project models.Project `json:"project"`
+	}
 	require.NoError(t, json.Unmarshal(stdout, &removed))
 	assert.Equal(t, "unregistered", removed.Status)
 	assert.Equal(t, exactPath, removed.Project.Path)
