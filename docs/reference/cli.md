@@ -538,15 +538,15 @@ distinction.
 
 ## `kwt add` and `kwt branches`
 
-When `kwt add -b` creates a branch, it fetches `origin` and starts from its
-default branch. If that remote base is unavailable, it falls back to local
-`main`, then `master`, then the branch checked out in the primary worktree. Kwt
-does not fetch a remote with another name in place of `origin`.
-
 kwt refuses a destination path that already exists, even an empty folder, and
 `--force` does not change that. Unless standard input and standard output are
 both terminals, `kwt add -b` starts the workspace, prints the `kwt open` command
 to attach later, and exits `0`. Pass `--no-launch` to create only the worktree.
+
+When `kwt add -b` creates a branch, it fetches `origin` and starts from its
+default branch. If that remote base is unavailable, it falls back to local
+`main`, then `master`, then the branch checked out in the primary worktree. Kwt
+does not fetch a remote with another name in place of `origin`.
 
 To start at the current checkout's `HEAD` and bring selected changes along,
 pass `--take` with `-b` (repeatable):
