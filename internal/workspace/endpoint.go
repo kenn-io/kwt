@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/kwt/internal/herdrcore"
 	"go.kenn.io/kwt/internal/tmux"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -60,12 +61,18 @@ func (e Endpoint) AttachMode() models.TmuxAttachMode {
 	}
 }
 
-// KillCommandHint formats a manual command that stops the endpoint.
+// KillCommandHint formats a manual command that stops the endpoint. A name with
+// invisible characters cannot be shown and copied, so the command then offers
+// the list of sessions instead.
 func KillCommandHint(e Endpoint) string {
+	hint, list := tmux.KillCommandHint(e.Tmux()), "kwt tmux kill"
 	if e.IsCore() {
-		return herdrcore.NewCore(e.CoreSocket, nil).Hint("kill", e.Address)
+		hint, list = herdrcore.NewCore(e.CoreSocket, nil).Hint("kill", e.Address), "kwt herdr kill"
 	}
-	return tmux.KillCommandHint(e.Tmux())
+	if utils.Printable(hint) != hint {
+		return list
+	}
+	return hint
 }
 
 // Request identifies the workspace to resolve or establish. Directory

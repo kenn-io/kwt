@@ -112,16 +112,23 @@ var rexListCmd = &cobra.Command{
 		case rexNotRunning:
 			_, err = fmt.Fprintln(out, "The Rex server is not running.")
 		default:
-			for _, t := range listing.Terminals {
-				if _, err = fmt.Fprintf(out, "%s\t%s\t%s\t%s %s\n",
-					utils.Printable(t.SessionLabel), utils.Printable(t.WindowLabel), utils.Printable(t.Name),
-					utils.Printable(t.SessionID), utils.Printable(t.BlockID)); err != nil {
-					return err
-				}
-			}
+			return writeRexTerminals(out, listing.Terminals)
 		}
 		return err
 	},
+}
+
+// writeRexTerminals prints one line per terminal. Any program can set a label,
+// so one with a tab or line break must not add fields or rows.
+func writeRexTerminals(out io.Writer, terminals []rex.Terminal) error {
+	for _, t := range terminals {
+		if _, err := fmt.Fprintf(out, "%s\t%s\t%s\t%s %s\n",
+			utils.Printable(t.SessionLabel), utils.Printable(t.WindowLabel), utils.Printable(t.Name),
+			utils.Printable(t.SessionID), utils.Printable(t.BlockID)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 var rexAttachCmd = &cobra.Command{

@@ -215,13 +215,6 @@ func runWorkspaceRemove(cmd *cobra.Command, args []string) error {
 			record := records[0]
 			endpoint := sessions[0].Endpoint
 			killCommand := workspaceRuntime.KillCommandHint(endpoint)
-			if utils.Printable(killCommand) != killCommand {
-				// The shown command would name another session.
-				killCommand = "kwt tmux kill"
-				if endpoint.IsCore() {
-					killCommand = "kwt herdr kill"
-				}
-			}
 			if endpoint.IsCore() {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "its Core workspace %s is still running; stop it with: %s\n", utils.Printable(record.SessionName), killCommand)
 				return nil

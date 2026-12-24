@@ -3,14 +3,17 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/herdrcore"
 	"go.kenn.io/kwt/internal/maintenance"
 	"go.kenn.io/kwt/internal/ui"
 	"go.kenn.io/kwt/pkg/models"
+	"go.kenn.io/kwt/rex"
 	"go.kenn.io/kwt/service"
 )
 
@@ -75,4 +78,20 @@ func TestNamesAreSafeToPrint(t *testing.T) {
 		assert.NotContains(t, output, "\u009b")
 		assert.NotContains(t, output, "\u202e")
 	}
+}
+
+// A script reads one terminal per line.
+func TestTerminalListsKeepOneRowPerTerminal(t *testing.T) {
+	label := "dev\tx\tlive\nt9\tfake\tkilled"
+	var rexOutput bytes.Buffer
+	require.NoError(t, writeRexTerminals(&rexOutput, []rex.Terminal{{SessionLabel: label, WindowLabel: label, Name: label, SessionID: "s", BlockID: "b"}}))
+	assert.Equal(t, 1, strings.Count(rexOutput.String(), "\n"))
+	assert.Equal(t, 3, strings.Count(rexOutput.String(), "\t"))
+	assert.Contains(t, rexOutput.String(), `dev\x09x\x09live\x0at9`)
+
+	initCommandTestConfig(t, t.TempDir())
+	client := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t1", State: "live", Labels: map[string]string{"kwt.identifier": label}}}}
+	herdrOutput := runHerdrList(t, client)
+	assert.Equal(t, 2, strings.Count(herdrOutput, "\n"), "a header and one terminal")
+	assert.Contains(t, herdrOutput, `\x0at9`)
 }
