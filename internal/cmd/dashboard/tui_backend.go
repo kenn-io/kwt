@@ -1,4 +1,4 @@
-package cmd
+package dashboard
 
 import (
 	"bytes"
@@ -76,11 +76,6 @@ type tuiBackend struct {
 	resolveRemovalRoot        func(context.Context, dashboard.Row, *models.Config) (string, error)
 	runProjectOperation       func(context.Context, string, bool, []string, func() error) error
 	stderr                    io.Writer
-}
-
-type tuiRemovalEndpoint struct {
-	Endpoint  workspaceRuntime.Endpoint
-	Protected bool
 }
 
 type tuiRemovalOperation struct {
@@ -339,7 +334,7 @@ func (b *tuiBackend) list(ctx context.Context, includeStatuses bool) ([]dashboar
 		return b.listDaemon(ctx, includeStatuses)
 	}
 	// The nil branch is retained only as an injected unit-test seam for the
-	// existing dashboard mutation/status tests. runTUI always installs the
+	// existing dashboard mutation/status tests. Run always installs the
 	// daemon query before the model can call ListFast or List.
 
 	var (
@@ -1725,7 +1720,7 @@ func (b *tuiBackend) RemoveWorktree(ctx context.Context, row dashboard.Row, forc
 	if err != nil {
 		return err
 	}
-	return operation.Run(ctx)
+	return operation.run(ctx)
 }
 
 func (b *tuiBackend) prepareRemoval(
@@ -1798,7 +1793,7 @@ func cloneTUIConfig(value *models.Config) *models.Config {
 	return &copyConfig
 }
 
-func (operation tuiRemovalOperation) Run(ctx context.Context) error {
+func (operation tuiRemovalOperation) run(ctx context.Context) error {
 	result, removalErr := operation.remove(ctx, operation.request)
 	if removalErr != nil && !result.WorktreeRemoved {
 		dirtyConflict := strings.Contains(
@@ -1829,23 +1824,16 @@ func (operation tuiRemovalOperation) Run(ctx context.Context) error {
 
 // stopSessions stops every session that belongs to the removed worktree.
 func (operation tuiRemovalOperation) stopSessions(ctx context.Context) error {
-	endpoints, cleanupErr := removalEndpointsWith(ctx, operation.row, operation.endpointRequest, operation.liveEndpoints)
-	for _, endpoint := range endpoints {
-		var err error
-		if endpoint.Protected {
-			err = operation.killProtectedEndpoint(ctx, endpoint.Endpoint, operation.endpointRequest)
-		} else {
-			err = operation.cleanupEndpoint(ctx, endpoint.Endpoint, operation.endpointRequest)
-		}
-		if err != nil {
-			cleanupErr = errors.Join(cleanupErr, fmt.Errorf(
-				"stop tmux session %q: %w",
-				endpoint.Endpoint.SessionName,
-				err,
-			))
-		}
+	removed := workspaceRuntime.RemovedSessions{
+		Request:       operation.endpointRequest,
+		LiveEndpoints: operation.liveEndpoints,
+		Kill:          operation.cleanupEndpoint,
+		KillProtected: operation.killProtectedEndpoint,
 	}
-	return cleanupErr
+	if operation.row.Entry.Protected {
+		removed.Protected = operation.row.Endpoint
+	}
+	return removed.Stop(ctx)
 }
 
 func removalEndpointRequest(row dashboard.Row) workspaceRuntime.Request {
@@ -1863,34 +1851,6 @@ func removalEndpointRequest(row dashboard.Row) workspaceRuntime.Request {
 	}
 }
 
-func removalEndpointsWith(
-	ctx context.Context,
-	row dashboard.Row,
-	request workspaceRuntime.Request,
-	liveEndpoints func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error),
-) ([]tuiRemovalEndpoint, error) {
-	removalEndpoints := make([]tuiRemovalEndpoint, 0, 3)
-	protectedEndpoint := row.Endpoint
-	if row.Entry.Protected &&
-		strings.TrimSpace(protectedEndpoint.SocketName) != "" &&
-		strings.TrimSpace(protectedEndpoint.SessionName) != "" {
-		removalEndpoints = append(removalEndpoints, tuiRemovalEndpoint{
-			Endpoint:  protectedEndpoint,
-			Protected: true,
-		})
-	}
-	endpoints, err := liveEndpoints(ctx, request)
-	if err != nil {
-		return removalEndpoints, fmt.Errorf("inspect workspace tmux sessions: %w", err)
-	}
-	for _, endpoint := range endpoints {
-		removalEndpoints = append(removalEndpoints, tuiRemovalEndpoint{
-			Endpoint: endpoint,
-		})
-	}
-	return removalEndpoints, nil
-}
-
 func (b *tuiBackend) killProtectedTUIEndpoint(
 	ctx context.Context,
 	endpoint workspaceRuntime.Endpoint,
@@ -1899,18 +1859,7 @@ func (b *tuiBackend) killProtectedTUIEndpoint(
 	b.mu.Lock()
 	protectedNames := append([]string(nil), b.protectedNames...)
 	b.mu.Unlock()
-	request.SessionName = endpoint.SessionName
-	err := tmux.KillProtectedWorkspaceSessionsIfMatchingContext(
-		ctx,
-		endpoint.SocketName,
-		protectedNames,
-		os.Getenv("TMUX_TMPDIR"),
-		request.Tmux(),
-	)
-	if errors.Is(err, exec.ErrNotFound) {
-		return nil
-	}
-	return err
+	return workspaceRuntime.KillProtected(ctx, endpoint, request, protectedNames)
 }
 
 func (b *tuiBackend) repositoryRootForRow(row dashboard.Row) (string, error) {
