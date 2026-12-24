@@ -313,15 +313,6 @@ func ExactMatches[T any](
 	pattern string,
 	identify func(T) (project, branch, path string),
 ) (matches []T, exactOnly bool) {
-	return exactMatches(items, pattern, identify, false)
-}
-
-func exactMatches[T any](
-	items []T,
-	pattern string,
-	identify func(T) (project, branch, path string),
-	local bool,
-) (matches []T, exactOnly bool) {
 	if filepath.IsAbs(pattern) {
 		key := utils.PathKey(pattern)
 		for _, item := range items {
@@ -336,7 +327,7 @@ func exactMatches[T any](
 	colon := strings.LastIndex(pattern, ":")
 	exactOnly = colon >= 0
 	wantBranch := pattern[colon+1:]
-	var exactBranch, folded, equivalent []T
+	var exactBranch, equivalent, folded, foldedEquivalent []T
 	normalized := norm.NFC.String(wantBranch)
 	for _, item := range items {
 		project, branch, _ := identify(item)
@@ -344,7 +335,7 @@ func exactMatches[T any](
 		if branch == "" || branch == "HEAD" {
 			continue
 		}
-		if exactOnly && (project == "" || !strings.EqualFold(project, pattern[:colon])) {
+		if exactOnly && (project == "" || !strings.EqualFold(norm.NFC.String(project), norm.NFC.String(pattern[:colon]))) {
 			continue
 		}
 		switch {
@@ -352,20 +343,25 @@ func exactMatches[T any](
 			matches = append(matches, item)
 		case branch == wantBranch:
 			exactBranch = append(exactBranch, item)
+		case norm.NFC.String(branch) == normalized:
+			equivalent = append(equivalent, item)
 		case strings.EqualFold(branch, wantBranch):
 			folded = append(folded, item)
-		case local && strings.EqualFold(norm.NFC.String(branch), normalized):
-			equivalent = append(equivalent, item)
+		case strings.EqualFold(norm.NFC.String(branch), normalized):
+			foldedEquivalent = append(foldedEquivalent, item)
 		}
 	}
 	if len(matches) == 0 {
 		matches = exactBranch
 	}
 	if len(matches) == 0 {
+		matches = equivalent
+	}
+	if len(matches) == 0 {
 		matches = folded
 	}
 	if len(matches) == 0 {
-		matches = equivalent
+		matches = foldedEquivalent
 	}
 	return matches, exactOnly
 }
@@ -377,39 +373,39 @@ func (m *Manager) FindWorktrees(ctx context.Context, pattern string) ([]models.W
 	if err != nil {
 		return nil, err
 	}
+	return m.matchWorktrees(worktrees, pattern)
+}
+
+// MatchRemovalWorktrees offers all case variants of a literal branch and includes detached HEAD.
+func (m *Manager) MatchRemovalWorktrees(worktrees []models.Worktree, pattern string) ([]models.Worktree, error) {
+	var matches []models.Worktree
+	exact := false
+	for _, wt := range worktrees {
+		if strings.EqualFold(wt.Branch, pattern) {
+			matches = append(matches, wt)
+			exact = exact || wt.Branch == pattern || wt.Branch == "HEAD"
+		}
+	}
+	if exact {
+		return matches, nil
+	}
+	return m.matchWorktrees(worktrees, pattern)
+}
+
+func (m *Manager) matchWorktrees(worktrees []models.Worktree, pattern string) ([]models.Worktree, error) {
 	project := ""
-	if strings.Contains(pattern, ":") {
+	if !filepath.IsAbs(pattern) && strings.Contains(pattern, ":") {
 		info, err := RepositoryInfoWithProjects(m.git, m.config.Projects)
 		if err != nil {
 			return nil, err
 		}
 		project = info.Repository
 	}
-	return matchLocalWorktrees(worktrees, project, pattern), nil
-}
-
-// MatchRemovalWorktrees keeps detached checkouts selectable by HEAD.
-func MatchRemovalWorktrees(worktrees []models.Worktree, project, pattern string) []models.Worktree {
-	if strings.EqualFold(pattern, "HEAD") {
-		var detached []models.Worktree
-		for _, wt := range worktrees {
-			if strings.EqualFold(wt.Branch, pattern) {
-				detached = append(detached, wt)
-			}
-		}
-		if len(detached) > 0 {
-			return detached
-		}
-	}
-	return matchLocalWorktrees(worktrees, project, pattern)
-}
-
-func matchLocalWorktrees(worktrees []models.Worktree, project, pattern string) []models.Worktree {
-	matches, exactOnly := exactMatches(worktrees, pattern, func(wt models.Worktree) (string, string, string) {
+	matches, exactOnly := ExactMatches(worktrees, pattern, func(wt models.Worktree) (string, string, string) {
 		return project, wt.Branch, wt.Path
-	}, true)
+	})
 	if exactOnly || len(matches) > 0 {
-		return matches
+		return matches, nil
 	}
 
 	// Composition can erase a prefix ending just before a combining mark.
@@ -420,18 +416,8 @@ func matchLocalWorktrees(worktrees []models.Worktree, project, pattern string) [
 		}
 	}
 	if len(matches) > 0 {
-		return matches
+		return matches, nil
 	}
-	lowerNormalized := strings.ToLower(norm.NFC.String(pattern))
-	for _, wt := range worktrees {
-		if strings.Contains(strings.ToLower(norm.NFC.String(wt.Branch)), lowerNormalized) {
-			matches = append(matches, wt)
-		}
-	}
-	if len(matches) > 0 {
-		return matches
-	}
-
 	pathPattern := strings.ToLower(filepath.ToSlash(pattern))
 	var pathMatches []models.Worktree
 	for _, wt := range worktrees {
@@ -442,7 +428,7 @@ func matchLocalWorktrees(worktrees []models.Worktree, project, pattern string) [
 			pathMatches = append(pathMatches, wt)
 		}
 	}
-	return pathMatches
+	return pathMatches, nil
 }
 
 // ValidateWorktreePath checks if a path can be used for a new worktree.

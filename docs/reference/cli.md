@@ -64,12 +64,14 @@ underlying tmux error.
 | `kwt completion` | Generate shell completion and integration.                                       |
 | `kwt version`    | Show version and build information.                                              |
 
-For local worktree lookup with `kwt get`, `kwt exec`, or `kwt remove`, a
-branch pattern can use either Unicode spelling of an accented character,
-such as a single accented letter or a letter followed by a combining accent.
-This also works for `project:branch`. An exact spelling wins when both
-branches exist. Partial patterns match the original spelling before trying
-equivalent spellings. Global lookup (`-g`) and Git branch names stay unchanged.
+When you enter a full branch name, `kwt get`, `exec`, `cd`, and `open` accept
+either Unicode spelling of an accented letter, including in `project:branch`.
+If both spellings exist, the exact spelling wins. Partial patterns still
+match the original spelling.
+
+Local `kwt remove` asks before removing a worktree matched by the other
+spelling or by `project:branch`. Without a terminal, use the exact branch
+name or absolute path. Global removal is unchanged.
 
 ## Examples
 

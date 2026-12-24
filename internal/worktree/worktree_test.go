@@ -685,14 +685,16 @@ func TestMatchRemovalWorktrees(t *testing.T) {
 		{"exact composed", composed, []models.Worktree{first, second}, []string{composed}},
 		{"exact decomposed", decomposed, []models.Worktree{first, second}, []string{decomposed}},
 		{"case folded", "CRE\u0300ME", []models.Worktree{first, second}, []string{decomposed}},
-		{"substring", "CRÈ", []models.Worktree{{Branch: "topic/" + decomposed}}, []string{"topic/" + decomposed}},
+		{"substring", "CRÈ", []models.Worktree{{Branch: "topic/" + decomposed}}, nil},
+		{"case siblings", "fix", []models.Worktree{{Branch: "fix"}, {Branch: "Fix"}}, []string{"fix", "Fix"}},
 		{"ambiguous", "CAFÉ-CRE\u0300ME", []models.Worktree{{Branch: "CAFÉ-CRÈME"}, {Branch: "CAFE\u0301-CRE\u0300ME"}}, []string{"CAFÉ-CRÈME", "CAFE\u0301-CRE\u0300ME"}},
 		{"accent significant", composed, []models.Worktree{{Branch: "creme"}}, nil},
 		{"prefix before path", "cafe", []models.Worktree{{Branch: "topic/cafe\u0301"}, {Branch: "other", Path: "/cafeteria"}}, []string{"topic/cafe\u0301"}},
 		{"all raw prefixes", "cre", []models.Worktree{second, {Branch: "creme-x"}}, []string{decomposed, "creme-x"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			matches := MatchRemovalWorktrees(tt.worktrees, "", tt.pattern)
+			matches, err := new(Manager).MatchRemovalWorktrees(tt.worktrees, tt.pattern)
+			require.NoError(t, err)
 			var got []string
 			for _, match := range matches {
 				got = append(got, match.Branch)
@@ -713,7 +715,8 @@ func TestMatchRemovalWorktreesResolvesEquivalentPaths(t *testing.T) {
 		Branch: "feature/equivalent-path",
 	}}
 
-	matches := MatchRemovalWorktrees(worktrees, "", alias)
+	matches, err := new(Manager).MatchRemovalWorktrees(worktrees, alias)
+	require.NoError(t, err)
 
 	require.Len(t, matches, 1)
 	assert.Equal(t, "feature/equivalent-path", matches[0].Branch)
@@ -726,7 +729,8 @@ func TestMatchRemovalWorktreesPrefersExactPath(t *testing.T) {
 		{Path: exactPath + "-old", Branch: "feature/task-old"},
 	}
 
-	matches := MatchRemovalWorktrees(worktrees, "", exactPath)
+	matches, err := new(Manager).MatchRemovalWorktrees(worktrees, exactPath)
+	require.NoError(t, err)
 
 	require.Len(t, matches, 1)
 	assert.Equal(t, "feature/task", matches[0].Branch)
@@ -743,7 +747,8 @@ func TestMatchRemovalWorktreesPrefersCaseFoldedWindowsExactPath(
 		{Path: `C:\work\foo-old`, Branch: "feature/foo-old"},
 	}
 
-	matches := MatchRemovalWorktrees(worktrees, "", `c:\WORK\foo`)
+	matches, err := new(Manager).MatchRemovalWorktrees(worktrees, `c:\WORK\foo`)
+	require.NoError(t, err)
 
 	require.Len(t, matches, 1)
 	assert.Equal(t, `C:\work\foo`, matches[0].Path)
@@ -762,7 +767,8 @@ func TestMatchRemovalWorktreesPrefersAbsolutePathOverBranchSubstring(
 		},
 	}
 
-	matches := MatchRemovalWorktrees(worktrees, "", exactPath)
+	matches, err := new(Manager).MatchRemovalWorktrees(worktrees, exactPath)
+	require.NoError(t, err)
 
 	require.Len(t, matches, 1)
 	assert.Equal(t, exactPath, matches[0].Path)
@@ -780,7 +786,8 @@ func TestMatchRemovalWorktreesPrefersBranchOverRelativeSymlink(t *testing.T) {
 		{Path: mainPath, Branch: "main"},
 	}
 
-	matches := MatchRemovalWorktrees(worktrees, "", "main")
+	matches, err := new(Manager).MatchRemovalWorktrees(worktrees, "main")
+	require.NoError(t, err)
 
 	require.Len(t, matches, 1)
 	assert.Equal(t, mainPath, matches[0].Path)
@@ -797,6 +804,7 @@ func TestManagerFindWorktreesMatchingRules(t *testing.T) {
 			{Path: filepath.Join(root, "detached"), Branch: "HEAD"},
 			{Path: filepath.Join(root, "three"), Branch: "header"},
 			{Branch: "crème"},
+			{Branch: "Cre\u0300me"},
 			{Branch: "cafe\u0301"},
 		},
 	}, &models.Config{})
@@ -809,6 +817,7 @@ func TestManagerFindWorktreesMatchingRules(t *testing.T) {
 		{"Fix", []string{"Fix"}},
 		{"FIX", []string{"fix", "Fix"}},
 		{"api:fix", []string{"fix"}},
+		{"cre\u0300me", []string{"crème"}},
 		{"api:cre\u0300me", []string{"crème"}},
 		{"api:café", []string{"cafe\u0301"}},
 		{"web:café", nil},
