@@ -344,9 +344,6 @@ func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdent
 	if err := ctx.Err(); err != nil {
 		return WorktreeManifest{}, false, err
 	}
-	if localworktree.IsTemporary(ctx, worktree.Path) {
-		return WorktreeManifest{}, false, nil
-	}
 
 	g := git.New(worktree.Path)
 	head, err := gitOutput(ctx, g, "rev-parse", "HEAD")
@@ -376,6 +373,10 @@ func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdent
 	kind := "branch"
 	ref := branch
 	if branch == "" || branch == "HEAD" {
+		// One that got a branch holds work that somebody continues.
+		if localworktree.IsTemporary(ctx, worktree.Path) {
+			return WorktreeManifest{}, false, nil
+		}
 		kind = "detached"
 		ref = head
 		branch = ""

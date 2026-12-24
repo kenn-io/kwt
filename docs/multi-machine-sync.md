@@ -82,7 +82,7 @@ completed local mutation into a failure.
 Each machine reports the Git facts it can see locally: branch or detached head,
 head commit, ahead and behind counts against its own remote-tracking refs, dirty
 counts, path, and last activity. It leaves out checkouts made by
-`kwt exec --temp`, also those kept with `--keep`.
+`kwt exec --temp`, also those that kwt kept, until you create a branch in them.
 
 The combined view does not claim ancestry that no machine proved. If two hosts
 report different heads, kwt says they differ. It says one is behind only when

@@ -134,9 +134,10 @@ func CreateTemporary(ctx context.Context, g *git.Git, revision string, onWait fu
 			if err != nil {
 				return err
 			}
-			// Mark it before other commands can list it.
-			_, err = s.EnsureIdentity(ctx, c.Path(), shared.IdentityPolicy{FileName: temporaryMarker, Generate: true})
-			return err
+			// Mark it before other commands can list it. Without the mark, sync
+			// publishes the checkout, which is no reason to refuse the command.
+			_, _ = s.EnsureIdentity(ctx, c.Path(), shared.IdentityPolicy{FileName: temporaryMarker, Generate: true})
+			return nil
 		})
 		if errors.Is(err, shared.ErrCreationInProgress) && os.Getenv(git.CreatingWorktreeEnv) != "" {
 			// The creation waits for the hook that runs this command.

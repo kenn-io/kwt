@@ -221,7 +221,8 @@ to retain the files. kwt also leaves the checkout alone if it
 cannot verify ownership, the directory changed, the worktree is locked,
 or HEAD moved or attached to a branch. It prints the retained path to
 stderr without changing the command’s exit status. Inspect it before removing
-it with `git worktree remove <path>`.
+it with `git worktree remove <path>`. To continue work there, create a branch;
+until then, `kwt sync publish` leaves the checkout out.
 kwt never deletes a branch during this cleanup. A crash or SIGKILL can leave a
 registered checkout; inspect it, then run `git worktree remove --force <path>`
 to remove it. If Git left it locked while initializing, unlock it first with
