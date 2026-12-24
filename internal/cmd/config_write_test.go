@@ -118,3 +118,24 @@ FuturePolicy = "keep"
 		})
 	}
 }
+
+func TestDottedAgentConfigSetGetAndStatus(t *testing.T) {
+	const command = "codex -m gpt-4.1"
+	contents := "[worktree]\nbasedir = " + strconv.Quote(t.TempDir()) + "\n[agents]\ngpt-41 = 'codex -m gpt-41'\n"
+	after, err := configSet(t, false, contents, "agents.gpt-4.1", command)
+	require.NoError(t, err)
+	var stored struct {
+		Agents map[string]string
+	}
+	require.NoError(t, toml.Unmarshal([]byte(after), &stored))
+	assert.Equal(t, map[string]string{"gpt-4.1": command, "gpt-41": "codex -m gpt-41"}, stored.Agents)
+
+	rootCmd.SetArgs([]string{"config", "get", "agents.gpt-4.1"})
+	output, err := captureListStdout(t, rootCmd.Execute)
+	require.NoError(t, err)
+	assert.Equal(t, command+"\n", output)
+
+	resetStatusTestFlags(t)
+	rootCmd.SetArgs([]string{"status", "--global"})
+	require.NoError(t, rootCmd.Execute())
+}
