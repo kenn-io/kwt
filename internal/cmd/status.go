@@ -254,7 +254,7 @@ func collectWorktreeStatuses(ctx context.Context, cfg *models.Config, printer *u
 				continue
 			}
 			if errors.Is(diagnostic.Err, status.ErrWorktreeMissing) {
-				_, _ = fmt.Fprintf(os.Stderr, "warning: worktree folder %s is missing; reconnect its drive, or run kwt doctor if it was deleted\n", diagnostic.Path)
+				_, _ = fmt.Fprintf(os.Stderr, "warning: worktree folder %s is missing or has no valid .git file; reconnect its drive, or run kwt doctor\n", diagnostic.Path)
 				continue
 			}
 			diagnostics = append(diagnostics, fmt.Errorf("status unavailable for %s: %w", diagnostic.Path, diagnostic.Err))

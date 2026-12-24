@@ -399,6 +399,10 @@ func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdent
 	}
 
 	changeStatus, lastActivity, err := collectChangeStatus(ctx, cfg, worktree, branch)
+	if errors.Is(err, status.ErrWorktreeMissing) {
+		// The commit read above can belong to a checkout in a parent folder.
+		return WorktreeManifest{}, false, nil
+	}
 	if err != nil {
 		return WorktreeManifest{}, false, err
 	}

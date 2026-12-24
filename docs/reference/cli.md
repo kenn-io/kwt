@@ -950,6 +950,11 @@ shows `unknown` for its ahead and behind counts. Reconnect the drive if the
 folder is on one; otherwise run `kwt doctor`. `--global` finds worktrees by their
 folders, so it does not list a missing one.
 
+A folder without a valid `.git` file counts as missing too, for example one that an
+editor recreated after you deleted the worktree. `kwt changes`, `kwt diff`,
+`kwt exec`, and opening a workspace refuse such a folder, because Git run there
+could act on a checkout in a parent folder. `kwt sync publish` leaves it out.
+
 ## `kwt changes`
 
 ```sh

@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/status"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
@@ -380,6 +381,9 @@ func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern s
 // execDirectory returns where a command for target starts. With relative, that
 // is the caller's subdirectory mapped into target.
 func execDirectory(ctx context.Context, target *models.Worktree, relative bool) (string, error) {
+	if err := status.CheckWorktreeRoot(ctx, target.Path); errors.Is(err, status.ErrWorktreeMissing) {
+		return "", fmt.Errorf("cannot run in %s: %w", target.Path, err)
+	}
 	if !relative {
 		// Git reports forward slashes on Windows, and this also becomes PWD.
 		return filepath.FromSlash(target.Path), nil
