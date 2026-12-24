@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package cmd
+package remote
 
 import (
 	"context"

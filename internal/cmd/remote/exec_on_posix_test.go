@@ -1,6 +1,6 @@
 //go:build !windows
 
-package cmd
+package remote
 
 import (
 	"bytes"
@@ -35,7 +35,9 @@ func TestExecOnPeer(t *testing.T) {
 		Generation: cmdtest.EnsureGeneration(t, primary, checkout),
 	}))
 	bin := t.TempDir()
-	require.NoError(t, os.Symlink(cmdtest.ToolBinary(t, "./cmd/kwt", "kwt"), filepath.Join(bin, "kwt")))
+	self, err := os.Executable()
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink(self, filepath.Join(bin, "kwt")))
 	control := &fakeSSHLeaseControl{}
 	stubShortSSHLease(t, control)
 	orig := runSSHClientProcess
@@ -112,7 +114,7 @@ func TestExecOnSkipsUnrelatedRegistryRepositories(t *testing.T) {
 	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
 	snapshot, err := config.LoadGlobalSnapshot()
 	require.NoError(t, err)
-	target, err := resolveExecOnTarget(t.Context(), snapshot, "widget", "feature")
+	target, err := ResolveExecTarget(t.Context(), snapshot, "widget", "feature")
 	require.NoError(t, err)
 	require.NoError(t, target.start(t.Context(), func(string) error { return nil }))
 	log, err := os.ReadFile(logPath)
@@ -147,7 +149,7 @@ func TestExecOnExactCheckoutPaths(t *testing.T) {
 			require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: checkout, Branch: "special", Generation: cmdtest.EnsureGeneration(t, primary, checkout)}))
 			snapshot, err := config.LoadGlobalSnapshot()
 			require.NoError(t, err)
-			target, err := resolveExecOnTarget(t.Context(), snapshot, "widget", "special")
+			target, err := ResolveExecTarget(t.Context(), snapshot, "widget", "special")
 			require.NoError(t, err)
 			require.NoError(t, target.start(t.Context(), func(path string) error { require.Equal(t, checkout, path); return nil }))
 		})

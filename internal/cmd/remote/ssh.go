@@ -1,4 +1,4 @@
-package cmd
+package remote
 
 import (
 	"bufio"
@@ -134,7 +134,7 @@ var sshCopyCmd = &cobra.Command{
 }
 
 func init() {
-	rootCmd.AddCommand(sshCmd)
+
 	sshCmd.AddCommand(sshResolveCmd)
 	sshCmd.AddCommand(sshLeaseCmd)
 	sshCmd.AddCommand(sshExecCmd)
