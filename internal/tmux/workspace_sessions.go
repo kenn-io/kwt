@@ -269,6 +269,28 @@ func (s *WorkspaceSessions) establishExpected(
 	return SessionEndpoint{}, errWorkspaceSessionAbsent
 }
 
+// RepairLive repairs and returns the workspace's verified live session. Unlike
+// Establish it never creates one, so it needs no guard against removal.
+func (s *WorkspaceSessions) RepairLive(
+	ctx context.Context,
+	request WorkspaceEndpointRequest,
+) (SessionEndpoint, error) {
+	resolved, err := s.resolveSession(ctx, request)
+	if err != nil {
+		return SessionEndpoint{}, err
+	}
+	if !resolved.Live {
+		return SessionEndpoint{}, errWorkspaceSessionAbsent
+	}
+	workspace, err := s.workspaceForEndpoint(resolved.Endpoint)
+	if err != nil {
+		return SessionEndpoint{}, err
+	}
+	return resolved.Endpoint, workspace.RepairExistingWithGeneration(
+		ctx, resolved.Endpoint.SessionName, request.WorkspacePath, request.WorkspaceGeneration, models.Layout{},
+	)
+}
+
 func (s *WorkspaceSessions) Attach(
 	ctx context.Context,
 	endpoint SessionEndpoint,

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -56,25 +58,62 @@ func rejectUnreviewedTake(ctx context.Context, g *git.Git) error {
 
 // recordOpenedWorktree runs only while the caller holds the worktree identity guard.
 func recordOpenedWorktree(ctx context.Context, path, generation string) error {
-	if generation == "" {
+	reg, entry, replacement, err := openedWorktreeChange(ctx, path, generation)
+	if err != nil {
+		return fmt.Errorf("workspace opened, but review could not be recorded: %w", err)
+	}
+	if replacement == nil {
 		return nil
+	}
+	replaced, err := reg.CompareAndSwap(path, entry, replacement)
+	if err != nil {
+		return fmt.Errorf("workspace opened, but review could not be recorded: %w", err)
+	}
+	if !replaced {
+		return fmt.Errorf("workspace opened, but review changed concurrently; retry open")
+	}
+	return nil
+}
+
+// openedWorktreeRecorded reports, without a lock, that path still holds the
+// checkout with generation and that opening it would record nothing. Use it only
+// to skip recordOpenedWorktree: the registry record lets kwt exec --on and --take
+// trust a checkout, so it may be written only under the worktree identity guard.
+func openedWorktreeRecorded(ctx context.Context, path, generation string) bool {
+	gitDir, err := git.NewForInventory(ctx, path, nil).RunWithContext(ctx, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return false
+	}
+	current, err := os.ReadFile(filepath.Join(strings.TrimRight(gitDir, "\r\n"), "kwt-generation"))
+	if err != nil || strings.TrimSpace(string(current)) != generation {
+		return false
+	}
+	_, _, replacement, err := openedWorktreeChange(ctx, path, generation)
+	return err == nil && replacement == nil
+}
+
+// openedWorktreeChange returns the registry entry for path and what opening the
+// checkout must replace it with. The replacement is nil when there is nothing to
+// record.
+func openedWorktreeChange(
+	ctx context.Context, path, generation string,
+) (reg *registry.Registry, entry, changed *registry.WorktreeEntry, err error) {
+	if generation == "" {
+		return nil, nil, nil, nil
 	}
 	branch, err := exactWorktreeBranch(ctx, path)
+	if err != nil || branch == "" {
+		return nil, nil, nil, err
+	}
+	reg, err = newRemoteSourceRegistry()
 	if err != nil {
-		return fmt.Errorf("workspace opened, but review could not be recorded: %w", err)
+		return nil, nil, nil, err
 	}
-	if branch == "" {
-		return nil
-	}
-	reg, err := newRemoteSourceRegistry()
-	if err != nil {
-		return fmt.Errorf("workspace opened, but review could not be recorded: %w", err)
-	}
-	entry, _ := reg.Get(path)
+	entry, _ = reg.Get(path)
 	replacement := registry.WorktreeEntry{Path: path, Generation: generation}
 	if entry != nil {
 		if entry.Generation != generation {
-			return nil
+			return reg, entry, nil, nil
 		}
 		replacement = *entry
 	}
@@ -87,16 +126,9 @@ func recordOpenedWorktree(ctx context.Context, path, generation string) error {
 		}
 	}
 	if entry != nil && reflect.DeepEqual(*entry, replacement) {
-		return nil
+		return reg, entry, nil, nil
 	}
-	replaced, err := reg.CompareAndSwap(path, entry, &replacement)
-	if err != nil {
-		return fmt.Errorf("workspace opened, but review could not be recorded: %w", err)
-	}
-	if !replaced {
-		return fmt.Errorf("workspace opened, but review changed concurrently; retry open")
-	}
-	return nil
+	return reg, entry, &replacement, nil
 }
 
 // exactWorktreeBranch returns an empty branch for a detached HEAD.

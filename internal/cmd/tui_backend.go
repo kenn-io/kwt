@@ -56,6 +56,7 @@ type tuiBackend struct {
 	liveEndpoints             func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error)
 	resolveLive               func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error)
 	ensureDirectory           func(context.Context, string, string, string, models.Layout) (workspaceRuntime.Endpoint, error)
+	repairLive                func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error)
 	ensureWorktree            func(context.Context, string, string, string, models.Layout) (workspaceRuntime.Endpoint, error)
 	attachSession             func(context.Context, workspaceRuntime.Endpoint) error
 	prepareResidentAttach     func(context.Context, workspaceRuntime.Endpoint) (*exec.Cmd, error)
@@ -149,6 +150,7 @@ func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBacken
 		liveEndpoints:         sessions.LiveEndpoints,
 		resolveLive:           sessions.ResolveLive,
 		ensureDirectory:       directoryEstablisher(sessions),
+		repairLive:            sessions.RepairLive,
 		ensureWorktree:        sessions.EstablishWithGeneration,
 		attachSession:         sessions.Attach,
 		prepareResidentAttach: sessions.PrepareResidentAttach,
@@ -513,6 +515,7 @@ func (b *tuiBackend) applyInventoryConfigLocked(effective *models.Config) error 
 	b.liveEndpoints = b.workspaceSessions.LiveEndpoints
 	b.resolveLive = b.workspaceSessions.ResolveLive
 	b.ensureDirectory = directoryEstablisher(b.workspaceSessions)
+	b.repairLive = b.workspaceSessions.RepairLive
 	b.ensureWorktree = b.workspaceSessions.EstablishWithGeneration
 	b.attachSession = b.workspaceSessions.Attach
 	b.prepareResidentAttach = b.workspaceSessions.PrepareResidentAttach
@@ -2201,7 +2204,7 @@ func resolveExistingWorkspaceEndpoint(
 	if row.Endpoint.IsCore() && (!endpoint.IsCore() || endpoint.Address != row.Endpoint.Address || endpoint.CreatedMS != row.Endpoint.CreatedMS) {
 		return workspaceRuntime.Endpoint{}, fmt.Errorf("cached Core workspace was replaced; refresh before attaching")
 	}
-	if row.Entry != nil && generation != "" {
+	if row.Entry != nil && generation != "" && !openedWorktreeRecorded(ctx, workspacePath, generation) {
 		err := runGuardedWorktreeOperation(ctx, workspacePath, func(mainPath string, _ []models.Project) error {
 			return withCurrentWorktreeIdentity(ctx, mainPath, workspacePath, generation, func() error {
 				return recordOpenedWorktree(ctx, workspacePath, generation)
@@ -2298,6 +2301,16 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 			return workspaceRuntime.Endpoint{}, err
 		}
 		return endpoint, nil
+	}
+	if row.SessionLive && generation != "" && openedWorktreeRecorded(ctx, row.Entry.Path, generation) {
+		// Removing another worktree can hold the project lock for a long time, and
+		// a running session needs it only when there is something to record.
+		live, err := b.repairLive(ctx, workspaceRuntime.Request{
+			SessionName: row.SessionName, WorkspacePath: row.Entry.Path, WorkspaceGeneration: generation,
+		})
+		if err == nil {
+			return live, nil
+		}
 	}
 	var endpoint workspaceRuntime.Endpoint
 	_, err = runWorktreeSessionEstablishment(
