@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
@@ -26,4 +27,9 @@ func RequireConfig() error {
 // GlobalOnlyPreRun replaces the root pre-run for commands that ignore .kwt.toml.
 func GlobalOnlyPreRun(*cobra.Command, []string) error {
 	return RequireConfig()
+}
+
+func HomeDir() string {
+	home, _ := os.UserHomeDir()
+	return home
 }

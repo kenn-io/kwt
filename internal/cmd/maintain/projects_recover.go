@@ -1,4 +1,4 @@
-package cmd
+package maintain
 
 import (
 	"context"
@@ -246,7 +246,7 @@ func recoveryInventoryError(ctx context.Context, err error) error {
 }
 
 func recoveryProjectRecord(ctx context.Context, registration config.ProjectRegistration) (kwt.Project, error) {
-	identity, err := resolveDoctorProjectIdentity(ctx, registration)
+	identity, err := ResolveProjectIdentity(ctx, registration)
 	if err != nil {
 		return kwt.Project{}, err
 	}

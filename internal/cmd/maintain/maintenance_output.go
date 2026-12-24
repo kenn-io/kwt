@@ -1,4 +1,4 @@
-package cmd
+package maintain
 
 import (
 	"encoding/json"
@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/maintenance"
 	"golang.org/x/term"
 )
@@ -47,7 +48,7 @@ func renderDoctorReport(
 }
 
 func doctorOptionsForCommand(cmd *cobra.Command) doctorRenderOptions {
-	options := doctorRenderOptions{Width: 100, HomeDir: userHomeDir(), TempDir: os.TempDir()}
+	options := doctorRenderOptions{Width: 100, HomeDir: cli.HomeDir(), TempDir: os.TempDir()}
 	output, ok := cmd.OutOrStdout().(*os.File)
 	if !ok || !term.IsTerminal(int(output.Fd())) {
 		return options
@@ -58,11 +59,6 @@ func doctorOptionsForCommand(cmd *cobra.Command) doctorRenderOptions {
 	_, noColor := os.LookupEnv("NO_COLOR")
 	options.Color = !noColor && os.Getenv("CLICOLOR") != "0"
 	return options
-}
-
-func userHomeDir() string {
-	home, _ := os.UserHomeDir()
-	return home
 }
 
 func writeMaintenanceError(
