@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/viper"
 	worktreetemplate "go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/tmux"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -365,14 +366,22 @@ func localSetting(target, local *viper.Viper, key string) any {
 
 // loadGlobalSettings loads a global config file into target and returns the
 // keys kwt does not know. Values that an older kwt wrote, or that were left
-// blank, yield to the defaults.
-func loadGlobalSettings(target *viper.Viper, data []byte) ([]string, error) {
+// blank, yield to the defaults. A nil expandPath uses this process's
+// environment.
+func loadGlobalSettings(
+	target *viper.Viper,
+	data []byte,
+	expandPath func(string) (string, error),
+) ([]string, error) {
 	settings, err := parseConfigDocument(data)
 	if err != nil {
 		return nil, err
 	}
 	unknown, err := settings.inspect()
 	if err != nil {
+		return nil, err
+	}
+	if err := settings.checkBaseDir(expandPath); err != nil {
 		return nil, err
 	}
 	if name := spelling(settings, "projects"); settings[name] == encodedEmptyList {
@@ -391,6 +400,32 @@ func loadGlobalSettings(target *viper.Viper, data []byte) ([]string, error) {
 		delete(naming, name)
 	}
 	return unknown, loadSettings(target, settings)
+}
+
+// checkBaseDir refuses a worktree.basedir without a value, which would put
+// worktrees in the folder kwt runs in.
+func (d configDocument) checkBaseDir(expandPath func(string) (string, error)) error {
+	worktree := d.section("worktree")
+	baseDir, ok := worktree[spelling(worktree, "basedir")].(string)
+	if !ok {
+		return nil
+	}
+	if strings.TrimSpace(baseDir) == "" {
+		return errors.New("worktree.basedir must not be empty")
+	}
+	if expandPath == nil {
+		expandPath = utils.ExpandPath
+	}
+	// expandPath makes paths absolute, so an empty result shows only between
+	// other characters.
+	empty, err := expandPath("--")
+	if err != nil {
+		return nil
+	}
+	if expanded, err := expandPath("-" + baseDir + "-"); err == nil && expanded == empty {
+		return fmt.Errorf("worktree.basedir is empty because no value is set for %s", baseDir)
+	}
+	return nil
 }
 
 // readGlobalData returns the global config file, or the starter config when
@@ -413,8 +448,8 @@ func SetGlobal(key, value string) error {
 		func(document configDocument) (bool, error) {
 			if err := applySetting(document, key, value, func(data []byte) error {
 				global := viper.New()
-				if _, err := loadGlobalSettings(global, data); err != nil {
-					return err
+				if _, err := loadGlobalSettings(global, data, nil); err != nil {
+					return fmt.Errorf("%s: %w", configPath, err)
 				}
 				applyGlobalDefaults(global)
 				_, err := configFromViper(global, false, false, nil)

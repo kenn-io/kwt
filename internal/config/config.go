@@ -313,7 +313,7 @@ func Init() error {
 	}
 	applyGlobalDefaults(viper.GetViper())
 	var err error
-	unknownSettings, err = readGlobalInto(viper.GetViper(), filepath.Join(configDir, configName+"."+configType))
+	unknownSettings, err = readGlobalInto(viper.GetViper(), filepath.Join(configDir, configName+"."+configType), nil)
 	return err
 }
 
@@ -785,7 +785,7 @@ func LoadGlobalSnapshotAtWithExpansion(
 		return nil, err
 	}
 	globalViper := viper.New()
-	if _, err := loadGlobalSettings(globalViper, data); err != nil {
+	if _, err := loadGlobalSettings(globalViper, data, expandPath); err != nil {
 		return nil, fmt.Errorf("failed to read config %s: %w", configPath, err)
 	}
 	applyGlobalDefaults(globalViper)

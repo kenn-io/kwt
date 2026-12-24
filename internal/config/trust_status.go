@@ -65,7 +65,7 @@ func TargetConfigTrust(trustStorePath, dir string) ConfigTrust {
 // TrustTargetConfig records trust for the current contents of a target's
 // .kwt.toml. path is the target directory or the .kwt.toml itself. With a
 // prompter, it shows the file and records trust only if the person agrees;
-// it reports whether trust was recorded.
+// it reports whether trust was recorded. It refuses a file that does not parse.
 func TrustTargetConfig(
 	trustStorePath string,
 	path string,
@@ -84,6 +84,9 @@ func TrustTargetConfig(
 	data, err := os.ReadFile(absPath)
 	if err != nil {
 		return false, fmt.Errorf("read %s: %w", absPath, err)
+	}
+	if _, err := parseConfigDocument(data); err != nil {
+		return false, fmt.Errorf("parse %s: %w", absPath, err)
 	}
 	if prompter != nil {
 		granted, err := prompter.PromptTrust(absPath, data)

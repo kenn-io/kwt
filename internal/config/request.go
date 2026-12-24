@@ -71,8 +71,10 @@ func ResolveWorkingDirectory(request ResolveRequest) (*ResolveResult, error) {
 	}
 	workingDirectory = LocalConfigDir(workingDirectory)
 
-	target, err := readGlobalViper(filepath.Join(home, configName+"."+configType))
-	if err != nil {
+	target := viper.New()
+	if _, err := readGlobalInto(
+		target, filepath.Join(home, configName+"."+configType), request.ExpandPath,
+	); err != nil {
 		return nil, err
 	}
 	applyGlobalDefaults(target)
