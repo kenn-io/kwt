@@ -317,6 +317,7 @@ a command fails, the message names a private log in `$KWT_HOME/cache` with the
 output of that setup run. kwt keeps the log until you delete it.
 
 `copy_files` takes paths and glob patterns from the root of the primary checkout.
+A leading `./` is optional: `./.env` and `.env` match the same file.
 A matching folder is copied with everything in it, so `*` and `.*` also bring
 whole folders such as `node_modules` or `.venv`. New files and folders get no
 more access than the originals, so a private file stays private, and executable
