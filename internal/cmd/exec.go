@@ -84,7 +84,9 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 		}
 
 		if len(args) == 1 && args[0] == "--relative" {
-			return getWorktreeCompletions(cmd, nil, toComplete)
+			// This works only inside one repository.
+			completions, _ := repositoryCompletions(toComplete)
+			return completions, cobra.ShellCompDirectiveNoFileComp
 		}
 		if len(args) == 0 || (len(args) == 1 && !strings.HasPrefix(args[0], "-")) {
 			return getWorktreeCompletions(cmd, args, toComplete)

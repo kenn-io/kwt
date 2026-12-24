@@ -120,6 +120,9 @@ Outside a Git repository, these three commands search all projects. If several
 worktrees match, kwt opens a picker. Without a terminal, the command fails and
 lists the matches.
 
+Shell completion for these commands also covers all projects there. It offers
+`project:branch` where the branch alone would match several worktrees.
+
 `kwt tmux run -w` and `kwt herdr run -w` select a worktree in the same way. They
 have no `-g`, so inside a repository, name a worktree of another project by its
 absolute path.
