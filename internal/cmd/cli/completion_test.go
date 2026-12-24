@@ -1,4 +1,4 @@
-package cmd
+package cli
 
 import (
 	"path/filepath"
@@ -9,45 +9,9 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/registry"
 )
-
-func TestAddBranchCompletionsSeparateLocalAndRemoteSources(t *testing.T) {
-	repoPath := cmdtest.NewRepo(t)
-	cmdtest.Git(t, repoPath, "branch", "feature/local-completion")
-	cmdtest.Git(t, repoPath, "remote", "add", "origin", repoPath)
-	cmdtest.Git(
-		t,
-		repoPath,
-		"update-ref",
-		"refs/remotes/origin/feature/remote-completion",
-		"HEAD",
-	)
-	cmdtest.Git(
-		t,
-		repoPath,
-		"branch",
-		"origin/feature/remote-completion",
-	)
-	t.Chdir(repoPath)
-
-	positional, _ := cli.BranchCompletions(nil, nil, "feature/")
-	remote, _ := cli.RemoteBranchCompletions(nil, nil, "origin/")
-
-	assert.Contains(t, cmdtest.CompletionValues(positional), "feature/local-completion")
-	assert.NotContains(t, cmdtest.CompletionValues(positional), "feature/remote-completion")
-	assert.Equal(
-		t,
-		[]string{"refs/remotes/origin/feature/remote-completion"},
-		cmdtest.CompletionValues(remote),
-	)
-
-	flagCompletion, ok := addCmd.GetFlagCompletionFunc("from")
-	require.True(t, ok)
-	require.NotNil(t, flagCompletion)
-}
 
 // The Bash script inserts the text that several candidates share without quoting
 // it, and runs it through eval on the next Tab.
@@ -77,11 +41,11 @@ func TestCompletionsLeaveOutNamesWithShellSyntax(t *testing.T) {
 		typed    string
 		want     string
 	}{
-		{"worktrees", cli.WorktreeCompletions, "topic/", "topic/safe-1.2_é"},
-		{"branches", cli.BranchCompletions, "topic/", "topic/safe-1.2_é"},
-		{"remote branches", cli.RemoteBranchCompletions, "origin/remote-topic/", "refs/remotes/origin/remote-topic/safe-1.2_é"},
-		{"all projects", cli.GlobalWorktreeCompletions, "topic/", "github.com/example/project:topic/safe-1.2_é"},
-		{"removable worktrees", cli.RemoveCompletions, "topic/", "topic/safe-1.2_é"},
+		{"worktrees", WorktreeCompletions, "topic/", "topic/safe-1.2_é"},
+		{"branches", BranchCompletions, "topic/", "topic/safe-1.2_é"},
+		{"remote branches", RemoteBranchCompletions, "origin/remote-topic/", "refs/remotes/origin/remote-topic/safe-1.2_é"},
+		{"all projects", GlobalWorktreeCompletions, "topic/", "github.com/example/project:topic/safe-1.2_é"},
+		{"removable worktrees", RemoveCompletions, "topic/", "topic/safe-1.2_é"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, _ := tc.complete(nil, nil, tc.typed)

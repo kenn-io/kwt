@@ -1,4 +1,4 @@
-package cmd
+package checkout
 
 import (
 	"bytes"
@@ -828,9 +828,12 @@ func TestAddTakeFlagRefusals(t *testing.T) {
 				t.Chdir(repo)
 			}
 			addCmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
-			t.Cleanup(func() { addCmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false }); rootCmd.SetArgs(nil) })
-			rootCmd.SetArgs(tc.args)
-			_, err := rootCmd.ExecuteC()
+			t.Cleanup(func() { addCmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false }) })
+			root := &cobra.Command{Use: "kwt", SilenceUsage: true}
+			root.AddCommand(addCmd)
+			t.Cleanup(func() { root.RemoveCommand(addCmd) })
+			root.SetArgs(tc.args)
+			_, err := root.ExecuteC()
 			require.ErrorContains(t, err, tc.want)
 		})
 	}

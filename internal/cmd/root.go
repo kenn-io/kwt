@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"go.kenn.io/kwt/internal/cmd/agents"
+	"go.kenn.io/kwt/internal/cmd/checkout"
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/cmd/dashboard"
@@ -149,6 +150,7 @@ func init() {
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
 	for _, commands := range [][]*cobra.Command{
 		agents.Commands(),
+		checkout.Commands(),
 		daemonctl.Commands(),
 		dashboard.Commands(),
 		hub.Commands(),

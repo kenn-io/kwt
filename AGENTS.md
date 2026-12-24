@@ -56,6 +56,18 @@ cleanup uses `context.WithoutCancel(t.Context())`.
 `lostcancel`. `.golangci.yml` is generated: edit `.golangci.overlay.yml` and run
 `make lint-config`.
 
+## Command packages
+
+`internal/cmd` holds the root command and the tests of the whole program. Put a
+command in the package of its domain under `internal/cmd/`, and return it from
+that package's `Commands`. Domain packages do not import each other; code that
+two of them need goes in `cli`, `safeguard`, `daemonctl`, `hub`, or the package
+that owns the concept.
+
+Tests that build `./cmd/kwt` or call `Execute` stay in `internal/cmd`. The test
+cache does not see what a nested `go build` reads, so elsewhere they can pass
+from the cache after the program changed.
+
 ## Worktree lifecycle
 
 CLI, TUI, and fleet creation use `internal/worktree.Manager.Create`, which
