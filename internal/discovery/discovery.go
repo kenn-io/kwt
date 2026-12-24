@@ -69,8 +69,8 @@ const (
 	// permission/I/O/timeout failures into Unreadable.
 	scanStrictAllowUnreadable
 	// scanReportMalformed is scanStrictAllowUnreadable, except that a folder
-	// below the base directory with a malformed .git file or a dangling .git
-	// symlink is a candidate, so the caller can report it.
+	// below the base directory whose .git is malformed, a link to a file, or not a
+	// file at all is a candidate, so the caller can report it.
 	scanReportMalformed
 	// scanStrictAll rejects every metadata, traversal, and unreadable error.
 	scanStrictAll
@@ -194,7 +194,7 @@ func ScanGlobalWorktreePathsContext(ctx context.Context, baseDir string) (Global
 }
 
 // ScanGlobalWorktreePathsForDoctor is ScanGlobalWorktreePathsContext, except that
-// it also returns folders whose .git file is malformed or a dangling symlink.
+// it also returns the folders below baseDir whose .git is unusable.
 func ScanGlobalWorktreePathsForDoctor(ctx context.Context, baseDir string) (GlobalPathScan, error) {
 	return scanGlobalWorktreePaths(ctx, baseDir, scanReportMalformed)
 }
@@ -319,8 +319,8 @@ func scanGlobalTreeBounded(
 			}
 			return dirScanResult{unreadable: &UnreadablePath{Path: dir, Reason: probe.UnreadableReason}}
 		}
-		malformed := probe.DanglingLink || probe.Exists && !probe.IsDir && probe.Target == ""
-		if mode == scanReportMalformed && probe.Err == nil && malformed && dir != baseDir {
+		malformed := probe.Err != nil || probe.DanglingLink || probe.Exists && !probe.IsDir && probe.Target == ""
+		if mode == scanReportMalformed && malformed && dir != baseDir {
 			return dirScanResult{candidate: &worktreeCandidate{path: dir}}
 		}
 		if probe.Err != nil {

@@ -238,7 +238,9 @@ func sameInventorySnapshot(left, right inventorySnapshot) bool {
 	return true
 }
 
-// Inspect lists registrations without initializing identity files.
+// Inspect lists registrations without initializing identity files. With an
+// IncompleteInventoryError it still returns every entry. DotGitTarget is empty in
+// the entries whose .git could not be read as a file.
 // Checkout probes run outside the repository mutation lock so an inaccessible
 // or hung checkout cannot block concurrent operations on healthy worktrees.
 func (r *Repository) Inspect(ctx context.Context) (Inventory, error) {
@@ -507,6 +509,7 @@ func assembleInventory(
 
 	inventory := Inventory{Entries: make([]Entry, 0, len(snap.raw)), Creating: snap.excluded}
 	hasUnreadable := false
+	var incomplete error
 
 	for _, entry := range snap.raw {
 		if entry.Bare {
@@ -529,8 +532,8 @@ func assembleInventory(
 		if excludedKey != "" && entryComparableKey == excludedKey {
 			continue
 		}
-		if probe.err != nil {
-			return inventory, &IncompleteInventoryError{
+		if probe.err != nil && incomplete == nil {
+			incomplete = &IncompleteInventoryError{
 				Path: entry.Path,
 				Err:  fmt.Errorf("inspect worktree backlink: %w", probe.err),
 			}
@@ -589,9 +592,9 @@ func assembleInventory(
 		}
 		inventory.Entries = append(inventory.Entries, e)
 	}
-	inventory.Complete = !hasUnreadable
+	inventory.Complete = !hasUnreadable && incomplete == nil
 	recordStaleContainers(inventory, probes)
-	return inventory, nil
+	return inventory, incomplete
 }
 
 // recordStaleContainers uses the same nesting test as rejectNestedWorktrees, so

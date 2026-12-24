@@ -464,7 +464,7 @@ func writeDoctorAction(
 	}
 }
 
-var doctorInlineCommand = regexp.MustCompile(`kwt doctor --fix|kwt doctor|kwt list|git worktree [a-z]+`)
+var doctorInlineCommand = regexp.MustCompile(`kwt doctor --fix|kwt doctor|kwt list|kwt projects add|git worktree [a-z]+`)
 
 // wrapDoctorAdvice breaks text only at spaces outside short commands.
 func wrapDoctorAdvice(text string, width int) []string {

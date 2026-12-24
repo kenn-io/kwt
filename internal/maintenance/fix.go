@@ -66,24 +66,20 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 		replaced := make(map[string]bool)
 		for _, finding := range repositoryReport.Findings {
 			key := pathKey(finding.Path)
+			repairBacklinksBlocked = repairBacklinksBlocked || blocksRepair(finding)
 			switch finding.Code {
 			case ReplacedWorktreeRegistration:
 				if finding.Fixable {
 					replaced[key] = true
-				} else {
-					repairBacklinksBlocked = true
 				}
 			case AmbiguousWorktreeBacklink:
 				blocked[key] = true
-				repairBacklinksBlocked = true
 			case RepositoryIdentityMismatch:
 				blocked[key] = true
 			case BrokenWorktreeBacklink:
 				if finding.Fixable {
 					repairBacklinks = true
 					structural[key] = finding.Code
-				} else {
-					repairBacklinksBlocked = true
 				}
 			case MissingWorktreeDirectory:
 				if finding.Fixable {
@@ -216,7 +212,7 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 					replacement.ExpiresAt = nil
 					if entry.Generation != "" {
 						current, err := scope.Inspect(ctx)
-						if err != nil {
+						if err != nil && !shared.IsIncompleteInventory(err) {
 							return fmt.Errorf("recheck replaced worktree %s: %w", entry.Path, err)
 						}
 						live, gone := worktreeAfter(current.Entries, entry.Path, entry.Generation)
@@ -289,6 +285,18 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 		}
 	}
 	return nil
+}
+
+// blocksRepair reports whether the finding rules out Git's repair. That command
+// rewrites every link in the repository that does not name its own record.
+func blocksRepair(finding Finding) bool {
+	switch finding.Code {
+	case AmbiguousWorktreeBacklink:
+		return true
+	case BrokenWorktreeBacklink, ReplacedWorktreeRegistration:
+		return !finding.Fixable
+	}
+	return false
 }
 
 // pruneReplacedRegistration removes the reviewed stale record unless it changed,
