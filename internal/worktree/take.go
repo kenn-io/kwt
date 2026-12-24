@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -538,6 +537,6 @@ func placeRestrictedFile(root *os.Root, src, rel string, mode os.FileMode) error
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(dst, content)
+	_, err = dst.ReadFrom(content)
 	return errors.Join(err, dst.Chmod(mode), dst.Close())
 }
