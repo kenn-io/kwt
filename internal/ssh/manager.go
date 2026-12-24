@@ -865,9 +865,6 @@ func (m *Manager) disconnectIdle(identity string, generation openssh.Generation)
 
 func (m *Manager) Close(ctx context.Context) error {
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		m.mu.Lock()
 		m.closed = true
 		if m.closeDone != nil {
@@ -883,6 +880,10 @@ func (m *Manager) Close(ctx context.Context) error {
 		if len(m.routes) == 0 && len(m.operations) == 0 && len(m.masterless) == 0 {
 			m.mu.Unlock()
 			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			m.mu.Unlock()
+			return err
 		}
 		done := make(chan struct{})
 		m.closeDone = done
@@ -924,7 +925,11 @@ func (m *Manager) Close(ctx context.Context) error {
 		for _, event := range events {
 			m.emit(event)
 		}
-		return closeErr
+		if closeErr != nil {
+			return closeErr
+		}
+		// An Acquire that was in progress may have left a master that it could
+		// not stop, so look again before reporting success.
 	}
 }
 

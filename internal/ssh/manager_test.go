@@ -387,6 +387,44 @@ func TestManagerCloseStopsOtherMastersWhileOneHangs(t *testing.T) {
 	})
 }
 
+func TestManagerCloseReportsMasterLeftByInterruptedAcquire(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		finishConnect := make(chan struct{})
+		persistent := &fakePersistentManager{
+			generation:    41,
+			connectWait:   finishConnect,
+			disconnectErr: errors.New("exit command failed"),
+		}
+		manager := NewManager(ManagerOptions{
+			Persistent: persistent,
+			Runner: func(LeaseRequest, ResolvedTarget) (openssh.RunSSH, error) {
+				return func(context.Context, []string) (int, error) { return 0, nil }, nil
+			},
+		})
+		snapshot := directSnapshot("interrupted")
+		acquired := make(chan error, 1)
+		go func() {
+			_, err := manager.Acquire(
+				t.Context(), LeaseRequest{Snapshot: snapshot},
+				func(context.Context) (RouteSnapshot, error) { return snapshot, nil },
+			)
+			acquired <- err
+		}()
+		synctest.Wait()
+		closed := make(chan error, 1)
+		go func() { closed <- manager.Close(t.Context()) }()
+		synctest.Wait()
+
+		// Acquire now connects, finds the manager closed, and cannot stop the
+		// master it just started.
+		close(finishConnect)
+		require.Error(t, <-acquired)
+		assert.True(t, service.IsCode(<-closed, service.SSHCleanupFailed))
+		_, _, _, disconnects := persistent.counts()
+		assert.Equal(t, 2, disconnects, "Close tries the master once more")
+	})
+}
+
 func TestManagerIdleCleanupWaitsForDownstreamProxyTeardown(t *testing.T) {
 	disconnectStarted := make(chan struct{})
 	allowDisconnect := make(chan struct{})

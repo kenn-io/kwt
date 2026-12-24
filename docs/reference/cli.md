@@ -499,11 +499,11 @@ replacement reports its active lease count, waits through
 `daemon.replacement_grace`, then invalidates remaining leases and terminates
 their verified masters; a successor never adopts them as live connections.
 
-When the daemon stops, it asks all of its masters to exit at the same time. It
-then kills any master that does not react, which it finds by the private control
-path in the command line of the process. A daemon that was itself killed cannot
-do this: its masters end `ssh.idle_timeout` after their last session, or after
-one minute if that setting is shorter.
+When the daemon stops, it asks all of its masters to exit at the same time and
+gives them up to five seconds in total. A master that does not react stays, and
+the daemon log records the failure. The masters of a daemon that was itself
+killed stay too. Such masters end `ssh.idle_timeout` after their last session,
+or after one minute if that setting is shorter.
 
 ## Short-lived SSH commands and copies
 

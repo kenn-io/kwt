@@ -13,10 +13,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 )
 
-const (
-	minimumCrashPersistenceTimeout = time.Minute
-	controlDirectoryName           = "c"
-)
+const minimumCrashPersistenceTimeout = time.Minute
 
 type PublicServiceOptions struct {
 	Home           string
@@ -187,7 +184,7 @@ func (s *PublicService) initializeManager(idleTimeout time.Duration) error {
 	if err != nil {
 		return connectionFailed(err)
 	}
-	controlDirectory := filepath.Join(managerDirectory, controlDirectoryName)
+	controlDirectory := filepath.Join(managerDirectory, "c")
 	privateDirectory := filepath.Join(managerDirectory, "p")
 	connectionOptions := openssh.DefaultConnectionOptions()
 	connectionOptions.AllowInteraction = true
@@ -225,23 +222,7 @@ func (s *PublicService) Close(ctx context.Context) error {
 		return nil
 	}
 	if err := manager.Close(ctx); err != nil {
-		if managerDirectory == "" {
-			return err
-		}
-		// Nothing manages these masters after this process ends, so stop those
-		// that did not exit when asked, even when ctx has already ended.
-		killCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), masterKillTimeout)
-		defer cancel()
-		if killErr := killMasters(
-			killCtx, filepath.Join(managerDirectory, controlDirectoryName),
-		); killErr != nil {
-			return errors.Join(err, killErr)
-		}
-		// Closing again releases the routes of the killed masters, and still
-		// reports anything else that failed.
-		if err := manager.Close(killCtx); err != nil {
-			return err
-		}
+		return err
 	}
 	if managerDirectory == "" {
 		return nil
