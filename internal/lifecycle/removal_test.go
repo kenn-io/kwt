@@ -1098,40 +1098,56 @@ func TestRemovalServiceResumesSessionWhenCheckoutChangesDuringQuiesce(t *testing
 }
 
 func TestRemovalServiceRejectsActiveCreation(t *testing.T) {
-	repositoryPath, worktreePath := removalRepository(t, "creating")
-	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	require.NoError(t, err)
-	home := t.TempDir()
-	reg, err := registry.NewAt(home)
-	require.NoError(t, err)
-	require.NoError(t, reg.Register(&registry.WorktreeEntry{
-		Repository: "example/widget", Branch: "creating", Path: worktreePath,
-		Generation: generation, CreationToken: "creating",
-	}))
-	release, acquired, err := reg.AcquireCreation(worktreePath)
-	require.NoError(t, err)
-	require.True(t, acquired)
-	t.Cleanup(func() { require.NoError(t, release()) })
+	for _, name := range []string{"KWT_HOME", "default home"} {
+		t.Run(name, func(t *testing.T) {
+			repositoryPath, worktreePath := removalRepository(t, "creating")
+			generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
+			userHome := t.TempDir()
+			t.Setenv("HOME", userHome)
+			t.Setenv("USERPROFILE", userHome)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(userHome, "platform"))
+			t.Setenv("AppData", filepath.Join(userHome, "platform"))
+			home := filepath.Join(userHome, ".config", "kwt")
+			t.Setenv("KWT_HOME", "")
+			if name == "KWT_HOME" {
+				home = t.TempDir()
+				t.Setenv("KWT_HOME", home)
+			}
+			reg, err := registry.New() // as kwt add opens it
+			require.NoError(t, err)
+			require.NoError(t, reg.Register(&registry.WorktreeEntry{
+				Repository: "example/widget", Branch: "creating", Path: worktreePath,
+				Generation: generation, CreationToken: "creating",
+			}))
+			release, acquired, err := reg.AcquireCreation(worktreePath)
+			require.NoError(t, err)
+			require.True(t, acquired)
+			t.Cleanup(func() { require.NoError(t, release()) })
+			expansion := testExpansion(t)
+			t.Setenv("KWT_HOME", home) // as the daemon runs
 
-	result, err := newFixtureRemovalService(RemovalServiceOptions{Home: home}).Remove(
-		t.Context(),
-		RemovalRequest{
-			RepositoryPath: repositoryPath,
-			Path:           worktreePath, ExpectedGeneration: generation,
-		},
-	)
+			result, err := newFixtureRemovalService(RemovalServiceOptions{Home: home}).Remove(
+				t.Context(),
+				RemovalRequest{
+					RepositoryPath: repositoryPath,
+					Path:           worktreePath, ExpectedGeneration: generation,
+					Expansion: expansion,
+				},
+			)
 
-	require.Error(t, err)
-	var typed *service.Error
-	require.ErrorAs(t, err, &typed)
-	assert.Equal(t, service.Conflict, typed.Code)
-	assert.True(t, typed.Retryable)
-	assert.False(t, result.WorktreeRemoved)
-	assert.DirExists(t, worktreePath)
-	reloaded, reloadErr := registry.NewAt(home)
-	require.NoError(t, reloadErr)
-	_, registered := reloaded.Get(worktreePath)
-	assert.True(t, registered)
+			require.Error(t, err)
+			var typed *service.Error
+			require.ErrorAs(t, err, &typed)
+			assert.Equal(t, service.Conflict, typed.Code)
+			assert.True(t, typed.Retryable)
+			assert.False(t, result.WorktreeRemoved)
+			assert.DirExists(t, worktreePath)
+			matches, err := reg.EntryMatches(worktreePath, reg.List()[0])
+			require.NoError(t, err)
+			assert.True(t, matches)
+		})
+	}
 }
 
 func TestRemovalServiceRejectsProcessWithWorkingDirectoryInsideWorktree(t *testing.T) {
