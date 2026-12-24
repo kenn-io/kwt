@@ -76,7 +76,7 @@ func runTmuxAttach(cmd *cobra.Command, args []string) error {
 		// No pattern provided or interactive mode - use fuzzy finder
 		sessionToAttach, err = selectSessionWithFinder(sessions, cfg)
 		if err != nil {
-			return fmt.Errorf("session selection cancelled: %w", err)
+			return err
 		}
 	} else {
 		// Pattern provided - find matching sessions
@@ -91,7 +91,7 @@ func runTmuxAttach(cmd *cobra.Command, args []string) error {
 			// Multiple matches - use fuzzy finder
 			sessionToAttach, err = selectSessionWithFinder(matches, cfg)
 			if err != nil {
-				return fmt.Errorf("session selection cancelled: %w", err)
+				return err
 			}
 		}
 	}
@@ -145,5 +145,9 @@ func createSessionFinder(cfg *models.Config) *finder.Finder {
 }
 
 func selectSessionWithFinder(sessions []*tmux.Session, cfg *models.Config) (*tmux.Session, error) {
-	return createSessionFinder(cfg).SelectSession(sessions)
+	selected, err := createSessionFinder(cfg).SelectSession(sessions)
+	if err != nil {
+		return nil, sessionPickerError(err, sessions)
+	}
+	return selected, nil
 }

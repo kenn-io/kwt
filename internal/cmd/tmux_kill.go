@@ -77,7 +77,7 @@ func runTmuxKill(cmd *cobra.Command, args []string) error {
 		// Interactive selection using fuzzy finder
 		selected, err := selectSessionsToKillWithFinder(sessions, cfg)
 		if err != nil {
-			return fmt.Errorf("session selection cancelled: %w", err)
+			return err
 		}
 		sessionsToKill = selected
 	default:
@@ -92,7 +92,7 @@ func runTmuxKill(cmd *cobra.Command, args []string) error {
 			// Multiple matches - use fuzzy finder
 			selected, err := selectSessionsToKillWithFinder(matches, cfg)
 			if err != nil {
-				return fmt.Errorf("session selection cancelled: %w", err)
+				return err
 			}
 			sessionsToKill = selected
 		}
@@ -116,7 +116,11 @@ func runTmuxKill(cmd *cobra.Command, args []string) error {
 }
 
 func selectSessionsToKillWithFinder(sessions []*tmux.Session, cfg *models.Config) ([]*tmux.Session, error) {
-	return createSessionFinder(cfg).SelectMultipleSessions(sessions)
+	selected, err := createSessionFinder(cfg).SelectMultipleSessions(sessions)
+	if err != nil {
+		return nil, sessionPickerError(err, sessions)
+	}
+	return selected, nil
 }
 
 func confirmKillSessions(sessions []*tmux.Session) bool {
