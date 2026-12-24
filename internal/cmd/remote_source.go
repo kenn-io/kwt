@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kwt/internal/git"
@@ -39,20 +40,15 @@ func rejectUnreviewedTake(ctx context.Context, g *git.Git) error {
 	if err != nil {
 		return fmt.Errorf("check whether %s was reviewed: %w", path, err)
 	}
+	// A moved checkout keeps its generation. The record at its old path can stay
+	// unreviewed after the checkout was opened at the new one.
 	if entry, ok := reg.Get(path); ok && generation != "" && entry.Generation == generation && !entry.UnreviewedRemoteSource {
 		return nil
 	}
-	for _, entry := range reg.List() {
-		// A moved checkout keeps its generation, but its record stays at the old
-		// path. So a record of another generation says nothing about this checkout.
-		sameCheckout := generation != "" && entry.Generation == generation
-		unknown := (generation == "" || entry.Generation == "") && registry.PathKey(entry.Path) == registry.PathKey(path)
-		if !entry.UnreviewedRemoteSource || !sameCheckout && !unknown {
-			continue
-		}
-		if entry.Generation == "" {
-			return fmt.Errorf("--take would run setup commands and layouts on code you have not reviewed; review %s, run kwt doctor --fix to complete its record, run kwt open there, then retry", path)
-		}
+	unreviewed := reg.IsUnreviewedRemoteSource(path) || slices.ContainsFunc(reg.List(), func(entry *registry.WorktreeEntry) bool {
+		return entry.UnreviewedRemoteSource && generation != "" && entry.Generation == generation
+	})
+	if unreviewed {
 		return fmt.Errorf("--take would run setup commands and layouts on code you have not reviewed; review %s, run kwt open there, then retry", path)
 	}
 	return nil
@@ -67,6 +63,9 @@ func recordOpenedWorktree(ctx context.Context, path, generation string) error {
 	if err != nil {
 		return fmt.Errorf("workspace opened, but review could not be recorded: %w", err)
 	}
+	if branch == "" {
+		return nil
+	}
 	reg, err := newRemoteSourceRegistry()
 	if err != nil {
 		return fmt.Errorf("workspace opened, but review could not be recorded: %w", err)
@@ -77,13 +76,8 @@ func recordOpenedWorktree(ctx context.Context, path, generation string) error {
 		if entry.Generation != generation {
 			return nil
 		}
-		if branch == "" && !entry.UnreviewedRemoteSource {
-			return nil
-		}
 		replacement = *entry
 	}
-	// A detached checkout is recorded without a branch, so its review does not
-	// let exec --on run on a branch checked out there later.
 	replacement.Branch = branch
 	replacement.UnreviewedRemoteSource = false
 	if replacement.Repository == "" {
