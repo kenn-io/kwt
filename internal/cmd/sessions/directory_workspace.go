@@ -1,4 +1,4 @@
-package cmd
+package sessions
 
 import (
 	"go.kenn.io/kwt/internal/utils"

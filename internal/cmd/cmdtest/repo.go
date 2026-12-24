@@ -1,7 +1,6 @@
 package cmdtest
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -157,6 +156,3 @@ func GitWithoutConfig(t *testing.T, dir string, args ...string) {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "git %v in %s: %s", args, dir, string(out))
 }
-
-// AllowProcesses is a removal process guard that finds nothing running.
-func AllowProcesses(context.Context, string) error { return nil }

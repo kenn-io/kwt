@@ -784,7 +784,7 @@ func resetPruneCommandFlags(t *testing.T) {
 	pruneForce = false
 	pruneJSON = false
 	requireMaintenanceGitVersion = func() error { return nil }
-	checkPruneProcesses = cmdtest.AllowProcesses
+	checkPruneProcesses = cmdtest.AllowRemovalProcesses
 }
 
 func registerExpiredWorktree(t *testing.T, path string, generation string) {
