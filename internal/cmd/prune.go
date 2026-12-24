@@ -9,6 +9,8 @@ import (
 	"sort"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/hub"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
@@ -79,7 +81,7 @@ policies require Git 2.31 or newer.`,
 	PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 		// Prune operates across the global worktree fleet. Repository-local
 		// configuration from the caller's cwd must not redirect that scope.
-		if err := requireConfigInitialization(); err != nil {
+		if err := cli.RequireConfig(); err != nil {
 			return writeMaintenanceError(
 				cmd, "prune", "initialization_failed", err.Error(), 2, pruneJSON,
 			)
@@ -299,8 +301,8 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 		)
 	}
 	if removedWorktrees > 0 {
-		if cfg, err := loadFleetConfig(); err == nil {
-			publishFleetBestEffortForCommand(cmd, cfg)
+		if cfg, err := hub.LoadConfig(); err == nil {
+			hub.PublishForCommand(cmd, cfg)
 		}
 	}
 	if exitCode := report.ExitCode(); exitCode != 0 {

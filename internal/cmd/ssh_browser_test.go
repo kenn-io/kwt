@@ -8,7 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
 	"go.kenn.io/kwt/service"
 )
@@ -41,7 +42,7 @@ func TestSSHBrowserPrompt(t *testing.T) {
 				}
 				return nil
 			}
-			acquireSSHLeaseThroughDaemon = func(ctx context.Context, _ kwt.SSHLeaseRequest, callbacks kwtdaemon.OperationCallbacks) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+			acquireSSHLeaseThroughDaemon = func(ctx context.Context, _ kwt.SSHLeaseRequest, callbacks kwtdaemon.OperationCallbacks) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 				p := service.OperationPrompt{ID: "browser", Kind: "ssh_browser_authentication", Message: "To authenticate, visit: https://login.tailscale.com/a/example", Details: map[string]any{"authentication_url": "https://login.tailscale.com/a/example"}}
 				require.NoError(t, callbacks.Event(service.OperationEvent{Kind: service.OperationEventPrompt, Prompt: &p}))
 				answer, err := callbacks.Prompt(ctx, p)
@@ -80,7 +81,7 @@ func TestShortSSHLeaseDeclinesPromptsWithoutTerminal(t *testing.T) {
 	resolveSSHThroughDaemon = func(context.Context, kwt.SSHResolveRequest) (kwt.SSHRouteSnapshot, error) {
 		return kwt.SSHRouteSnapshot{}, nil
 	}
-	acquireSSHLeaseThroughDaemon = func(ctx context.Context, _ kwt.SSHLeaseRequest, callbacks kwtdaemon.OperationCallbacks) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+	acquireSSHLeaseThroughDaemon = func(ctx context.Context, _ kwt.SSHLeaseRequest, callbacks kwtdaemon.OperationCallbacks) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		browser := service.OperationPrompt{Kind: "ssh_browser_authentication", Message: "To authenticate, visit: https://login.tailscale.com/a/example", Details: map[string]any{"authentication_url": "https://login.tailscale.com/a/example"}}
 		_, err := callbacks.Prompt(ctx, browser)
 		require.NoError(t, err)

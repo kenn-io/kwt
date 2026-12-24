@@ -9,6 +9,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
+	"go.kenn.io/kwt/internal/cmd/hub"
+	"go.kenn.io/kwt/internal/cmd/hub/hubtest"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/ui"
 	"go.kenn.io/kwt/internal/worktree"
@@ -48,7 +51,7 @@ func TestCollectWorktreeStatusesLocalUsesCanonicalLocalRepository(t *testing.T) 
 	require.NoError(t, cmdStatusTestGit(t, repoDir, "config", "user.name", "Test User"))
 	require.NoError(t, cmdStatusTestGit(t, repoDir, "config", "user.email", "test@example.com"))
 	require.NoError(t, cmdStatusTestGit(t, repoDir, "commit", "--allow-empty", "-m", "initial"))
-	changeDir(t, repoDir)
+	cmdtest.ChangeDir(t, repoDir)
 
 	want, err := worktree.RepositoryInfoFromLocalPath(repoDir)
 	require.NoError(t, err)
@@ -71,7 +74,7 @@ func TestCollectWorktreeStatusesReturnsPerWorktreeFailure(t *testing.T) {
 	linked := filepath.Join(t.TempDir(), "broken-linked-worktree")
 	require.NoError(t, cmdStatusTestGit(t, repoDir, "worktree", "add", "-b", "topic", linked))
 	require.NoError(t, os.Remove(filepath.Join(linked, ".git")))
-	changeDir(t, repoDir)
+	cmdtest.ChangeDir(t, repoDir)
 	resetStatusTestFlags(t)
 
 	statuses, err := collectWorktreeStatuses(t.Context(), &models.Config{}, ui.New(&models.UIConfig{}))
@@ -101,9 +104,9 @@ func TestCollectWorktreeStatusesReturnsPerWorktreeFailure(t *testing.T) {
 }
 
 func TestImportedWorktreeReceivesAutomaticStatusAndFleetInspection(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	resetStatusTestFlags(t)
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	repoDir := t.TempDir()
@@ -122,7 +125,7 @@ func TestImportedWorktreeReceivesAutomaticStatusAndFleetInspection(t *testing.T)
 		[]byte("# changed\n"),
 		0644,
 	))
-	builder := newFleetManifestBuilder()
+	builder := hub.NewManifestBuilder()
 	reg, err := registry.New()
 	require.NoError(t, err)
 	require.NoError(t, reg.Register(&registry.WorktreeEntry{

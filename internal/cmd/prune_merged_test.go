@@ -19,6 +19,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	managed "go.kenn.io/kit/git/managed"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
+	"go.kenn.io/kwt/internal/cmd/hub"
+	"go.kenn.io/kwt/internal/cmd/hub/hubtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/prunepolicy"
@@ -200,11 +204,11 @@ func TestPruneMergedDryRunRefusesUnreachableConfiguredCore(t *testing.T) {
 			setPruneMergedProvider(providerForCommandCandidates(candidate))
 			inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return dirty, nil }
 			validatePruneMergedWorktree = func(context.Context, pruneMergedCandidate) error { return nil }
-			cmd, stdout, stderr := fleetTestCommand()
+			cmd, stdout, stderr := cmdtest.NewCommand()
 
 			err := runPrune(cmd, nil)
 
-			assertExitCode(t, err, 1)
+			cmdtest.AssertExitCode(t, err, 1)
 			var report prunepolicy.Report
 			require.NoError(t, json.Unmarshal(stdout.Bytes(), &report), "stdout=%s stderr=%s", stdout.String(), stderr.String())
 			require.Len(t, report.Outcomes, 1)
@@ -265,8 +269,8 @@ func TestPruneMergedDryRunAndJSONDoNotMutateOrPublish(t *testing.T) {
 		func(pruneMergedCandidate) error { removed++; return nil },
 	)
 	publications := 0
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { publications++ }
-	cmd, stdout, stderr := fleetTestCommand()
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) { publications++ }
+	cmd, stdout, stderr := cmdtest.NewCommand()
 
 	err := runPrune(cmd, nil)
 
@@ -290,7 +294,7 @@ func TestPruneMergedDirtyDryRunWouldRequireConfirmation(t *testing.T) {
 	setPruneMergedInventory(candidate)
 	setPruneMergedProvider(providerForCommandCandidates(candidate))
 	inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return true, nil }
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 
 	err := runPruneMerged(cmd, nil)
 
@@ -308,11 +312,11 @@ func TestPruneMergedDirtyNonInteractiveRequiresConfirmation(t *testing.T) {
 	setPruneMergedInventory(candidate)
 	setPruneMergedProvider(providerForCommandCandidates(candidate))
 	inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return true, nil }
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 
 	err := runPruneMerged(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	var report prunepolicy.Report
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
 	assert.Equal(t, prunepolicy.ConfirmationRequired, report.Outcomes[0].Reason)
@@ -322,9 +326,9 @@ func TestPruneMergedDirtyReportsNestedWorktreeWithoutAsking(t *testing.T) {
 	for _, terminal := range []bool{true, false} {
 		t.Run(fmt.Sprintf("terminal=%t", terminal), func(t *testing.T) {
 			resetPruneMergedCommand(t)
-			oldTerminal := stdinIsTerminal
-			stdinIsTerminal = func() bool { return terminal }
-			t.Cleanup(func() { stdinIsTerminal = oldTerminal })
+			oldTerminal := cli.StdinIsTerminal
+			cli.StdinIsTerminal = func() bool { return terminal }
+			t.Cleanup(func() { cli.StdinIsTerminal = oldTerminal })
 			candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
 			setPruneMergedInventory(candidate)
 			setPruneMergedProvider(providerForCommandCandidates(candidate))
@@ -336,9 +340,9 @@ func TestPruneMergedDirtyReportsNestedWorktreeWithoutAsking(t *testing.T) {
 				t.Error("a removal that cannot happen must not ask for confirmation")
 				return false, nil
 			}
-			cmd, stdout, _ := fleetTestCommand()
+			cmd, stdout, _ := cmdtest.NewCommand()
 
-			assertExitCode(t, runPruneMerged(cmd, nil), 1)
+			cmdtest.AssertExitCode(t, runPruneMerged(cmd, nil), 1)
 			assert.Contains(t, stdout.String(), string(prunepolicy.NestedWorktree))
 		})
 	}
@@ -346,9 +350,9 @@ func TestPruneMergedDirtyReportsNestedWorktreeWithoutAsking(t *testing.T) {
 
 func TestPruneMergedDirtyPromptRechecksAndForcesOnlyAfterYes(t *testing.T) {
 	resetPruneMergedCommand(t)
-	oldTerminal := stdinIsTerminal
-	stdinIsTerminal = func() bool { return true }
-	t.Cleanup(func() { stdinIsTerminal = oldTerminal })
+	oldTerminal := cli.StdinIsTerminal
+	cli.StdinIsTerminal = func() bool { return true }
+	t.Cleanup(func() { cli.StdinIsTerminal = oldTerminal })
 	candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
 	setPruneMergedInventory(candidate)
 	setPruneMergedProvider(providerForCommandCandidates(candidate))
@@ -373,7 +377,7 @@ func TestPruneMergedDirtyPromptRechecksAndForcesOnlyAfterYes(t *testing.T) {
 			return shared.RemovalResult{RemoveWorktreeResult: managed.RemoveWorktreeResult{RegistrationRemoved: true, CheckoutRemoved: true}}, nil
 		})
 	}
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 
 	require.NoError(t, runPruneMerged(cmd, nil))
 	assert.Equal(t, 2, inspections, "classify after proof, then refresh before prompt")
@@ -382,7 +386,7 @@ func TestPruneMergedDirtyPromptRechecksAndForcesOnlyAfterYes(t *testing.T) {
 
 func TestPruneMergedDirtyPromptEscapesTerminalControlsInPath(t *testing.T) {
 	candidate := commandMergedCandidate("/worktrees/topic\u009b2Jforged", commandMergedHead)
-	cmd, _, stderr := fleetTestCommand()
+	cmd, _, stderr := cmdtest.NewCommand()
 	cmd.SetIn(strings.NewReader("n\n"))
 
 	confirmed, err := defaultConfirmPruneMergedDirty(cmd, candidate)
@@ -395,9 +399,9 @@ func TestPruneMergedDirtyPromptEscapesTerminalControlsInPath(t *testing.T) {
 
 func TestPruneMergedDirtyDeclineContinuesSuccessfully(t *testing.T) {
 	resetPruneMergedCommand(t)
-	oldTerminal := stdinIsTerminal
-	stdinIsTerminal = func() bool { return true }
-	t.Cleanup(func() { stdinIsTerminal = oldTerminal })
+	oldTerminal := cli.StdinIsTerminal
+	cli.StdinIsTerminal = func() bool { return true }
+	t.Cleanup(func() { cli.StdinIsTerminal = oldTerminal })
 	candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
 	setPruneMergedInventory(candidate)
 	setPruneMergedProvider(providerForCommandCandidates(candidate))
@@ -413,7 +417,7 @@ func TestPruneMergedDirtyDeclineContinuesSuccessfully(t *testing.T) {
 		removals++
 		return true, nil
 	}
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 
 	err := runPruneMerged(cmd, nil)
 
@@ -424,9 +428,9 @@ func TestPruneMergedDirtyDeclineContinuesSuccessfully(t *testing.T) {
 
 func TestPruneMergedDirtyPromptTimeCleanUsesNonForcedRemoval(t *testing.T) {
 	resetPruneMergedCommand(t)
-	oldTerminal := stdinIsTerminal
-	stdinIsTerminal = func() bool { return true }
-	t.Cleanup(func() { stdinIsTerminal = oldTerminal })
+	oldTerminal := cli.StdinIsTerminal
+	cli.StdinIsTerminal = func() bool { return true }
+	t.Cleanup(func() { cli.StdinIsTerminal = oldTerminal })
 	candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
 	setPruneMergedInventory(candidate)
 	setPruneMergedProvider(providerForCommandCandidates(candidate))
@@ -448,7 +452,7 @@ func TestPruneMergedDirtyPromptTimeCleanUsesNonForcedRemoval(t *testing.T) {
 			return shared.RemovalResult{RemoveWorktreeResult: managed.RemoveWorktreeResult{RegistrationRemoved: true, CheckoutRemoved: true}}, nil
 		})
 	}
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 
 	require.NoError(t, runPruneMerged(cmd, nil))
 	require.Equal(t, 1, removals, "the candidate clean at prompt time must still be removed")
@@ -457,9 +461,9 @@ func TestPruneMergedDirtyPromptTimeCleanUsesNonForcedRemoval(t *testing.T) {
 
 func TestPruneMergedDirtyPromptInspectionFailureStopsCandidate(t *testing.T) {
 	resetPruneMergedCommand(t)
-	oldTerminal := stdinIsTerminal
-	stdinIsTerminal = func() bool { return true }
-	t.Cleanup(func() { stdinIsTerminal = oldTerminal })
+	oldTerminal := cli.StdinIsTerminal
+	cli.StdinIsTerminal = func() bool { return true }
+	t.Cleanup(func() { cli.StdinIsTerminal = oldTerminal })
 	candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
 	setPruneMergedInventory(candidate)
 	setPruneMergedProvider(providerForCommandCandidates(candidate))
@@ -471,19 +475,19 @@ func TestPruneMergedDirtyPromptInspectionFailureStopsCandidate(t *testing.T) {
 		}
 		return true, nil
 	}
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 
 	err := runPruneMerged(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	assert.Contains(t, stdout.String(), string(prunepolicy.PathUnavailable))
 }
 
 func TestPruneMergedIgnoredOnlyWorktreeIsDirty(t *testing.T) {
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("build/\n"), 0o644))
-	runTUITestGit(t, repo, "add", ".gitignore")
-	runTUITestGit(t, repo, "commit", "-m", "ignore build output")
+	cmdtest.Git(t, repo, "add", ".gitignore")
+	cmdtest.Git(t, repo, "commit", "-m", "ignore build output")
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, "build"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "build", "output"), []byte("artifact"), 0o644))
 
@@ -497,7 +501,7 @@ func TestPruneMergedIgnoredOnlyWorktreeIsDirty(t *testing.T) {
 }
 
 func TestRenderPruneReportGroupsRepeatedOutcomes(t *testing.T) {
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 	report := prunepolicy.Report{Policy: "merged", Outcomes: []prunepolicy.Outcome{
 		{Path: "/work/one", Reason: prunepolicy.ConfirmationRequired, Message: "confirmation required", Remediation: "Run interactively."},
 		{Path: "/work/two", Reason: prunepolicy.ConfirmationRequired, Message: "confirmation required", Remediation: "Run interactively."},
@@ -522,7 +526,7 @@ func TestPruneMergedJSONKeepsProgressOffStdout(t *testing.T) {
 	setPruneMergedInventory(candidate)
 	setPruneMergedProvider(providerForCommandCandidates(candidate))
 	inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return false, nil }
-	cmd, stdout, stderr := fleetTestCommand()
+	cmd, stdout, stderr := cmdtest.NewCommand()
 
 	_ = runPruneMerged(cmd, nil)
 
@@ -545,11 +549,11 @@ func TestPruneMergedDryRunMapsRevalidationChanges(t *testing.T) {
 	removePruneMergedWorktree = fakePruneMergedRemoval(
 		func(pruneMergedCandidate) error { removed++; return nil },
 	)
-	cmd, stdout, stderr := fleetTestCommand()
+	cmd, stdout, stderr := cmdtest.NewCommand()
 
 	err := runPrune(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	var report prunepolicy.Report
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
 	require.Len(t, report.Outcomes, 1)
@@ -572,12 +576,12 @@ func TestPruneMergedDoesNotRemoveWhileCandidateCreationIsActive(t *testing.T) {
 		removed++
 		return nil
 	})
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 	cmd.SetContext(t.Context())
 
 	err := runPrune(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	assert.Contains(t, stdout.String(), "creation")
 	assert.Equal(t, 1, reg.creationCalls)
 	assert.Zero(t, removed)
@@ -602,11 +606,11 @@ func TestPruneMergedDoesNotRemoveWhenRegistryOwnershipAppearsAfterSnapshot(
 		removed++
 		return nil
 	})
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 
 	err := runPrune(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	assert.Contains(t, stdout.String(), "ownership")
 	assert.Zero(t, removed)
 }
@@ -615,19 +619,19 @@ func TestPruneMergedDoesNotRemoveWhenExpirationAppearsBeforeGitLock(t *testing.T
 	resetPruneMergedCommand(t)
 	t.Setenv("KWT_HOME", t.TempDir())
 	pruneJSON = true
-	repositoryRoot := newTUITestRepo(t)
-	runTUITestGit(t, repositoryRoot, "remote", "add", "origin", "https://github.com/acme/widget.git")
-	runTUITestGit(t, repositoryRoot, "remote", "add", "source", "https://github.com/octocat/widget.git")
+	repositoryRoot := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "source", "https://github.com/octocat/widget.git")
 	branch := "feature/concurrent-expiration"
 	worktreePath := filepath.Join(t.TempDir(), "concurrent-expiration")
-	runTUITestGit(t, repositoryRoot, "branch", branch)
-	runTUITestGit(t, repositoryRoot, "config", "branch."+branch+".remote", "source")
-	runTUITestGit(t, repositoryRoot, "config", "branch."+branch+".merge", "refs/heads/topic")
-	runTUITestGit(t, repositoryRoot, "worktree", "add", worktreePath, branch)
+	cmdtest.Git(t, repositoryRoot, "branch", branch)
+	cmdtest.Git(t, repositoryRoot, "config", "branch."+branch+".remote", "source")
+	cmdtest.Git(t, repositoryRoot, "config", "branch."+branch+".merge", "refs/heads/topic")
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
 	g := git.New(repositoryRoot)
-	generation, err := openSharedWorktrees(t, g).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	generation, err := cmdtest.OpenWorktrees(t, g).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
-	head := strings.TrimSpace(runTUITestGitOutput(t, worktreePath, "rev-parse", "HEAD"))
+	head := strings.TrimSpace(cmdtest.GitOutput(t, worktreePath, "rev-parse", "HEAD"))
 	candidate := commandMergedCandidate(worktreePath, head)
 	candidate.RepositoryRoot = repositoryRoot
 	candidate.Policy.Branch = branch
@@ -648,7 +652,7 @@ func TestPruneMergedDoesNotRemoveWhenExpirationAppearsBeforeGitLock(t *testing.T
 	gitLocked := make(chan struct{})
 	expirationDone := make(chan error, 1)
 	go func() {
-		expirationDone <- openSharedWorktrees(t, g).WithIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Value: generation}, func(*shared.Scope) error {
+		expirationDone <- cmdtest.OpenWorktrees(t, g).WithIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Value: generation}, func(*shared.Scope) error {
 			close(gitLocked)
 			<-registryChecked
 			expiresAt := time.Now().Add(time.Hour)
@@ -669,12 +673,12 @@ func TestPruneMergedDoesNotRemoveWhenExpirationAppearsBeforeGitLock(t *testing.T
 		})
 	}()
 	<-gitLocked
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 
 	err = runPrune(cmd, nil)
 
 	require.NoError(t, <-expirationDone)
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	assert.Contains(t, stdout.String(), "ownership")
 	assert.DirExists(t, worktreePath)
 	_, registered := realRegistry.Get(worktreePath)
@@ -702,11 +706,11 @@ func TestPruneMergedDoesNotRemoveWhenProvenanceAppearsAfterSnapshot(t *testing.T
 		removed++
 		return nil
 	})
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 
 	err := runPrune(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	assert.Contains(t, stdout.String(), "ownership")
 	assert.Equal(t, 2, store.viewCalls)
 	assert.Zero(t, removed)
@@ -724,12 +728,12 @@ func TestPruneMergedCleansOwnershipAfterRemovalWhenGuardReleaseFails(t *testing.
 	}
 	openPruneMergedRegistry = func() (pruneMergedRegistry, error) { return reg, nil }
 	publications := 0
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { publications++ }
-	cmd, stdout, _ := fleetTestCommand()
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) { publications++ }
+	cmd, stdout, _ := cmdtest.NewCommand()
 
 	err := runPrune(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	var report prunepolicy.Report
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
 	require.Len(t, report.Outcomes, 1)
@@ -742,18 +746,18 @@ func TestPruneMergedCleansOwnershipAfterRemovalWhenGuardReleaseFails(t *testing.
 
 func TestPruneMergedRemovesWorktreePreservesBranchAndPublishesOnce(t *testing.T) {
 	resetPruneMergedCommand(t)
-	repositoryRoot := newTUITestRepo(t)
-	runTUITestGit(t, repositoryRoot, "remote", "add", "origin", "https://github.com/acme/widget.git")
-	runTUITestGit(t, repositoryRoot, "remote", "add", "source", "https://github.com/octocat/widget.git")
+	repositoryRoot := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "source", "https://github.com/octocat/widget.git")
 	branch := "feature/merged-real"
 	worktreePath := filepath.Join(t.TempDir(), "merged-real")
-	runTUITestGit(t, repositoryRoot, "branch", branch)
-	runTUITestGit(t, repositoryRoot, "config", "branch."+branch+".remote", "source")
-	runTUITestGit(t, repositoryRoot, "config", "branch."+branch+".merge", "refs/heads/topic")
-	runTUITestGit(t, repositoryRoot, "worktree", "add", worktreePath, branch)
-	generation, err := openSharedWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	cmdtest.Git(t, repositoryRoot, "branch", branch)
+	cmdtest.Git(t, repositoryRoot, "config", "branch."+branch+".remote", "source")
+	cmdtest.Git(t, repositoryRoot, "config", "branch."+branch+".merge", "refs/heads/topic")
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
+	generation, err := cmdtest.OpenWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
-	head := strings.TrimSpace(runTUITestGitOutput(t, worktreePath, "rev-parse", "HEAD"))
+	head := strings.TrimSpace(cmdtest.GitOutput(t, worktreePath, "rev-parse", "HEAD"))
 	candidate := commandMergedCandidate(worktreePath, head)
 	candidate.RepositoryRoot = repositoryRoot
 	candidate.Policy.Branch = branch
@@ -762,23 +766,23 @@ func TestPruneMergedRemovesWorktreePreservesBranchAndPublishesOnce(t *testing.T)
 	setPruneMergedProvider(providerForCommandCandidates(candidate))
 	removePruneMergedWorktree = defaultRemovePruneMergedWorktree
 	publications := 0
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { publications++ }
-	cmd, stdout, stderr := fleetTestCommand()
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) { publications++ }
+	cmd, stdout, stderr := cmdtest.NewCommand()
 
 	err = runPrune(cmd, nil)
 
 	require.NoError(t, err, "stdout=%s stderr=%s", stdout.String(), stderr.String())
 	assert.Contains(t, stdout.String(), string(prunepolicy.Removed))
 	assert.NoDirExists(t, worktreePath)
-	assert.Contains(t, runTUITestGitOutput(t, repositoryRoot, "branch", "--list", branch), branch)
+	assert.Contains(t, cmdtest.GitOutput(t, repositoryRoot, "branch", "--list", branch), branch)
 	assert.Equal(t, 1, publications)
 }
 
 func TestPruneMergedRemovesMultipleGloballyDiscoveredWorktrees(t *testing.T) {
 	resetPruneMergedCommand(t)
-	repositoryRoot := newTUITestRepo(t)
-	runTUITestGit(t, repositoryRoot, "remote", "add", "origin", "https://github.com/acme/widget.git")
-	runTUITestGit(t, repositoryRoot, "remote", "add", "source", "https://github.com/octocat/widget.git")
+	repositoryRoot := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "source", "https://github.com/octocat/widget.git")
 	worktreeBase := t.TempDir()
 	type worktreeFixture struct {
 		path       string
@@ -794,14 +798,14 @@ func TestPruneMergedRemovesMultipleGloballyDiscoveredWorktrees(t *testing.T) {
 	entries := make([]*registry.WorktreeEntry, 0, len(fixtures))
 	for index := range fixtures {
 		fixture := &fixtures[index]
-		runTUITestGit(t, repositoryRoot, "branch", fixture.branch)
-		runTUITestGit(t, repositoryRoot, "config", "branch."+fixture.branch+".remote", "source")
-		runTUITestGit(t, repositoryRoot, "config", "branch."+fixture.branch+".merge", "refs/heads/"+fixture.source)
-		runTUITestGit(t, repositoryRoot, "worktree", "add", fixture.path, fixture.branch)
-		runTUITestGit(t, fixture.path, "commit", "--allow-empty", "-m", fixture.branch)
-		fixture.head = strings.TrimSpace(runTUITestGitOutput(t, fixture.path, "rev-parse", "HEAD"))
+		cmdtest.Git(t, repositoryRoot, "branch", fixture.branch)
+		cmdtest.Git(t, repositoryRoot, "config", "branch."+fixture.branch+".remote", "source")
+		cmdtest.Git(t, repositoryRoot, "config", "branch."+fixture.branch+".merge", "refs/heads/"+fixture.source)
+		cmdtest.Git(t, repositoryRoot, "worktree", "add", fixture.path, fixture.branch)
+		cmdtest.Git(t, fixture.path, "commit", "--allow-empty", "-m", fixture.branch)
+		fixture.head = strings.TrimSpace(cmdtest.GitOutput(t, fixture.path, "rev-parse", "HEAD"))
 		var err error
-		fixture.generation, err = openSharedWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), fixture.path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+		fixture.generation, err = cmdtest.OpenWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), fixture.path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 		require.NoError(t, err)
 		entries = append(entries, &registry.WorktreeEntry{
 			Path: fixture.path, Generation: fixture.generation, Repository: commandBaseRepo,
@@ -832,8 +836,8 @@ func TestPruneMergedRemovesMultipleGloballyDiscoveredWorktrees(t *testing.T) {
 		},
 	})
 	removePruneMergedWorktree = defaultRemovePruneMergedWorktree
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {}
-	cmd, stdout, stderr := fleetTestCommand()
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) {}
+	cmd, stdout, stderr := cmdtest.NewCommand()
 	cmd.SetContext(t.Context())
 
 	err := runPrune(cmd, nil)
@@ -871,12 +875,12 @@ func TestPruneMergedMapsRemovalPreconditionChanges(t *testing.T) {
 				return &shared.ConditionError{Reason: tc.gitReason, Path: candidate.Policy.Path}
 			})
 			publications := 0
-			publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { publications++ }
-			cmd, stdout, _ := fleetTestCommand()
+			hub.PublishForCommand = func(*cobra.Command, *models.Config) { publications++ }
+			cmd, stdout, _ := cmdtest.NewCommand()
 
 			err := runPrune(cmd, nil)
 
-			assertExitCode(t, err, 1)
+			cmdtest.AssertExitCode(t, err, 1)
 			assert.Contains(t, stdout.String(), string(tc.want))
 			var report prunepolicy.Report
 			require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
@@ -911,12 +915,12 @@ func TestPruneMergedMissingGenerationDoesNotAuthenticateOrPublish(t *testing.T) 
 		return providerForCommandCandidates(candidate), nil
 	}
 	publications := 0
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { publications++ }
-	cmd, stdout, _ := fleetTestCommand()
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) { publications++ }
+	cmd, stdout, _ := cmdtest.NewCommand()
 
 	err := runPrune(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	assert.Contains(t, stdout.String(), string(prunepolicy.MissingGeneration))
 	assert.Zero(t, providerCalls)
 	assert.Zero(t, publications)
@@ -932,7 +936,7 @@ func TestPruneMergedRemovesExactProvenance(t *testing.T) {
 	setPruneMergedProvider(providerForCommandCandidates(candidate))
 	store := &fakePruneMergedProvenance{records: map[string]pullrequest.Provenance{record.PullRequestID: record}, removeResult: true}
 	openPruneMergedProvenanceStore = func() pruneMergedProvenanceStore { return store }
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 
 	err := runPrune(cmd, nil)
 
@@ -1040,12 +1044,12 @@ func TestPruneMergedLiveProtectedSessionPreservesWorktreeAndProvenance(t *testin
 	removePruneMergedWorktree = fakePruneMergedRemoval(
 		func(pruneMergedCandidate) error { removed++; return nil },
 	)
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 	cmd.SetContext(t.Context())
 
 	err := runPrune(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	var report prunepolicy.Report
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
 	require.Len(t, report.Outcomes, 1)
@@ -1114,12 +1118,12 @@ func TestPruneMergedReportsCleanupIncompleteAfterRemoval(t *testing.T) {
 	store := &fakePruneMergedProvenance{records: map[string]pullrequest.Provenance{record.PullRequestID: record}, removeResult: false}
 	openPruneMergedProvenanceStore = func() pruneMergedProvenanceStore { return store }
 	publications := 0
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { publications++ }
-	cmd, stdout, _ := fleetTestCommand()
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) { publications++ }
+	cmd, stdout, _ := cmdtest.NewCommand()
 
 	err := runPrune(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	assert.Contains(t, stdout.String(), string(prunepolicy.CleanupIncomplete))
 	assert.Equal(t, 1, publications)
 }
@@ -1146,12 +1150,12 @@ func TestPruneMergedCompletesBookkeepingAfterGitDeregistersWithResidualFiles(t *
 		})
 	}
 	publications := 0
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { publications++ }
-	cmd, stdout, _ := fleetTestCommand()
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) { publications++ }
+	cmd, stdout, _ := cmdtest.NewCommand()
 
 	err := runPrune(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	assert.Contains(t, stdout.String(), string(prunepolicy.CleanupIncomplete))
 	assert.Contains(t, stdout.String(), "files remain")
 	assert.Equal(t, 1, reg.calls)
@@ -1178,12 +1182,12 @@ func TestPruneMergedContinuesAfterPartialProviderFailure(t *testing.T) {
 		return nil
 	})
 	publications := 0
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { publications++ }
-	cmd, stdout, _ := fleetTestCommand()
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) { publications++ }
+	cmd, stdout, _ := cmdtest.NewCommand()
 
 	err := runPrune(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	assert.Contains(t, stdout.String(), string(prunepolicy.NetworkFailure))
 	assert.Contains(t, stdout.String(), string(prunepolicy.Removed))
 	assert.Equal(t, []string{confirmed.Policy.Path}, removed)
@@ -1199,8 +1203,8 @@ func TestPruneMergedNoopDoesNotAuthenticateOrPublish(t *testing.T) {
 		return nil, errors.New("must not authenticate")
 	}
 	publications := 0
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { publications++ }
-	cmd, stdout, _ := fleetTestCommand()
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) { publications++ }
+	cmd, stdout, _ := cmdtest.NewCommand()
 
 	err := runPrune(cmd, nil)
 
@@ -1215,11 +1219,11 @@ func TestPruneMergedInventoryFailureIsExecutionError(t *testing.T) {
 	inspectPruneMergedCandidates = func(context.Context, *models.Config, map[string]pullrequest.Provenance, []*registry.WorktreeEntry) ([]pruneMergedCandidate, error) {
 		return nil, errors.New("inventory unavailable")
 	}
-	cmd, _, stderr := fleetTestCommand()
+	cmd, _, stderr := cmdtest.NewCommand()
 
 	err := runPrune(cmd, nil)
 
-	assertExitCode(t, err, 2)
+	cmdtest.AssertExitCode(t, err, 2)
 	assert.Contains(t, stderr.String(), "inventory unavailable")
 }
 
@@ -1259,13 +1263,13 @@ func TestPruneMergedInventoryReportsUninspectableDiscoveredPathAsDoctorRequired(
 }
 
 func TestPruneMergedInventoryIncludesFinalizedRegistryWorktreeRoot(t *testing.T) {
-	repositoryRoot := newTUITestRepo(t)
-	runTUITestGit(t, repositoryRoot, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	repositoryRoot := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "origin", "https://github.com/acme/widget.git")
 	branch := "feature/registered-only"
 	worktreePath := filepath.Join(t.TempDir(), "registered-only")
-	runTUITestGit(t, repositoryRoot, "branch", branch)
-	runTUITestGit(t, repositoryRoot, "worktree", "add", worktreePath, branch)
-	generation, err := openSharedWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	cmdtest.Git(t, repositoryRoot, "branch", branch)
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
+	generation, err := cmdtest.OpenWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	entry := &registry.WorktreeEntry{
 		Path: worktreePath, Generation: generation, Repository: commandBaseRepo,
@@ -1283,16 +1287,16 @@ func TestPruneMergedInventoryIncludesFinalizedRegistryWorktreeRoot(t *testing.T)
 }
 
 func TestPruneMergedInventoryRejectsRegistrySubdirectory(t *testing.T) {
-	repositoryRoot := newTUITestRepo(t)
-	runTUITestGit(
+	repositoryRoot := cmdtest.NewRepo(t)
+	cmdtest.Git(
 		t, repositoryRoot, "remote", "add", "origin",
 		"https://github.com/acme/widget.git",
 	)
 	branch := "feature/registered-subdirectory"
 	worktreePath := filepath.Join(t.TempDir(), "registered-subdirectory")
-	runTUITestGit(t, repositoryRoot, "branch", branch)
-	runTUITestGit(t, repositoryRoot, "worktree", "add", worktreePath, branch)
-	_, err := openSharedWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	cmdtest.Git(t, repositoryRoot, "branch", branch)
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
+	_, err := cmdtest.OpenWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	registryPath := filepath.Join(worktreePath, "nested")
 	require.NoError(t, os.Mkdir(registryPath, 0o755))
@@ -1351,19 +1355,19 @@ func TestPruneMergedRejectsMultipleRegistryAliasesForOneWorktree(t *testing.T) {
 }
 
 func TestPruneMergedInventoryUsesReadOnlyGitFactsAndUpstreamIdentity(t *testing.T) {
-	repositoryRoot := newTUITestRepo(t)
-	runTUITestGit(t, repositoryRoot, "remote", "add", "origin", "https://github.com/octocat/widget.git")
-	runTUITestGit(t, repositoryRoot, "remote", "add", "fork", "git@github.com:octocat/widget.git")
-	runTUITestGit(t, repositoryRoot, "remote", "add", "worktree-fork", "git@github.com:hubot/widget.git")
+	repositoryRoot := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "origin", "https://github.com/octocat/widget.git")
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "fork", "git@github.com:octocat/widget.git")
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "worktree-fork", "git@github.com:hubot/widget.git")
 	branch := "feature/local-topic"
 	worktreePath := filepath.Join(t.TempDir(), "ordinary-topic")
-	runTUITestGit(t, repositoryRoot, "branch", branch)
-	runTUITestGit(t, repositoryRoot, "config", "branch."+branch+".remote", "fork")
-	runTUITestGit(t, repositoryRoot, "config", "branch."+branch+".merge", "refs/heads/topic")
-	runTUITestGit(t, repositoryRoot, "worktree", "add", worktreePath, branch)
-	runTUITestGit(t, repositoryRoot, "config", "extensions.worktreeConfig", "true")
-	runTUITestGit(t, worktreePath, "config", "--worktree", "branch."+branch+".remote", "worktree-fork")
-	runTUITestGit(t, worktreePath, "config", "--worktree", "branch."+branch+".merge", "refs/heads/worktree-topic")
+	cmdtest.Git(t, repositoryRoot, "branch", branch)
+	cmdtest.Git(t, repositoryRoot, "config", "branch."+branch+".remote", "fork")
+	cmdtest.Git(t, repositoryRoot, "config", "branch."+branch+".merge", "refs/heads/topic")
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
+	cmdtest.Git(t, repositoryRoot, "config", "extensions.worktreeConfig", "true")
+	cmdtest.Git(t, worktreePath, "config", "--worktree", "branch."+branch+".remote", "worktree-fork")
+	cmdtest.Git(t, worktreePath, "config", "--worktree", "branch."+branch+".merge", "refs/heads/worktree-topic")
 	require.NoError(t, os.WriteFile(
 		filepath.Join(repositoryRoot, ".git", "info", "exclude"),
 		[]byte("valuable.local\n"),
@@ -1374,7 +1378,7 @@ func TestPruneMergedInventoryUsesReadOnlyGitFactsAndUpstreamIdentity(t *testing.
 		[]byte("keep me\n"),
 		0o644,
 	))
-	generation, err := openSharedWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	generation, err := cmdtest.OpenWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	entry := &registry.WorktreeEntry{
 		Path: worktreePath, Generation: generation,
@@ -1410,19 +1414,19 @@ func TestPruneMergedInventoryUsesReadOnlyGitFactsAndUpstreamIdentity(t *testing.
 }
 
 func TestPruneMergedInventoryRejectsMismatchedWorktreeBacklink(t *testing.T) {
-	repositoryRoot := newTUITestRepo(t)
-	runTUITestGit(
+	repositoryRoot := cmdtest.NewRepo(t)
+	cmdtest.Git(
 		t, repositoryRoot, "remote", "add", "origin",
 		"https://github.com/octocat/widget.git",
 	)
 	firstPath := filepath.Join(t.TempDir(), "first")
 	secondPath := filepath.Join(t.TempDir(), "second")
-	runTUITestGit(t, repositoryRoot, "worktree", "add", "-b", "first", firstPath)
-	runTUITestGit(t, repositoryRoot, "worktree", "add", "-b", "second", secondPath)
-	_, err := openSharedWorktrees(t, git.New(repositoryRoot)).List(t.Context(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", "-b", "first", firstPath)
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", "-b", "second", secondPath)
+	_, err := cmdtest.OpenWorktrees(t, git.New(repositoryRoot)).List(t.Context(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	secondGitDir := strings.TrimSpace(
-		runTUITestGitOutput(t, secondPath, "rev-parse", "--absolute-git-dir"),
+		cmdtest.GitOutput(t, secondPath, "rev-parse", "--absolute-git-dir"),
 	)
 	require.NoError(t, os.WriteFile(
 		filepath.Join(firstPath, ".git"),
@@ -1460,20 +1464,20 @@ func TestPruneMergedInventoryRejectsDistinctRootClaimingCandidateBacklink(
 	for _, source := range []string{"global", "registry"} {
 		t.Run(source, func(t *testing.T) {
 			resetPruneMergedDeps(t)
-			repositoryRoot := newTUITestRepo(t)
-			runTUITestGit(
+			repositoryRoot := cmdtest.NewRepo(t)
+			cmdtest.Git(
 				t, repositoryRoot, "remote", "add", "origin",
 				"https://github.com/acme/widget.git",
 			)
 			worktreePath := filepath.Join(t.TempDir(), "real-topic")
-			runTUITestGit(
+			cmdtest.Git(
 				t, repositoryRoot, "worktree", "add", "-b", "real-topic",
 				worktreePath,
 			)
-			generation, err := openSharedWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			generation, err := cmdtest.OpenWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 			require.NoError(t, err)
 			gitDir := strings.TrimSpace(
-				runTUITestGitOutput(t, worktreePath, "rev-parse", "--absolute-git-dir"),
+				cmdtest.GitOutput(t, worktreePath, "rev-parse", "--absolute-git-dir"),
 			)
 			copyPath := filepath.Join(t.TempDir(), "copied-topic")
 			require.NoError(t, os.Mkdir(copyPath, 0o755))
@@ -1523,19 +1527,19 @@ func TestPruneMergedInventoryRejectsDistinctRootClaimingCandidateBacklink(
 }
 
 func TestPruneMergedInventoryReadsOriginFromLinkedWorktree(t *testing.T) {
-	repositoryRoot := newTUITestRepo(t)
+	repositoryRoot := cmdtest.NewRepo(t)
 	branch := "feature/worktree-origin"
 	worktreePath := filepath.Join(t.TempDir(), "worktree-origin")
 	worktreeConfig := filepath.Join(t.TempDir(), "worktree-origin.config")
-	runTUITestGit(t, repositoryRoot, "config", "--file", worktreeConfig, "remote.origin.url", "https://github.com/hubot/widget.git")
-	runTUITestGit(t, repositoryRoot, "branch", branch)
-	runTUITestGit(t, repositoryRoot, "worktree", "add", worktreePath, branch)
-	worktreeGitDir := strings.TrimSpace(runTUITestGitOutput(t, worktreePath, "rev-parse", "--absolute-git-dir"))
-	runTUITestGit(
+	cmdtest.Git(t, repositoryRoot, "config", "--file", worktreeConfig, "remote.origin.url", "https://github.com/hubot/widget.git")
+	cmdtest.Git(t, repositoryRoot, "branch", branch)
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
+	worktreeGitDir := strings.TrimSpace(cmdtest.GitOutput(t, worktreePath, "rev-parse", "--absolute-git-dir"))
+	cmdtest.Git(
 		t, repositoryRoot, "config", "--add",
 		"includeIf.gitdir:"+worktreeGitDir+".path", worktreeConfig,
 	)
-	runTUITestGit(t, repositoryRoot, "remote", "add", "origin", "https://github.com/octocat/widget.git")
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "origin", "https://github.com/octocat/widget.git")
 	cfg := &models.Config{Projects: []models.Project{{
 		Path: repositoryRoot, Repository: commandBaseRepo,
 	}}}
@@ -1573,13 +1577,13 @@ func newPruneMergedSeparateGitRepository(t *testing.T) (string, string) {
 	mainPath := filepath.Join(base, "main-worktree")
 	linkedPath := filepath.Join(base, "linked-worktree")
 	separateGitDir := filepath.Join(base, "repository.git")
-	runTUITestGit(
+	cmdtest.Git(
 		t, "", "init", "-b", "main", "--separate-git-dir",
 		separateGitDir, mainPath,
 	)
-	runTUITestGit(t, mainPath, "config", "user.name", "Test User")
-	runTUITestGit(t, mainPath, "config", "user.email", "test@example.com")
-	runTUITestGit(
+	cmdtest.Git(t, mainPath, "config", "user.name", "Test User")
+	cmdtest.Git(t, mainPath, "config", "user.email", "test@example.com")
+	cmdtest.Git(
 		t, mainPath, "remote", "add", "origin",
 		"https://github.com/acme/widget.git",
 	)
@@ -1588,10 +1592,10 @@ func newPruneMergedSeparateGitRepository(t *testing.T) (string, string) {
 		[]byte("# Separate Git directory\n"),
 		0o644,
 	))
-	runTUITestGit(t, mainPath, "add", "README.md")
-	runTUITestGit(t, mainPath, "commit", "-m", "Initial commit")
-	runTUITestGit(t, mainPath, "branch", "topic")
-	runTUITestGit(t, mainPath, "worktree", "add", linkedPath, "topic")
+	cmdtest.Git(t, mainPath, "add", "README.md")
+	cmdtest.Git(t, mainPath, "commit", "-m", "Initial commit")
+	cmdtest.Git(t, mainPath, "branch", "topic")
+	cmdtest.Git(t, mainPath, "worktree", "add", linkedPath, "topic")
 	return mainPath, linkedPath
 }
 
@@ -1620,12 +1624,12 @@ func TestPruneMergedSeparateGitDirectoryIncludesConfiguredLinkedIdentityClaim(
 }
 
 func TestPruneMergedConfiguredRootDoesNotFallBackToLiveOrigin(t *testing.T) {
-	repositoryRoot := newTUITestRepo(t)
-	runTUITestGit(t, repositoryRoot, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	repositoryRoot := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "origin", "https://github.com/acme/widget.git")
 	branch := "feature/invalid-configured-identity"
 	worktreePath := filepath.Join(t.TempDir(), "invalid-configured-identity")
-	runTUITestGit(t, repositoryRoot, "branch", branch)
-	runTUITestGit(t, repositoryRoot, "worktree", "add", worktreePath, branch)
+	cmdtest.Git(t, repositoryRoot, "branch", branch)
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
 	cfg := &models.Config{Projects: []models.Project{{
 		Path: repositoryRoot, Repository: filepath.Join(t.TempDir(), "local-repository"),
 	}}}
@@ -1672,15 +1676,15 @@ func TestPruneMergedConfiguredIdentityClaimsForCanonicalPath(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repositoryRoot := newTUITestRepo(t)
-			runTUITestGit(
+			repositoryRoot := cmdtest.NewRepo(t)
+			cmdtest.Git(
 				t, repositoryRoot, "remote", "add", "origin",
 				"https://github.com/acme/widget.git",
 			)
 			branch := "feature/duplicate-configured-identity"
 			worktreePath := filepath.Join(t.TempDir(), "duplicate-configured-identity")
-			runTUITestGit(t, repositoryRoot, "branch", branch)
-			runTUITestGit(t, repositoryRoot, "worktree", "add", worktreePath, branch)
+			cmdtest.Git(t, repositoryRoot, "branch", branch)
+			cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
 			cfg := &models.Config{Projects: []models.Project{
 				{Path: repositoryRoot, Repository: commandBaseRepo},
 				{
@@ -1718,15 +1722,15 @@ func TestPruneMergedConfiguredIdentityClaimsForCanonicalPath(t *testing.T) {
 func TestPruneMergedConflictingConfiguredIdentitiesForOneCommonRepository(
 	t *testing.T,
 ) {
-	repositoryRoot := newTUITestRepo(t)
-	runTUITestGit(
+	repositoryRoot := cmdtest.NewRepo(t)
+	cmdtest.Git(
 		t, repositoryRoot, "remote", "add", "origin",
 		"https://github.com/acme/widget.git",
 	)
 	branch := "feature/common-repository-conflict"
 	worktreePath := filepath.Join(t.TempDir(), "common-repository-conflict")
-	runTUITestGit(t, repositoryRoot, "branch", branch)
-	runTUITestGit(t, repositoryRoot, "worktree", "add", worktreePath, branch)
+	cmdtest.Git(t, repositoryRoot, "branch", branch)
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
 	cfg := &models.Config{Projects: []models.Project{
 		{Path: repositoryRoot, Repository: commandBaseRepo},
 		{Path: worktreePath, Repository: "github.com/other/widget"},
@@ -1749,12 +1753,12 @@ func TestPruneMergedConflictingConfiguredIdentitiesForOneCommonRepository(
 
 func TestPruneMergedUnconfiguredCandidateRequiresDoctorWhenConfiguredRootIsUnavailable(t *testing.T) {
 	resetPruneMergedDeps(t)
-	repositoryRoot := newTUITestRepo(t)
-	runTUITestGit(t, repositoryRoot, "remote", "add", "origin", "https://github.com/octocat/widget.git")
+	repositoryRoot := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "origin", "https://github.com/octocat/widget.git")
 	branch := "feature/rediscovered-fork"
 	worktreePath := filepath.Join(t.TempDir(), "rediscovered-fork")
-	runTUITestGit(t, repositoryRoot, "branch", branch)
-	runTUITestGit(t, repositoryRoot, "worktree", "add", worktreePath, branch)
+	cmdtest.Git(t, repositoryRoot, "branch", branch)
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
 	missingConfiguredRoot := filepath.Join(t.TempDir(), "missing-upstream")
 	findPruneMergedGlobalPaths = func(string) ([]string, error) {
 		return []string{worktreePath}, nil
@@ -1790,15 +1794,15 @@ func TestPruneMergedUnconfiguredCandidateRequiresDoctorWhenConfiguredPathIsEmpty
 	t *testing.T,
 ) {
 	resetPruneMergedDeps(t)
-	repositoryRoot := newTUITestRepo(t)
-	runTUITestGit(
+	repositoryRoot := cmdtest.NewRepo(t)
+	cmdtest.Git(
 		t, repositoryRoot, "remote", "add", "origin",
 		"https://github.com/octocat/widget.git",
 	)
 	branch := "feature/empty-configured-path"
 	worktreePath := filepath.Join(t.TempDir(), "empty-configured-path")
-	runTUITestGit(t, repositoryRoot, "branch", branch)
-	runTUITestGit(t, repositoryRoot, "worktree", "add", worktreePath, branch)
+	cmdtest.Git(t, repositoryRoot, "branch", branch)
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
 	findPruneMergedGlobalPaths = func(string) ([]string, error) {
 		return []string{worktreePath}, nil
 	}
@@ -1822,12 +1826,12 @@ func TestPruneMergedUnconfiguredCandidateRequiresDoctorWhenConfiguredPathIsEmpty
 }
 
 func TestPruneMergedConfiguredCandidateRemainsEligibleWhenAnotherConfiguredRootIsUnavailable(t *testing.T) {
-	repositoryRoot := newTUITestRepo(t)
-	runTUITestGit(t, repositoryRoot, "remote", "add", "origin", "https://github.com/octocat/widget.git")
+	repositoryRoot := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "origin", "https://github.com/octocat/widget.git")
 	branch := "feature/healthy-configured"
 	worktreePath := filepath.Join(t.TempDir(), "healthy-configured")
-	runTUITestGit(t, repositoryRoot, "branch", branch)
-	runTUITestGit(t, repositoryRoot, "worktree", "add", worktreePath, branch)
+	cmdtest.Git(t, repositoryRoot, "branch", branch)
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
 	missingConfiguredRoot := filepath.Join(t.TempDir(), "missing-project")
 	cfg := &models.Config{Projects: []models.Project{
 		{Path: missingConfiguredRoot, Repository: "github.com/acme/missing"},
@@ -1854,19 +1858,19 @@ func TestPruneMergedInventoryStripsCredentialsFromWorktreeGitProcesses(t *testin
 	if runtime.GOOS == "windows" {
 		t.Skip("test probe uses a POSIX executable script")
 	}
-	repositoryRoot := newTUITestRepo(t)
+	repositoryRoot := cmdtest.NewRepo(t)
 	branch := "feature/credential-probe"
 	worktreePath := filepath.Join(t.TempDir(), "credential-probe")
-	runTUITestGit(t, repositoryRoot, "branch", branch)
-	runTUITestGit(t, repositoryRoot, "worktree", "add", worktreePath, branch)
+	cmdtest.Git(t, repositoryRoot, "branch", branch)
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
 	probeOutput := filepath.Join(t.TempDir(), "probe-output")
 	probeScript := filepath.Join(t.TempDir(), "fsmonitor-probe")
 	require.NoError(t, os.WriteFile(probeScript, []byte(
 		"#!/bin/sh\n"+
 			"printf '%s|%s' \"${KWT_GITHUB_TOKEN-unset}\" \"${CUSTOM_FLEET_TOKEN-unset}\" > \"$KWT_PROBE_OUTPUT\"\n",
 	), 0o755))
-	runTUITestGit(t, repositoryRoot, "config", "core.fsmonitor", probeScript)
-	_, err := openSharedWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	cmdtest.Git(t, repositoryRoot, "config", "core.fsmonitor", probeScript)
+	_, err := cmdtest.OpenWorktrees(t, git.New(repositoryRoot)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	t.Setenv("KWT_PROBE_OUTPUT", probeOutput)
 	t.Setenv("KWT_GITHUB_TOKEN", "github-secret")
@@ -1914,29 +1918,29 @@ func TestPruneMergedInventoryStripsCredentialsFromWorktreeGitProcesses(t *testin
 
 func TestPruneMergedGlobalInventoryDerivesBaseFromEachWorktreeOrigin(t *testing.T) {
 	resetPruneMergedDeps(t)
-	repositoryRoot := newTUITestRepo(t)
+	repositoryRoot := cmdtest.NewRepo(t)
 	globalBase := t.TempDir()
 	firstPath := filepath.Join(globalBase, "first-origin")
 	secondPath := filepath.Join(globalBase, "second-origin")
 	firstConfig := filepath.Join(t.TempDir(), "first-origin.config")
 	secondConfig := filepath.Join(t.TempDir(), "second-origin.config")
-	runTUITestGit(t, repositoryRoot, "config", "--file", firstConfig, "remote.origin.url", "https://github.com/octocat/widget.git")
-	runTUITestGit(t, repositoryRoot, "config", "--file", secondConfig, "remote.origin.url", "https://github.com/hubot/widget.git")
-	runTUITestGit(t, repositoryRoot, "branch", "feature/first-origin")
-	runTUITestGit(t, repositoryRoot, "branch", "feature/second-origin")
-	runTUITestGit(t, repositoryRoot, "worktree", "add", firstPath, "feature/first-origin")
-	runTUITestGit(t, repositoryRoot, "worktree", "add", secondPath, "feature/second-origin")
-	firstGitDir := strings.TrimSpace(runTUITestGitOutput(t, firstPath, "rev-parse", "--absolute-git-dir"))
-	secondGitDir := strings.TrimSpace(runTUITestGitOutput(t, secondPath, "rev-parse", "--absolute-git-dir"))
-	runTUITestGit(
+	cmdtest.Git(t, repositoryRoot, "config", "--file", firstConfig, "remote.origin.url", "https://github.com/octocat/widget.git")
+	cmdtest.Git(t, repositoryRoot, "config", "--file", secondConfig, "remote.origin.url", "https://github.com/hubot/widget.git")
+	cmdtest.Git(t, repositoryRoot, "branch", "feature/first-origin")
+	cmdtest.Git(t, repositoryRoot, "branch", "feature/second-origin")
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", firstPath, "feature/first-origin")
+	cmdtest.Git(t, repositoryRoot, "worktree", "add", secondPath, "feature/second-origin")
+	firstGitDir := strings.TrimSpace(cmdtest.GitOutput(t, firstPath, "rev-parse", "--absolute-git-dir"))
+	secondGitDir := strings.TrimSpace(cmdtest.GitOutput(t, secondPath, "rev-parse", "--absolute-git-dir"))
+	cmdtest.Git(
 		t, repositoryRoot, "config", "--add",
 		"includeIf.gitdir:"+firstGitDir+".path", firstConfig,
 	)
-	runTUITestGit(
+	cmdtest.Git(
 		t, repositoryRoot, "config", "--add",
 		"includeIf.gitdir:"+secondGitDir+".path", secondConfig,
 	)
-	runTUITestGit(t, repositoryRoot, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	cmdtest.Git(t, repositoryRoot, "remote", "add", "origin", "https://github.com/acme/widget.git")
 	findPruneMergedGlobalPaths = func(string) ([]string, error) {
 		return []string{firstPath, secondPath}, nil
 	}
@@ -1961,8 +1965,8 @@ func TestPruneMergedGlobalInventoryDerivesBaseFromEachWorktreeOrigin(t *testing.
 func resetPruneMergedCommand(t *testing.T) {
 	t.Helper()
 	// Direct runPrune calls bypass Cobra's configuration initialization.
-	initCommandTestConfig(t, t.TempDir())
-	resetFleetCommandDeps(t)
+	cmdtest.InitConfig(t, t.TempDir())
+	hubtest.Reset(t)
 	resetPruneCommandFlags(t)
 	resetPruneMergedDeps(t)
 	pruneMerged = true

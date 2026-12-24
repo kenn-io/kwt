@@ -1,13 +1,12 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/tmux"
@@ -85,7 +84,7 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 	identifier := tmuxRunIdentifier
 	if identifier == "" {
 		// Generate identifier from command or working directory
-		identifier = generateIdentifierFromCommand(command, workingDir)
+		identifier = cli.CommandIdentifier(command, workingDir)
 	}
 
 	// Modify command for auto-cleanup if requested
@@ -143,9 +142,9 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 }
 
 func determineWorkingDirectory(cmd *cobra.Command, cfg *models.Config) (string, error) {
-	if tmuxRunWorktree != "" || commandFlagChanged(cmd, "worktree") {
+	if tmuxRunWorktree != "" || cli.FlagChanged(cmd, "worktree") {
 		// Worktree specified - find and validate it
-		return resolveWorktreePath(commandContext(cmd), tmuxRunWorktree, cfg)
+		return cli.ResolveWorktreePath(cli.Context(cmd), tmuxRunWorktree, cfg)
 	}
 
 	// Use current working directory
@@ -155,41 +154,4 @@ func determineWorkingDirectory(cmd *cobra.Command, cfg *models.Config) (string, 
 	}
 
 	return cwd, nil
-}
-
-// resolveWorktreePath finds the directory named by a --worktree flag. It accepts
-// any existing absolute path and otherwise selects like kwt get and kwt exec.
-func resolveWorktreePath(ctx context.Context, pattern string, cfg *models.Config) (string, error) {
-	if err := maximumOneSelector(nil, []string{pattern}); err != nil {
-		return "", err
-	}
-	if filepath.IsAbs(pattern) {
-		if _, err := os.Stat(pattern); err == nil {
-			return pattern, nil
-		}
-	}
-	selected, err := selectExecWorktree(ctx, cfg, pattern, false)
-	if err != nil {
-		return "", err
-	}
-	return selected.Path, nil
-}
-
-func generateIdentifierFromCommand(command, workingDir string) string {
-	// Extract a meaningful identifier from the command or directory
-	parts := strings.Fields(command)
-	if len(parts) == 0 {
-		return "session"
-	}
-
-	// Use the first command word as base
-	baseCmd := filepath.Base(parts[0])
-
-	// Add directory context if available
-	dirName := filepath.Base(workingDir)
-	if dirName != "." && dirName != "/" {
-		return fmt.Sprintf("%s-%s", baseCmd, dirName)
-	}
-
-	return baseCmd
 }

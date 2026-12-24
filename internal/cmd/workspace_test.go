@@ -12,19 +12,12 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/tmux"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
 )
-
-func changeDir(t *testing.T, dir string) {
-	t.Helper()
-	orig, err := os.Getwd()
-	require.NoError(t, err)
-	require.NoError(t, os.Chdir(dir))
-	t.Cleanup(func() { _ = os.Chdir(orig) })
-}
 
 func resetWorkspaceCommandDeps(t *testing.T) {
 	t.Helper()
@@ -45,7 +38,7 @@ func resetWorkspaceCommandDeps(t *testing.T) {
 func TestWorkspaceAddRegistersCwdByDefault(t *testing.T) {
 	resetWorkspaceCommandDeps(t)
 	dir := t.TempDir()
-	changeDir(t, dir)
+	cmdtest.ChangeDir(t, dir)
 	var got models.Workspace
 	registerWorkspace = func(workspace models.Workspace) (models.Workspace, error) {
 		got = workspace
@@ -53,7 +46,7 @@ func TestWorkspaceAddRegistersCwdByDefault(t *testing.T) {
 		return workspace, nil
 	}
 
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 	err := runWorkspaceAdd(cmd, nil)
 
 	require.NoError(t, err)
@@ -73,7 +66,7 @@ func TestWorkspaceAddUsesArgsAndNameFlag(t *testing.T) {
 		return workspace, nil
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	workspaceAddName = "scratch"
 	t.Cleanup(func() { workspaceAddName = "" })
 	err := runWorkspaceAdd(cmd, []string{"/tmp/somewhere"})
@@ -98,7 +91,7 @@ func TestWorkspaceListShowsLiveState(t *testing.T) {
 		), nil
 	}
 
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 	err := runWorkspaceList(cmd, nil)
 
 	require.NoError(t, err)
@@ -125,7 +118,7 @@ func TestWorkspaceListJSONReportsCanonicalAndEffectiveSessions(t *testing.T) {
 		return testDirectoryResolutions(got, oldLiveName), nil
 	}
 
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 	require.NoError(t, runWorkspaceList(cmd, nil))
 
 	var got []directoryWorkspaceRecord
@@ -199,7 +192,7 @@ func TestWorkspaceListJSONEmptyRegistryEmitsArray(t *testing.T) {
 		return &models.Config{}, nil
 	}
 
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 	require.NoError(t, runWorkspaceList(cmd, nil))
 
 	assert.Equal(t, "[]\n", stdout.String())
@@ -241,7 +234,7 @@ func TestWorkspaceRemoveReportsLiveSession(t *testing.T) {
 		return nil
 	}
 
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 	err := runWorkspaceRemove(cmd, []string{"notes"})
 
 	require.NoError(t, err)
@@ -258,7 +251,7 @@ func TestWorkspaceRemoveReportsCoreEndpoint(t *testing.T) {
 		return []workspaceRuntime.Session{{Live: true, Endpoint: workspaceRuntime.Endpoint{Runtime: models.WorkspaceBackendHerdrCore, SessionName: "notes", CoreSocket: "/fixture/core socket", Address: "t91"}}}, nil
 	}
 	unregisterWorkspace = func(string) error { return nil }
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 	require.NoError(t, runWorkspaceRemove(cmd, []string{"notes"}))
 	assert.Contains(t, stdout.String(), "Core workspace notes is still running")
 	assert.Contains(t, stdout.String(), "HC_SOCKET='/fixture/core socket' hc kill -- 't91'")
@@ -266,7 +259,7 @@ func TestWorkspaceRemoveReportsCoreEndpoint(t *testing.T) {
 }
 
 func TestWorkspaceRemoveIfPath(t *testing.T) {
-	binary := cachedTestToolBinary(t, "./cmd/kwt", "kwt")
+	binary := cmdtest.ToolBinary(t, "./cmd/kwt", "kwt")
 	configDir := t.TempDir()
 	t.Setenv("KWT_HOME", configDir)
 	t.Setenv("TMUX_TMPDIR", t.TempDir())
@@ -322,7 +315,7 @@ func TestWorkspaceRemovePropagatesUnknownNameError(t *testing.T) {
 		return errors.New(`no workspace named "nope"; no workspaces registered`)
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	err := runWorkspaceRemove(cmd, []string{"nope"})
 
 	require.Error(t, err)
@@ -345,7 +338,7 @@ func TestWorkspaceRemoveReportsLiveSessionCaseInsensitive(t *testing.T) {
 		return nil
 	}
 
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 	err := runWorkspaceRemove(cmd, []string{"notes"})
 
 	require.NoError(t, err)
@@ -410,7 +403,7 @@ func TestWorkspaceListPropagatesSessionError(t *testing.T) {
 		return nil, errors.New("tmux: no such file or directory")
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	err := runWorkspaceList(cmd, nil)
 
 	require.Error(t, err)
@@ -430,7 +423,7 @@ func TestWorkspaceRemoveWarnsOnSessionCheckError(t *testing.T) {
 		return nil
 	}
 
-	cmd, stdout, stderr := fleetTestCommand()
+	cmd, stdout, stderr := cmdtest.NewCommand()
 	err := runWorkspaceRemove(cmd, []string{"notes"})
 
 	require.NoError(t, err, "the session check is advisory; it must not fail the remove")
@@ -461,7 +454,7 @@ func TestWorkspaceListJSONReportsConfigTrust(t *testing.T) {
 		return testDirectoryResolutions(got, ""), nil
 	}
 
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 	require.NoError(t, runWorkspaceList(cmd, nil))
 
 	var got []map[string]any

@@ -12,7 +12,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
@@ -56,8 +58,8 @@ func TestProjectsRecoverRenamedRepository(t *testing.T) {
 			t.Setenv("KWT_HOME", home)
 			root, err := filepath.EvalSymlinks(t.TempDir())
 			require.NoError(t, err)
-			oldPath := newTUITestRepoAt(t, filepath.Join(root, "original"))
-			runTUITestGit(t, oldPath, "remote", "add", "origin", "https://github.com/acme/widget.git")
+			oldPath := cmdtest.NewRepoAt(t, filepath.Join(root, "original"))
+			cmdtest.Git(t, oldPath, "remote", "add", "origin", "https://github.com/acme/widget.git")
 			base := filepath.Join(root, "worktrees")
 			newPath := filepath.Join(base, "widget")
 			require.NoError(t, os.MkdirAll(base, 0o700))
@@ -76,11 +78,11 @@ func TestProjectsRecoverRenamedRepository(t *testing.T) {
 				require.NoError(t, os.RemoveAll(newPath))
 			}
 			if scenario == "ambiguous" {
-				other := newTUITestRepoAt(t, filepath.Join(base, "second-clone"))
-				runTUITestGit(t, other, "remote", "add", "origin", "https://github.com/acme/widget.git")
+				other := cmdtest.NewRepoAt(t, filepath.Join(base, "second-clone"))
+				cmdtest.Git(t, other, "remote", "add", "origin", "https://github.com/acme/widget.git")
 			}
 			if scenario == "wrong repository" {
-				runTUITestGit(t, newPath, "remote", "set-url", "origin", "https://github.com/acme/another.git")
+				cmdtest.Git(t, newPath, "remote", "set-url", "origin", "https://github.com/acme/another.git")
 			}
 			configPath := filepath.Join(home, "config.toml")
 			original := []byte(fmt.Sprintf("[worktree]\nbasedir = %q\n[[projects]]\nrepository = 'github.com/acme/widget'\nname = 'My Project'\npath = %q\nlast_touched = 'before'\ncustom = 'custom-before'\n", base, oldPath))
@@ -181,7 +183,7 @@ func TestProjectsRecoverRenamedRepository(t *testing.T) {
 				var exitErr interface{ ExitCode() int }
 				require.ErrorAs(t, err, &exitErr)
 				assert.Equal(t, test.exitCode, exitErr.ExitCode())
-				var response jsonErrorEnvelope
+				var response cli.ErrorEnvelope
 				require.NoError(t, json.Unmarshal(output.Bytes(), &response))
 				assert.Equal(t, test.code, response.Error.Code)
 				assert.Equal(t, test.code == service.RegistrationChanged, response.Error.Retryable)
@@ -226,12 +228,12 @@ func TestProjectsRecoverWithoutRemoteRequiresTheSameRepository(t *testing.T) {
 			newRepository := func(name string) string {
 				path := filepath.Join(root, name)
 				if bare {
-					source := newTUITestRepoAt(t, filepath.Join(root, name+"-source"))
-					runTUITestGit(t, source, "clone", "--bare", source, path)
+					source := cmdtest.NewRepoAt(t, filepath.Join(root, name+"-source"))
+					cmdtest.Git(t, source, "clone", "--bare", source, path)
 				} else {
-					path = newTUITestRepoAt(t, path)
+					path = cmdtest.NewRepoAt(t, path)
 				}
-				runTUITestGit(t, path, "worktree", "add", "-b", "feature", filepath.Join(root, name+"-feature"))
+				cmdtest.Git(t, path, "worktree", "add", "-b", "feature", filepath.Join(root, name+"-feature"))
 				return path
 			}
 			oldPath := newRepository("original")

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/pkg/models"
 )
@@ -46,7 +47,7 @@ func TestTmuxSessionRecordSerializesEndpointWithAttachMode(t *testing.T) {
 		Metadata:    map[string]string{"created_by": "kwt tmux run"},
 	}
 
-	stdout, err := captureListStdout(t, func() error {
+	stdout, err := cmdtest.CaptureStdout(t, func() error {
 		return outputSessionsJSON([]*tmux.Session{session})
 	})
 	require.NoError(t, err)

@@ -1,4 +1,4 @@
-package cmd
+package cli
 
 import (
 	"context"
@@ -34,8 +34,8 @@ func getShellDepth() int {
 	return depth
 }
 
-// updateEnvVar updates or adds an environment variable in the given slice.
-func updateEnvVar(env []string, key, value string) []string {
+// UpdateEnvVar updates or adds an environment variable in the given slice.
+func UpdateEnvVar(env []string, key, value string) []string {
 	prefix := key + "="
 	for i, e := range env {
 		if strings.HasPrefix(e, prefix) {
@@ -46,19 +46,19 @@ func updateEnvVar(env []string, key, value string) []string {
 	return append(env, prefix+value)
 }
 
-// checkoutEnvironment is kwt's environment for programs that run in a checkout.
+// CheckoutEnvironment is kwt's environment for programs that run in a checkout.
 // They can come from its branch, so they do not get kwt's tokens.
-func checkoutEnvironment(protectedNames []string) []string {
+func CheckoutEnvironment(protectedNames []string) []string {
 	return credentials.StripEnvironment(git.WithoutRepositoryBindings(os.Environ()), protectedNames)
 }
 
 // LaunchShell launches an interactive shell in the specified directory.
 // Used by the cd command and by exec with the --stay flag.
 func LaunchShell(ctx context.Context, dir string, protectedNames []string) error {
-	return shellCommand(ctx, dir, protectedNames).Run()
+	return ShellCommand(ctx, dir, protectedNames).Run()
 }
 
-func shellCommand(ctx context.Context, dir string, protectedNames []string) *exec.Cmd {
+func ShellCommand(ctx context.Context, dir string, protectedNames []string) *exec.Cmd {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
@@ -80,8 +80,8 @@ func shellCommand(ctx context.Context, dir string, protectedNames []string) *exe
 	shellCmd.Dir = dir
 
 	// Copy current environment and update depth
-	env := checkoutEnvironment(protectedNames)
-	env = updateEnvVar(env, EnvShellDepth, strconv.Itoa(newDepth))
+	env := CheckoutEnvironment(protectedNames)
+	env = UpdateEnvVar(env, EnvShellDepth, strconv.Itoa(newDepth))
 	shellCmd.Env = env
 
 	shellCmd.Stdin = os.Stdin

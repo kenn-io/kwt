@@ -1,4 +1,4 @@
-package cmd
+package hub
 
 import (
 	"bytes"
@@ -7,15 +7,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/fleet"
 	"go.kenn.io/kwt/pkg/models"
 )
 
 func TestFleetStatusPublishesBeforeRenderingAndContinuesOnPublishWarning(t *testing.T) {
-	resetFleetCommandDeps(t)
+	resetHubDeps(t)
 
 	now := time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
 	cfg := &models.Config{Fleet: models.FleetConfig{
@@ -35,22 +35,22 @@ func TestFleetStatusPublishesBeforeRenderingAndContinuesOnPublishWarning(t *test
 		},
 	}}}
 	sequence := []string{}
-	client := &stubFleetClient{state: state, sequence: &sequence}
+	client := &cmdtest.StubHubClient{HubState: state, Sequence: &sequence}
 
-	loadFleetConfig = func() (*models.Config, error) {
+	LoadConfig = func() (*models.Config, error) {
 		return cfg, nil
 	}
-	newFleetManifestBuilder = func() fleet.ManifestBuildProvider {
+	NewManifestBuilder = func() fleet.ManifestBuildProvider {
 		sequence = append(sequence, "builder")
-		return &stubFleetManifestBuilder{}
+		return &cmdtest.StubManifestBuilder{}
 	}
-	publishFleetBestEffort = func(ctx context.Context, gotCfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
+	PublishBestEffort = func(ctx context.Context, gotCfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
 		sequence = append(sequence, "publish")
 		assert.Same(t, cfg, gotCfg)
 		assert.NotNil(t, builder)
 		return errors.New("publish failed")
 	}
-	newFleetClientFromConfig = func(gotCfg *models.Config) (fleetHubClient, error) {
+	NewClient = func(gotCfg *models.Config) (Client, error) {
 		sequence = append(sequence, "client")
 		assert.Same(t, cfg, gotCfg)
 		return client, nil
@@ -59,7 +59,7 @@ func TestFleetStatusPublishesBeforeRenderingAndContinuesOnPublishWarning(t *test
 		return now
 	}
 
-	cmd, stdout, stderr := fleetTestCommand()
+	cmd, stdout, stderr := cmdtest.NewCommand()
 	err := runFleetStatus(cmd, nil)
 
 	require.NoError(t, err)
@@ -71,7 +71,7 @@ func TestFleetStatusPublishesBeforeRenderingAndContinuesOnPublishWarning(t *test
 }
 
 func TestFleetStatusSurfacesHubWarnings(t *testing.T) {
-	resetFleetCommandDeps(t)
+	resetHubDeps(t)
 
 	cfg := &models.Config{Fleet: models.FleetConfig{
 		Enabled: true,
@@ -83,15 +83,15 @@ func TestFleetStatusSurfacesHubWarnings(t *testing.T) {
 		HostID:  "same",
 		Message: "multiple machines are publishing as host ID \"same\"",
 	}}}
-	client := &stubFleetClient{state: state}
+	client := &cmdtest.StubHubClient{HubState: state}
 
-	loadFleetConfig = func() (*models.Config, error) { return cfg, nil }
-	publishFleetBestEffort = func(context.Context, *models.Config, fleet.ManifestBuildProvider, *bytes.Buffer) error {
+	LoadConfig = func() (*models.Config, error) { return cfg, nil }
+	PublishBestEffort = func(context.Context, *models.Config, fleet.ManifestBuildProvider, *bytes.Buffer) error {
 		return nil
 	}
-	newFleetClientFromConfig = func(*models.Config) (fleetHubClient, error) { return client, nil }
+	NewClient = func(*models.Config) (Client, error) { return client, nil }
 
-	cmd, _, stderr := fleetTestCommand()
+	cmd, _, stderr := cmdtest.NewCommand()
 	err := runFleetStatus(cmd, nil)
 
 	require.NoError(t, err)
@@ -100,39 +100,39 @@ func TestFleetStatusSurfacesHubWarnings(t *testing.T) {
 }
 
 func TestFleetForgetDeletesHost(t *testing.T) {
-	resetFleetCommandDeps(t)
+	resetHubDeps(t)
 
-	client := &stubFleetClient{}
-	loadFleetConfig = func() (*models.Config, error) {
+	client := &cmdtest.StubHubClient{}
+	LoadConfig = func() (*models.Config, error) {
 		return &models.Config{Fleet: models.FleetConfig{
 			Enabled: true,
 			HubURL:  "http://hub.example.test",
 		}}, nil
 	}
-	newFleetClientFromConfig = func(*models.Config) (fleetHubClient, error) {
+	NewClient = func(*models.Config) (Client, error) {
 		return client, nil
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	err := runFleetForget(cmd, []string{"host-b"})
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"host-b"}, client.forgottenHosts)
+	assert.Equal(t, []string{"host-b"}, client.ForgottenHosts)
 }
 
 func TestFleetPublishErrorsWhenFleetDisabledOrTokenMissing(t *testing.T) {
 	t.Run("disabled", func(t *testing.T) {
-		resetFleetCommandDeps(t)
+		resetHubDeps(t)
 
-		loadFleetConfig = func() (*models.Config, error) {
+		LoadConfig = func() (*models.Config, error) {
 			return &models.Config{Fleet: models.FleetConfig{Enabled: false}}, nil
 		}
-		newFleetClientFromConfig = func(*models.Config) (fleetHubClient, error) {
+		NewClient = func(*models.Config) (Client, error) {
 			t.Fatal("publish must not create a fleet client when fleet is disabled")
 			return nil, nil
 		}
 
-		cmd, _, _ := fleetTestCommand()
+		cmd, _, _ := cmdtest.NewCommand()
 		err := runFleetPublish(cmd, nil)
 
 		require.Error(t, err)
@@ -140,20 +140,20 @@ func TestFleetPublishErrorsWhenFleetDisabledOrTokenMissing(t *testing.T) {
 	})
 
 	t.Run("missing token", func(t *testing.T) {
-		resetFleetCommandDeps(t)
+		resetHubDeps(t)
 
-		loadFleetConfig = func() (*models.Config, error) {
+		LoadConfig = func() (*models.Config, error) {
 			return &models.Config{Fleet: models.FleetConfig{
 				Enabled: true,
 				HubURL:  "https://hub.example.test",
 			}}, nil
 		}
-		newFleetManifestBuilder = func() fleet.ManifestBuildProvider {
+		NewManifestBuilder = func() fleet.ManifestBuildProvider {
 			t.Fatal("publish must validate the fleet client before building a manifest")
 			return nil
 		}
 
-		cmd, _, _ := fleetTestCommand()
+		cmd, _, _ := cmdtest.NewCommand()
 		err := runFleetPublish(cmd, nil)
 
 		require.Error(t, err)
@@ -175,93 +175,33 @@ func TestDefaultNewFleetClientFromConfigRejectsPlaintextNonLoopbackHub(t *testin
 }
 
 func TestFleetPublishBestEffortForCommandNoopsWhenFleetDisabled(t *testing.T) {
-	resetFleetCommandDeps(t)
+	resetHubDeps(t)
 
-	newFleetManifestBuilder = func() fleet.ManifestBuildProvider {
+	NewManifestBuilder = func() fleet.ManifestBuildProvider {
 		t.Fatal("disabled fleet publish must not build a manifest")
 		return nil
 	}
-	publishFleetBestEffort = func(context.Context, *models.Config, fleet.ManifestBuildProvider, *bytes.Buffer) error {
+	PublishBestEffort = func(context.Context, *models.Config, fleet.ManifestBuildProvider, *bytes.Buffer) error {
 		t.Fatal("disabled fleet publish must not call the publisher")
 		return nil
 	}
 
-	cmd, _, stderr := fleetTestCommand()
-	publishFleetBestEffortForCommand(cmd, &models.Config{Fleet: models.FleetConfig{Enabled: false}})
+	cmd, _, stderr := cmdtest.NewCommand()
+	PublishForCommand(cmd, &models.Config{Fleet: models.FleetConfig{Enabled: false}})
 
 	assert.Empty(t, stderr.String())
 }
 
-func resetFleetCommandDeps(t *testing.T) {
+func resetHubDeps(t *testing.T) {
 	t.Helper()
-
-	oldLoadFleetConfig := loadFleetConfig
-	oldNewFleetManifestBuilder := newFleetManifestBuilder
-	oldPublishFleetBestEffort := publishFleetBestEffort
-	oldPublishFleetBestEffortForCommand := publishFleetBestEffortForCommand
-	oldNewFleetClientFromConfig := newFleetClientFromConfig
-	oldServeFleetHub := serveFleetHub
-	oldFleetNow := fleetNow
-	oldFleetHostname := fleetHostname
-
+	oldLoad, oldBuilder := LoadConfig, NewManifestBuilder
+	oldPublish, oldPublishForCommand := PublishBestEffort, PublishForCommand
+	oldClient, oldServe := NewClient, serveFleetHub
+	oldNow, oldHostname := fleetNow, fleetHostname
 	t.Cleanup(func() {
-		loadFleetConfig = oldLoadFleetConfig
-		newFleetManifestBuilder = oldNewFleetManifestBuilder
-		publishFleetBestEffort = oldPublishFleetBestEffort
-		publishFleetBestEffortForCommand = oldPublishFleetBestEffortForCommand
-		newFleetClientFromConfig = oldNewFleetClientFromConfig
-		serveFleetHub = oldServeFleetHub
-		fleetNow = oldFleetNow
-		fleetHostname = oldFleetHostname
+		LoadConfig, NewManifestBuilder = oldLoad, oldBuilder
+		PublishBestEffort, PublishForCommand = oldPublish, oldPublishForCommand
+		NewClient, serveFleetHub = oldClient, oldServe
+		fleetNow, fleetHostname = oldNow, oldHostname
 	})
-}
-
-func fleetTestCommand() (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
-	cmd := &cobra.Command{}
-	cmd.SetContext(context.Background())
-	stdout := &bytes.Buffer{}
-	stderr := &bytes.Buffer{}
-	cmd.SetOut(stdout)
-	cmd.SetErr(stderr)
-	return cmd, stdout, stderr
-}
-
-type stubFleetManifestBuilder struct {
-	manifest *fleet.Manifest
-	err      error
-}
-
-func (b *stubFleetManifestBuilder) Build(context.Context, *models.Config) (*fleet.Manifest, error) {
-	if b.manifest == nil || b.err != nil {
-		return b.manifest, b.err
-	}
-	manifest := *b.manifest
-	return &manifest, nil
-}
-
-type stubFleetClient struct {
-	published      []fleet.Manifest
-	forgottenHosts []string
-	state          fleet.FleetState
-	stateErr       error
-	publishErr     error
-	forgetErr      error
-	sequence       *[]string
-}
-
-func (c *stubFleetClient) Publish(_ context.Context, manifest fleet.Manifest) error {
-	c.published = append(c.published, manifest)
-	return c.publishErr
-}
-
-func (c *stubFleetClient) State(context.Context, string) (fleet.FleetState, string, bool, error) {
-	if c.sequence != nil {
-		*c.sequence = append(*c.sequence, "state")
-	}
-	return c.state, "", false, c.stateErr
-}
-
-func (c *stubFleetClient) Forget(_ context.Context, hostID string) error {
-	c.forgottenHosts = append(c.forgottenHosts, hostID)
-	return c.forgetErr
 }

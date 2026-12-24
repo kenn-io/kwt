@@ -14,13 +14,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/registry"
 )
 
 func TestExecOnPeer(t *testing.T) {
-	primary, checkout := newChangesSubprocessWorktrees(t)
-	home := newChangesSubprocessHome(t, primary)
+	primary, checkout := cmdtest.NewWidgetWorktrees(t)
+	home := cmdtest.NewWidgetHome(t, primary)
 	configFile, err := os.OpenFile(filepath.Join(home, "config.toml"), os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(t, err)
 	_, err = configFile.WriteString("\n[fleet]\ntoken_env = 'CUSTOM_FLEET'\n")
@@ -30,10 +31,10 @@ func TestExecOnPeer(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, reg.Register(&registry.WorktreeEntry{
 		Repository: "github.com/acme/widget", Branch: "feature", Path: checkout,
-		Generation: ensureTestGeneration(t, primary, checkout),
+		Generation: cmdtest.EnsureGeneration(t, primary, checkout),
 	}))
 	bin := t.TempDir()
-	require.NoError(t, os.Symlink(cachedTestToolBinary(t, "./cmd/kwt", "kwt"), filepath.Join(bin, "kwt")))
+	require.NoError(t, os.Symlink(cmdtest.ToolBinary(t, "./cmd/kwt", "kwt"), filepath.Join(bin, "kwt")))
 	control := &fakeSSHLeaseControl{}
 	stubShortSSHLease(t, control)
 	orig := runSSHClientProcess
@@ -85,15 +86,15 @@ func TestExecOnPeer(t *testing.T) {
 }
 
 func TestExecOnSkipsUnrelatedRegistryRepositories(t *testing.T) {
-	primary, checkout := newChangesSubprocessWorktrees(t)
-	home := newChangesSubprocessHome(t, primary)
+	primary, checkout := cmdtest.NewWidgetWorktrees(t)
+	home := cmdtest.NewWidgetHome(t, primary)
 	t.Setenv("KWT_HOME", home)
 	reg, err := registry.NewAt(home)
 	require.NoError(t, err)
-	require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: checkout, Branch: "feature", Generation: ensureTestGeneration(t, primary, checkout)}))
+	require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: checkout, Branch: "feature", Generation: cmdtest.EnsureGeneration(t, primary, checkout)}))
 	var unrelated []string
 	for range 5 {
-		path := newTUITestRepo(t)
+		path := cmdtest.NewRepo(t)
 		canonical, err := filepath.EvalSymlinks(path)
 		require.NoError(t, err)
 		unrelated = append(unrelated, canonical)
@@ -121,7 +122,7 @@ func TestExecOnSkipsUnrelatedRegistryRepositories(t *testing.T) {
 }
 
 func TestReviewReportsSymbolicRefFailure(t *testing.T) {
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	realGit, err := exec.LookPath("git")
 	require.NoError(t, err)
 	shim := t.TempDir()
@@ -135,14 +136,14 @@ func TestReviewReportsSymbolicRefFailure(t *testing.T) {
 func TestExecOnExactCheckoutPaths(t *testing.T) {
 	for _, name := range []string{"checkout ", "checkout\t", "checkout\"quote", "checkout\nline", "checkout\r"} {
 		t.Run(name, func(t *testing.T) {
-			primary, _ := newChangesSubprocessWorktrees(t)
+			primary, _ := cmdtest.NewWidgetWorktrees(t)
 			checkout := filepath.Join(t.TempDir(), name)
-			runTUITestGit(t, primary, "worktree", "add", "-b", "special", checkout)
-			home := newChangesSubprocessHome(t, primary)
+			cmdtest.Git(t, primary, "worktree", "add", "-b", "special", checkout)
+			home := cmdtest.NewWidgetHome(t, primary)
 			t.Setenv("KWT_HOME", home)
 			reg, err := registry.New()
 			require.NoError(t, err)
-			require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: checkout, Branch: "special", Generation: ensureTestGeneration(t, primary, checkout)}))
+			require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: checkout, Branch: "special", Generation: cmdtest.EnsureGeneration(t, primary, checkout)}))
 			snapshot, err := config.LoadGlobalSnapshot()
 			require.NoError(t, err)
 			target, err := resolveExecOnTarget(t.Context(), snapshot, "widget", "special")

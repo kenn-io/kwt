@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
 	kwttmux "go.kenn.io/kwt/internal/tmux"
@@ -29,7 +30,7 @@ func newSavedWorktree(t *testing.T) savedWorktree {
 	t.Setenv("KWT_HOME", t.TempDir())
 	repo := t.TempDir()
 	require.NoError(t, exec.CommandContext(t.Context(), "git", "init", "-b", "main", repo).Run())
-	generation, err := openSharedWorktrees(t, git.New(repo)).EnsureIdentity(t.Context(), repo,
+	generation, err := cmdtest.OpenWorktrees(t, git.New(repo)).EnsureIdentity(t.Context(), repo,
 		shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	session, _, err := lifecycle.ResolveCurrentWorktreeSessionIdentity(t.Context(), repo, nil, nil)

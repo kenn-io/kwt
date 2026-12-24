@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/herdrcore"
 )
 
@@ -83,7 +84,7 @@ func (f *fakeHerdrClient) Rename(ctx context.Context, address, identifier string
 }
 
 func TestHerdrTerminalSelectors(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	for _, action := range []string{"attach", "rename", "kill"} {
 		for _, tc := range []struct {
 			name  string
@@ -141,7 +142,7 @@ func TestHerdrTerminalSelectors(t *testing.T) {
 }
 
 func TestHerdrRename(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t1", Labels: map[string]string{"kwt.identifier": "auth"}}, {Address: "t2", Labels: map[string]string{"kwt.identifier": "auth-test"}}}}
 	cmd := newHerdrCommand(f)
 	var out bytes.Buffer
@@ -176,7 +177,7 @@ func executeHerdr(t *testing.T, ctx context.Context, client *fakeHerdrClient, in
 }
 
 func TestHerdrRunJSON(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	client := &fakeHerdrClient{launch: &herdrcore.Terminal{Address: "t7", Directory: "/repo", Labels: map[string]string{"kwt.identifier": "-dev"}}}
 	out, _, err := executeHerdr(t, t.Context(), client, "", "run", "--json", "--id=-dev", "true")
 	require.NoError(t, err)
@@ -190,7 +191,7 @@ func TestHerdrRunJSON(t *testing.T) {
 }
 
 func TestHerdrRunJSONNoDetach(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	client := &fakeHerdrClient{}
 	_, _, err := executeHerdr(t, t.Context(), client, "", "run", "--json", "--no-detach", "true")
 	require.Error(t, err)
@@ -198,7 +199,7 @@ func TestHerdrRunJSONNoDetach(t *testing.T) {
 }
 
 func TestHerdrRenameJSON(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	client := &fakeHerdrClient{renameResult: "applied", sessions: []herdrcore.Terminal{{Address: "t2", Labels: map[string]string{"kwt.identifier": "dev"}}}}
 	out, _, err := executeHerdr(t, t.Context(), client, "", "rename", "--json", "dev", "--", "-api")
 	require.NoError(t, err)
@@ -209,7 +210,7 @@ func TestHerdrRenameJSON(t *testing.T) {
 }
 
 func TestHerdrJSONInvalidMutationReplies(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	for _, tc := range []struct {
 		name  string
 		args  []string
@@ -230,13 +231,13 @@ func TestHerdrJSONInvalidMutationReplies(t *testing.T) {
 			out, _, err := executeHerdr(t, t.Context(), client, "", tc.args...)
 			assert.Empty(t, out)
 			require.ErrorIs(t, err, herdrcore.ErrOutcomeUncertain)
-			assertExitCode(t, err, 4)
+			cmdtest.AssertExitCode(t, err, 4)
 		})
 	}
 }
 
 func TestHerdrKillJSON(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	client := &fakeHerdrClient{}
 	run := func(input string) (string, string, error) {
 		return executeHerdr(t, t.Context(), client, input, "kill", "--all", "--json")
@@ -263,7 +264,7 @@ func (stoppedTestError) Error() string        { return "refused" }
 func (stoppedTestError) Is(target error) bool { return target == herdrcore.ErrTerminalStopped }
 
 func TestHerdrKillJSONPartial(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	for _, tc := range []struct {
 		name    string
 		cancel  bool
@@ -295,7 +296,7 @@ func TestHerdrKillJSONPartial(t *testing.T) {
 				require.ErrorIs(t, err, context.Canceled)
 			}
 			if errors.Is(tc.failure, herdrcore.ErrOutcomeUncertain) {
-				assertExitCode(t, err, 4)
+				cmdtest.AssertExitCode(t, err, 4)
 			}
 			assert.Equal(t, tc.killed, client.killed)
 			assert.JSONEq(t, `[{"address":"t1","identifier":"","outcome":"removed"},
@@ -306,7 +307,7 @@ func TestHerdrKillJSONPartial(t *testing.T) {
 }
 
 func TestHerdrRunWorktreeAndDetach(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	directory := t.TempDir()
 	f := &fakeHerdrClient{}
 	cmd := newHerdrCommand(f)
@@ -325,7 +326,7 @@ func TestHerdrRunWorktreeAndDetach(t *testing.T) {
 }
 
 func TestHerdrDetachedRunReportsAddressOnlyInAttachHint(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	client := &fakeHerdrClient{}
 	cmd := newHerdrCommand(client)
 	var out bytes.Buffer
@@ -339,7 +340,7 @@ func TestHerdrDetachedRunReportsAddressOnlyInAttachHint(t *testing.T) {
 }
 
 func TestHerdrListJSONIsEmptyArray(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	f := &fakeHerdrClient{}
 	cmd := newHerdrCommand(f)
 	var out bytes.Buffer
@@ -372,7 +373,7 @@ func TestHerdrListIncludeUnmanagedJSON(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			initCommandTestConfig(t, t.TempDir())
+			cmdtest.InitConfig(t, t.TempDir())
 			f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{
 				Address: "t3", Title: "Claude", Turn: 3, Labels: map[string]string{}, State: "live",
 				Status:  &herdrcore.Status{State: "blocked", Kind: "permission", Msg: "Approve access", Title: "Waiting"},
@@ -393,7 +394,7 @@ func TestHerdrListIncludeUnmanagedJSON(t *testing.T) {
 }
 
 func TestHerdrKillConfirmationAndAmbiguity(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	for _, tc := range []struct {
 		name      string
 		args      []string
@@ -431,7 +432,7 @@ func TestHerdrKillConfirmationAndAmbiguity(t *testing.T) {
 }
 
 func TestHerdrAttachPendingOutsideLiveList(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	f := &fakeHerdrClient{attachErr: errors.New("launch pending; inspect with hc get t7")}
 	cmd := newHerdrCommand(f)
 	cmd.SetContext(t.Context())
@@ -441,7 +442,7 @@ func TestHerdrAttachPendingOutsideLiveList(t *testing.T) {
 }
 
 func TestHerdrAttachPropagatesFailure(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	f := &fakeHerdrClient{err: errors.New("core unavailable")}
 	cmd := newHerdrCommand(f)
 	cmd.SetContext(t.Context())
@@ -492,7 +493,7 @@ func TestHerdrHelperBypassesConfiguration(t *testing.T) {
 }
 
 func TestHerdrListRejectsConflictingFormats(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	cmd := newHerdrCommand(&fakeHerdrClient{})
 	cmd.SetContext(t.Context())
 	cmd.SetErr(&bytes.Buffer{})
@@ -512,7 +513,7 @@ func runHerdrList(t *testing.T, client herdrClient, flags ...string) string {
 }
 
 func TestHerdrListCSVPreservesDefaultFields(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	fields := []string{"address\t1", "id\t1", "context\t1", "live\tstate", "C:\\work\\new\tproject"}
 	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{
 		Address: fields[0], Labels: map[string]string{"kwt.identifier": fields[1], "kwt.context": fields[2]},
@@ -529,7 +530,7 @@ func TestHerdrListCSVPreservesDefaultFields(t *testing.T) {
 }
 
 func TestHerdrListEscapesAgentFields(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	message := "quote\"\nline \\n end"
 	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{
 		Address: "t1", State: "live", Directory: `C:\work\new`,
@@ -554,7 +555,7 @@ func TestHerdrListEscapesAgentFields(t *testing.T) {
 }
 
 func TestHerdrListWatchAgentStatus(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	const root = `"status":{"state":"blocked","progress":75}`
 	const child = `"records":{"kwt":{"state":"working"}}`
 	changes := []string{
@@ -610,7 +611,7 @@ func TestHerdrListWatchAgentStatus(t *testing.T) {
 }
 
 func TestHerdrListWatchPrintsOnlyChanges(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	first := []herdrcore.Terminal{{Address: "t1", Labels: map[string]string{"kwt.identifier": "one"}, State: "live"}}
@@ -659,7 +660,7 @@ func TestHerdrListWatchPrintsOnlyChanges(t *testing.T) {
 }
 
 func TestHerdrRunDoesNotAttachOnUnknownOutcome(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	f := &fakeHerdrClient{err: errors.New("outcome unknown")}
 	cmd := newHerdrCommand(f)
 	cmd.SetContext(t.Context())
@@ -671,7 +672,7 @@ func TestHerdrRunDoesNotAttachOnUnknownOutcome(t *testing.T) {
 }
 
 func TestHerdrAttachRefusesProtectedWorkspace(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t91", State: "live", Labels: map[string]string{"kwt.managed": "true", "kwt.context": "protected-workspace"}}}}
 	cmd := newHerdrCommand(f)
 	cmd.SetContext(t.Context())
@@ -682,7 +683,7 @@ func TestHerdrAttachRefusesProtectedWorkspace(t *testing.T) {
 }
 
 func TestHerdrJSONLostReply(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	for _, args := range [][]string{{"run", "--json", "true"}, {"rename", "--json", "t1", "--", "dev"}} {
 		t.Run(args[0], func(t *testing.T) {
 			client := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t1"}}}
@@ -694,7 +695,7 @@ func TestHerdrJSONLostReply(t *testing.T) {
 				client.renameErr = lost
 			}
 			out, _, err := executeHerdr(t, t.Context(), client, "", args...)
-			assertExitCode(t, err, 4)
+			cmdtest.AssertExitCode(t, err, 4)
 			require.ErrorIs(t, err, lost)
 			assert.Empty(t, out)
 		})
@@ -702,7 +703,7 @@ func TestHerdrJSONLostReply(t *testing.T) {
 }
 
 func TestHerdrJSONOutputFailure(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	reader, writer := io.Pipe()
 	require.NoError(t, reader.Close())
 	mutationErr := errors.New("remove Core terminal t1: refused after terminal stopped")
@@ -718,7 +719,7 @@ func TestHerdrJSONOutputFailure(t *testing.T) {
 	err := cmd.Execute()
 	require.ErrorIs(t, err, io.ErrClosedPipe)
 	require.ErrorIs(t, err, mutationErr)
-	assertExitCode(t, err, 4)
+	cmdtest.AssertExitCode(t, err, 4)
 }
 
 type pipeTestHerdrClient struct {
@@ -746,7 +747,7 @@ func TestHerdrJSONOutputFailureClosedPipe(t *testing.T) {
 		t.Skip("SIGPIPE is a Unix signal")
 	}
 	if marker := os.Getenv("KWT_PIPE_TEST_MARKER"); marker != "" {
-		initCommandTestConfig(t, os.Getenv("KWT_HOME"))
+		cmdtest.InitConfig(t, os.Getenv("KWT_HOME"))
 		cmd := newHerdrCommand(&pipeTestHerdrClient{marker: marker})
 		cmd.SetContext(t.Context())
 		cmd.SetArgs([]string{"run", "--json", "true"})

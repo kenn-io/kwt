@@ -12,23 +12,25 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
 
 func TestExecTempSkipsLocalConfig(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	oldMerge, oldConfigErr, oldSkipConfig := mergeCwdLocal, configInitErr, skipConfigInit
+	cmdtest.InitConfig(t, t.TempDir())
+	oldMerge, oldConfigErr, oldSkipConfig := cli.MergeCwdLocal, cli.ConfigInitErr, skipConfigInit
 	t.Cleanup(func() {
-		mergeCwdLocal, configInitErr, skipConfigInit = oldMerge, oldConfigErr, oldSkipConfig
+		cli.MergeCwdLocal, cli.ConfigInitErr, skipConfigInit = oldMerge, oldConfigErr, oldSkipConfig
 		rootCmd.SetArgs(nil)
 	})
 	skipConfigInit = false
 	mergeErr := errors.New("local config was read")
-	mergeCwdLocal = func() error { return mergeErr }
+	cli.MergeCwdLocal = func() error { return mergeErr }
 
-	t.Chdir(newTUITestRepo(t))
+	t.Chdir(cmdtest.NewRepo(t))
 	rootCmd.SetArgs([]string{"exec", "--temp", "--rev=missing-ref", "--", "true"})
 	err := rootCmd.Execute()
 	require.Error(t, err)
@@ -48,19 +50,19 @@ func TestExecuteInWorktreeStopsWhenCommandContextIsCanceled(t *testing.T) {
 }
 
 func TestSelectExecWorktreeSearchesAllProjectsOnlyOutsideRepository(t *testing.T) {
-	base := newShortTUITestRoot(t)
-	initCommandTestConfig(t, base)
+	base := cmdtest.NewShortRoot(t)
+	cmdtest.InitConfig(t, base)
 	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: base}}
-	runTUITestGit(t, newTUITestRepo(t), "worktree", "add", "-b", "outer", filepath.Join(base, "outer"))
+	cmdtest.Git(t, cmdtest.NewRepo(t), "worktree", "add", "-b", "outer", filepath.Join(base, "outer"))
 	t.Chdir(t.TempDir())
 
-	selected, err := selectExecWorktree(t.Context(), cfg, "outer", false)
+	selected, err := cli.SelectWorktree(t.Context(), cfg, "outer", false)
 	require.NoError(t, err)
 	require.Equal(t, "outer", selected.Branch)
 
 	// A repository Git cannot read must not send the command to another project.
 	require.NoError(t, os.WriteFile(".git", []byte("gitdir: /missing\n"), 0600))
-	_, err = selectExecWorktree(t.Context(), cfg, "outer", false)
+	_, err = cli.SelectWorktree(t.Context(), cfg, "outer", false)
 	require.Error(t, err)
 }
 
@@ -69,11 +71,11 @@ func TestExecUsesTargetRepositoryFromGitAlias(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX shell as the stay shell")
 	}
-	base := newShortTUITestRoot(t)
-	initCommandTestConfig(t, base)
-	source := newTUITestRepo(t)
+	base := cmdtest.NewShortRoot(t)
+	cmdtest.InitConfig(t, base)
+	source := cmdtest.NewRepo(t)
 	target := filepath.Join(base, "two")
-	runTUITestGit(t, source, "worktree", "add", "-b", "two", target)
+	cmdtest.Git(t, source, "worktree", "add", "-b", "two", target)
 	log := filepath.Join(base, "log")
 	probe := filepath.Join(base, "probe")
 	require.NoError(t, os.WriteFile(probe, []byte("#!/bin/sh\ngit symbolic-ref --short HEAD >> \"$KWT_EXEC_LOG\"\n"), 0o700))
@@ -91,12 +93,12 @@ func TestExecUsesTargetRepositoryFromGitAlias(t *testing.T) {
 }
 
 func TestExecRelativePortable(t *testing.T) {
-	base := newShortTUITestRoot(t)
-	initCommandTestConfig(t, base)
-	source := newTUITestRepo(t)
+	base := cmdtest.NewShortRoot(t)
+	cmdtest.InitConfig(t, base)
+	source := cmdtest.NewRepo(t)
 	targetPath := filepath.Join(base, "project", "feature")
 	require.NoError(t, os.MkdirAll(filepath.Dir(targetPath), 0755))
-	runTUITestGit(t, source, "worktree", "add", "-b", "feature", targetPath)
+	cmdtest.Git(t, source, "worktree", "add", "-b", "feature", targetPath)
 	sub := filepath.Join("services", "api server")
 	require.NoError(t, os.MkdirAll(filepath.Join(source, sub), 0755))
 	marker := filepath.Join(base, "marker")
@@ -110,7 +112,7 @@ func TestExecRelativePortable(t *testing.T) {
 	require.True(t, parsed.global)
 	args := parsed.commandArgs
 	t.Chdir(source)
-	target, err := selectExecWorktree(t.Context(), &models.Config{}, "feature", false)
+	target, err := cli.SelectWorktree(t.Context(), &models.Config{}, "feature", false)
 	require.NoError(t, err)
 	run := func(relative bool) error {
 		return executeInWorktree(t.Context(), target, &execArgs{relative: relative, commandArgs: args}, nil)
@@ -140,7 +142,7 @@ func TestExecRelativePortable(t *testing.T) {
 	require.NoError(t, os.Mkdir(dest, 0755))
 	require.NoError(t, run(true))
 	check(dest)
-	global, err := selectExecWorktree(t.Context(), &models.Config{Worktree: models.WorktreeConfig{BaseDir: base}}, "feature", true)
+	global, err := cli.SelectWorktree(t.Context(), &models.Config{Worktree: models.WorktreeConfig{BaseDir: base}}, "feature", true)
 	require.NoError(t, err)
 	require.NoError(t, executeInWorktree(t.Context(), global, &execArgs{relative: true, commandArgs: args}, nil))
 	check(dest)
@@ -164,12 +166,12 @@ func TestExecRelativeShellAndSymlinks(t *testing.T) {
 		t.Skip("uses a POSIX shell as both the child and the stay shell")
 	}
 	base := t.TempDir()
-	initCommandTestConfig(t, base)
+	cmdtest.InitConfig(t, base)
 	oldGlobal, oldStay := execGlobal, execStay
 	t.Cleanup(func() { execGlobal, execStay = oldGlobal, oldStay })
-	source := newTUITestRepo(t)
+	source := cmdtest.NewRepo(t)
 	target := filepath.Join(base, "feature")
-	runTUITestGit(t, source, "worktree", "add", "-b", "feature", target)
+	cmdtest.Git(t, source, "worktree", "add", "-b", "feature", target)
 	alias := filepath.Join(base, "alias")
 	require.NoError(t, os.Symlink(source, alias))
 	sub := filepath.Join("services", "api server")
@@ -229,12 +231,12 @@ func TestExecRelativeRejectsTemp(t *testing.T) {
 }
 
 func TestExecRelativeChecksRegistration(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	source, other := newTUITestRepo(t), newTUITestRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
+	source, other := cmdtest.NewRepo(t), cmdtest.NewRepo(t)
 	selectMain := func(path string) *models.Worktree {
 		t.Helper()
 		t.Chdir(path)
-		target, err := selectExecWorktree(t.Context(), &models.Config{}, "", false)
+		target, err := cli.SelectWorktree(t.Context(), &models.Config{}, "", false)
 		require.NoError(t, err)
 		return target
 	}
@@ -253,12 +255,12 @@ func TestExecRelativeChecksRegistration(t *testing.T) {
 }
 
 func TestExecRelativeDuringConcurrentCreation(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	source := newTUITestRepo(t)
-	targetPath := filepath.Join(newShortTUITestRoot(t), "feature")
-	runTUITestGit(t, source, "worktree", "add", "-b", "feature", targetPath)
+	cmdtest.InitConfig(t, t.TempDir())
+	source := cmdtest.NewRepo(t)
+	targetPath := filepath.Join(cmdtest.NewShortRoot(t), "feature")
+	cmdtest.Git(t, source, "worktree", "add", "-b", "feature", targetPath)
 	t.Chdir(source)
-	target, err := selectExecWorktree(t.Context(), &models.Config{}, "feature", false)
+	target, err := cli.SelectWorktree(t.Context(), &models.Config{}, "feature", false)
 	require.NoError(t, err)
 
 	gitDir := filepath.Join(source, ".git")
@@ -276,9 +278,9 @@ func TestExecRelativeDuringConcurrentCreation(t *testing.T) {
 }
 
 func TestExecRelativeCompletion(t *testing.T) {
-	source := newTUITestRepo(t)
-	target := filepath.Join(newShortTUITestRoot(t), "feature")
-	runTUITestGit(t, source, "worktree", "add", "-b", "feature-completion", target)
+	source := cmdtest.NewRepo(t)
+	target := filepath.Join(cmdtest.NewShortRoot(t), "feature")
+	cmdtest.Git(t, source, "worktree", "add", "-b", "feature-completion", target)
 	t.Chdir(source)
 	got, _ := execCmd.ValidArgsFunction(execCmd, []string{"--relative"}, "feature")
 	require.Contains(t, completionValues(got), "feature-completion")
@@ -287,12 +289,12 @@ func TestExecRelativeCompletion(t *testing.T) {
 }
 
 func TestExecRelativeSourceWithoutGeneration(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	source := newTUITestRepo(t)
-	targetPath := filepath.Join(newShortTUITestRoot(t), "feature")
-	runTUITestGit(t, source, "worktree", "add", "-b", "feature", targetPath)
+	cmdtest.InitConfig(t, t.TempDir())
+	source := cmdtest.NewRepo(t)
+	targetPath := filepath.Join(cmdtest.NewShortRoot(t), "feature")
+	cmdtest.Git(t, source, "worktree", "add", "-b", "feature", targetPath)
 	t.Chdir(source)
-	target, err := selectExecWorktree(t.Context(), &models.Config{}, "feature", false)
+	target, err := cli.SelectWorktree(t.Context(), &models.Config{}, "feature", false)
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(filepath.Join(source, ".git", "kwt-generation")))
 	exe, err := os.Executable()
@@ -304,12 +306,12 @@ func TestExecRelativeSourceWithoutGeneration(t *testing.T) {
 }
 
 func TestExecRelativeStayPWD(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	source := newTUITestRepo(t)
-	targetPath := filepath.Join(newShortTUITestRoot(t), "feature")
-	runTUITestGit(t, source, "worktree", "add", "-b", "feature", targetPath)
+	cmdtest.InitConfig(t, t.TempDir())
+	source := cmdtest.NewRepo(t)
+	targetPath := filepath.Join(cmdtest.NewShortRoot(t), "feature")
+	cmdtest.Git(t, source, "worktree", "add", "-b", "feature", targetPath)
 	t.Chdir(source)
-	target, err := selectExecWorktree(t.Context(), &models.Config{}, "feature", false)
+	target, err := cli.SelectWorktree(t.Context(), &models.Config{}, "feature", false)
 	require.NoError(t, err)
 	exe, err := os.Executable()
 	require.NoError(t, err)
@@ -325,23 +327,8 @@ func TestExecRelativeStayPWD(t *testing.T) {
 	require.Equal(t, physical, string(got))
 }
 
-// tokenProbe writes a shell script that records the kwt tokens it can see.
-func tokenProbe(t *testing.T) (script, seen string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("uses a POSIX shell script")
-	}
-	dir := t.TempDir()
-	script, seen = filepath.Join(dir, "probe"), filepath.Join(dir, "seen")
-	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\necho \"[$KWT_GITHUB_TOKEN$CUSTOM_FLEET_TOKEN]\" >> '"+seen+"'\n"), 0700))
-	t.Setenv("KWT_GITHUB_TOKEN", "github-secret")
-	t.Setenv("CUSTOM_FLEET_TOKEN", "fleet-secret")
-	t.Setenv("SHELL", script)
-	return script, seen
-}
-
 func TestExecHidesCredentials(t *testing.T) {
-	script, seen := tokenProbe(t)
+	script, seen := cmdtest.TokenProbe(t)
 	protected := credentials.ProtectedNames(&models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_FLEET_TOKEN"}})
 
 	require.NoError(t, executeInWorktree(t.Context(), &models.Worktree{Path: t.TempDir()}, &execArgs{stay: true, commandArgs: []string{script}}, protected))
@@ -352,15 +339,15 @@ func TestExecHidesCredentials(t *testing.T) {
 }
 
 func TestCdShellHidesCredentials(t *testing.T) {
-	_, seen := tokenProbe(t)
-	initCommandTestConfig(t, t.TempDir())
+	_, seen := cmdtest.TokenProbe(t)
+	cmdtest.InitConfig(t, t.TempDir())
 	viper.Set("cd.launch_shell", true)
 	viper.Set("fleet.token_env", "CUSTOM_FLEET_TOKEN")
 	t.Setenv("KWT_CD_SHIM", "")
-	repo := newTUITestRepo(t)
-	runTUITestGit(t, repo, "worktree", "add", "-b", "feature", filepath.Join(newShortTUITestRoot(t), "feature"))
+	repo := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repo, "worktree", "add", "-b", "feature", filepath.Join(cmdtest.NewShortRoot(t), "feature"))
 	t.Chdir(repo)
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 
 	require.NoError(t, runCd(cmd, []string{"feature"}))
 

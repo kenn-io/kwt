@@ -17,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/agentstate"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	kwttmux "go.kenn.io/kwt/internal/tmux"
@@ -72,7 +73,7 @@ creates them; one whose worktree now holds a different checkout, or whose
 directory is no longer registered, is skipped. A session whose name is
 in use is skipped. Get IDs from "kwt session snapshot".`,
 	Args:    sessionTargets,
-	PreRunE: globalOnlyPreRun,
+	PreRunE: cli.GlobalOnlyPreRun,
 	RunE:    runSessionRestore,
 }
 
@@ -195,7 +196,7 @@ func saveSessions(cmd *cobra.Command, store tmuxrestore.Store, executable string
 	if err != nil {
 		return nil, err
 	}
-	listed, errs := tmuxrestore.SaveAndList(commandContext(cmd), tmuxrestore.ListDeps{
+	listed, errs := tmuxrestore.SaveAndList(cli.Context(cmd), tmuxrestore.ListDeps{
 		Executable: executable,
 		Store:      store,
 		Processes:  tmuxrestore.SystemProcesses(),
@@ -350,7 +351,7 @@ func openSavedWorktreeSession(names []string, workspaces []models.Workspace) fun
 }
 
 func runSessionRestore(cmd *cobra.Command, args []string) error {
-	return ExecuteWithContext(false, func(appCtx *CommandContext) error {
+	return cli.ExecuteWithContext(false, func(appCtx *cli.CommandContext) error {
 		deps, err := sessionRestoreDeps(appCtx.Config)
 		if err != nil {
 			return err
@@ -362,7 +363,7 @@ func runSessionRestore(cmd *cobra.Command, args []string) error {
 		}
 		deps.ClaimWait = sessionClaimWait
 		deps.Workspace = openSavedWorktreeSession(credentials.ProtectedNames(appCtx.Config), appCtx.Config.Workspaces)
-		reports, restoreErr := tmuxrestore.Restore(commandContext(cmd), deps, args, sessionAll)
+		reports, restoreErr := tmuxrestore.Restore(cli.Context(cmd), deps, args, sessionAll)
 		if err := printRestoreReports(cmd, reports); err != nil {
 			return err
 		}
@@ -444,7 +445,7 @@ func runSessionDismiss(cmd *cobra.Command, args []string) error {
 		remaining[id] = true
 	}
 	for _, socket := range sockets {
-		err := store.WithLock(commandContext(cmd), socket, func(f *tmuxrestore.Files) error {
+		err := store.WithLock(cli.Context(cmd), socket, func(f *tmuxrestore.Files) error {
 			for _, entry := range slices.Clone(f.Restorable.Entries) {
 				if sessionAll || remaining[entry.ID] {
 					f.Dismiss([]string{entry.ID})
@@ -474,7 +475,7 @@ func runSessionForget(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 	}
-	return forgetSession(commandContext(cmd), store, socket, kwttmux.SessionInstance{
+	return forgetSession(cli.Context(cmd), store, socket, kwttmux.SessionInstance{
 		ServerPID: sessionForget.serverPID, SessionID: sessionForget.sessionID, Created: sessionForget.created,
 	})
 }
@@ -549,7 +550,7 @@ func runSessionExec(cmd *cobra.Command, args []string) error {
 	// Without tmux's path, the record keeps naming the old process until
 	// the agent's first hook; the launch itself still goes ahead.
 	executable, _ := agentstate.TmuxExecutable()
-	ctx, cancel := context.WithTimeout(commandContext(cmd), sessionExecLockWait)
+	ctx, cancel := context.WithTimeout(cli.Context(cmd), sessionExecLockWait)
 	defer cancel()
 	tm := tmuxrestore.Tmux{Executable: executable, Socket: socket}
 	return tmuxrestore.Launch(ctx, store, socket, tm, tmuxrestore.SystemProcesses(), args[0], launch,
