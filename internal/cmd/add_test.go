@@ -930,6 +930,24 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 		require.NoError(t, rejectUnreviewedTake(t.Context(), git.New(moved)))
 	})
 
+	t.Run("record lost after a move", func(t *testing.T) {
+		source, _ := setup(t)
+		moved := filepath.Join(newShortTUITestRoot(t), "moved")
+		// Windows cannot move the folder that Git runs in.
+		runTUITestGit(t, ".", "worktree", "move", source, moved)
+		runTUITestGit(t, ".", "branch", "second")
+		cmd, _, _ := fleetTestCommand()
+		addBranch = false
+		require.NoError(t, runAdd(cmd, []string{"second", source}), "a new worktree at the old path takes over the record")
+		require.ErrorContains(t, rejectUnreviewedTake(t.Context(), git.New(moved)), "kwt open")
+
+		generation, err := readPRWorkspaceGeneration(moved, moved)
+		require.NoError(t, err)
+		require.NoError(t, openReviewedWorktree(t.Context(), moved, generation, nil, func() error { return nil }))
+		require.NoError(t, rejectUnreviewedTake(t.Context(), git.New(moved)))
+		require.ErrorContains(t, rejectUnreviewedTake(t.Context(), git.New(source)), "kwt open")
+	})
+
 	t.Run("pull request", func(t *testing.T) {
 		source, take := setup(t)
 		generation, err := readPRWorkspaceGeneration(source, source)

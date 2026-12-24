@@ -185,6 +185,26 @@ func TestRestoreReviewedCheckoutKeepsAnEditSavedBeforeTheFilterFails(t *testing.
 	require.ErrorContains(t, err, "did not convert these files: secrets/edited;")
 }
 
+// Without required, Git keeps the stored contents of a file whose filter fails
+// and reports success.
+func TestRestoreReviewedCheckoutReportsAnOptionalFilterThatFails(t *testing.T) {
+	path := newFilteredCheckout(t, "", "filter.crypt.required", "false", "filter.crypt.smudge", "false")
+
+	err := git.RestoreReviewedCheckout(t.Context(), path, nil)
+
+	require.ErrorContains(t, err, "did not convert these files: secrets/edited, secrets/old name;")
+	contents, readErr := os.ReadFile(filepath.Join(path, "secrets", "old name"))
+	require.NoError(t, readErr)
+	assert.Equal(t, "ENC:first\n", string(contents))
+}
+
+func TestRestoreReviewedCheckoutAcceptsAFilterWithoutACheckoutCommand(t *testing.T) {
+	path := newFilteredCheckout(t, "", "filter.crypt.required", "false", "filter.crypt.smudge", "",
+		"filter.crypt.clean", "sed '/^ENC:/!s/^/ENC:/'")
+	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil))
+	assert.Empty(t, gitOutput(t, path, "status", "--porcelain"))
+}
+
 // kwt holds its repository lock here, and a hook that runs kwt would wait for it.
 func TestRestoreReviewedCheckoutRunsNoHooks(t *testing.T) {
 	path := newFilteredCheckout(t, "")

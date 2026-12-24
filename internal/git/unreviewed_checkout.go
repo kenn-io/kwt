@@ -116,7 +116,43 @@ func RestoreReviewedCheckout(ctx context.Context, path string, protectedNames []
 	if err := managed.RestoreTrustedCheckout(ctx, managed.RestoreTrustedCheckoutOptions{Path: path, Runner: runner}); err != nil {
 		return fmt.Errorf("turn on hooks and filters: %w", err)
 	}
+	runner, err = reportFailures(ctx, runner, path, drivers)
+	if err != nil {
+		return err
+	}
 	return convertFiles(ctx, runner, path, files)
+}
+
+// reportFailures makes a failed checkout filter an error. For a filter that is
+// not required, Git keeps the stored contents and reports success. A filter
+// without a checkout command would always fail then, so it stays as it is.
+func reportFailures(ctx context.Context, runner gitcmd.Runner, path string, drivers []string) (gitcmd.Runner, error) {
+	required := runner
+	for _, driver := range drivers {
+		for _, variable := range []string{"smudge", "process"} {
+			command, err := runner.Output(ctx, path, "config", "--includes", "--get", "filter."+driver+"."+variable)
+			if err != nil && !gitcmd.IsExitCode(err, 1) {
+				return runner, fmt.Errorf("inspect the %s filter: %w", driver, err)
+			}
+			if strings.TrimSpace(string(command)) != "" {
+				required = required.WithConfig("filter."+driver+".required", "true")
+				break
+			}
+		}
+	}
+	return required, nil
+}
+
+// IsUnreviewedCheckout reports whether kwt created the checkout with hooks and
+// filters off and nobody has opened it since. The checkout itself records that,
+// so it stays true after a move.
+func IsUnreviewedCheckout(ctx context.Context, path string) (bool, error) {
+	execution, err := NewForInventory(ctx, path, nil).WorktreeExecution(nil, nil)
+	if err != nil {
+		return false, err
+	}
+	entries, err := isolatedConfig(ctx, execution.Runner, path)
+	return len(entries) > 0, err
 }
 
 // inheritedValues returns the values that the checkout would have for key

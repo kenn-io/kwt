@@ -58,7 +58,13 @@ func rejectUnreviewedTake(ctx context.Context, g *git.Git) error {
 	if entry, ok := reg.Get(path); ok && generation != "" && entry.Generation == generation && !entry.UnreviewedRemoteSource {
 		return nil
 	}
-	unreviewed := reg.IsUnreviewedRemoteSource(path) || slices.ContainsFunc(reg.List(), func(entry *registry.WorktreeEntry) bool {
+	// The registry has one record per path. A new worktree at the old path of a
+	// moved checkout replaces its record, but not what the checkout says itself.
+	unopened, err := git.IsUnreviewedCheckout(ctx, path)
+	if err != nil {
+		return fmt.Errorf("check whether %s was reviewed: %w", path, err)
+	}
+	unreviewed := unopened || reg.IsUnreviewedRemoteSource(path) || slices.ContainsFunc(reg.List(), func(entry *registry.WorktreeEntry) bool {
 		return entry.UnreviewedRemoteSource && generation != "" && entry.Generation == generation
 	})
 	if unreviewed {
