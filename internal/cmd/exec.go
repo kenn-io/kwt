@@ -85,8 +85,10 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 
 		if len(args) == 1 && args[0] == "--relative" {
 			// This works only inside one repository.
-			completions, _ := repositoryCompletions(toComplete)
-			return completions, cobra.ShellCompDirectiveNoFileComp
+			return limitCompletion(cmd, func(ctx context.Context) []string {
+				completions, _ := repositoryCompletions(ctx, toComplete, true)
+				return completions
+			})
 		}
 		if len(args) == 0 || (len(args) == 1 && !strings.HasPrefix(args[0], "-")) {
 			return getWorktreeCompletions(cmd, args, toComplete)

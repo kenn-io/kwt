@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
@@ -19,21 +20,44 @@ import (
 // appendCompletion adds a candidate unless its name has characters that a shell
 // treats specially. Anyone who can push a branch chooses its name, and the Bash
 // script that Cobra generates puts the shared start of several candidates on the
-// command line without quoting it. Vowel signs and tone marks are marks, and no
-// shell gives a mark a meaning. Invisible format characters stay out.
+// command line without quoting it. Letters need their marks, such as vowel signs,
+// and no shell gives a mark a meaning. Invisible characters stay out, because
+// they make a name look like another one. A name must not start as a flag, a Zsh
+// command path (=) or a comment.
 func appendCompletion(completions []string, name, description string) []string {
 	special := strings.ContainsFunc(name, func(r rune) bool {
+		if unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
+			return true
+		}
 		return !unicode.IsLetter(r) && !unicode.IsMark(r) && !unicode.IsDigit(r) && !strings.ContainsRune("._-/+=@,%#:", r)
 	})
-	if special {
+	if special || strings.IndexAny(name, "-=#") == 0 {
 		return completions
+	}
+	// The shell shows the description as it is. Invalid UTF-8 reads as RuneError.
+	if strings.ContainsFunc(description, func(r rune) bool { return !unicode.IsPrint(r) || r == utf8.RuneError }) {
+		return append(completions, name)
 	}
 	return append(completions, name+"\t"+description)
 }
 
-// allProjectsCompletionTimeout keeps a slow disk or a locked repository from
-// holding up the prompt. Completion then offers nothing.
-const allProjectsCompletionTimeout = 5 * time.Second
+const completionTimeout = 5 * time.Second
+
+// limitCompletion offers nothing when complete takes too long. A system call on
+// a drive that does not answer ignores the context, so complete runs in its own
+// goroutine. Leaving that behind is fine: the process ends right afterwards.
+func limitCompletion(cmd *cobra.Command, complete func(context.Context) []string) ([]string, cobra.ShellCompDirective) {
+	ctx, cancel := context.WithTimeout(commandContext(cmd), completionTimeout)
+	defer cancel()
+	done := make(chan []string, 1)
+	go func() { done <- complete(ctx) }()
+	select {
+	case completions := <-done:
+		return completions, cobra.ShellCompDirectiveNoFileComp
+	case <-ctx.Done():
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+}
 
 // getWorktreeCompletions returns the worktree names that get, cd and exec
 // accept: those of this repository or, outside one, of all projects.
@@ -41,28 +65,30 @@ func getWorktreeCompletions(cmd *cobra.Command, args []string, toComplete string
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-
-	completions, err := repositoryCompletions(toComplete)
-	if err != nil {
-		completions = allProjectsCompletions(commandContext(cmd), toComplete)
-	}
-	return completions, cobra.ShellCompDirectiveNoFileComp
+	return limitCompletion(cmd, func(ctx context.Context) []string {
+		completions, err := repositoryCompletions(ctx, toComplete, true)
+		if err != nil {
+			return allProjectsCompletions(ctx, toComplete)
+		}
+		return completions
+	})
 }
 
-func repositoryCompletions(toComplete string) ([]string, error) {
-	g, err := git.NewFromCwd()
+func repositoryCompletions(ctx context.Context, toComplete string, includeMain bool) ([]string, error) {
+	cwd, err := os.Getwd()
 	if err != nil {
 		return nil, err
 	}
-
-	wm := worktree.New(g, nil)
-	worktrees, err := wm.List()
+	worktrees, err := worktree.New(git.NewWithContext(ctx, cwd), nil).ListContext(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	var completions []string
 	for _, wt := range worktrees {
+		if wt.IsMain && !includeMain {
+			continue
+		}
 		if strings.HasPrefix(wt.Branch, toComplete) || strings.HasPrefix(wt.Path, toComplete) {
 			desc := fmt.Sprintf("Branch: %s", wt.Branch)
 			if wt.Path != "" {
@@ -78,8 +104,6 @@ func repositoryCompletions(toComplete string) ([]string, error) {
 // allProjectsCompletions returns nothing in a repository that Git cannot read,
 // because the commands fail there.
 func allProjectsCompletions(ctx context.Context, toComplete string) []string {
-	ctx, cancel := context.WithTimeout(ctx, allProjectsCompletionTimeout)
-	defer cancel()
 	cwd, err := os.Getwd()
 	if err != nil || !outsideRepository(ctx, git.NewWithContext(ctx, cwd), cwd) {
 		return nil
@@ -229,29 +253,8 @@ func getRemoveCompletions(cmd *cobra.Command, args []string, toComplete string) 
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-
-	g, err := git.NewFromCwd()
-	if err != nil {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
-
-	wm := worktree.New(g, nil)
-	worktrees, err := wm.List()
-	if err != nil {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
-
-	// Filter out main worktrees - same logic as fuzzy finder
-	var completions []string
-	for _, wt := range worktrees {
-		if !wt.IsMain && (strings.HasPrefix(wt.Branch, toComplete) || strings.HasPrefix(wt.Path, toComplete)) {
-			desc := fmt.Sprintf("Branch: %s", wt.Branch)
-			if wt.Path != "" {
-				desc += fmt.Sprintf(" | Path: %s", wt.Path)
-			}
-			completions = appendCompletion(completions, wt.Branch, desc)
-		}
-	}
-
-	return completions, cobra.ShellCompDirectiveNoFileComp
+	return limitCompletion(cmd, func(ctx context.Context) []string {
+		completions, _ := repositoryCompletions(ctx, toComplete, false)
+		return completions
+	})
 }
