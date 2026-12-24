@@ -40,6 +40,10 @@ import (
 )
 
 type tuiBackend struct {
+	// sessionPanes needs no mu, which a running creation holds, so that the
+	// deletion question can use it at any time.
+	sessionPanes atomic.Pointer[sessionPanesFunc]
+
 	// mu serializes inventory refresh with every operation that reads or
 	// mutates backend configuration and its derived tmux coordinators.
 	mu                        sync.Mutex
@@ -61,21 +65,18 @@ type tuiBackend struct {
 	attachSession             func(context.Context, workspaceRuntime.Endpoint) error
 	prepareResidentAttach     func(context.Context, workspaceRuntime.Endpoint) (*exec.Cmd, error)
 	cleanupEndpoint           func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
-	// sessionPanes needs no mu, which a running creation holds, so that the
-	// deletion question can use it at any time.
-	sessionPanes          atomic.Pointer[sessionPanesFunc]
-	killProtectedEndpoint func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
-	registerProject       func(context.Context, models.Project) error
-	registerWorkspace     func(models.Workspace) (models.Workspace, error)
-	unregisterWorkspace   func(name string) error
-	readFleetState        func(context.Context, *models.Config) (fleet.FleetState, error)
-	loadTargetConfig      func(string, bool) (*models.Config, error)
-	now                   func() time.Time
-	queryInventory        func(context.Context, kwt.Request, bool, io.Writer) (kwt.Result, error)
-	removeWorktree        func(context.Context, kwt.RemovalRequest) (kwt.RemovalResult, error)
-	resolveRemovalRoot    func(context.Context, dashboard.Row, *models.Config) (string, error)
-	runProjectOperation   func(context.Context, string, bool, []string, func() error) error
-	stderr                io.Writer
+	killProtectedEndpoint     func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error
+	registerProject           func(context.Context, models.Project) error
+	registerWorkspace         func(models.Workspace) (models.Workspace, error)
+	unregisterWorkspace       func(name string) error
+	readFleetState            func(context.Context, *models.Config) (fleet.FleetState, error)
+	loadTargetConfig          func(string, bool) (*models.Config, error)
+	now                       func() time.Time
+	queryInventory            func(context.Context, kwt.Request, bool, io.Writer) (kwt.Result, error)
+	removeWorktree            func(context.Context, kwt.RemovalRequest) (kwt.RemovalResult, error)
+	resolveRemovalRoot        func(context.Context, dashboard.Row, *models.Config) (string, error)
+	runProjectOperation       func(context.Context, string, bool, []string, func() error) error
+	stderr                    io.Writer
 }
 
 type tuiRemovalEndpoint struct {
