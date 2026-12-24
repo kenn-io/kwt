@@ -113,7 +113,7 @@ type RepositorySnapshot struct {
 	RepositoryIdentity       string
 	LiveRepositoryIdentities map[string]string
 	Worktrees                []shared.Entry
-	// Incomplete means that the .git of a worktree could not be read as a file.
+	// Incomplete means that a worktree has a .git that names nothing.
 	Incomplete       bool
 	CreatingWorktree string
 }

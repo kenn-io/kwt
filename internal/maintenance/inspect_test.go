@@ -743,6 +743,7 @@ func TestInspectorRedactsUnparseableRegistryRepository(t *testing.T) {
 			map[string]RepositorySnapshot{
 				"/repos/widget": repositorySnapshot("/repos/widget", shared.Entry{
 					Path: "/worktrees/topic", Exists: true, Generation: generation,
+					GitDir: "/repos/widget/.git/worktrees/topic", DotGitTarget: "/repos/widget/.git/worktrees/topic",
 					GenerationStatus: shared.GenerationValid,
 				}),
 			},

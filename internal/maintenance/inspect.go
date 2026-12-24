@@ -1225,7 +1225,8 @@ func (i *Inspector) classifyRegistry(
 		if knownUnreadable[key] != "" {
 			continue
 		}
-		if inspection, ok := inspectionByPath[key]; ok && inspection.Unreadable {
+		// The finding for an unusable .git comes first; Git cannot use the checkout.
+		if inspection, ok := inspectionByPath[key]; ok && (inspection.Unreadable || i.unusableLink(inspection)) {
 			continue
 		}
 		if active || deferredGroups[key] || handledDuplicateGroups[key] {
@@ -1570,6 +1571,7 @@ func (i *Inspector) inspectRepositoryContext(
 	if err != nil && !incomplete {
 		return RepositorySnapshot{}, err
 	}
+	incomplete = incomplete || slices.ContainsFunc(worktrees, i.unusableLink)
 	rootUnreadable := false
 	rootKey := pathKey(root)
 	for _, wt := range worktrees {
