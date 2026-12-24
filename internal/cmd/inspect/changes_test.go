@@ -1,4 +1,4 @@
-package cmd
+package inspect
 
 import (
 	"bytes"
@@ -436,8 +436,8 @@ func resetChangesCommand(t *testing.T) {
 	originalGeneration := changesExpectedGeneration
 	originalOut := changesCmd.OutOrStdout()
 	originalErr := changesCmd.ErrOrStderr()
-	originalSilenceUsage := rootCmd.SilenceUsage
-	originalSilenceErrors := rootCmd.SilenceErrors
+	originalSilenceUsage := changesCmd.SilenceUsage
+	originalSilenceErrors := changesCmd.SilenceErrors
 	t.Cleanup(func() {
 		newChangesInspector = originalFactory
 		changesJSON = originalJSON
@@ -445,8 +445,8 @@ func resetChangesCommand(t *testing.T) {
 		changesExpectedGeneration = originalGeneration
 		changesCmd.SetOut(originalOut)
 		changesCmd.SetErr(originalErr)
-		rootCmd.SilenceUsage = originalSilenceUsage
-		rootCmd.SilenceErrors = originalSilenceErrors
+		changesCmd.SilenceUsage = originalSilenceUsage
+		changesCmd.SilenceErrors = originalSilenceErrors
 	})
 	changesJSON = false
 	changesExpectedRepository = ""

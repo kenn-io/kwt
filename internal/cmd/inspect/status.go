@@ -1,4 +1,4 @@
-package cmd
+package inspect
 
 import (
 	"context"
@@ -59,7 +59,6 @@ for managing multiple AI coding agents working in parallel across different work
 }
 
 func init() {
-	rootCmd.AddCommand(statusCmd)
 
 	statusCmd.Flags().BoolVarP(&statusWatch, "watch", "w", false, "Auto-refresh mode")
 	statusCmd.Flags().IntVarP(&statusInterval, "interval", "i", 5, "Refresh interval in seconds for watch mode")
