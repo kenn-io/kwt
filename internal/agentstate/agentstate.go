@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -454,11 +455,20 @@ func uninstallOptions(agent agenthook.Agent, opts Options) agenthook.InstallOpti
 	}
 }
 
+var eventWordStart = regexp.MustCompile("[A-Z]")
+
+// hookName is the name Codex lists for a hook, such as "kwt session start".
+func hookName(event agenthook.Event) string {
+	return "kwt" + strings.ToLower(eventWordStart.ReplaceAllString(string(event), " $0"))
+}
+
 func installOptions(agent agenthook.Agent, executable string, exact bool) agenthook.InstallOptions {
 	profile, _ := agenthook.LookupProfile(agent)
 	hooks := make([]agenthook.Hook, 0, len(profile.SupportedEvents))
 	for _, event := range profile.SupportedEvents {
-		hooks = append(hooks, agenthook.Hook{Event: event, Timeout: 2 * time.Second})
+		hooks = append(hooks, agenthook.Hook{
+			Event: event, Timeout: 2 * time.Second, StatusMessage: hookName(event),
+		})
 	}
 	return agenthook.InstallOptions{
 		Executable: executable,
