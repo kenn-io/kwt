@@ -1558,6 +1558,20 @@ Known limits:
 
 ## `kwt remove`
 
+`kwt remove <pattern>` deletes without asking only when the pattern is one
+worktree's exact branch name, including case, or its absolute path. A match on
+part of a branch name or path, or on several worktrees, opens the picker.
+Without a terminal on stdin the command deletes nothing, lists the candidates,
+and exits `1`, so repeating a removal cannot delete a similarly named worktree.
+`--dry-run` and `--force` follow the same rule. An empty pattern, such as an
+unset variable in `kwt remove "$branch"`, is refused; omit the argument to open
+the picker.
+
+With `-g`, `<repository>:<branch>` also counts as an exact name. An exact branch
+name still asks when it is part of another worktree's name or path; pass the
+absolute path to select one worktree unattended. Detached worktrees share the
+label `HEAD`, so select them by path.
+
 `--if-generation <id>` makes a single-worktree removal conditional on the
 `generation` value returned by `kwt list --json`. Kwt stores this random
 identity in the worktree's Git administrative directory and compares it while
