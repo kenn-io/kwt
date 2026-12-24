@@ -238,13 +238,64 @@ func (b *GitBackend) ImportPullRequest(ctx context.Context, pr PullRequest, plan
 		defer cancel()
 		_, cleanupErr := scope.Rollback(cleanupCtx, created, managedworktree.RollbackFreshOwned)
 		if cleanupErr != nil {
-			workspace.preserveOnImportError = true
-			return errors.Join(mapSharedChangeRequestError(createErr), cleanupErr)
+			// After an interrupted git worktree add, Kit cannot prove what the
+			// import created, even when that is nothing.
+			checkCtx, cancelCheck := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancelCheck()
+			remaining, checkErr := remainingImport(checkCtx, scope, planned)
+			if remaining.Path != "" || remaining.Branch != "" {
+				workspace = remaining
+				workspace.preserveOnImportError = true
+				return errors.Join(mapSharedChangeRequestError(createErr), cleanupErr, checkErr)
+			}
 		}
 		workspace = Workspace{}
 		return mapSharedChangeRequestError(createErr)
 	})
 	return workspace, err
+}
+
+// RemainingImport reports what is left of an import that created or planned
+// workspace. See remainingImport.
+func (b *GitBackend) RemainingImport(ctx context.Context, workspace Workspace) (remaining Workspace, err error) {
+	remaining = workspace
+	remaining.leftoverUnchecked = true
+	repo, _, err := b.openWorktrees(ctx)
+	if err != nil {
+		return remaining, err
+	}
+	err = repo.WithLock(ctx, func(scope *shared.Scope) (err error) {
+		remaining, err = remainingImport(ctx, scope, workspace)
+		return err
+	})
+	return remaining, err
+}
+
+// remainingImport clears the path of workspace when neither its folder nor its
+// Git registration exists, and the branch when that does not exist. Its state is
+// workspaceMissing when only the registration is left. What cannot be checked
+// stays set, because the import's record protects contributor files.
+func remainingImport(ctx context.Context, scope *shared.Scope, workspace Workspace) (Workspace, error) {
+	unchecked := workspace
+	unchecked.leftoverUnchecked = true
+	registration, err := scope.InspectRegistration(ctx, workspace.Path)
+	if err != nil {
+		return unchecked, err
+	}
+	branchGone, err := scope.BranchNameAvailable(ctx, workspace.Branch)
+	if err != nil {
+		return unchecked, err
+	}
+	if !registration.Exists {
+		workspace.State = workspaceMissing
+		if registration.GitDir == "" {
+			workspace.Path = ""
+		}
+	}
+	if branchGone {
+		workspace.Branch = ""
+	}
+	return workspace, nil
 }
 
 func ensurePullRequestPushSafety(

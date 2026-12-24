@@ -616,6 +616,10 @@ Worktree creation retains an ownership reservation through late rollback and
 removes only the original directory identity, a clean worktree, and the
 unchanged reserved ref. A replaced path, dirty worktree, or advanced branch is
 preserved and reported for manual cleanup. Such a leftover stays protected.
+kwt withdraws the import's record only when it has checked that the folder, its
+Git registration, and the new branch are all gone. The next import withdraws such
+a record that a killed kwt or an earlier version left behind, so the branch keeps
+its ordinary name.
 `kwt list --json` shows it without a `tmux_socket_name`, and `kwt pr import` and
 `kwt pr attach` return `import_conflict` with the `kwt remove -g <path>` command
 that clears it. If the PR's recorded source

@@ -229,6 +229,10 @@ func (f *fakeWorkspaceBackend) Rollback(ctx context.Context, workspace Workspace
 	return nil
 }
 
+func (f *fakeWorkspaceBackend) RemainingImport(_ context.Context, workspace Workspace) (Workspace, error) {
+	return workspace, nil
+}
+
 type memoryStore struct {
 	mu      sync.Mutex
 	records map[string]Provenance
