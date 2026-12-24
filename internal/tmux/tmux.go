@@ -286,10 +286,13 @@ func (t *TmuxCommand) ServerPIDContext(ctx context.Context) (string, error) {
 // ListSessionsDetailed lists panes rather than sessions, because list-sessions
 // describes only the active pane, which need not be the session's first one.
 func (t *TmuxCommand) ListSessionsDetailed() ([]*SessionInfo, error) {
-	// A pane whose command has ended has no current path, only a start path.
-	format := "#{session_name}:#{session_created}:#{session_activity}:#{session_attached}:" +
-		"#{window_active}#{pane_active}:#{pane_id}:#{pane_dead}:#{pane_dead_status}:#{pane_current_command}:" +
-		"#{?pane_current_path,#{pane_current_path},#{pane_start_path}}"
+	const sep = "\x1f"
+	format := strings.Join([]string{
+		"#{session_name}", "#{session_created}", "#{session_activity}", "#{session_attached}",
+		"#{window_active}#{pane_active}", "#{pane_id}", "#{pane_dead}", "#{pane_dead_status}", "#{pane_current_command}",
+		// A pane whose command has ended has no current path, only a start path.
+		"#{?pane_current_path,#{pane_current_path},#{pane_start_path}}",
+	}, sep)
 	args := []string{"list-panes", "-a", "-F", format}
 	output, stderr, err := t.runCommandOutputContextWithStderr(
 		context.Background(),
@@ -312,7 +315,7 @@ func (t *TmuxCommand) ListSessionsDetailed() ([]*SessionInfo, error) {
 	byName := map[string]*SessionInfo{}
 	firstPanes := map[string]int{}
 	for line := range strings.SplitSeq(strings.TrimSpace(output), "\n") {
-		parts := strings.Split(line, ":")
+		parts := strings.SplitN(line, sep, 10)
 		if len(parts) < 10 {
 			continue
 		}

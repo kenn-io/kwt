@@ -83,8 +83,8 @@ else
 fi
 case "$1" in
   list-panes)
-    printf 'kwt-wt-work-a1b2c3d4:1:1:0:11:%%1:0::sh:/tmp\n'
-    printf 'kwt-wt-work-e5f6a7b8:1:1:0:11:%%2:0::sh:/tmp\n'
+    printf 'kwt-wt-work-a1b2c3d4\0371\0371\0370\03711\037%%1\0370\037\037sh\037/tmp\n'
+    printf 'kwt-wt-work-e5f6a7b8\0371\0371\0370\03711\037%%2\0370\037\037sh\037/tmp\n'
     ;;
   has-session|kill-session) exit 0 ;;
   *) exit 1 ;;
