@@ -458,11 +458,19 @@ func (s *currentSource) loadDashboard(
 		entries = mergeEntries(entries, result.entries)
 	}
 	var launchEntries []Entry
-	if request.LaunchDirectory != "" {
+	launchDirectory := request.LaunchDirectory
+	for _, entry := range entries {
+		// Reading a folder inside it would wait for the same repository again.
+		if launchDirectory != "" && entry.Unreadable && utils.IsSameOrChildPath(launchDirectory, entry.Path) {
+			launchEntries = []Entry{{Path: entry.Path, Unreadable: true, UnreadableReason: entry.UnreadableReason}}
+			launchDirectory = ""
+		}
+	}
+	if launchDirectory != "" {
 		var loadErr error
 		launchEntries, loadErr = entriesForRepository(
 			ctx,
-			request.LaunchDirectory,
+			launchDirectory,
 			cfg.Projects,
 			protectedNames,
 		)
@@ -477,7 +485,7 @@ func (s *currentSource) loadDashboard(
 			// workspace that is not a repository.
 			if shared.IsBacklinkUnreadable(loadErr) {
 				launchEntries = []Entry{{
-					Path: request.LaunchDirectory, Unreadable: true,
+					Path: launchDirectory, Unreadable: true,
 					UnreadableReason: shared.BacklinkUnreadableReason(loadErr),
 				}}
 			}
@@ -586,6 +594,10 @@ func entriesForRepository(
 			return err
 		}
 		repositoryURL, _ := g.GetRepositoryURL()
+		// Identity lookups hide a timeout, which would report the wrong identity.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		entries = make([]Entry, 0, len(listed))
 		for _, worktree := range models.WorktreeModels(listed) {
 			entries = append(entries, modelEntry(worktree, repositoryURL, info))

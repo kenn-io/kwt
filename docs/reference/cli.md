@@ -788,7 +788,9 @@ each repository 12 seconds to respond. If it does not, all its worktrees under
 `worktree.basedir` are listed as unreadable, without a branch, and the other
 repositories list as usual. The background daemon, which serves the dashboard and
 `kwt list`, then reports that repository without waiting for it again for one
-minute.
+minute. `kwt open`, `kwt exec`, `kwt cd`, and `kwt get` still select by name from
+the rest and warn that the name could also exist in that repository. `kwt exec`
+refuses to run in an unreadable worktree.
 
 When another repository's checkout has taken over the path of a registered
 worktree, such as a second clone that shares the same worktree directory, the
@@ -1577,7 +1579,9 @@ the picker.
 With `-g`, `<repository>:<branch>` also counts as an exact name. An exact branch
 name still asks when it is part of another worktree's name or path; pass the
 absolute path to select one worktree unattended. Detached worktrees share the
-label `HEAD`, so select them by path.
+label `HEAD`, so select them by path. While kwt cannot read a repository or
+folder under `worktree.basedir`, no name counts as exact, because the same name
+could exist there. A warning says which one, and an absolute path still works.
 
 `--if-generation <id>` makes a single-worktree removal conditional on the
 `generation` value returned by `kwt list --json`. Kwt stores this random

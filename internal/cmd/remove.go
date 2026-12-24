@@ -38,6 +38,8 @@ var (
 
 var selectRemovalWorktrees = (*finder.Finder).SelectMultipleWorktreesWithPrompt
 
+var discoverRemovalWorktrees = discovery.DiscoverGlobalWorktreesContext
+
 type removalGenerationCondition struct {
 	generation string
 	specified  bool
@@ -61,7 +63,8 @@ An exact branch name (case included) or absolute path is deleted without
 asking. Any other match on part of a branch name or path opens the fuzzy
 finder, or fails and lists the candidates when there is no terminal.
 With -g, <repository>:<branch> also counts as an exact name. kwt still asks
-when an exact name also matches other worktrees.
+when an exact name also matches other worktrees, or while it cannot read a
+repository or folder that could hold another match.
 
 By default, only the worktree directory is removed and the branch is preserved.
 Use -b flag to also delete the branch after removing the worktree.
@@ -467,6 +470,7 @@ func removeGlobalWorktree(
 	if len(args) > 0 {
 		// Match before dropping primary checkouts, so that naming one never
 		// selects a linked worktree with a similar path.
+		unchecked := warnUnchecked(entries, args[0])
 		allMatches := matchGlobalRemovalEntries(entries, args[0])
 		matches := slices.DeleteFunc(slices.Clone(allMatches), func(entry *discovery.GlobalWorktreeEntry) bool {
 			return entry.IsMain
@@ -477,7 +481,7 @@ func removeGlobalWorktree(
 
 		if len(matches) == 0 {
 			return 0, fmt.Errorf("no worktree matches pattern: %s", args[0])
-		} else if len(matches) == 1 && isExactGlobalRemovalTarget(args[0], matches[0]) {
+		} else if len(matches) == 1 && !unchecked && isExactGlobalRemovalTarget(args[0], matches[0]) {
 			toRemove = matches
 		} else {
 			worktrees := discovery.ConvertToWorktreeModels(matches, true)
@@ -732,7 +736,7 @@ func globalRemovalCandidates(
 		}
 		return []*discovery.GlobalWorktreeEntry{entry}, nil
 	}
-	return discovery.DiscoverGlobalWorktreesContext(ctx, cfg.Worktree.BaseDir, cfg.Projects)
+	return discoverRemovalWorktrees(ctx, cfg.Worktree.BaseDir, cfg.Projects)
 }
 
 func globalRemovalPathKey(rawPath string) (string, bool) {

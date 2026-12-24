@@ -35,9 +35,12 @@ type GlobalWorktreeEntry struct {
 	Generation       string    // Durable worktree registration identity
 	Unreadable       bool      // Checkout or .git backlink could not be read
 	UnreadableReason string    // Diagnostic reason when Unreadable is true
-	Endpoint         workspaceRuntime.Endpoint
-	TmuxSessionLive  bool // Liveness from the same observation as TmuxEndpoint.
-	TmuxResolved     bool // Inventory supplied endpoint and liveness; do not probe again.
+	// UnresponsiveRepository is the folder of the entry's repository when that
+	// did not respond in time. The entry's branch is then unknown.
+	UnresponsiveRepository string
+	Endpoint               workspaceRuntime.Endpoint
+	TmuxSessionLive        bool // Liveness from the same observation as TmuxEndpoint.
+	TmuxResolved           bool // Inventory supplied endpoint and liveness; do not probe again.
 	// Protected is derived from the inventory attachment policy. Socket names
 	// are addresses and must not be used to infer workspace protection.
 	Protected bool
@@ -91,6 +94,7 @@ type snapshottedWorktree struct {
 	worktree       models.Worktree
 	repositoryURL  string
 	repositoryInfo *url.RepositoryInfo
+	unresponsive   string // see GlobalWorktreeEntry.UnresponsiveRepository
 }
 
 func unreadableSnapshot(path, reason string) snapshottedWorktree {
@@ -173,7 +177,9 @@ func DiscoverGlobalWorktreesContext(
 				wt.Unreadable = true
 				wt.UnreadableReason = unreadableReason
 			}
-			return newGlobalWorktreeEntry(wt, snapshot.repositoryURL, snapshot.repositoryInfo), nil
+			entry := newGlobalWorktreeEntry(wt, snapshot.repositoryURL, snapshot.repositoryInfo)
+			entry.UnresponsiveRepository = snapshot.unresponsive
+			return entry, nil
 		},
 	)
 }

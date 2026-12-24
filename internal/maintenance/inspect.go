@@ -1565,6 +1565,10 @@ func (i *Inspector) inspectRepositoryContext(
 			liveIdentities[pathKey(inspection.Path)] = liveIdentity
 		}
 	}
+	// Remote lookups hide a timeout, which would report the wrong identity.
+	if err := ctx.Err(); err != nil {
+		return RepositorySnapshot{}, err
+	}
 	snapshot := RepositorySnapshot{
 		Root: root, CommonDir: commonDir,
 		RepositoryIdentity: identity, LiveRepositoryIdentities: liveIdentities,

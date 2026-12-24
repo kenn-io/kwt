@@ -10,6 +10,7 @@ import (
 
 	"github.com/ktr0731/go-fuzzyfinder"
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/finder"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/pkg/models"
@@ -32,6 +33,18 @@ func rejectArguments(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	return fmt.Errorf("%s does not accept a path or name, got %q; run it inside that repository", cmd.CommandPath(), args)
+}
+
+// warnUnchecked reports whether pattern can also name a worktree that entries
+// do not show, and says where. A path names its worktree in any case.
+func warnUnchecked(entries []*discovery.GlobalWorktreeEntry, pattern string) bool {
+	unchecked := discovery.UncheckedRepositories(entries)
+	if len(unchecked) == 0 || filepath.IsAbs(pattern) {
+		return false
+	}
+	_, _ = fmt.Fprintf(os.Stderr, "warning: cannot read %s, so %q may also name a worktree there\n",
+		strings.Join(unchecked, ", "), pattern)
+	return true
 }
 
 // chooseWorktree opens the picker. pattern is empty when the caller named none.

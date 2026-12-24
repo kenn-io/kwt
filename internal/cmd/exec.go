@@ -279,6 +279,9 @@ func runExec(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if target.Unreadable {
+		return fmt.Errorf("cannot run in unreadable worktree %s: %s", target.Path, target.UnreadableReason)
+	}
 	err = executeInWorktree(commandContext(cmd), target, parsedArgs, credentials.ProtectedNames(cfg))
 	if parsedArgs.stay {
 		// The interrupt ended the command, not the shell opened after it.
@@ -365,6 +368,7 @@ func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern s
 	}
 
 	if pattern != "" {
+		warnUnchecked(entries, pattern)
 		entries = discovery.FilterGlobalWorktrees(entries, pattern)
 		if len(entries) == 0 {
 			return nil, fmt.Errorf("no worktree matches pattern: %s", pattern)

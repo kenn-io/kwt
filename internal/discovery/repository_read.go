@@ -1,10 +1,12 @@
 package discovery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -58,10 +60,30 @@ func repositoryKey(path, gitDir string) string {
 	if gitDir == "" {
 		return utils.PathKey(path)
 	}
+	return utils.PathKey(commonGitDir(gitDir))
+}
+
+func commonGitDir(gitDir string) string {
 	if parent := filepath.Dir(gitDir); filepath.Base(gitDir) != ".git" && filepath.Base(parent) == "worktrees" {
-		gitDir = filepath.Dir(parent)
+		return filepath.Dir(parent)
 	}
-	return utils.PathKey(gitDir)
+	return gitDir
+}
+
+// UncheckedRepositories names what a search by branch in entries leaves out:
+// repositories that did not respond and folders that cannot be read.
+func UncheckedRepositories(entries []*GlobalWorktreeEntry) []string {
+	var unchecked []string
+	for _, entry := range entries {
+		if !entry.Unreadable || entry.Branch != "" {
+			continue
+		}
+		name := cmp.Or(entry.UnresponsiveRepository, entry.Path)
+		if !slices.Contains(unchecked, name) {
+			unchecked = append(unchecked, name)
+		}
+	}
+	return unchecked
 }
 
 func readRepository(ctx context.Context, key, path string, read func(context.Context) error) error {
@@ -114,6 +136,15 @@ type candidateRepository struct {
 	candidates []worktreeCandidate
 }
 
+// folder is how messages name the repository.
+func (r candidateRepository) folder() string {
+	commonDir := commonGitDir(r.candidates[0].gitDir)
+	if base := filepath.Base(commonDir); base == ".git" || base == ".bare" {
+		return filepath.Dir(commonDir)
+	}
+	return commonDir
+}
+
 func groupCandidates(candidates []worktreeCandidate) []candidateRepository {
 	var repositories []candidateRepository
 	indexes := make(map[string]int)
@@ -157,7 +188,9 @@ func readCandidateRepositories(
 		if unreadable, ok := errors.AsType[*shared.BacklinkUnreadableError](err); ok {
 			results[index] = make(map[string]snapshottedWorktree, len(repository.candidates))
 			for _, candidate := range repository.candidates {
-				results[index][utils.PathKey(candidate.path)] = unreadableSnapshot(candidate.path, unreadable.Reason)
+				snapshot := unreadableSnapshot(candidate.path, unreadable.Reason)
+				snapshot.unresponsive = repository.folder()
+				results[index][utils.PathKey(candidate.path)] = snapshot
 			}
 			return
 		}
