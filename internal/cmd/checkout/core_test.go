@@ -1,4 +1,4 @@
-package cmd
+package checkout
 
 import (
 	"os"
