@@ -1,4 +1,4 @@
-package cmd
+package pr
 
 import (
 	"context"
@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	gitadapter "go.kenn.io/kwt/internal/git"
@@ -74,22 +75,12 @@ var (
 	validatePRWorkspaceSessionConfig = defaultValidatePRWorkspaceSessionConfig
 	ensurePRWorkspaceSession         = defaultStartPRWorkspaceSession
 	attachExistingPRWorkspaceSession = defaultAttachExistingPRWorkspaceSession
-	readPRWorkspaceGeneration        = func(projectPath, path string) (string, error) {
-		repo, err := gitadapter.New(projectPath).WorktreeRepository(context.Background(), nil)
-		if err != nil {
-			return "", err
-		}
-		return repo.ReadIdentity(context.Background(), path, "kwt-generation")
-	}
+
 	withPRWorkspaceGeneration     = defaultWithPRWorkspaceGeneration
 	errImportedPRWorkspaceChanged = errors.New(
 		"imported pull-request workspace changed",
 	)
 )
-
-func provenanceGenerationMatches(recorded, live string) bool {
-	return recorded == "" || recorded == live
-}
 
 var prCmd = &cobra.Command{
 	Use:   "pr",
@@ -139,7 +130,7 @@ var prAttachCmd = &cobra.Command{
 }
 
 func init() {
-	rootCmd.AddCommand(prCmd)
+
 	prCmd.AddCommand(prListCmd, prImportCmd, prAttachCmd)
 	prCmd.PersistentFlags().StringVar(&prProject, "project", "", "registered project identity, name, or path (defaults to current repository)")
 	prCmd.PersistentFlags().BoolVar(&prJSON, "json", true, "emit the stable JSON automation contract")
@@ -280,15 +271,15 @@ func runPRImport(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return writePRError(cmd, err)
 	}
-	var guard *guardedProjectOperation
+	var guard *safeguard.ProjectOperation
 	if guarded {
-		guard, err = observeExpectedGuardedProjectOperation(
+		guard, err = safeguard.ObserveExpectedProject(
 			cmd.Context(), home, project.Path, expansion,
 			prImportExpectedRepository,
 			prImportExpectedRegistration,
 		)
 	} else {
-		guard, err = observeRequiredGuardedProjectOperation(
+		guard, err = safeguard.ObserveRequiredProject(
 			cmd.Context(), home, project.Path, expansion,
 			registeredIdentity, project.Identity,
 		)
@@ -297,7 +288,7 @@ func runPRImport(cmd *cobra.Command, args []string) error {
 		return writePRError(cmd, err)
 	}
 	var result pullrequest.ImportResult
-	err = guard.run(cmd.Context(), func() error {
+	err = guard.Run(cmd.Context(), func() error {
 		var importErr error
 		result, importErr = service.Import(
 			cmd.Context(), project, fmt.Sprintf("%d", number),
@@ -443,15 +434,15 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return writePRError(cmd, err)
 	}
-	var guard *guardedProjectOperation
+	var guard *safeguard.ProjectOperation
 	if guarded {
-		guard, err = observeExpectedGuardedProjectOperation(
+		guard, err = safeguard.ObserveExpectedProject(
 			cmd.Context(), home, record.Project.Path, expansion,
 			prAttachExpectedRepository,
 			prAttachExpectedRegistration,
 		)
 	} else {
-		guard, err = observeRequiredGuardedProjectOperation(
+		guard, err = safeguard.ObserveRequiredProject(
 			cmd.Context(), home, record.Project.Path, expansion,
 			pullrequest.ProvenanceRepositoryIdentities(record)...,
 		)
@@ -461,7 +452,7 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 	}
 	var socketName string
 	var coreEndpoint workspaceRuntime.Endpoint
-	err = guard.run(cmd.Context(), func() error {
+	err = guard.Run(cmd.Context(), func() error {
 		currentVerified, currentErr := importedWorkspaceProvenance(
 			cmd.Context(), args[0],
 		)
@@ -469,7 +460,7 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 			return guardedPRAttachError(currentErr, guarded)
 		}
 		current := currentVerified.record
-		if !provenanceMatchesProjectClaim(current, guard.claim) {
+		if !provenanceMatchesProjectClaim(current, guard.Claim) {
 			return service.NewError(
 				service.RegistrationChanged,
 				"the imported workspace changed projects before attachment",
@@ -479,7 +470,7 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 		if guarded {
 			guardedCurrent := current
 			guardedCurrent.Workspace.Generation = currentVerified.liveGeneration
-			if !expectedPRAttachMatches(guardedCurrent, guard.claim) {
+			if !expectedPRAttachMatches(guardedCurrent, guard.Claim) {
 				return service.NewError(
 					service.RegistrationChanged,
 					"the imported workspace changed before attachment",
@@ -498,7 +489,7 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 		establish := func() error {
 			if cfg.Workspace.UsesCore() {
 				if guarded {
-					sessions := newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), cmd.ErrOrStderr())
+					sessions := workspaceRuntime.NewConfigured(cfg, credentials.ProtectedNames(cfg), cmd.ErrOrStderr())
 					coreEndpoint, currentErr = sessions.ResolveLive(cmd.Context(), workspaceRuntime.Request{
 						SessionName: record.Workspace.SessionName, WorkspacePath: record.Workspace.Path,
 						WorkspaceGeneration: currentVerified.liveGeneration, Protected: true,
@@ -585,7 +576,7 @@ func defaultWithPRWorkspaceGeneration(
 // registration_changed. Once the client runs, it owns the terminal output, so
 // its exit status passes through without a JSON envelope, as tmux's does.
 func runPRCoreAttach(cmd *cobra.Command, cfg *models.Config, endpoint workspaceRuntime.Endpoint, guarded bool) error {
-	sessions := newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), cmd.ErrOrStderr())
+	sessions := workspaceRuntime.NewConfigured(cfg, credentials.ProtectedNames(cfg), cmd.ErrOrStderr())
 	client, err := sessions.PrepareResidentAttach(cmd.Context(), endpoint)
 	if err != nil {
 		if guarded && (errors.Is(err, workspaceRuntime.ErrNotLive) || errors.Is(err, workspaceRuntime.ErrSessionChanged)) {
@@ -742,7 +733,7 @@ func expectedPRAttachMatches(
 	record pullrequest.Provenance,
 	claim *lifecycle.ProjectClaim,
 ) bool {
-	if claim == nil || !projectClaimHasExpectedIdentity(
+	if claim == nil || !safeguard.ClaimHasIdentity(
 		claim,
 		[]string{prAttachExpectedRepository},
 	) {
@@ -768,7 +759,7 @@ func provenanceMatchesProjectClaim(
 		utils.PathKey(claim.Registration.Effective.Path) {
 		return false
 	}
-	return projectClaimHasExpectedIdentity(
+	return safeguard.ClaimHasIdentity(
 		claim, pullrequest.ProvenanceRepositoryIdentities(record),
 	)
 }
@@ -780,7 +771,7 @@ func importedWorkspaceProvenance(
 	path := utils.CanonicalPath(workspacePath)
 	var pathMatches []pullrequest.Provenance
 	stored := make(map[string]pullrequest.Provenance)
-	err := pullrequest.NewFileStore(prStorePath()).View(
+	err := pullrequest.NewFileStore(pullrequest.DefaultStorePath()).View(
 		ctx,
 		func(records map[string]pullrequest.Provenance) error {
 			for key, record := range records {
@@ -810,7 +801,7 @@ func importedWorkspaceProvenance(
 		projectKey := utils.PathKey(record.Project.Path)
 		observation, observed := observations[projectKey]
 		if !observed {
-			observation.generation, observation.err = readPRWorkspaceGeneration(
+			observation.generation, observation.err = safeguard.ReadGeneration(
 				record.Project.Path,
 				workspacePath,
 			)
@@ -908,7 +899,7 @@ func movedPRProvenance(
 	if len(records) == 0 {
 		return "", nil, moved
 	}
-	generation, err := readPRWorkspaceGeneration(path, path)
+	generation, err := safeguard.ReadGeneration(path, path)
 	if err != nil {
 		return "", nil, moved
 	}
@@ -938,7 +929,7 @@ func recordMovedPRWorkspace(ctx context.Context, verified verifiedPRProvenance) 
 	if verified.movedFrom == nil {
 		return nil
 	}
-	return pullrequest.NewFileStore(prStorePath()).Update(ctx, func(records map[string]pullrequest.Provenance) error {
+	return pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(ctx, func(records map[string]pullrequest.Provenance) error {
 		if !reflect.DeepEqual(records[verified.movedKey], *verified.movedFrom) {
 			return service.NewError(
 				service.RegistrationChanged,
@@ -949,85 +940,6 @@ func recordMovedPRWorkspace(ctx context.Context, verified verifiedPRProvenance) 
 		records[verified.movedKey] = verified.record
 		return nil
 	})
-}
-
-func rejectProtectedWorkspaceOpen(
-	ctx context.Context,
-	workspacePath string,
-	liveGeneration string,
-) error {
-	imported, err := isImportedPullRequest(ctx, workspacePath, liveGeneration)
-	if err != nil || !imported {
-		return err
-	}
-	return fmt.Errorf(
-		"protected pull-request workspaces must be opened with kwt pr attach %s",
-		workspacePath,
-	)
-}
-
-// isImportedPullRequest reports whether provenance records workspacePath, or
-// the checkout with liveGeneration wherever it is now, as an imported pull
-// request.
-func isImportedPullRequest(
-	ctx context.Context,
-	workspacePath string,
-	liveGeneration string,
-) (bool, error) {
-	var recordedWorkspaces []pullrequest.Workspace
-	err := pullrequest.NewFileStore(prStorePath()).View(
-		ctx,
-		func(records map[string]pullrequest.Provenance) error {
-			for _, record := range records {
-				recordedWorkspaces = append(recordedWorkspaces, record.Workspace)
-			}
-			return nil
-		},
-	)
-	if err != nil {
-		return false, fmt.Errorf(
-			"failed to verify pull-request protection for workspace: %w",
-			err,
-		)
-	}
-	if len(recordedWorkspaces) == 0 {
-		return false, nil
-	}
-	pathMatched := false
-	for _, workspace := range recordedWorkspaces {
-		pathMatched = pathMatched || samePRPath(workspace.Path, workspacePath)
-	}
-	if pathMatched {
-		liveGeneration, err = readPRWorkspaceGeneration(
-			workspacePath,
-			workspacePath,
-		)
-		if err != nil {
-			return false, fmt.Errorf(
-				"failed to verify live generation for pull-request workspace: %w",
-				err,
-			)
-		}
-	}
-	if liveGeneration != "" {
-		if err := shared.ValidateWorktreeGeneration(liveGeneration); err != nil {
-			return false, fmt.Errorf(
-				"failed to verify live generation for pull-request workspace: %w",
-				err,
-			)
-		}
-	}
-	for _, workspace := range recordedWorkspaces {
-		generationMatch := workspace.Generation != "" &&
-			workspace.Generation == liveGeneration
-		legacyPathMatch := workspace.Generation == "" &&
-			samePRPath(workspace.Path, workspacePath)
-		if !generationMatch && !legacyPathMatch {
-			continue
-		}
-		return true, nil
-	}
-	return false, nil
 }
 
 func defaultInspectPRProjectClone(
@@ -1064,12 +976,12 @@ func defaultInspectPRProjectClone(
 	}
 	if len(registered) == 1 &&
 		!pullrequest.EqualRepositoryIdentity(
-			publishableProjectRepository(registered[0]),
+			safeguard.PublishableRepository(registered[0]),
 			recorded.Project.Identity,
 		) &&
 		!pullrequest.ProvenanceHasRepositoryIdentity(
 			recorded,
-			publishableProjectRepository(registered[0]),
+			safeguard.PublishableRepository(registered[0]),
 		) {
 		return pullrequest.Project{}, nil, fmt.Errorf(
 			"%w: registered project conflicts with recorded identity",
@@ -1188,7 +1100,7 @@ func verifiedPRWorkspace(
 		if utils.CanonicalPath(candidate.Path) ==
 			utils.CanonicalPath(recorded.Workspace.Path) &&
 			branchMatches &&
-			provenanceGenerationMatches(
+			safeguard.GenerationMatches(
 				recorded.Workspace.Generation,
 				candidate.Generation,
 			) &&
@@ -1255,7 +1167,7 @@ func requireRegisteredPRProject(project pullrequest.Project) error {
 			pullrequest.CodeWorkspaceCreation, "failed to load kwt configuration", false, err)
 	}
 	for _, candidate := range cfg.Projects {
-		if samePRPath(candidate.Path, project.Path) {
+		if safeguard.SamePath(candidate.Path, project.Path) {
 			return nil
 		}
 	}
@@ -1323,7 +1235,7 @@ func prepareGuardedPRImportProject(
 	if err != nil {
 		return pullrequest.Project{}, err
 	}
-	if !samePRPath(selected.Path, expected.Effective.Path) ||
+	if !safeguard.SamePath(selected.Path, expected.Effective.Path) ||
 		!pullrequest.EqualRepositoryIdentity(selected.Identity, expectedIdentity) {
 		return pullrequest.Project{}, changedPRImportRegistration(nil)
 	}
@@ -1496,7 +1408,7 @@ func defaultNewPRService(
 	return pullrequest.NewService(
 		provider,
 		backend,
-		pullrequest.NewFileStore(prStorePath()),
+		pullrequest.NewFileStore(pullrequest.DefaultStorePath()),
 		requestedRepository.Identity,
 		repository.Identity,
 	), project, nil
@@ -1520,7 +1432,7 @@ func resolvePRProject(cfg *models.Config, selector string) (pullrequest.Project,
 				pullrequest.CodeRepositoryMismatch, "failed to identify the current project", false, err)
 		}
 		for _, candidate := range cfg.Projects {
-			if samePRPath(candidate.Path, mainPath) {
+			if safeguard.SamePath(candidate.Path, mainPath) {
 				return prProjectFromModel(candidate)
 			}
 		}
@@ -1534,7 +1446,7 @@ func resolvePRProject(cfg *models.Config, selector string) (pullrequest.Project,
 
 	var identityMatches []models.Project
 	for _, candidate := range cfg.Projects {
-		identity := publishableProjectRepository(candidate)
+		identity := safeguard.PublishableRepository(candidate)
 		if pullrequest.EqualRepositoryIdentity(selector, identity) {
 			candidate.Repository = identity
 			identityMatches = append(identityMatches, candidate)
@@ -1562,7 +1474,7 @@ func resolvePRProject(cfg *models.Config, selector string) (pullrequest.Project,
 	}
 	if len(nameMatches) == 1 {
 		candidate := nameMatches[0]
-		candidate.Repository = publishableProjectRepository(candidate)
+		candidate.Repository = safeguard.PublishableRepository(candidate)
 		return prProjectFromModel(candidate)
 	}
 	if len(nameMatches) > 1 {
@@ -1578,8 +1490,8 @@ func resolvePRProject(cfg *models.Config, selector string) (pullrequest.Project,
 				"project path selectors must be absolute, canonical paths", false, canonicalErr)
 		}
 		for _, candidate := range cfg.Projects {
-			if samePRPath(canonicalSelector, candidate.Path) {
-				candidate.Repository = publishableProjectRepository(candidate)
+			if safeguard.SamePath(canonicalSelector, candidate.Path) {
+				candidate.Repository = safeguard.PublishableRepository(candidate)
 				return prProjectFromModel(candidate)
 			}
 		}
@@ -1604,7 +1516,7 @@ func canonicalPRPathSelector(path string) (string, error) {
 }
 
 func prProjectFromModel(project models.Project) (pullrequest.Project, error) {
-	identity := publishableProjectRepository(project)
+	identity := safeguard.PublishableRepository(project)
 	return validatePRProject(pullrequest.Project{Identity: identity, Name: project.Name, Path: project.Path})
 }
 
@@ -1615,7 +1527,7 @@ func validatePRProject(project pullrequest.Project) (pullrequest.Project, error)
 		if hint := pullrequest.SSHAliasHint(project.Identity); hint != "" {
 			message += ". " + hint
 		} else if urlutil.IsPathFallbackIdentity(project.Identity) && project.Path != "" {
-			if missing := missingOriginMessage(gitadapter.New(project.Path)); missing != "" {
+			if missing := safeguard.MissingOriginMessage(gitadapter.New(project.Path)); missing != "" {
 				message = missing
 			}
 		}
@@ -1695,38 +1607,6 @@ func prExactArgs(count int) cobra.PositionalArgs {
 	}
 }
 
-func samePRPath(left, right string) bool {
-	if strings.TrimSpace(left) == "" || strings.TrimSpace(right) == "" {
-		return false
-	}
-	leftAbs, leftErr := filepath.Abs(left)
-	rightAbs, rightErr := filepath.Abs(right)
-	if leftErr != nil || rightErr != nil {
-		return utils.PathKey(left) == utils.PathKey(right)
-	}
-	if resolved, err := filepath.EvalSymlinks(leftAbs); err == nil {
-		leftAbs = resolved
-	}
-	if resolved, err := filepath.EvalSymlinks(rightAbs); err == nil {
-		rightAbs = resolved
-	}
-	return utils.PathKey(leftAbs) == utils.PathKey(rightAbs)
-}
-
-func prStorePath() string {
-	if kwtHome := strings.TrimSpace(os.Getenv("KWT_HOME")); kwtHome != "" {
-		if expanded, err := utils.ExpandPath(kwtHome); err == nil {
-			return filepath.Join(expanded, "pull-requests.json")
-		}
-		return filepath.Join(kwtHome, "pull-requests.json")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".config", "kwt", "pull-requests.json")
-	}
-	return filepath.Join(home, ".config", "kwt", "pull-requests.json")
-}
-
 func nonNilPullRequests(prs []pullrequest.PullRequest) []pullrequest.PullRequest {
 	if prs == nil {
 		return []pullrequest.PullRequest{}
@@ -1765,7 +1645,7 @@ func projectPRCoreWorkspaces(ctx context.Context, cfg *models.Config, stderr io.
 	if len(requests) == 0 {
 		return
 	}
-	resolutions, err := newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), stderr).ResolveAllBestEffort(ctx, requests)
+	resolutions, err := workspaceRuntime.NewConfigured(cfg, credentials.ProtectedNames(cfg), stderr).ResolveAllBestEffort(ctx, requests)
 	if err != nil || len(resolutions) != len(pending) {
 		return
 	}
@@ -1839,7 +1719,7 @@ func startPRCoreWorkspace(ctx context.Context, workspace pullrequest.Workspace, 
 	if workspace.Path == "" || workspace.SessionName == "" || workspace.Generation == "" {
 		return workspaceRuntime.Endpoint{}, fmt.Errorf("imported Core workspace lacks current identity")
 	}
-	sessions := newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), os.Stderr)
+	sessions := workspaceRuntime.NewConfigured(cfg, credentials.ProtectedNames(cfg), os.Stderr)
 	return sessions.EstablishProtected(ctx, workspaceRuntime.Request{
 		SessionName: workspace.SessionName, WorkspacePath: workspace.Path, WorkspaceGeneration: workspace.Generation,
 	})

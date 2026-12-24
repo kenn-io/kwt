@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/kwt/internal/lifecycle"
 	kwttmux "go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/tmuxrestore"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -39,7 +40,7 @@ func newSavedWorktree(t *testing.T) savedWorktree {
 	w := savedWorktree{path: repo, generation: generation, session: session, runner: &recordingOpenWorkspaceRunner{}}
 	old := newSavedWorktreeSessions
 	t.Cleanup(func() { newSavedWorktreeSessions = old })
-	newSavedWorktreeSessions = func([]string, kwttmux.SkeletonRestorer) openWorkspaceRunner { return w.runner }
+	newSavedWorktreeSessions = func([]string, kwttmux.SkeletonRestorer) workspaceRuntime.Runner { return w.runner }
 	return w
 }
 

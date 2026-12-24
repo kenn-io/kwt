@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/registry"
 )
@@ -130,7 +131,7 @@ func TestReviewReportsSymbolicRefFailure(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0700))
 	t.Setenv("KWT_REAL_GIT", realGit)
 	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
-	require.Error(t, recordOpenedWorktree(t.Context(), repo, "generation"))
+	require.Error(t, safeguard.RecordOpened(t.Context(), repo, "generation"))
 }
 
 func TestExecOnExactCheckoutPaths(t *testing.T) {

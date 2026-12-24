@@ -1,4 +1,4 @@
-package cmd
+package safeguard
 
 import (
 	"context"
@@ -17,15 +17,15 @@ import (
 
 var newRemoteSourceRegistry = registry.New
 
-// rejectUnreviewedTake refuses --take in a checkout the user has not reviewed.
+// RejectUnreviewedTake refuses --take in a checkout the user has not reviewed.
 // The new branch starts at that checkout's commit, so setup commands, hooks, and
 // the layout would run code that its own creation kept from running.
-func rejectUnreviewedTake(ctx context.Context, g *git.Git) error {
+func RejectUnreviewedTake(ctx context.Context, g *git.Git) error {
 	path, err := g.GetRepositoryPath()
 	if err != nil {
 		return err
 	}
-	generation, err := readPRWorkspaceGeneration(path, path)
+	generation, err := ReadGeneration(path, path)
 	if err != nil && !errors.Is(err, shared.ErrWorktreeGenerationNotFound) {
 		return fmt.Errorf("check whether %s was reviewed: %w", path, err)
 	}
@@ -54,12 +54,12 @@ func rejectUnreviewedTake(ctx context.Context, g *git.Git) error {
 	return nil
 }
 
-// recordOpenedWorktree runs only while the caller holds the worktree identity guard.
-func recordOpenedWorktree(ctx context.Context, path, generation string) error {
+// RecordOpened runs only while the caller holds the worktree identity guard.
+func RecordOpened(ctx context.Context, path, generation string) error {
 	if generation == "" {
 		return nil
 	}
-	branch, err := exactWorktreeBranch(ctx, path)
+	branch, err := ExactBranch(ctx, path)
 	if err != nil {
 		return fmt.Errorf("workspace opened, but review could not be recorded: %w", err)
 	}
@@ -99,8 +99,8 @@ func recordOpenedWorktree(ctx context.Context, path, generation string) error {
 	return nil
 }
 
-// exactWorktreeBranch returns an empty branch for a detached HEAD.
-func exactWorktreeBranch(ctx context.Context, path string) (string, error) {
+// ExactBranch returns an empty branch for a detached HEAD.
+func ExactBranch(ctx context.Context, path string) (string, error) {
 	g := git.NewForInventory(ctx, path, nil)
 	ref, err := g.RunWithContext(ctx, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {

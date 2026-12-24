@@ -25,6 +25,8 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/cmd/hub"
 	"go.kenn.io/kwt/internal/cmd/hub/hubtest"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
+	"go.kenn.io/kwt/internal/cmd/safeguard/safeguardtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/fleet"
@@ -50,7 +52,7 @@ func resolveStoppedWorkspaceSessions(
 	sessions := make([]workspaceRuntime.Session, len(requests))
 	for index, request := range requests {
 		sessions[index] = workspaceRuntime.Session{
-			Endpoint: testCanonicalSessionEndpoint(request.SessionName),
+			Endpoint: cmdtest.CanonicalEndpoint(request.SessionName),
 		}
 	}
 	return sessions, nil
@@ -201,7 +203,7 @@ func TestBuildTUIRowMarksLiveSessionWhenRepositoryInfoPresent(t *testing.T) {
 	}
 	status := &models.WorktreeStatus{Path: entry.Path, Branch: entry.Branch}
 
-	endpoint := testCanonicalSessionEndpoint(
+	endpoint := cmdtest.CanonicalEndpoint(
 		tmux.WorkspaceSessionName(entry.RepositoryInfo, entry.Branch, entry.Path),
 	)
 	row := buildTUIRow(entry, status, workspaceRuntime.Session{Endpoint: endpoint})
@@ -1158,7 +1160,7 @@ func TestTUIBackendListIncludesRegisteredProjectWithoutOrigin(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	assert.True(t, samePath(repoPath, rowPathForHandoff(rows[0])))
+	assert.True(t, safeguard.SameComparablePath(repoPath, rowPathForHandoff(rows[0])))
 	require.NotNil(t, rows[0].Entry.RepositoryInfo)
 	assert.Equal(t, "local.example/team/service", rows[0].Entry.RepositoryInfo.FullPath)
 	assert.Equal(t, "service", rows[0].Entry.RepositoryInfo.Repository)
@@ -1413,7 +1415,7 @@ func TestTUIBackendLaunchRegistrationReusesExistingProjectByPath(t *testing.T) {
 	require.Len(t, registered, 1)
 	assert.Equal(t, "local.example/team/service", registered[0].Repository)
 	assert.Equal(t, "service", registered[0].Name)
-	assert.True(t, samePath(repoPath, registered[0].Path))
+	assert.True(t, safeguard.SameComparablePath(repoPath, registered[0].Path))
 	require.Len(t, cfg.Projects, 1)
 	assert.Equal(t, "local.example/team/service", cfg.Projects[0].Repository)
 }
@@ -1453,7 +1455,7 @@ func TestTUIBackendLaunchRegistrationUpgradesPathFallbackToRemoteIdentity(t *tes
 	require.Len(t, registered, 1)
 	assert.Equal(t, "github.com/example/service-api", registered[0].Repository)
 	assert.Equal(t, "service", registered[0].Name)
-	assert.True(t, samePath(repoPath, registered[0].Path))
+	assert.True(t, safeguard.SameComparablePath(repoPath, registered[0].Path))
 	require.Len(t, cfg.Projects, 1)
 	assert.Equal(t, "github.com/example/service-api", cfg.Projects[0].Repository)
 }
@@ -1753,7 +1755,7 @@ func TestHasStableProjectIdentityRejectsAbsolutePathFallbacks(t *testing.T) {
 	}{
 		{name: "remote full path", repository: "github.com/example/service-api", want: true},
 		// local/... is a path fallback: it never reaches the hub, so an
-		// origin-derived identity may replace it (see reusableExistingProject).
+		// origin-derived identity may replace it (see ReusableProject).
 		{name: "path safe local identity", repository: "local/Users/test/service", want: false},
 		{name: "relative project identity", repository: "workspace/service", want: true},
 		{name: "unix absolute path", repository: "/Users/test/service", want: false},
@@ -1765,7 +1767,7 @@ func TestHasStableProjectIdentityRejectsAbsolutePathFallbacks(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := hasStableProjectIdentity(models.Project{Repository: tt.repository})
+			got := safeguard.HasStableIdentity(models.Project{Repository: tt.repository})
 
 			assert.Equal(t, tt.want, got)
 		})
@@ -1897,12 +1899,12 @@ func TestTUIBackendDashboardKeepsRowsWhenOneSessionIsUnsafe(t *testing.T) {
 	) ([]workspaceRuntime.Resolution, error) {
 		return []workspaceRuntime.Resolution{
 			{
-				Session: workspaceRuntime.Session{Endpoint: testCanonicalSessionEndpoint("stale")},
+				Session: workspaceRuntime.Session{Endpoint: cmdtest.CanonicalEndpoint("stale")},
 				Err:     errors.New("session belongs to a different worktree generation"),
 			},
 			{
 				Session: workspaceRuntime.Session{
-					Endpoint: testCanonicalSessionEndpoint("live"),
+					Endpoint: cmdtest.CanonicalEndpoint("live"),
 					Live:     true,
 				},
 			},
@@ -1917,9 +1919,9 @@ func TestTUIBackendDashboardKeepsRowsWhenOneSessionIsUnsafe(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, sessions, 2)
-	assert.Equal(t, testCanonicalSessionEndpoint("stale"), sessions[0].Endpoint)
+	assert.Equal(t, cmdtest.CanonicalEndpoint("stale"), sessions[0].Endpoint)
 	assert.False(t, sessions[0].Live)
-	assert.Equal(t, testCanonicalSessionEndpoint("live"), sessions[1].Endpoint)
+	assert.Equal(t, cmdtest.CanonicalEndpoint("live"), sessions[1].Endpoint)
 	assert.True(t, sessions[1].Live)
 }
 
@@ -1935,7 +1937,7 @@ func TestTUIBackendRemoveWorktreeKillsEveryMatchingEndpointAfterRemoval(t *testi
 		},
 		SessionName: sessionName,
 		SessionLive: true,
-		Endpoint:    testCanonicalSessionEndpoint(sessionName),
+		Endpoint:    cmdtest.CanonicalEndpoint(sessionName),
 	}
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	removed := false
@@ -1948,7 +1950,7 @@ func TestTUIBackendRemoveWorktreeKillsEveryMatchingEndpointAfterRemoval(t *testi
 		assert.Equal(t, worktreePath, request.WorkspacePath)
 		assert.Equal(t, generation, request.WorkspaceGeneration)
 		return []workspaceRuntime.Endpoint{
-			testCanonicalSessionEndpoint(sessionName),
+			cmdtest.CanonicalEndpoint(sessionName),
 			{SessionName: sessionName},
 		}, nil
 	}
@@ -1975,7 +1977,7 @@ func TestTUIBackendRemoveWorktreeKillsEveryMatchingEndpointAfterRemoval(t *testi
 
 	require.NoError(t, err)
 	assert.Equal(t, []workspaceRuntime.Endpoint{
-		testCanonicalSessionEndpoint(sessionName),
+		cmdtest.CanonicalEndpoint(sessionName),
 		{SessionName: sessionName},
 	}, killed)
 }
@@ -1993,7 +1995,7 @@ func TestTUIBackendRemoveWorktreeSweepsSessionsCreatedDuringRemoval(t *testing.T
 		},
 		SessionName: sessionName,
 		SessionLive: true,
-		Endpoint:    testCanonicalSessionEndpoint(sessionName),
+		Endpoint:    cmdtest.CanonicalEndpoint(sessionName),
 	}
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	removed := false
@@ -2007,10 +2009,10 @@ func TestTUIBackendRemoveWorktreeSweepsSessionsCreatedDuringRemoval(t *testing.T
 		assert.Equal(t, worktreePath, request.WorkspacePath)
 		assert.Equal(t, generation, request.WorkspaceGeneration)
 		if !removed {
-			return []workspaceRuntime.Endpoint{testCanonicalSessionEndpoint(sessionName)}, nil
+			return []workspaceRuntime.Endpoint{cmdtest.CanonicalEndpoint(sessionName)}, nil
 		}
 		return []workspaceRuntime.Endpoint{
-			testCanonicalSessionEndpoint(sessionName),
+			cmdtest.CanonicalEndpoint(sessionName),
 			{SessionName: lateSessionName},
 		}, nil
 	}
@@ -2036,7 +2038,7 @@ func TestTUIBackendRemoveWorktreeSweepsSessionsCreatedDuringRemoval(t *testing.T
 	require.NoError(t, err)
 	assert.Equal(t, 1, inspections)
 	assert.Equal(t, []workspaceRuntime.Endpoint{
-		testCanonicalSessionEndpoint(sessionName),
+		cmdtest.CanonicalEndpoint(sessionName),
 		{SessionName: lateSessionName},
 	}, killed)
 }
@@ -2342,9 +2344,9 @@ func TestTUIBackendCreateWorktreeLosesToProjectRemoval(t *testing.T) {
 	}}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
 	backend.loadTargetConfig = func(string, bool) (*models.Config, error) { return cfg, nil }
-	oldBeforeAcquire := beforeProjectGuardAcquire
-	t.Cleanup(func() { beforeProjectGuardAcquire = oldBeforeAcquire })
-	beforeProjectGuardAcquire = func() {
+	oldBeforeAcquire := safeguard.BeforeAcquire
+	t.Cleanup(func() { safeguard.BeforeAcquire = oldBeforeAcquire })
+	safeguard.BeforeAcquire = func() {
 		snapshot, snapshotErr := config.LoadGlobalSnapshotAt(home)
 		require.NoError(t, snapshotErr)
 		changed, removeErr := config.CompareAndSwapProjectAt(home, snapshot.Projects[0], nil)
@@ -2842,7 +2844,7 @@ func TestTUIBackendAcceptsDiscoveryLocalRepositoryIdentity(t *testing.T) {
 			root, err := backend.repositoryRootForRow(row)
 
 			require.NoError(t, err)
-			assert.True(t, samePath(repoPath, root))
+			assert.True(t, safeguard.SameComparablePath(repoPath, root))
 		})
 	}
 }
@@ -2883,7 +2885,7 @@ func TestTUIBackendRemoveWorktreeDirtyErrorDoesNotSuggestCLIForce(t *testing.T) 
 	backend := newTUIBackendWithLaunchDir(cfg, "")
 	useInProcessTUIRemoval(t, backend)
 	backend.liveEndpoints = func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error) {
-		return []workspaceRuntime.Endpoint{testCanonicalSessionEndpoint("topic")}, nil
+		return []workspaceRuntime.Endpoint{cmdtest.CanonicalEndpoint("topic")}, nil
 	}
 	sessionStopped := false
 	backend.cleanupEndpoint = func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error {
@@ -3658,7 +3660,7 @@ func TestDiscoverLaunchRepoWorktreesListsLocalOnlyRepository(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
-	assert.True(t, samePath(repoPath, entries[0].Path))
+	assert.True(t, safeguard.SameComparablePath(repoPath, entries[0].Path))
 	assert.Equal(t, "main", entries[0].Branch)
 	assert.True(t, entries[0].IsMain)
 	assert.Empty(t, entries[0].RepositoryURL)
@@ -3707,7 +3709,7 @@ func TestTUIBackendRemovesLaunchWorktreeOutsideGlobalBase(t *testing.T) {
 	var row dashboard.Row
 	for _, candidate := range rows {
 		if candidate.Entry != nil &&
-			samePath(candidate.Entry.Path, worktreePath) {
+			safeguard.SameComparablePath(candidate.Entry.Path, worktreePath) {
 			row = candidate
 			break
 		}
@@ -3819,7 +3821,7 @@ func TestTUIBackendListIncludesWorkspaceRows(t *testing.T) {
 	) ([]workspaceRuntime.Session, error) {
 		require.Len(t, requests, 1)
 		return []workspaceRuntime.Session{{
-			Endpoint: testCanonicalSessionEndpoint(liveSession),
+			Endpoint: cmdtest.CanonicalEndpoint(liveSession),
 			Live:     true,
 		}}, nil
 	}
@@ -4219,7 +4221,7 @@ func TestTUIWorktreeAttachCannotRaceGuardedRemoval(t *testing.T) {
 		_ context.Context, session string, _ string, _ string, _ models.Layout,
 	) (workspaceRuntime.Endpoint, error) {
 		ensureCalled <- struct{}{}
-		return testCanonicalSessionEndpoint(session), nil
+		return cmdtest.CanonicalEndpoint(session), nil
 	}
 	backend.attachSession = func(context.Context, workspaceRuntime.Endpoint) error {
 		attachCalled <- struct{}{}
@@ -4275,16 +4277,16 @@ func TestTUIWorktreeAttachUsesBranchObservedInsideLifecycleGuard(t *testing.T) {
 		_ context.Context, session string, _, _ string, _ models.Layout,
 	) (workspaceRuntime.Endpoint, error) {
 		ensuredSession = session
-		return testCanonicalSessionEndpoint(session), nil
+		return cmdtest.CanonicalEndpoint(session), nil
 	}
 	backend.attachSession = func(_ context.Context, endpoint workspaceRuntime.Endpoint) error {
 		attachedSession = endpoint.SessionName
 		return nil
 	}
-	originalBeforeAcquire := beforeProjectGuardAcquire
-	t.Cleanup(func() { beforeProjectGuardAcquire = originalBeforeAcquire })
+	originalBeforeAcquire := safeguard.BeforeAcquire
+	t.Cleanup(func() { safeguard.BeforeAcquire = originalBeforeAcquire })
 	switched := false
-	beforeProjectGuardAcquire = func() {
+	safeguard.BeforeAcquire = func() {
 		if switched {
 			return
 		}
@@ -4324,7 +4326,7 @@ func TestTUIBackendDirectoryAttachDoesNotAcknowledgeWorktreeReview(t *testing.T)
 		_ models.Layout,
 	) (workspaceRuntime.Endpoint, error) {
 		launched = true
-		return testCanonicalSessionEndpoint(session), nil
+		return cmdtest.CanonicalEndpoint(session), nil
 	}
 	backend.attachSession = func(context.Context, workspaceRuntime.Endpoint) error { return nil }
 
@@ -4349,8 +4351,8 @@ func TestTUIBackendRefusesProtectedPullRequestWorkspace(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
 	workspacePath := t.TempDir()
 	liveGeneration := "0123456789abcdef0123456789abcdef"
-	stubPRWorkspaceGeneration(t, workspacePath, liveGeneration)
-	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(
+	safeguardtest.StubGeneration(t, workspacePath, liveGeneration)
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
 		t.Context(),
 		func(records map[string]pullrequest.Provenance) error {
 			records["pr-32"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{
@@ -4416,7 +4418,7 @@ func TestTUIBackendAttachWorkspacePassesWorkspaceRowToRunner(t *testing.T) {
 		requireTUIBackendStateLocked(t, backend)
 		gotSession, gotRoot = session, root
 		gotLayout = layout
-		return testCanonicalSessionEndpoint(session), nil
+		return cmdtest.CanonicalEndpoint(session), nil
 	}
 	backend.attachSession = func(context.Context, workspaceRuntime.Endpoint) error { return nil }
 
@@ -4435,7 +4437,7 @@ func TestTUIBackendOpenResidentPreparesResidentAttach(t *testing.T) {
 	row := dashboard.Row{
 		Workspace: &dashboard.WorkspaceInfo{Name: "notes", Path: t.TempDir()},
 	}
-	endpoint := testCanonicalSessionEndpoint("workspace")
+	endpoint := cmdtest.CanonicalEndpoint("workspace")
 	wantProcess := exec.CommandContext(t.Context(), "tmux", "attach-session", "-t", endpoint.SessionName)
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	backend.ensureDirectory = func(

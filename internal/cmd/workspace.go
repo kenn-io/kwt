@@ -65,7 +65,7 @@ func directorySessionRequests(
 	if err != nil {
 		return nil, nil, err
 	}
-	return newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), os.Stderr), requests, nil
+	return workspaceRuntime.NewConfigured(cfg, credentials.ProtectedNames(cfg), os.Stderr), requests, nil
 }
 
 var workspaceCmd = &cobra.Command{
