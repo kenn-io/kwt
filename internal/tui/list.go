@@ -174,6 +174,72 @@ func rowLabel(row Row) string {
 	return rowRepoName(row) + ":" + rowDisplayBranch(row)
 }
 
+// repositoryNames maps a folded project key to the name the dashboard shows
+// for it. It holds only projects that share their short name with another one.
+type repositoryNames map[string]string
+
+func newRepositoryNames(rows []Row) repositoryNames {
+	keysByName := make(map[string]map[string]string)
+	for _, row := range rows {
+		if row.Workspace != nil {
+			continue
+		}
+		name, key := rowRepoName(row), rowProjectKey(row)
+		if keysByName[name] == nil {
+			keysByName[name] = make(map[string]string)
+		}
+		if folded := projectFreshnessKey(key); keysByName[name][folded] == "" {
+			keysByName[name][folded] = key
+		}
+	}
+	names := make(repositoryNames)
+	for _, keys := range keysByName {
+		if len(keys) < 2 {
+			continue
+		}
+		for folded, key := range keys {
+			names[folded] = shortestDistinctName(key, keys)
+		}
+	}
+	return names
+}
+
+// shortestDistinctName returns the owner and repository from key, with as many
+// leading parts as it takes to differ from every other key.
+func shortestDistinctName(key string, keys map[string]string) string {
+	parts := strings.Split(key, "/")
+	for start := len(parts) - 2; start > 0; start-- {
+		name := strings.Join(parts[start:], "/")
+		matches := 0
+		for _, other := range keys {
+			if strings.HasSuffix("/"+other, "/"+name) {
+				matches++
+			}
+		}
+		if matches == 1 {
+			return name
+		}
+	}
+	return key
+}
+
+func (names repositoryNames) of(row Row) string {
+	if row.Workspace == nil {
+		if name := names[projectFreshnessKey(rowProjectKey(row))]; name != "" {
+			return name
+		}
+	}
+	return rowRepoName(row)
+}
+
+func (names repositoryNames) width() int {
+	width := 0
+	for _, name := range names {
+		width = max(width, runewidth.StringWidth(name))
+	}
+	return width
+}
+
 func sortRows(rows []Row) {
 	sort.SliceStable(rows, func(i, j int) bool {
 		leftActivity := rowLastActivity(rows[i])
@@ -620,12 +686,23 @@ var dashboardColumnSpecs = []tableColumnSpec{
 	{key: dashboardColumnWorkspace, header: "WORKSPACE", minWidth: 9, maxWidth: 9},
 }
 
-func dashboardColumnsForWidth(width int) []tableColumn {
+// maxQualifiedRepoWidth bounds how far names with an owner widen the REPO
+// column at the expense of BRANCH.
+const maxQualifiedRepoWidth = 20
+
+// dashboardColumnsForWidth fits the columns into width. qualifiedRepoWidth is
+// the widest repository name that needs its owner to be told apart, or zero.
+func dashboardColumnsForWidth(width, qualifiedRepoWidth int) []tableColumn {
 	specs := make([]tableColumnSpec, 0, len(dashboardColumnSpecs))
 	showWideColumns := width <= 0 || width >= 118
 	for _, spec := range dashboardColumnSpecs {
 		if spec.wideOnly && !showWideColumns {
 			continue
+		}
+		if spec.key == dashboardColumnRepo {
+			needed := min(qualifiedRepoWidth, maxQualifiedRepoWidth)
+			spec.minWidth = max(spec.minWidth, needed)
+			spec.maxWidth = max(spec.maxWidth, needed)
 		}
 		specs = append(specs, spec)
 	}

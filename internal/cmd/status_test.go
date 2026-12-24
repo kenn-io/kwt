@@ -27,7 +27,6 @@ func TestCollectWorktreeStatusesGlobalPreservesRegisteredRepository(t *testing.T
 
 	resetStatusTestFlags(t)
 	statusGlobal = true
-	statusNoFetch = true
 	statuses, err := collectWorktreeStatuses(t.Context(), &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: baseDir},
 		Projects: []models.Project{{
@@ -54,7 +53,6 @@ func TestCollectWorktreeStatusesLocalUsesCanonicalLocalRepository(t *testing.T) 
 	want, err := worktree.RepositoryInfoFromLocalPath(repoDir)
 	require.NoError(t, err)
 	resetStatusTestFlags(t)
-	statusNoFetch = true
 	statuses, err := collectWorktreeStatuses(t.Context(), &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: baseDir},
 	}, ui.New(&models.UIConfig{}))
@@ -70,18 +68,36 @@ func TestCollectWorktreeStatusesReturnsPerWorktreeFailure(t *testing.T) {
 	require.NoError(t, cmdStatusTestGit(t, repoDir, "config", "user.name", "Test User"))
 	require.NoError(t, cmdStatusTestGit(t, repoDir, "config", "user.email", "test@example.com"))
 	require.NoError(t, cmdStatusTestGit(t, repoDir, "commit", "--allow-empty", "-m", "initial"))
-	linked := filepath.Join(t.TempDir(), "missing-linked-worktree")
+	linked := filepath.Join(t.TempDir(), "broken-linked-worktree")
 	require.NoError(t, cmdStatusTestGit(t, repoDir, "worktree", "add", "-b", "topic", linked))
-	require.NoError(t, os.RemoveAll(linked))
+	require.NoError(t, os.Remove(filepath.Join(linked, ".git")))
 	changeDir(t, repoDir)
 	resetStatusTestFlags(t)
-	statusNoFetch = true
 
 	statuses, err := collectWorktreeStatuses(t.Context(), &models.Config{}, ui.New(&models.UIConfig{}))
 
 	assert.Nil(t, statuses)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), filepath.Base(linked))
+
+	// A deleted folder is only a warning, so the other worktrees stay visible.
+	require.NoError(t, os.RemoveAll(linked))
+	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	origStderr := os.Stderr
+	os.Stderr = stderr
+	statuses, err = collectWorktreeStatuses(t.Context(), &models.Config{}, ui.New(&models.UIConfig{}))
+	os.Stderr = origStderr
+	require.NoError(t, stderr.Close())
+	require.NoError(t, err)
+	require.Len(t, statuses, 2)
+	assert.Equal(t, "main", statuses[0].Branch)
+	assert.Equal(t, models.WorktreeStatusClean, statuses[0].Status)
+	assert.Equal(t, "topic", statuses[1].Branch)
+	assert.Equal(t, models.WorktreeStatusUnknown, statuses[1].Status)
+	warning, err := os.ReadFile(stderr.Name())
+	require.NoError(t, err)
+	assert.Contains(t, string(warning), statuses[1].Path)
 }
 
 func TestImportedWorktreeReceivesAutomaticStatusAndFleetInspection(t *testing.T) {
@@ -115,7 +131,6 @@ func TestImportedWorktreeReceivesAutomaticStatusAndFleetInspection(t *testing.T)
 		UnreviewedRemoteSource: true,
 	}))
 	t.Chdir(repoDir)
-	statusNoFetch = true
 	cfg := &models.Config{
 		Fleet: models.FleetConfig{HostID: "host-a"},
 		Projects: []models.Project{{
@@ -142,12 +157,11 @@ func TestImportedWorktreeReceivesAutomaticStatusAndFleetInspection(t *testing.T)
 
 func resetStatusTestFlags(t *testing.T) {
 	t.Helper()
-	origGlobal, origNoFetch, origStaleDays := statusGlobal, statusNoFetch, statusStaleDays
+	origGlobal, origStaleDays := statusGlobal, statusStaleDays
 	t.Cleanup(func() {
-		statusGlobal, statusNoFetch, statusStaleDays = origGlobal, origNoFetch, origStaleDays
+		statusGlobal, statusStaleDays = origGlobal, origStaleDays
 	})
 	statusGlobal = false
-	statusNoFetch = false
 	statusStaleDays = 14
 }
 
@@ -202,9 +216,13 @@ func TestCalculateSummary(t *testing.T) {
 func TestFilterStatuses(t *testing.T) {
 	statuses := []*models.WorktreeStatus{
 		{Branch: "main", Status: models.WorktreeStatusClean},
-		{Branch: "feature1", Status: models.WorktreeStatusModified},
-		{Branch: "feature2", Status: models.WorktreeStatusModified},
+		{Branch: "edited", Status: models.WorktreeStatusModified, GitStatus: models.GitStatus{Modified: 1}},
+		{Branch: "staged", Status: models.WorktreeStatusStaged, GitStatus: models.GitStatus{Staged: 1}},
+		{Branch: "conflicted", Status: models.WorktreeStatusConflict, GitStatus: models.GitStatus{Conflicts: 1}},
 		{Branch: "old", Status: models.WorktreeStatusStale},
+		{Branch: "old-edited", Status: models.WorktreeStatusStale, GitStatus: models.GitStatus{Untracked: 1}},
+		{Branch: "old-staged", Status: models.WorktreeStatusStale, GitStatus: models.GitStatus{Staged: 1}},
+		{Branch: "missing", Status: models.WorktreeStatusUnknown},
 	}
 
 	tests := []struct {
@@ -215,7 +233,7 @@ func TestFilterStatuses(t *testing.T) {
 		{
 			name:   "filter modified",
 			filter: "modified",
-			want:   2,
+			want:   5,
 		},
 		{
 			name:   "filter clean",
@@ -225,12 +243,12 @@ func TestFilterStatuses(t *testing.T) {
 		{
 			name:   "filter stale",
 			filter: "stale",
-			want:   1,
+			want:   3,
 		},
 		{
-			name:   "invalid filter",
-			filter: "invalid",
-			want:   0,
+			name:   "filter staged",
+			filter: "staged",
+			want:   2,
 		},
 	}
 

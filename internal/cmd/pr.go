@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -39,6 +40,10 @@ type prService interface {
 type verifiedPRProvenance struct {
 	record         pullrequest.Provenance
 	liveGeneration string
+	// movedKey and movedFrom name the stored record when record has the newer
+	// paths of a moved checkout. The caller stores them under a project claim.
+	movedKey  string
+	movedFrom *pullrequest.Provenance
 }
 
 var (
@@ -237,6 +242,9 @@ func runPRImport(cmd *cobra.Command, args []string) error {
 		}
 	} else {
 		project, err = preparePRProject()
+		if err == nil {
+			err = requireRegisteredPRProject(project)
+		}
 	}
 	if err != nil {
 		return writePRError(cmd, err)
@@ -478,6 +486,9 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 				)
 			}
 			current.Workspace.Generation = currentVerified.liveGeneration
+		}
+		if err := recordMovedPRWorkspace(cmd.Context(), currentVerified); err != nil {
+			return err
 		}
 		if cfg.Workspace.UsesCore() {
 			current.Workspace.Generation = currentVerified.liveGeneration
@@ -767,10 +778,12 @@ func importedWorkspaceProvenance(
 ) (verifiedPRProvenance, error) {
 	path := utils.CanonicalPath(workspacePath)
 	var pathMatches []pullrequest.Provenance
+	stored := make(map[string]pullrequest.Provenance)
 	err := pullrequest.NewFileStore(prStorePath()).View(
 		ctx,
 		func(records map[string]pullrequest.Provenance) error {
-			for _, record := range records {
+			for key, record := range records {
+				stored[key] = record
 				if utils.CanonicalPath(record.Workspace.Path) == path {
 					pathMatches = append(pathMatches, record)
 				}
@@ -818,7 +831,7 @@ func importedWorkspaceProvenance(
 					observation.err,
 					shared.ErrWorktreeRepositoryMismatch,
 				) ||
-				prProjectCheckoutMissing(record.Project.Path) {
+				pullrequest.ProjectMissing(record.Project.Path) {
 				continue
 			}
 			return verifiedPRProvenance{}, pullrequest.NewError(
@@ -831,6 +844,15 @@ func importedWorkspaceProvenance(
 		if record.Workspace.Generation == "" ||
 			record.Workspace.Generation == observation.generation {
 			matches = append(matches, record)
+		}
+	}
+	var movedKey string
+	var movedFrom *pullrequest.Provenance
+	if len(matches) == 0 {
+		var moved pullrequest.Provenance
+		movedKey, movedFrom, moved = movedPRProvenance(ctx, path, stored)
+		if movedFrom != nil {
+			matches = append(matches, moved)
 		}
 	}
 	if len(matches) != 1 {
@@ -866,18 +888,66 @@ func importedWorkspaceProvenance(
 			errImportedPRWorkspaceChanged,
 		)
 	}
+	if !pullrequest.ProvenanceComplete(record) {
+		return verifiedPRProvenance{}, pullrequest.UnfinishedImportError(verifiedWorkspace.Path)
+	}
 	return verifiedPRProvenance{
 		record:         record,
 		liveGeneration: verifiedWorkspace.Generation,
+		movedKey:       movedKey,
+		movedFrom:      movedFrom,
 	}, nil
 }
 
-func prProjectCheckoutMissing(path string) bool {
-	if strings.TrimSpace(path) == "" {
-		return false
+// movedPRProvenance finds the one record whose checkout, recognized by its
+// generation, is now at path. The returned record has the current paths.
+func movedPRProvenance(
+	ctx context.Context, path string, records map[string]pullrequest.Provenance,
+) (key string, from *pullrequest.Provenance, moved pullrequest.Provenance) {
+	if len(records) == 0 {
+		return "", nil, moved
 	}
-	_, err := os.Stat(path)
-	return errors.Is(err, os.ErrNotExist)
+	generation, err := readPRWorkspaceGeneration(path, path)
+	if err != nil {
+		return "", nil, moved
+	}
+	projectPath, err := gitadapter.NewWithContext(ctx, path).GetMainRepositoryPath()
+	if err != nil {
+		return "", nil, moved
+	}
+	for candidateKey, record := range records {
+		if record.Workspace.Generation != generation {
+			continue
+		}
+		current, ok := record.MovedTo(projectPath, path)
+		if !ok {
+			continue
+		}
+		if from != nil {
+			return "", nil, pullrequest.Provenance{}
+		}
+		key, from, moved = candidateKey, &record, current
+	}
+	return key, from, moved
+}
+
+// recordMovedPRWorkspace stores the paths of a moved checkout. The caller holds
+// the project claim and no repository lock.
+func recordMovedPRWorkspace(ctx context.Context, verified verifiedPRProvenance) error {
+	if verified.movedFrom == nil {
+		return nil
+	}
+	return pullrequest.NewFileStore(prStorePath()).Update(ctx, func(records map[string]pullrequest.Provenance) error {
+		if !reflect.DeepEqual(records[verified.movedKey], *verified.movedFrom) {
+			return service.NewError(
+				service.RegistrationChanged,
+				"the imported workspace changed before attachment",
+				true, nil, nil,
+			)
+		}
+		records[verified.movedKey] = verified.record
+		return nil
+	})
 }
 
 func rejectProtectedWorkspaceOpen(
@@ -885,6 +955,24 @@ func rejectProtectedWorkspaceOpen(
 	workspacePath string,
 	liveGeneration string,
 ) error {
+	imported, err := isImportedPullRequest(ctx, workspacePath, liveGeneration)
+	if err != nil || !imported {
+		return err
+	}
+	return fmt.Errorf(
+		"protected pull-request workspaces must be opened with kwt pr attach %s",
+		workspacePath,
+	)
+}
+
+// isImportedPullRequest reports whether provenance records workspacePath, or
+// the checkout with liveGeneration wherever it is now, as an imported pull
+// request.
+func isImportedPullRequest(
+	ctx context.Context,
+	workspacePath string,
+	liveGeneration string,
+) (bool, error) {
 	var recordedWorkspaces []pullrequest.Workspace
 	err := pullrequest.NewFileStore(prStorePath()).View(
 		ctx,
@@ -896,13 +984,13 @@ func rejectProtectedWorkspaceOpen(
 		},
 	)
 	if err != nil {
-		return fmt.Errorf(
+		return false, fmt.Errorf(
 			"failed to verify pull-request protection for workspace: %w",
 			err,
 		)
 	}
 	if len(recordedWorkspaces) == 0 {
-		return nil
+		return false, nil
 	}
 	pathMatched := false
 	for _, workspace := range recordedWorkspaces {
@@ -914,7 +1002,7 @@ func rejectProtectedWorkspaceOpen(
 			workspacePath,
 		)
 		if err != nil {
-			return fmt.Errorf(
+			return false, fmt.Errorf(
 				"failed to verify live generation for pull-request workspace: %w",
 				err,
 			)
@@ -922,7 +1010,7 @@ func rejectProtectedWorkspaceOpen(
 	}
 	if liveGeneration != "" {
 		if err := shared.ValidateWorktreeGeneration(liveGeneration); err != nil {
-			return fmt.Errorf(
+			return false, fmt.Errorf(
 				"failed to verify live generation for pull-request workspace: %w",
 				err,
 			)
@@ -936,12 +1024,9 @@ func rejectProtectedWorkspaceOpen(
 		if !generationMatch && !legacyPathMatch {
 			continue
 		}
-		return fmt.Errorf(
-			"protected pull-request workspaces must be opened with kwt pr attach %s",
-			workspacePath,
-		)
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
 func defaultInspectPRProjectClone(
@@ -1158,6 +1243,25 @@ func preparePRProject() (pullrequest.Project, error) {
 		return pullrequest.Project{}, err
 	}
 	return project, nil
+}
+
+// requireRegisteredPRProject names the missing registration before import
+// contacts GitHub. A project unregistered later still fails its guard.
+func requireRegisteredPRProject(project pullrequest.Project) error {
+	cfg, err := loadPRConfig()
+	if err != nil {
+		return pullrequest.NewError(
+			pullrequest.CodeWorkspaceCreation, "failed to load kwt configuration", false, err)
+	}
+	for _, candidate := range cfg.Projects {
+		if samePRPath(candidate.Path, project.Path) {
+			return nil
+		}
+	}
+	return pullrequest.NewError(
+		pullrequest.CodeRepositoryMismatch,
+		fmt.Sprintf("this repository is not registered with kwt; register it with kwt projects add %s, then import again", project.Path),
+		false, nil)
 }
 
 func prepareGuardedPRImportProject(

@@ -12,7 +12,14 @@ directory, and existing registry paths provide bounded repository roots;
 registry metadata and pull-request provenance are auxiliary joins. Registry
 records with an active creation token are not roots because creation still owns
 their incomplete state. Duplicate roots that resolve to the same Git common
-directory produce one repository report.
+directory produce one repository report. Doctor inspects a repository once and
+reuses the result for every path that the result lists. A path it does not list
+may be newer, so doctor inspects the repository again for it.
+
+A worktree whose plain creation still holds the repository's creation
+reservation is not a finding. Its folder exists before Git lists it as usable,
+so doctor names it in `creating_worktree`, reports nothing to repair at that
+path, and does not compare it with a registry record.
 
 Linked-worktree administrative directories are accepted only when their
 `gitdir` file maps back to that exact worktree. A stale `.git` backlink to a
@@ -66,10 +73,11 @@ common directory it:
    existence facts;
 4. repairs uniquely owned backlinks only when every backlink Git could change
    is included in the validated fix scope;
-5. inventories again and verifies that every record native Git pruning could
-   remove is a uniquely fixable record in the expected snapshot;
-6. invokes immediate native Git metadata pruning only when that complete scope
-   remains valid.
+5. inventories again after a repair;
+6. removes only the reviewed administrative records that Git still reports as
+   prunable, one at a time. Native
+   `git worktree prune` is not used because it would also remove missing records
+   that doctor decided to keep.
 
 Before backlink repair, doctor removes each registration whose path another
 repository verifiably owns. A damaged `.git` file can name any repository, so
@@ -94,6 +102,36 @@ usable again, while pruning first could discard the administrative record that
 repair needs. Locks are acquired and released one repository at a time; doctor
 never holds multiple repository locks.
 
+A missing worktree is pruned only when its absence looks deliberate. Doctor
+keeps the Git record and the matching registry record, and reports them for
+review, when:
+
+- the worktree's parent folder is missing too, because the worktree may be on a
+  disconnected drive;
+- Git has the worktree locked;
+- the record holds staged changes, or a detached commit that no branch, tag, or
+  remote ref contains. Only the record has them, and the folder may have been
+  moved where doctor cannot find it. Doctor checks again under the repository
+  lock before it prunes, and keeps the record when the check fails; or
+- one known folder still links to the record, which means the worktree was
+  moved. Doctor names `git worktree repair` instead of running it.
+
+If the moved folder now occupies a path that Git records for a different
+worktree, the finding is `ambiguous_worktree_backlink` and the advice is to move
+the folder back. Git's repair would relink it to the other record and lose its
+branch and staged changes. Repairing one path also relinks every other folder in
+the repository, so doctor withholds the repair command until each live
+worktree links to its own record. A record keeps its name when the repository
+moves, so doctor compares names to check a link into the old location. Neither
+`--fix` nor the advice relinks a folder whose link names a different record.
+
+A linked worktree whose administrative record is confirmed gone is reported as
+`project_unreachable`, with the repository location its `.git` file names. When
+doctor runs inside a repository that still records that worktree, the repository
+has moved, and the finding names the exact recovery command. Otherwise the advice
+covers a moved, disconnected, and deleted repository. Doctor never deletes the
+folder.
+
 After mutation, doctor rescans and compares stable finding code/path pairs with
 the pre-fix report. Human output lists resolved findings under **Fixed** before
 the final inventory; JSON carries them in `fixed` and counts them in
@@ -112,8 +150,18 @@ generation uses full-entry compare-and-delete under the registry lock, so a
 concurrent replacement is preserved. When a live registry record's generation
 is missing, `doctor --fix` adopts the verified Git generation only by
 compare-and-swap and clears any inherited expiration. A nonempty generation
-mismatch identifies a possible replacement worktree; it remains a manual
-conflict so policy metadata cannot transfer across generations. Inspection and
+mismatch means another worktree took the path. `doctor --fix` replaces the
+record when the path is a linked worktree with an intact backlink and no
+inspected Git record still has the old generation. It checks this again in the
+repository under the mutation lock. The mismatch stays manual when a Git record
+has the old generation, for example after `git worktree move`, or when the owner
+of the path or the repository identity is unclear. The old worktree may also have
+moved within another clone, so the mismatch stays manual while the inventory is
+incomplete, a registered project folder is absent, or any inspected worktree has
+an unreadable generation. Doctor cannot check a clone that is neither registered
+nor discoverable; there only the old expiration is lost. The new record gets the live branch and generation and no
+expiration. It is marked unreviewed, because `kwt exec --on` accepts a complete
+record as proof of review; the next `kwt open` clears the mark. Inspection and
 repair use the same canonical path identity, so a registry path reached through
 an existing symlink still reconciles with its live Git worktree. Ambiguous
 identities stay reported for manual review. Generation adoption rechecks the
@@ -131,7 +179,10 @@ values and renders unparseable legacy identities as `[redacted]` rather than
 echoing raw remote data. Configured project identities follow the same output
 boundary: canonical URL forms are rendered as credential-free identities,
 while malformed values are omitted and reachable projects fall back to their
-canonical live origin or local identity.
+canonical live origin or local identity. A project without a remote is healthy
+when its stored `local/...` identity is the one kwt derives from its registered
+path. A different local identity, or a second registration with another identity,
+is a `repository_identity_mismatch`.
 
 Registry entries are grouped by canonical filesystem path before individual
 classification. Two raw paths that resolve to the same live worktree produce
@@ -162,8 +213,10 @@ repository is visible, `stale_project_registration` authorizes removal of the
 unchanged registration. If the sole matching live repository is already
 registered, the stale entry is also a `stale_project_registration`; repair
 removes the exact unchanged duplicate instead of relocating it onto the live
-entry and creating two registrations for one path. If multiple missing
-registrations independently select the same live target, all remain manual
+entry and creating two registrations for one path. This applies to every missing
+registration of that repository, however many there are, because the live entry
+keeps its own metadata. If multiple missing registrations independently select
+the same live target and that target is not registered yet, all remain manual
 `ambiguous_project_relocation` findings because kwt cannot safely choose which
 registration metadata should survive.
 

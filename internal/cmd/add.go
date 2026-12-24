@@ -177,6 +177,11 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		if len(addTakes) != 0 && !addBranch {
 			return fmt.Errorf("--take requires -b")
 		}
+		if len(addTakes) != 0 {
+			if err := rejectUnreviewedTake(commandContext, ctx.Git); err != nil {
+				return err
+			}
+		}
 
 		var branch string
 		var path string

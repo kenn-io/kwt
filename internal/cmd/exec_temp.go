@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
@@ -23,7 +22,7 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	}
 	protected := credentials.ProtectedNames(snapshot.Config)
 	signals := make(chan os.Signal, 2)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	notifyUnlessIgnored(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
 	acquire, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -33,7 +32,9 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	}
 	created := make(chan acquisition, 1)
 	go func() {
-		checkout, err := worktree.CreateTemporary(acquire, git.NewForInventory(acquire, "", protected), args.rev)
+		checkout, err := worktree.CreateTemporary(acquire, git.NewForInventory(acquire, "", protected), args.rev, func() {
+			fmt.Fprintln(os.Stderr, "kwt: waiting for another kwt command to finish in this repository")
+		})
 		created <- acquisition{checkout, err}
 	}()
 	var result acquisition
@@ -54,10 +55,7 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 			fmt.Fprintln(os.Stderr, "kept temporary checkout:", checkout.Path())
 			return
 		}
-		// Cancellation of the command must not interrupt disposal of its writes.
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if err := checkout.Discard(cleanup); err != nil {
+		if err := discardTemporary(ctx, checkout, signals); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 		}
 	}()
@@ -70,22 +68,36 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 		return &signalExitError{code: 128 + int(sig.(syscall.Signal))}
 	default:
 	}
-	child := execChild(ctx, args.commandArgs, checkout.Path(), protected)
-	if err := child.Start(); err != nil {
-		return err
-	}
-	done := make(chan error, 1)
-	go func() { done <- child.Wait() }()
-	for {
-		select {
-		case sig := <-signals:
-			if sig == syscall.SIGTERM {
-				_ = child.Process.Signal(sig)
-			}
-		case err := <-done:
-			return childSignalError(err)
+	return runChild(execChild(ctx, args.commandArgs, checkout.Path(), protected), signals)
+}
+
+// discardTemporary removes the checkout after its command. SIGINT or SIGTERM
+// stops only a wait for another kwt command; a hangup does not.
+func discardTemporary(ctx context.Context, checkout *worktree.TemporaryCheckout, signals <-chan os.Signal) error {
+	// Cancellation of the command must not interrupt disposal of its writes.
+	// Discard bounds its own wait and removal.
+	wait, stop := context.WithCancel(context.WithoutCancel(ctx))
+	defer stop()
+	return checkout.Discard(wait, func() {
+		fmt.Fprintln(os.Stderr, "kwt: waiting for another kwt command to finish before removing", checkout.Path())
+		// These were meant for the command that has ended.
+		for len(signals) > 0 {
+			<-signals
 		}
-	}
+		go func() {
+			for {
+				select {
+				case sig := <-signals:
+					if sig != syscall.SIGHUP {
+						stop()
+						return
+					}
+				case <-wait.Done():
+					return
+				}
+			}
+		}()
+	})
 }
 
 // childSignalError maps signal termination to the shell's conventional status.

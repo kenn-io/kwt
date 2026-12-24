@@ -5,10 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
+	"go.kenn.io/kwt/internal/template"
+	"go.kenn.io/kwt/internal/tmux"
 	repositoryurl "go.kenn.io/kwt/internal/url"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -121,10 +125,17 @@ type Workspace struct {
 	preserveOnImportError bool
 }
 
+// workspaceMissing is the state of a checkout that Git still registers but that
+// cannot be used now, for example because its drive is disconnected.
+const workspaceMissing = "missing"
+
 type workspacePartialCleanup struct {
 	run func(context.Context) error
 }
 
+// Provenance records an import. An import that has not finished has no source
+// repository or branch yet: the record already protects its workspace, but
+// ProvenanceComplete rejects it.
 type Provenance struct {
 	PullRequestID     string    `json:"pull_request_id"`
 	Provider          string    `json:"provider"`
@@ -137,6 +148,44 @@ type Provenance struct {
 	SourceBranch      string    `json:"source_branch"`
 	Project           Project   `json:"project"`
 	Workspace         Workspace `json:"workspace"`
+}
+
+// MovedTo returns the record with the paths where its checkout, recognized by
+// generation, is now. Another repository path may take the record over only once
+// the recorded repository is gone: a copied repository repeats its generations.
+func (p Provenance) MovedTo(projectPath, workspacePath string) (Provenance, bool) {
+	if utils.CanonicalPath(p.Project.Path) != utils.CanonicalPath(projectPath) {
+		if !ProjectMissing(p.Project.Path) {
+			return p, false
+		}
+		p.Project.Path = projectPath
+	}
+	if utils.CanonicalPath(p.Workspace.Path) == utils.CanonicalPath(workspacePath) {
+		return p, true
+	}
+	identity := p.Workspace.Repository
+	if identity == "" {
+		identity = p.Project.Identity
+	}
+	info, ok := repositoryurl.CanonicalRepositoryInfo(identity)
+	if !ok {
+		return p, false
+	}
+	p.Workspace.Path = workspacePath
+	p.Workspace.ID = identity + ":" + p.Workspace.Branch + ":" + template.ShortHash(workspacePath)
+	p.Workspace.SessionName = tmux.WorkspaceSessionName(info, p.Workspace.Branch, workspacePath)
+	p.Workspace = protectedWorkspaceEndpoint(p.Workspace, []string{identity})
+	return p, true
+}
+
+// ProjectMissing reports whether a recorded repository path does not exist. The
+// repository may have moved, or its drive may be disconnected.
+func ProjectMissing(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 type ImportStatus string

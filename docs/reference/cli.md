@@ -133,8 +133,15 @@ target worktree, the command fails before launch. Only a caller at the root
 can map to the target root. You cannot combine `--relative` with `--temp`.
 The command and the `--stay` shell run without `GIT_DIR`, `GIT_WORK_TREE`,
 `GIT_COMMON_DIR`, `GIT_INDEX_FILE` and `GIT_NAMESPACE`, so Git uses the target
-worktree even when kwt runs from a Git alias or hook. `kwt cd` and the
+worktree even when kwt runs from a Git alias or hook. They also run without
+`KWT_GITHUB_TOKEN`, `KWT_FLEET_TOKEN` and the configured fleet token variable,
+because programs in a checkout can come from its branch. `kwt cd` and the
 dashboard start their shells the same way.
+
+The command's `PWD` names the directory it starts in. Ctrl+C goes to the
+command, and kwt waits until the command ends. kwt then exits with the
+command's status and prints no error of its own. If the command dies from a
+signal, the status is 128 plus the signal number.
 
 `kwt exec --on HOST project:branch -- command [args...]` runs at the root
 of one existing checkout on the SSH host. Both names must match exactly.
@@ -198,8 +205,18 @@ checkout remain shared.
 
 Writes in the checkout are disposable. kwt forwards SIGTERM. Terminal SIGINT
 and SIGHUP reach the foreground command directly. SIGINT and SIGHUP sent only
-to kwt are not forwarded. kwt waits for the command and removes the checkout
-even if the command fails. Background processes are not stopped. Use `--keep`
+to kwt are not forwarded. A signal that is ignored when kwt starts, as SIGHUP
+is under `nohup`, stays ignored for the command too. kwt waits for the command
+and removes the checkout even if the command fails.
+
+If another kwt command is using the repository, for example to create a
+worktree, kwt waits for it before it starts the command and again before it
+removes the checkout, up to 10 minutes each time. Press Ctrl+C to stop waiting. If kwt stops waiting before the
+removal, it leaves the checkout and prints its path. A Git hook that runs while
+kwt creates a worktree cannot use `kwt exec --temp`: the creation waits for the
+hook, so the command fails at once.
+
+Background processes are not stopped. Use `--keep`
 to retain the files. kwt also leaves the checkout alone if it
 cannot verify ownership, the directory changed, the worktree is locked,
 or HEAD moved or attached to a branch. It prints the retained path to
@@ -555,7 +572,9 @@ worktree and branch and runs no setup. Disk selections reject paths marked
 assume-unchanged or skip-worktree. In a sparse checkout, kwt omits staged
 changes outside the sparse area from the new worktree without a message.
 Submodule changes are not supported. You cannot combine `--take` with `--from`
-or `-i`. If kwt cannot establish checkout identity, it keeps the worktree
+or `-i`. kwt refuses `--take` in an imported pull request, and in a branch
+checkout that you have not opened yet with `kwt open`, because setup commands and
+layouts would run code you have not reviewed. If kwt cannot establish checkout identity, it keeps the worktree
 without applying the selection or running setup.
 
 Commands that create, open, or register worktrees take turns within one project,
@@ -903,6 +922,38 @@ Invalid inputs and missing registrations return `invalid_request` or
 `registration_changed`. An incomplete check, including one containing
 non-UTF-8 file paths, returns `inspection_failed`.
 Both exit 1 and discard the snapshot.
+
+## `kwt status`
+
+`--filter` selects worktrees by one of these names. Any other name is an error.
+
+| Filter                    | Worktrees                                                                 |
+| ------------------------- | ------------------------------------------------------------------------- |
+| `changed` (`modified`)    | Any uncommitted change, including staged, untracked, and conflicted files |
+| `staged`                  | At least one staged file                                                  |
+| `conflicted` (`conflict`) | At least one unresolved file                                              |
+| `up to date` (`clean`)    | No uncommitted changes, and recent activity                               |
+| `inactive` (`stale`)      | No activity within `--stale-days`, with or without uncommitted changes    |
+
+The three change filters ignore age, so an inactive worktree with old edits
+matches both `changed` and `inactive`. Its status stays `inactive`, and its
+change counts show what is uncommitted. An unresolved file counts only as a
+conflict, as in `kwt changes`.
+
+`--json` emits a `summary` and a `worktrees` array, which is empty when nothing
+matches. The summary counts each worktree once, by its status; an `unknown`
+worktree counts only in `Total`. `is_current` marks only the innermost checkout
+that contains the current directory.
+
+Ahead and behind counts compare a branch with the last fetched state of its
+upstream; `kwt status` never contacts the network. `--no-fetch` is kept for
+existing scripts and changes nothing.
+
+If a worktree folder is missing, `kwt status` warns on stderr, reports that
+worktree as `unknown`, and still prints the others. The `--verbose` table also
+shows `unknown` for its ahead and behind counts. Reconnect the drive if the
+folder is on one; otherwise run `kwt doctor`. `--global` finds worktrees by their
+folders, so it does not list a missing one.
 
 ## `kwt changes`
 
@@ -1617,6 +1668,10 @@ followed by findings that remain after the rescan. JSON exposes the same
 repairs in `fixed` and counts them in `summary.fixed_findings`. Use `--quiet`
 when only the exit status matters; it cannot be combined with `--json`.
 
+If `kwt add` is still creating a worktree, doctor prints `Worktree creation in
+progress` with its path, and JSON has the path in the repository's
+`creating_worktree`. This is not a finding and does not change the exit status.
+
 Doctor reports its current phase on stderr while it loads inventory, inspects
 worktrees, applies fixes, and verifies repairs. A terminal uses one updating
 line; redirected stderr receives bounded milestones. `--json` still writes one
@@ -1629,9 +1684,9 @@ bounded local inventory for the same credential-free repository identity:
   updates the registration to that verified absolute path;
 - one matching main repository that is already registered produces
   `stale_project_registration` and `--fix` removes only the unchanged duplicate;
-- multiple missing registrations that claim the same matching repository
-  produce `ambiguous_project_relocation` and require you to choose which
-  registration should remain;
+- multiple missing registrations that claim the same matching repository, when
+  it is not registered yet, produce `ambiguous_project_relocation` and require
+  you to choose which registration should remain;
 - no match produces `stale_project_registration` and `--fix` removes the
   unchanged registration;
 - multiple matching clones produce `ambiguous_project_relocation` and require
@@ -1656,8 +1711,13 @@ same path is never assigned the inspected worktree's generation.
 `kwt doctor --fix` repairs only uniquely owned backlinks and confirmed-absent
 Git or registry records. It can adopt a generation-less registry record with
 compare-and-swap after clearing inherited expiration metadata, including when
-the registry path is a symlink alias for the live Git worktree. A nonempty
-registry/Git generation mismatch is a possible replacement conflict and stays manual.
+the registry path is a symlink alias for the live Git worktree. When you replace a
+worktree with a new one at the same path, `--fix` replaces the old registry
+record. The old expiration is not kept, and `kwt exec --on` needs a new
+`kwt open` on the host first. If a Git record still has the old worktree, for
+example because you moved it, the mismatch stays manual. It also stays manual
+while doctor cannot check every registered project, for example because a drive is
+disconnected.
 On macOS and Linux, it also removes inactive `.creation-<hash>.lock` files left
 by earlier kwt releases or processes that exited while holding creation
 ownership. It leaves active locks and unrelated files unchanged. Restart kwt
@@ -1666,10 +1726,29 @@ protocols in one `KWT_HOME` are not supported. Windows retains creation lock
 files after release.
 Because Git can repair multiple backlinks in one operation, doctor
 skips backlink repair for a repository unless every repairable backlink is in
-the validated fix scope. Doctor repairs backlinks before native metadata
-pruning, prunes only when every removable record is in the validated fix scope,
-revalidates under each repository's mutation lock, and rescans before reporting
-the final state. A linked worktree's administrative directory is accepted only
+the validated fix scope. Doctor repairs backlinks before pruning, prunes only
+the missing records it reported as ready to fix, revalidates under each
+repository's mutation lock, and rescans before reporting the final state.
+
+A missing worktree stays under **Needs review**, together with its registry
+record, when:
+
+- its parent folder is missing too, for example because the drive is
+  disconnected. If the worktree is gone for good, create the folder that
+  doctor names and run `kwt doctor --fix`;
+- it is locked. Doctor names the `git worktree unlock` command;
+- its Git record holds staged changes, or a detached commit that no branch, tag,
+  or remote ref contains. If you moved the folder, move it back. If you do not
+  need the work, run the `git worktree remove` command that doctor prints; or
+- another folder still uses its Git record because you moved the worktree. Doctor
+  names the `git worktree repair` command. Do not delete the moved folder.
+
+If you moved a repository that has linked worktrees, run `kwt doctor` in its new
+location. Doctor prints the `kwt projects recover <old> --to <new>` command to run
+before `kwt doctor --fix`. When the repository was deleted, doctor names the
+worktree folders it left behind so you can save their files and delete them.
+
+A linked worktree's administrative directory is accepted only
 when a full scan of the repository's worktree metadata finds exactly one
 reverse backlink to that path. Registry entries are not reported or changed
 while their creator still holds the path lock. Tokens abandoned after a creator
@@ -2102,7 +2181,7 @@ one documented exception so they cannot drift apart:
 
 The full list: exact names `__CFBundleIdentifier`, `EDITOR`,
 `GIT_COMMON_DIR`, `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_NAMESPACE`,
-`GIT_WORK_TREE`,
+`GIT_WORK_TREE`, `KWT_CREATING_WORKTREE`,
 `KWT_FLEET_TOKEN`, `KWT_GITHUB_TOKEN`, `KWT_TMUX_CLIENT_FEATURES`, `OLDPWD`,
 `PROMPT`, `PROMPT_COMMAND`,
 `PWD`, `RPROMPT`, `SHLVL`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `VISUAL`,

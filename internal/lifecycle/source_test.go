@@ -413,9 +413,14 @@ func TestAnnotateProtectedSocketsPreservesVerifiedPersistedEndpoint(t *testing.T
 	for _, test := range []struct {
 		name       string
 		persisted  string
+		unfinished bool
 		wantName   string
 		wantSocket string
 	}{
+		{
+			name: "unfinished import", persisted: previous, unfinished: true,
+			wantName: derived,
+		},
 		{
 			name:       "previous deterministic name",
 			persisted:  previous,
@@ -431,7 +436,7 @@ func TestAnnotateProtectedSocketsPreservesVerifiedPersistedEndpoint(t *testing.T
 		t.Run(test.name, func(t *testing.T) {
 			home := t.TempDir()
 			record := pullrequest.Provenance{
-				Repository: "github.com/acme/widget",
+				Repository: "github.com/acme/widget", SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
 				Project: pullrequest.Project{
 					Identity: "github.com/acme/widget",
 				},
@@ -440,6 +445,9 @@ func TestAnnotateProtectedSocketsPreservesVerifiedPersistedEndpoint(t *testing.T
 					Path:       path, Branch: branch, Generation: generation,
 					SessionName: test.persisted,
 				},
+			}
+			if test.unfinished {
+				record.SourceRepo, record.SourceBranch = "", ""
 			}
 			require.NoError(t, pullrequest.NewFileStore(
 				filepath.Join(home, "pull-requests.json"),
@@ -516,8 +524,8 @@ func TestAnnotateProtectedSocketsPreservesProtectionAfterBranchSwitch(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			record := pullrequest.Provenance{
-				Repository: "github.com/acme/widget",
-				Project:    pullrequest.Project{Identity: "github.com/acme/widget"},
+				Repository: "github.com/acme/widget", SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
+				Project: pullrequest.Project{Identity: "github.com/acme/widget"},
 				Workspace: pullrequest.Workspace{
 					Repository:  "github.com/acme/widget",
 					Path:        path,
@@ -591,8 +599,8 @@ func TestSourceDashboardLaunchEntryRetainsProtectedPolicy(t *testing.T) {
 		filepath.Join(home, "pull-requests.json"),
 	).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
 		records["github:github.com/acme/widget#1"] = pullrequest.Provenance{
-			Repository: "github.com/acme/widget",
-			Project:    pullrequest.Project{Identity: "github.com/acme/widget"},
+			Repository: "github.com/acme/widget", SourceRepo: "github.com/acme/widget", SourceBranch: "feature/test",
+			Project: pullrequest.Project{Identity: "github.com/acme/widget"},
 			Workspace: pullrequest.Workspace{
 				Repository: "github.com/acme/widget",
 				Path:       repository, Branch: "main", SessionName: sessionName,

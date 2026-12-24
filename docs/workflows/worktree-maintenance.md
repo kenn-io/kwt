@@ -76,7 +76,18 @@ kwt doctor --fix
 ```
 
 `--fix` applies only repairs with one safe answer, then rescans and prints
-anything that still needs your decision. Use `--json` for a versioned report or
+anything that still needs your decision. Each finding under **Needs review**
+names the next step:
+
+- After you move a repository that has linked worktrees, run `kwt doctor` in its
+  new location. Run the `kwt projects recover` command it prints, then
+  `kwt doctor --fix`.
+- After you rename a worktree folder, run the `git worktree repair` command that
+  doctor prints. Keep the folder; it is your only checkout.
+- When a worktree's drive is disconnected, doctor leaves the worktree alone.
+  Reconnect the drive.
+
+Use `--json` for a versioned report or
 `--quiet` when a script only checks the exit status. Doctor requires Git 2.31
 or newer.
 

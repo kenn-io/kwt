@@ -614,16 +614,13 @@ func (m *Manager) generateWorktreePathForRepository(
 			environmentOptions,
 		)
 		if err != nil {
-			// Fall back to default hierarchy if template is invalid
-			return url.GenerateWorktreePath(baseDir, repoInfo, branch), nil
+			return "", unusableTemplate(namingTemplate, err)
 		}
 
 		// Generate path using template
 		path, err := processor.GeneratePath(baseDir, repoInfo, branch)
 		if err != nil {
-			// Fall back to default hierarchy if template execution fails
-			path = url.GenerateWorktreePath(baseDir, repoInfo, branch)
-			return path, ensurePathWithinBase(baseDir, path)
+			return "", unusableTemplate(namingTemplate, err)
 		}
 
 		return path, ensurePathWithinBase(baseDir, path)
@@ -632,6 +629,10 @@ func (m *Manager) generateWorktreePathForRepository(
 	// Fall back to default URL hierarchy
 	path := url.GenerateWorktreePath(baseDir, repoInfo, branch)
 	return path, ensurePathWithinBase(baseDir, path)
+}
+
+func unusableTemplate(namingTemplate string, err error) error {
+	return &RefusedPathError{message: fmt.Sprintf("cannot use naming.template %q: %v", namingTemplate, err)}
 }
 
 // maxSymlinks stops a loop of links. Go's filepath.EvalSymlinks has the same limit.

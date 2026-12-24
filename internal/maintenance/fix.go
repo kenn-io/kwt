@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"time"
 
 	"go.kenn.io/kwt/internal/config"
 	gitadapter "go.kenn.io/kwt/internal/git"
@@ -61,7 +63,6 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 		var repairBacklinks bool
 		var repairBacklinksBlocked bool
 		var pruneMissing bool
-		var pruneMissingBlocked bool
 		replaced := make(map[string]bool)
 		for _, finding := range repositoryReport.Findings {
 			key := pathKey(finding.Path)
@@ -88,8 +89,6 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 				if finding.Fixable {
 					pruneMissing = true
 					structural[key] = finding.Code
-				} else {
-					pruneMissingBlocked = true
 				}
 			}
 		}
@@ -115,14 +114,6 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 				}
 			}
 		}
-		if pruneMissingBlocked {
-			pruneMissing = false
-			for path, code := range structural {
-				if code == MissingWorktreeDirectory {
-					delete(structural, path)
-				}
-			}
-		}
 		if repairBacklinks || pruneMissing {
 			request := shared.MaintenanceRequest{
 				Repair: repairBacklinks,
@@ -140,8 +131,15 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 					Exists:       inspection.Exists,
 				})
 			}
-			if _, err := f.MaintainRepository(ctx, repositoryReport.Root, request); err != nil {
+			inventory, err := f.MaintainRepository(ctx, repositoryReport.Root, request)
+			if err != nil {
 				return fmt.Errorf("maintain worktrees for %s: %w", repositoryReport.Root, err)
+			}
+			for _, entry := range inventory.Entries {
+				if !entry.Exists {
+					// The registry record stays with a Git record that was kept.
+					blocked[pathKey(entry.Path)] = true
+				}
 			}
 		}
 
@@ -154,7 +152,8 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 			if condition.Retained == nil {
 				confirmedAbsent := true
 				for _, entry := range condition.Expected {
-					if entry == nil {
+					// These records also stay with a Git record that was kept.
+					if entry == nil || blocked[pathKey(entry.Path)] {
 						confirmedAbsent = false
 						break
 					}
@@ -198,12 +197,12 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 			}
 			entry := entries[key]
 			inspection, ok := inspections[key]
-			if entry == nil || entry.Generation != "" || !ok || f.Registry == nil ||
+			if entry == nil || !ok || f.Registry == nil ||
 				inspection.GenerationStatus != shared.GenerationValid {
 				continue
 			}
 			if err := f.withInactiveCreation(entry, func() error {
-				err := f.WithIdentity(ctx, entry.Path, inspection.Generation, func(*shared.Scope) error {
+				err := f.WithIdentity(ctx, entry.Path, inspection.Generation, func(scope *shared.Scope) error {
 					exists, err := f.PathExists(entry.Path)
 					if err != nil {
 						return fmt.Errorf("recheck registry generation path %s: %w", entry.Path, err)
@@ -215,6 +214,23 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 					replacement.Generation = inspection.Generation
 					replacement.CreationToken = ""
 					replacement.ExpiresAt = nil
+					if entry.Generation != "" {
+						current, err := scope.Inspect(ctx)
+						if err != nil {
+							return fmt.Errorf("recheck replaced worktree %s: %w", entry.Path, err)
+						}
+						live, gone := worktreeAfter(current.Entries, entry.Path, entry.Generation)
+						if !gone {
+							return nil
+						}
+						replacement.Branch = live.Branch
+						replacement.Hash = ""
+						replacement.IsMain = false
+						replacement.RegisteredAt = time.Time{}
+						// exec --on accepts a complete record as proof of review, and
+						// nobody has opened this worktree under the record yet.
+						replacement.UnreviewedRemoteSource = true
+					}
 					if _, err := f.Registry.CompareAndSwap(entry.Path, entry, &replacement); err != nil {
 						return fmt.Errorf("reconcile registry generation for %s: %w", entry.Path, err)
 					}
@@ -382,7 +398,7 @@ func (f *Fixer) FixProject(ctx context.Context, finding Finding) (bool, error) {
 		} else {
 			inspector := &Inspector{Config: &models.Config{}}
 			inspector.setDefaults()
-			target, err = inspector.inspectRepositoryContext(ctx, condition.TargetRoot)
+			target, err = inspector.inspectRepositoryContext(ctx, condition.TargetRoot, nil)
 		}
 		if err != nil {
 			return false, fmt.Errorf("recheck project relocation target %s: %w", condition.TargetRoot, err)
@@ -446,7 +462,20 @@ func (f *Fixer) setDefaults() {
 			if err != nil {
 				return shared.Inventory{}, err
 			}
-			return repo.Maintain(ctx, request)
+			var inventory shared.Inventory
+			err = repo.WithLock(ctx, func(scope *shared.Scope) error {
+				// The record may have gained work since it was inspected.
+				request.Expected = slices.DeleteFunc(request.Expected, func(condition shared.StructuralCondition) bool {
+					if condition.Exists {
+						return false
+					}
+					unsaved, err := unsavedRegistrationState(ctx, root, condition.GitDir)
+					return err != nil || unsaved != ""
+				})
+				inventory, err = scope.Maintain(ctx, request)
+				return err
+			})
+			return inventory, err
 		}
 	}
 	if f.PathExists == nil {

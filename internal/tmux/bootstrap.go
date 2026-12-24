@@ -58,10 +58,12 @@ func FirstPanePlaceholderArgv() []string {
 //
 // The variables that select a Git repository belong here too: Git sets them
 // when it runs kwt from an alias or a hook, and every pane would then use the
-// caller's checkout instead of its own.
+// caller's checkout instead of its own. The creation marker describes only the
+// hook that kwt runs in.
 var canonicalStripExact = withRepositoryBindings(map[string]bool{
 	"__CFBundleIdentifier":     true,
 	"EDITOR":                   true,
+	git.CreatingWorktreeEnv:    true,
 	"KWT_FLEET_TOKEN":          true,
 	"KWT_GITHUB_TOKEN":         true,
 	"KWT_TMUX_CLIENT_FEATURES": true,
