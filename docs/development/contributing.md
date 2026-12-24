@@ -3,6 +3,10 @@
 `kwt` is a Go CLI/TUI project. Keep changes small, terminal-friendly, and
 verified with the repo's commands.
 
+Only collaborators can open pull requests. Read the
+[contribution policy](https://github.com/kenn-io/kwt/blob/main/CONTRIBUTING.md)
+to learn how to become one, report a bug, or request a feature.
+
 ## Repository layout
 
 | Path                   | Responsibility                                                     |
