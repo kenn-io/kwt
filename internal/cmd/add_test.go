@@ -930,6 +930,23 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 		require.NoError(t, rejectUnreviewedTake(t.Context(), git.New(moved)))
 	})
 
+	t.Run("reused path", func(t *testing.T) {
+		source, _ := setup(t)
+		moved := filepath.Join(newShortTUITestRoot(t), "moved")
+		runTUITestGit(t, ".", "worktree", "move", source, moved)
+		runTUITestGit(t, ".", "worktree", "add", "--detach", source)
+		generation := ensureTestGeneration(t, ".", source)
+
+		// The record is the only sign that nobody reviewed the moved checkout.
+		require.NoError(t, recordOpenedWorktree(t.Context(), source, generation))
+		require.ErrorContains(t, rejectUnreviewedTake(t.Context(), git.New(source)), "kwt open")
+		require.ErrorContains(t, rejectUnreviewedTake(t.Context(), git.New(moved)), "kwt open")
+
+		runTUITestGit(t, ".", "worktree", "remove", "--force", moved)
+		require.NoError(t, recordOpenedWorktree(t.Context(), source, generation))
+		require.NoError(t, rejectUnreviewedTake(t.Context(), git.New(source)))
+	})
+
 	t.Run("pull request", func(t *testing.T) {
 		source, take := setup(t)
 		generation, err := readPRWorkspaceGeneration(source, source)

@@ -107,6 +107,10 @@ func TestTakeSetup(t *testing.T) {
 	require.NoError(t, os.Symlink("run", filepath.Join(r.Path, "link")))
 	write("ignored", "secret")
 	write("extra", "new")
+	write("private", "token")
+	// One private file is new and one is tracked.
+	require.NoError(t, os.Chmod(filepath.Join(r.Path, "private"), 0600))
+	require.NoError(t, os.Chmod(filepath.Join(r.Path, "binary"), 0640))
 	dst := filepath.Join(t.TempDir(), "dst")
 	m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{
 		Repository: "**", SetupCommands: []string{"test ! -e README.md && test -x run && test -L link && test -f extra && test ! -e ignored && cp binary observed"},
@@ -116,6 +120,11 @@ func TestTakeSetup(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dst, "observed"))
 	require.NoError(t, err)
 	require.Equal(t, []byte("new\x00data"), got)
+	for file, want := range map[string]os.FileMode{"private": 0600, "binary": 0640} {
+		info, err := os.Stat(filepath.Join(dst, file))
+		require.NoError(t, err)
+		require.Equal(t, want, info.Mode().Perm(), file)
+	}
 }
 
 func TestTakeInvalid(t *testing.T) {
@@ -210,7 +219,7 @@ func TestTakePrivateObjects(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "new"), []byte("unique new content"), 0644))
 	dir := t.TempDir()
-	_, err = captureTakes(t.Context(), r.Path, dir, []take{{path: "new", disk: true}}, filepath.Join(dir, "patch"), nil)
+	_, _, err = captureTakes(t.Context(), r.Path, dir, []take{{path: "new", disk: true}}, filepath.Join(dir, "patch"), nil)
 	require.NoError(t, err)
 	after, err := g.RunWithContext(t.Context(), "count-objects")
 	require.NoError(t, err)
@@ -574,7 +583,7 @@ func TestTakeIndexFlagsAndSubmodules(t *testing.T) {
 		require.NoError(t, r.run("commit", "-am", "add submodule"))
 		require.NoError(t, os.WriteFile(filepath.Join(r.Path, "sub", "README.md"), []byte("dirty"), 0644))
 		dir := t.TempDir()
-		_, err := captureTakes(t.Context(), r.Path, dir, []take{{path: "", disk: true}}, filepath.Join(dir, "patch"), nil)
+		_, _, err := captureTakes(t.Context(), r.Path, dir, []take{{path: "", disk: true}}, filepath.Join(dir, "patch"), nil)
 		require.ErrorContains(t, err, "submodule")
 	})
 	t.Run("raw filename", func(t *testing.T) {
@@ -585,7 +594,7 @@ func TestTakeIndexFlagsAndSubmodules(t *testing.T) {
 		name := ":160000 filename"
 		require.NoError(t, os.WriteFile(filepath.Join(r.Path, name), []byte("new"), 0644))
 		dir := t.TempDir()
-		_, err := captureTakes(t.Context(), r.Path, dir, []take{{path: name, disk: true}}, filepath.Join(dir, "patch"), nil)
+		_, _, err := captureTakes(t.Context(), r.Path, dir, []take{{path: name, disk: true}}, filepath.Join(dir, "patch"), nil)
 		require.NoError(t, err)
 	})
 }
