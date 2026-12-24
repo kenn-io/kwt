@@ -45,11 +45,14 @@ func init() {
 	serveFlagErr = serveCmd.Flags().MarkHidden("daemon-child")
 }
 
-func runServe(cmd *cobra.Command, _ []string) error {
+func runServe(cmd *cobra.Command, _ []string) (resultErr error) {
 	if serveFlagErr != nil {
 		return serveFlagErr
 	}
 	options, err := loadServeOptions()
+	if serveDaemonChild {
+		defer func() { kwtdaemon.ReportStartFailure(options.Home, resultErr) }()
+	}
 	if err != nil {
 		return err
 	}
