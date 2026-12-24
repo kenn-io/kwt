@@ -16,8 +16,10 @@ import (
 	"go.kenn.io/kwt/internal/finder"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/utils"
+	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -284,11 +286,15 @@ func removeLocalWorktree(
 	var toRemove []models.Worktree
 
 	if len(args) > 0 {
-		// Get all matching worktrees
-		matches, err := ctx.WorktreeManager.GetMatchingWorktrees(args[0])
-		if err != nil {
-			return 0, err
+		project := ""
+		if strings.Contains(args[0], ":") && !filepath.IsAbs(args[0]) {
+			info, err := worktree.RepositoryInfoWithProjects(ctx.Git, ctx.Config.Projects)
+			if err != nil {
+				return 0, err
+			}
+			project = info.Repository
 		}
+		matches := worktree.MatchRemovalWorktrees(worktrees, project, args[0])
 		if patternPath, ok := globalRemovalPathKey(args[0]); ok {
 			matches = slices.DeleteFunc(matches, func(wt models.Worktree) bool {
 				path, _ := globalRemovalPathKey(wt.Path)
@@ -310,7 +316,7 @@ func removeLocalWorktree(
 		if len(nonMainMatches) == 0 {
 			return 0, fmt.Errorf("no worktree found matching pattern: %s", args[0])
 		} else if len(nonMainMatches) == 1 &&
-			isExactRemovalTarget(args[0], nonMainMatches[0].Path, nonMainMatches[0].Branch, "") {
+			isExactLocalRemovalTarget(args[0], nonMainMatches[0], project) {
 			toRemove = nonMainMatches
 		} else {
 			selected, err := chooseRemovalWorktrees(
@@ -606,6 +612,13 @@ func removeGlobalWorktree(
 	}
 
 	return removed, failures.result()
+}
+
+func isExactLocalRemovalTarget(pattern string, wt models.Worktree, project string) bool {
+	if !filepath.IsAbs(pattern) {
+		pattern = norm.NFC.String(strings.TrimPrefix(pattern, project+":"))
+	}
+	return isExactRemovalTarget(pattern, wt.Path, norm.NFC.String(wt.Branch), "")
 }
 
 // isExactRemovalTarget reports whether pattern names the worktree itself.

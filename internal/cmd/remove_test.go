@@ -759,6 +759,17 @@ func TestRemoveRepeatedCommandKeepsSimilarlyNamedWorktree(t *testing.T) {
 	}
 }
 
+func TestRemoveLocalEquivalentBranch(t *testing.T) {
+	repo, base := newRemovalTestRepo(t)
+	runTUITestGit(t, repo, "remote", "add", "origin", "https://github.com/acme/api.git")
+	addRemovalTestWorktree(t, repo, base, "crème", "checkout")
+	removeDryRun = true
+	for _, pattern := range []string{"cre\u0300me", "api:cre\u0300me"} {
+		cmd, _, _ := fleetTestCommand()
+		require.NoError(t, runRemove(cmd, []string{pattern}))
+	}
+}
+
 func TestRemoveInexactPatternAsksInTerminal(t *testing.T) {
 	for _, tt := range []struct {
 		name             string

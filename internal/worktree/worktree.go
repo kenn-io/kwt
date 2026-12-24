@@ -313,6 +313,15 @@ func ExactMatches[T any](
 	pattern string,
 	identify func(T) (project, branch, path string),
 ) (matches []T, exactOnly bool) {
+	return exactMatches(items, pattern, identify, false)
+}
+
+func exactMatches[T any](
+	items []T,
+	pattern string,
+	identify func(T) (project, branch, path string),
+	local bool,
+) (matches []T, exactOnly bool) {
 	if filepath.IsAbs(pattern) {
 		key := utils.PathKey(pattern)
 		for _, item := range items {
@@ -327,7 +336,8 @@ func ExactMatches[T any](
 	colon := strings.LastIndex(pattern, ":")
 	exactOnly = colon >= 0
 	wantBranch := pattern[colon+1:]
-	var exactBranch, folded []T
+	var exactBranch, folded, equivalent []T
+	normalized := norm.NFC.String(wantBranch)
 	for _, item := range items {
 		project, branch, _ := identify(item)
 		// Inventory labels a detached worktree HEAD. That names no branch.
@@ -344,6 +354,8 @@ func ExactMatches[T any](
 			exactBranch = append(exactBranch, item)
 		case strings.EqualFold(branch, wantBranch):
 			folded = append(folded, item)
+		case local && strings.EqualFold(norm.NFC.String(branch), normalized):
+			equivalent = append(equivalent, item)
 		}
 	}
 	if len(matches) == 0 {
@@ -352,11 +364,14 @@ func ExactMatches[T any](
 	if len(matches) == 0 {
 		matches = folded
 	}
+	if len(matches) == 0 {
+		matches = equivalent
+	}
 	return matches, exactOnly
 }
 
 // FindWorktrees resolves a name given to a command that acts on a worktree:
-// first by ExactMatches, then by the partial rules of GetMatchingWorktrees.
+// first by exact name, then by branch substring, then by path.
 func (m *Manager) FindWorktrees(ctx context.Context, pattern string) ([]models.Worktree, error) {
 	worktrees, err := m.ListContext(ctx)
 	if err != nil {
@@ -370,63 +385,51 @@ func (m *Manager) FindWorktrees(ctx context.Context, pattern string) ([]models.W
 		}
 		project = info.Repository
 	}
-	matches, exactOnly := ExactMatches(worktrees, pattern, func(wt models.Worktree) (string, string, string) {
-		return project, wt.Branch, wt.Path
-	})
-	if exactOnly || len(matches) > 0 {
-		return matches, nil
-	}
-	if strings.EqualFold(pattern, "HEAD") {
-		// GetMatchingWorktrees would let detached worktrees hide branches.
-		for _, wt := range worktrees {
-			if strings.Contains(strings.ToLower(wt.Branch), "head") {
-				matches = append(matches, wt)
-			}
-		}
-		if len(matches) > 0 {
-			return matches, nil
-		}
-	}
-	// Reuse this listing: GetMatchingWorktrees takes no context.
-	listed := *m
-	listed.listGit = func(context.Context) ([]models.Worktree, error) { return worktrees, nil }
-	return listed.GetMatchingWorktrees(pattern)
+	return matchLocalWorktrees(worktrees, project, pattern), nil
 }
 
-// GetMatchingWorktrees returns all worktrees matching the given pattern.
-func (m *Manager) GetMatchingWorktrees(pattern string) ([]models.Worktree, error) {
-	worktrees, err := m.List()
-	if err != nil {
-		return nil, err
-	}
-
-	normalizedPattern := norm.NFC.String(pattern)
-	if matches := exactBranchMatches(worktrees, pattern, normalizedPattern); len(matches) > 0 {
-		return matches, nil
-	}
-
-	if filepath.IsAbs(pattern) {
-		canonicalPattern := utils.PathKey(pattern)
-		var exactPathMatches []models.Worktree
+// MatchRemovalWorktrees keeps detached checkouts selectable by HEAD.
+func MatchRemovalWorktrees(worktrees []models.Worktree, project, pattern string) []models.Worktree {
+	if strings.EqualFold(pattern, "HEAD") {
+		var detached []models.Worktree
 		for _, wt := range worktrees {
-			if utils.PathKey(wt.Path) == canonicalPattern {
-				exactPathMatches = append(exactPathMatches, wt)
+			if strings.EqualFold(wt.Branch, pattern) {
+				detached = append(detached, wt)
 			}
 		}
-		if len(exactPathMatches) > 0 {
-			return exactPathMatches, nil
+		if len(detached) > 0 {
+			return detached
 		}
+	}
+	return matchLocalWorktrees(worktrees, project, pattern)
+}
+
+func matchLocalWorktrees(worktrees []models.Worktree, project, pattern string) []models.Worktree {
+	matches, exactOnly := exactMatches(worktrees, pattern, func(wt models.Worktree) (string, string, string) {
+		return project, wt.Branch, wt.Path
+	}, true)
+	if exactOnly || len(matches) > 0 {
+		return matches
 	}
 
-	lowerPattern := strings.ToLower(normalizedPattern)
-	var branchMatches []models.Worktree
+	// Composition can erase a prefix ending just before a combining mark.
+	lowerPattern := strings.ToLower(pattern)
 	for _, wt := range worktrees {
-		if strings.Contains(strings.ToLower(norm.NFC.String(wt.Branch)), lowerPattern) {
-			branchMatches = append(branchMatches, wt)
+		if strings.Contains(strings.ToLower(wt.Branch), lowerPattern) {
+			matches = append(matches, wt)
 		}
 	}
-	if len(branchMatches) > 0 {
-		return branchMatches, nil
+	if len(matches) > 0 {
+		return matches
+	}
+	lowerNormalized := strings.ToLower(norm.NFC.String(pattern))
+	for _, wt := range worktrees {
+		if strings.Contains(strings.ToLower(norm.NFC.String(wt.Branch)), lowerNormalized) {
+			matches = append(matches, wt)
+		}
+	}
+	if len(matches) > 0 {
+		return matches
 	}
 
 	pathPattern := strings.ToLower(filepath.ToSlash(pattern))
@@ -439,31 +442,7 @@ func (m *Manager) GetMatchingWorktrees(pattern string) ([]models.Worktree, error
 			pathMatches = append(pathMatches, wt)
 		}
 	}
-	return pathMatches, nil
-}
-
-// Distinct Git refs can have canonically equivalent names. Prefer the spelling
-// Git reported, then the existing case-insensitive match, before falling back
-// to equivalent spellings. Return the original worktrees, not normalized refs.
-func exactBranchMatches(worktrees []models.Worktree, pattern, normalizedPattern string) []models.Worktree {
-	var literal, folded, equivalent []models.Worktree
-	for _, wt := range worktrees {
-		switch {
-		case wt.Branch == pattern:
-			literal = append(literal, wt)
-		case strings.EqualFold(wt.Branch, pattern):
-			folded = append(folded, wt)
-		case strings.EqualFold(norm.NFC.String(wt.Branch), normalizedPattern):
-			equivalent = append(equivalent, wt)
-		}
-	}
-	if len(literal) > 0 {
-		return literal
-	}
-	if len(folded) > 0 {
-		return folded
-	}
-	return equivalent
+	return pathMatches
 }
 
 // ValidateWorktreePath checks if a path can be used for a new worktree.

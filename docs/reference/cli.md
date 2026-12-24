@@ -67,8 +67,9 @@ underlying tmux error.
 For local worktree lookup with `kwt get`, `kwt exec`, or `kwt remove`, a
 branch pattern can use either Unicode spelling of an accented character,
 such as a single accented letter or a letter followed by a combining accent.
-If more than one branch has an equivalent name, an exact spelling wins. The
-branch names stored by Git do not change.
+This also works for `project:branch`. An exact spelling wins when both
+branches exist. Partial patterns match the original spelling before trying
+equivalent spellings. Global lookup (`-g`) and Git branch names stay unchanged.
 
 ## Examples
 
