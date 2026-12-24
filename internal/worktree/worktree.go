@@ -335,7 +335,7 @@ func ExactMatches[T any](
 		if branch == "" || branch == "HEAD" {
 			continue
 		}
-		if exactOnly && (project == "" || !strings.EqualFold(norm.NFC.String(project), norm.NFC.String(pattern[:colon]))) {
+		if exactOnly && (project == "" || !strings.EqualFold(project, pattern[:colon])) {
 			continue
 		}
 		switch {

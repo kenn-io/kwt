@@ -764,7 +764,7 @@ func TestRemoveLocalEquivalentBranch(t *testing.T) {
 	runTUITestGit(t, repo, "remote", "add", "origin", "https://github.com/acme/café.git")
 	addRemovalTestWorktree(t, repo, base, "crème", "checkout")
 	removeDryRun = true
-	for _, pattern := range []string{"cre\u0300me", "cafe\u0301:cre\u0300me", "café:crème"} {
+	for _, pattern := range []string{"cre\u0300me", "café:cre\u0300me", "café:crème"} {
 		cmd, _, _ := fleetTestCommand()
 		require.ErrorContains(t, runRemove(cmd, []string{pattern}), "no terminal")
 	}

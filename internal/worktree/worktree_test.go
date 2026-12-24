@@ -793,6 +793,16 @@ func TestMatchRemovalWorktreesPrefersBranchOverRelativeSymlink(t *testing.T) {
 	assert.Equal(t, mainPath, matches[0].Path)
 }
 
+func TestExactMatchesProjectSpelling(t *testing.T) {
+	type target struct{ project, branch string }
+	want := target{"café", "FIX"}
+	items := []target{want, {"cafe\u0301", "fix"}}
+	matches, _ := ExactMatches(items, "café:fix", func(item target) (string, string, string) {
+		return item.project, item.branch, ""
+	})
+	require.Equal(t, []target{want}, matches)
+}
+
 func TestManagerFindWorktreesMatchingRules(t *testing.T) {
 	root := t.TempDir()
 	m := newMockManager(&mockGit{
