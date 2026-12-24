@@ -14,7 +14,6 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
-	"go.kenn.io/kwt/internal/registry"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
@@ -354,7 +353,7 @@ func (g *guardedProjectOperation) run(
 // setting up the checkout at path. New setups start under the claim, so none
 // can begin while mutation runs.
 func (g *guardedProjectOperation) runOnWorktree(ctx context.Context, path string, mutation func() error) error {
-	reg, err := registry.New()
+	reg, err := newRemoteSourceRegistry()
 	if err != nil {
 		// Setup keeps the project claim when it cannot open the registry either,
 		// so the claim is enough here.
