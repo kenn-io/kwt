@@ -49,10 +49,16 @@ var ErrWorktreeMissing = errors.New("worktree folder is missing or has no valid 
 // inside a repository it would answer from that repository's checkout.
 func CheckWorktreeRoot(ctx context.Context, path string) error {
 	gitDir, err := shared.ReadWorktreeBacklink(ctx, path)
-	if err == nil && gitDir == "" {
+	if err != nil {
+		return err
+	}
+	if gitDir == "" {
 		return ErrWorktreeMissing
 	}
-	return err
+	if _, err := os.Stat(gitDir); errors.Is(err, os.ErrNotExist) {
+		return ErrWorktreeMissing
+	}
+	return nil
 }
 
 type Diagnostic struct {
