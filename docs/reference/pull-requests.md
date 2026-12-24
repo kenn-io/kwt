@@ -273,10 +273,30 @@ safety-critical endpoint and attachment policy.
 registered project name, or its absolute canonical main-repository path.
 Identity and unique-name matching take precedence over path matching; relative
 and symlinked path selectors are rejected. `--project` may be omitted when the
-command runs inside the desired repository. If a display name identifies
+command runs inside the desired repository. Import also requires that repository
+to be registered; otherwise it returns `repository_mismatch` with the
+`kwt projects add <path>` command to run. If an identity or name matches
 multiple projects, kwt returns `repository_mismatch`; callers must use the
-repository identity or path. `--state` accepts `open`, `closed`, or `all` and
-defaults to `open`.
+path. `--state` accepts `open`, `closed`, or `all` and defaults to `open`.
+
+Pull-request commands and `kwt prune --merged` read the repository from the
+project's `repository` setting, or from the remote called `origin` when that
+setting is absent. They accept `github.com` and GitHub's own SSH addresses,
+`ssh://git@ssh.github.com:443/owner/name.git` and an explicit `github.com:22`.
+The registered identity and existing worktree paths keep the address the clone
+uses. When clones of one repository are registered under different addresses,
+`--project` picks the one whose identity uses the address you pass. A repository
+whose remotes are all called something else fails with `unsupported_provider`;
+rename its GitHub remote with `git remote rename <name> origin`, then run
+`kwt projects add <path>` again to update the registered identity.
+
+Kwt does not resolve SSH host aliases. For a clone of
+`git@github-work:team/app.git`, change `repository` in the project's
+[`[[projects]]` entry](configuration.md#project-registry) from
+`github-work/team/app` to `github.com/team/app`. Pull-request commands then
+work with the alias remote. `kwt prune --merged` also reads the URL of each
+branch's upstream remote, which must name GitHub directly rather than through
+an alias.
 
 Before listing or importing pull requests, kwt resolves the selected repository
 through GitHub and uses the current canonical identity for the provider request,
@@ -462,9 +482,10 @@ runs `setup_commands` only when the repository sets
 `setup_unreviewed_checkouts = true`, once for a newly created import after its
 head is fetched and validated. Otherwise run any desired project setup
 explicitly after reviewing the imported files.
-When Kit creates a fork remote, it preserves the project's working push
-authentication transport, including SSH host aliases and explicit ports. KWT
-then verifies the effective push destination and rejects broader push behavior
+For a fork, Kit reuses a remote that already points at it on `github.com`, or
+adds one with GitHub's HTTPS clone URL. The new remote uses HTTPS even when
+`origin` uses SSH, unless Git's `url.<base>.insteadOf` rewrites it. KWT then
+verifies the effective push destination and rejects broader push behavior
 before reporting success. Import reports the exact session name a client can
 attach to, plus the Core address and creation identity when they are verified;
 it does not launch or manipulate terminal panes.
@@ -568,13 +589,23 @@ A new import returns:
 Repeating the same import returns the same shape and workspace with
 `"status": "already_imported"`. Provenance is stored in
 `$KWT_HOME/pull-requests.json` (or `~/.config/kwt/pull-requests.json`) and is
-updated under a cross-process file lock. The lock covers checking, fetching,
-creating, configuring, and recording, so concurrent imports converge on one
-workspace. A stale provenance record is not reported as imported when its Git
-worktree no longer exists. Existing imports require complete source provenance and matching project-clone,
-live worktree path, and worktree generation identities (or matching branch for
-legacy records without a generation) before `already_imported` is returned. Importing the same PR from another clone
-returns a conflict rather than replacing the original clone's provenance. KWT
+updated under a cross-process file lock. Kwt holds that lock only to reserve the
+workspace before fetching and to record the result, so an import does not hold up
+kwt in other repositories. The project lifecycle fence covers the whole import,
+so concurrent imports converge on one workspace. A stale provenance record is not reported as imported when its Git
+worktree no longer exists. Existing imports require complete source provenance, the same project clone, and a
+live worktree with the recorded generation (or, for legacy records without a generation, the recorded path and
+branch) before `already_imported` is returned.
+
+You can move an imported worktree with `git worktree move`, or move its repository and
+[recover it](../workflows/worktree-maintenance.md#diagnose-structural-problems). The next `kwt pr attach <new-path>` or
+`kwt pr import` recognizes the checkout by its generation and records the new paths. Until then `kwt list` shows it as
+an ordinary worktree, and `kwt open` still refuses it. A new worktree path means a new session, so exit the old session
+before you move the worktree: kwt no longer finds it afterwards.
+
+Importing the same PR from another clone returns a conflict while the recorded clone exists. When the recorded clone is
+missing, or Git still registers an imported worktree whose folder is missing, kwt creates a new import and keeps the old
+record. The old checkout therefore stays protected if a disconnected drive comes back. KWT
 does not push during this check or rewrite Git remotes and routing that the
 local user changed after import.
 
@@ -586,7 +617,10 @@ rather than claiming rollback. Request cancellation, including `SIGINT` and
 Worktree creation retains an ownership reservation through late rollback and
 removes only the original directory identity, a clean worktree, and the
 unchanged reserved ref. A replaced path, dirty worktree, or advanced branch is
-preserved and reported for manual cleanup. If the PR's recorded source
+preserved and reported for manual cleanup. Such a leftover stays protected.
+`kwt list --json` shows it without a `tmux_socket_name`, and `kwt pr import` and
+`kwt pr attach` return `import_conflict` with the `kwt remove -g <path>` command
+that clears it. If the PR's recorded source
 repository or branch changed while its imported workspace is still present,
 another import returns `import_conflict`.
 
@@ -613,7 +647,7 @@ example:
 | ---: | ---------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 |    2 | `invalid_pull_request_selector`                | Invalid state, URL, opaque ID, or number.                                                      |
 |    3 | `authentication_failed`                        | GitHub API or Git authentication failed.                                                       |
-|    4 | `repository_mismatch` / `unsupported_provider` | Project selection or provider mismatch.                                                        |
+|    4 | `repository_mismatch` / `unsupported_provider` | Project selection or provider mismatch, or no remote called `origin`.                          |
 |    5 | `pull_request_not_found`                       | The selected PR or repository is missing.                                                      |
 |    6 | `inaccessible_head`                            | The fork or source branch is unavailable.                                                      |
 |    7 | `naming_conflict`                              | The generated branch or workspace is occupied.                                                 |
@@ -624,7 +658,9 @@ example:
 |   12 | `unsupported_git_version`                      | Git is too old for isolated per-worktree push configuration.                                   |
 
 GitHub primary and secondary rate limits, including HTTP 429 responses, use
-`network_failure` with `retryable: true`.
+`network_failure` with `retryable: true`. So does a GitHub API request that takes
+longer than 30 seconds, or an import fetch in which Git reports no progress for
+two minutes. A large fetch that keeps progressing has no time limit.
 
 All diagnostics go to stderr. Consumers should parse stdout and branch on
 `error.code`; they never need to scrape CLI prose.

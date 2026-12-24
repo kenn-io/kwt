@@ -18,6 +18,7 @@ const (
 	ReasonInitializedSubmodule      ConditionReason = "initialized_submodule"
 	ReasonLocked                    ConditionReason = "locked_worktree"
 	ReasonMainWorktree              ConditionReason = "main_worktree"
+	ReasonNestedWorktree            ConditionReason = "nested_worktree"
 )
 
 type ConditionError struct {

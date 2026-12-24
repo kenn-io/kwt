@@ -200,7 +200,6 @@ func TestPruneMergedDryRunRefusesUnreachableConfiguredCore(t *testing.T) {
 			setPruneMergedProvider(providerForCommandCandidates(candidate))
 			inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return dirty, nil }
 			validatePruneMergedWorktree = func(context.Context, pruneMergedCandidate) error { return nil }
-			validatePruneMergedDirtyWorktree = func(context.Context, pruneMergedCandidate) error { return nil }
 			cmd, stdout, stderr := fleetTestCommand()
 
 			err := runPrune(cmd, nil)
@@ -291,7 +290,6 @@ func TestPruneMergedDirtyDryRunWouldRequireConfirmation(t *testing.T) {
 	setPruneMergedInventory(candidate)
 	setPruneMergedProvider(providerForCommandCandidates(candidate))
 	inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return true, nil }
-	validatePruneMergedDirtyWorktree = func(context.Context, pruneMergedCandidate) error { return nil }
 	cmd, stdout, _ := fleetTestCommand()
 
 	err := runPruneMerged(cmd, nil)
@@ -318,6 +316,32 @@ func TestPruneMergedDirtyNonInteractiveRequiresConfirmation(t *testing.T) {
 	var report prunepolicy.Report
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
 	assert.Equal(t, prunepolicy.ConfirmationRequired, report.Outcomes[0].Reason)
+}
+
+func TestPruneMergedDirtyReportsNestedWorktreeWithoutAsking(t *testing.T) {
+	for _, terminal := range []bool{true, false} {
+		t.Run(fmt.Sprintf("terminal=%t", terminal), func(t *testing.T) {
+			resetPruneMergedCommand(t)
+			oldTerminal := stdinIsTerminal
+			stdinIsTerminal = func() bool { return terminal }
+			t.Cleanup(func() { stdinIsTerminal = oldTerminal })
+			candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
+			setPruneMergedInventory(candidate)
+			setPruneMergedProvider(providerForCommandCandidates(candidate))
+			inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return true, nil }
+			validatePruneMergedDirtyWorktree = func(context.Context, pruneMergedCandidate) error {
+				return &shared.ConditionError{Reason: shared.ReasonNestedWorktree, Path: candidate.Policy.Path}
+			}
+			confirmPruneMergedDirty = func(*cobra.Command, pruneMergedCandidate) (bool, error) {
+				t.Error("a removal that cannot happen must not ask for confirmation")
+				return false, nil
+			}
+			cmd, stdout, _ := fleetTestCommand()
+
+			assertExitCode(t, runPruneMerged(cmd, nil), 1)
+			assert.Contains(t, stdout.String(), string(prunepolicy.NestedWorktree))
+		})
+	}
 }
 
 func TestPruneMergedDirtyPromptRechecksAndForcesOnlyAfterYes(t *testing.T) {
@@ -835,6 +859,7 @@ func TestPruneMergedMapsRemovalPreconditionChanges(t *testing.T) {
 		{name: "dirty", gitReason: shared.ReasonDirty, want: prunepolicy.DirtyWorktree},
 		{name: "locked", gitReason: shared.ReasonLocked, want: prunepolicy.LockedWorktree},
 		{name: "main", gitReason: shared.ReasonMainWorktree, want: prunepolicy.MainWorktree},
+		{name: "nested", gitReason: shared.ReasonNestedWorktree, want: prunepolicy.NestedWorktree},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetPruneMergedCommand(t)
@@ -1952,6 +1977,7 @@ func resetPruneMergedCommand(t *testing.T) {
 		func(pruneMergedCandidate) error { return nil },
 	)
 	inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return false, nil }
+	validatePruneMergedDirtyWorktree = func(context.Context, pruneMergedCandidate) error { return nil }
 	runPruneMergedProtectedOperation = func(
 		_ context.Context,
 		_ *models.Config,

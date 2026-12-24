@@ -3,7 +3,7 @@
   "scripts": [
     {
       "name": "Clean",
-      "command": "make clean-worktree",
+      "command": "git clean -fdxq -- kwt build coverage.out coverage.html custom-gcl docs/.venv docs/site",
       "icon": "build",
       "runOnSettle": true
     }

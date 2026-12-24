@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"strings"
 
+	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 type RemovalAuthority uint8
@@ -30,9 +32,11 @@ const (
 )
 
 type RemovalRequest struct {
-	Path                                                             string
-	Identity                                                         IdentityPolicy
-	Authority                                                        RemovalAuthority
+	Path      string
+	Identity  IdentityPolicy
+	Authority RemovalAuthority
+	// Force accepts losing the worktree's own changes. It never permits deleting
+	// another registered worktree inside it, or one that Git marks as locked.
 	Force, IncludeIgnored, DeleteObservedBranch, ForceObservedBranch bool
 	// DeferNativePreflight lets Git enforce its ordinary dirty/submodule rules
 	// during cleanup, after Claim, instead of before admission. Explicit
@@ -68,7 +72,11 @@ func (r *Repository) preProbeForRemoval(ctx context.Context, reqPath string) (ma
 		return nil, err
 	}
 	paths := append(snap.probePaths(), reqPath)
-	return r.probeCheckouts(ctx, paths)
+	probes, err := r.probeCheckouts(ctx, paths)
+	if err != nil || probes[lexicalProbeKey(reqPath)].unreadable {
+		return probes, err
+	}
+	return probes, r.locateTimedOutCheckouts(ctx, probes)
 }
 
 func (r *Repository) InspectRemoval(ctx context.Context, req RemovalRequest) (check RemovalCheck, err error) {
@@ -129,14 +137,15 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 	}
 	// Copy or build the probe map; re-probe the removal target fresh when it was
 	// readable, while reusing pre-collected probes for sibling entries so stalled
-	// siblings are never re-probed under the repository lock.
+	// siblings are never re-probed under the repository lock. A sibling that was
+	// missing is probed again, because its folder can be back by now.
 	activeProbes := make(map[string]checkoutProbe, len(probes)+1)
 	for k, v := range probes {
 		activeProbes[k] = v
 	}
 	var missingPaths []string
 	for _, p := range snap.probePaths() {
-		if _, ok := activeProbes[lexicalProbeKey(p)]; !ok {
+		if probe := activeProbes[lexicalProbeKey(p)]; !probe.exists && !probe.unreadable {
 			missingPaths = append(missingPaths, p)
 		}
 	}
@@ -145,16 +154,19 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 	if err != nil {
 		return check, err
 	}
-	for k, v := range freshProbes {
-		activeProbes[k] = v
-	}
-	targetProbe := activeProbes[reqKey]
+	targetProbe := freshProbes[reqKey]
 	if targetProbe.unreadable {
 		return check, &BacklinkUnreadableError{
 			Path:   req.Path,
 			Reason: targetProbe.unreadableReason,
 			Err:    targetProbe.unreadableErr,
 		}
+	}
+	if err := s.repo.locateTimedOutCheckouts(ctx, freshProbes); err != nil {
+		return check, err
+	}
+	for k, v := range freshProbes {
+		activeProbes[k] = v
 	}
 	inventory, err := assembleInventory(ctx, s.repo, snap, activeProbes)
 	if err != nil {
@@ -239,6 +251,11 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 		if pathKey(strings.TrimSpace(string(actual))) != pathKey(entry.GitDir) {
 			return check, &ConditionError{Reason: ReasonBacklinkChanged, Path: req.Path}
 		}
+		if check.Disposition == CleanupWorktree {
+			if err := rejectNestedWorktrees(inventory, activeProbes, req.Path, entry, targetComparableKey); err != nil {
+				return check, err
+			}
+		}
 		if !req.Force || req.Conditions != nil && req.Conditions.RequireClean {
 			args := []string{"status", "--porcelain", "--untracked-files=normal"}
 			if req.IncludeIgnored || req.Conditions != nil && req.Conditions.IncludeIgnored {
@@ -252,6 +269,64 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 		}
 	}
 	return check, nil
+}
+
+// rejectNestedWorktrees refuses a removal that would delete another registered
+// worktree inside target's folder. Git ignores them there, so target can look
+// clean. Force does not skip this check: it accepts losing target's own changes,
+// and callers also set it without the user naming, or knowing about, the nested
+// worktree.
+func rejectNestedWorktrees(inventory Inventory, probes map[string]checkoutProbe, path string, target Entry, targetKey string) error {
+	var nested []Entry
+	for _, entry := range inventory.Entries {
+		if !entry.Exists && !entry.Unreadable {
+			continue
+		}
+		// A key whose lookup stalled is still as written, so it can match only the
+		// target's spelling in the request. An unrelated stalled worktree must not
+		// block this removal.
+		key := probeKeyFor(entry.Path, probes)
+		if keyInside(key, targetKey) || keyInside(key, lexicalProbeKey(path)) {
+			nested = append(nested, entry)
+		}
+	}
+	if len(nested) > 0 {
+		return nestedRemovalError(path, target, nested)
+	}
+	return nil
+}
+
+// keyInside reports whether the path key names something below root.
+func keyInside(key, root string) bool {
+	return strings.HasPrefix(key, strings.TrimSuffix(root, "/")+"/")
+}
+
+// nestedRemovalError puts the short inner paths first because the dashboard cuts
+// long lines. It names git worktree move because a plain mv leaves Git's
+// registration pointing at the old path. An inner path recorded through a
+// symlink stays absolute. It suggests removal only when this repository owns
+// every inner checkout.
+func nestedRemovalError(path string, target Entry, nested []Entry) *ConditionError {
+	shown := make([]string, len(nested))
+	unowned := false
+	for i, entry := range nested {
+		inner := filepath.FromSlash(entry.Path)
+		if relative, err := filepath.Rel(filepath.FromSlash(target.Path), inner); err == nil && filepath.IsLocal(relative) {
+			inner = relative
+		}
+		shown[i] = "'" + inner + "'"
+		unowned = unowned || entry.registrationError != nil || entry.Unreadable
+	}
+	names := strings.Join(shown, ", ")
+	pronoun, relation := "it", "it is another worktree"
+	if len(nested) > 1 {
+		pronoun, relation = "them", "they are other worktrees"
+	}
+	message := fmt.Sprintf("remove %s first, or move %s with git worktree move; %s inside %s", names, pronoun, relation, path)
+	if unowned {
+		message = fmt.Sprintf("check %s with kwt doctor first and delete nothing there, because another repository may own files inside %s", names, path)
+	}
+	return &ConditionError{Reason: ReasonNestedWorktree, Path: path, message: message}
 }
 
 func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entry Entry, conditions RemovalConditions) error {
@@ -390,7 +465,7 @@ func (s *Scope) removeWithProbes(ctx context.Context, req RemovalRequest, probes
 		if err != nil {
 			return err
 		}
-		result.RemoveWorktreeResult, err = managed.RemoveWorktreeFromDisk(ctx, managed.RemoveWorktreeOptions{ProjectRoot: root, Path: req.Path, Branch: branch, Force: req.Force, Branches: branches, Runner: s.repo.runner, RunGit: s.repo.runGit})
+		result.RemoveWorktreeResult, err = managed.RemoveWorktreeFromDisk(ctx, managed.RemoveWorktreeOptions{ProjectRoot: root, Path: req.Path, Branch: branch, Force: req.Force, Branches: branches, Runner: s.repo.runner, RunGit: s.repo.runRemovalGit})
 		if err != nil && result.RegistrationRemoved {
 			if !result.CheckoutRemoved {
 				return fmt.Errorf("worktree removed, but files remain at %s: %w", req.Path, err)
@@ -413,13 +488,27 @@ func (s *Scope) removeWithProbes(ctx context.Context, req RemovalRequest, probes
 	return result, err
 }
 
+// runRemovalGit makes Git's own dirty check see untracked files when the user
+// sets status.showUntrackedFiles=no. The setting is an argument because
+// Runner.Config needs Git 2.31 and loses to an inherited "git -c".
+func (r *Repository) runRemovalGit(ctx context.Context, runner gitcmd.Runner, dir string, args ...string) ([]byte, error) {
+	if len(args) > 1 && args[0] == "worktree" && args[1] == "remove" {
+		args = slices.Concat([]string{"-c", "status.showUntrackedFiles=all"}, args)
+	}
+	if r.runGit != nil {
+		return r.runGit(ctx, runner, dir, args...)
+	}
+	stdout, stderr, err := runner.Run(ctx, dir, nil, args...)
+	return append(stdout, stderr...), err
+}
+
 // rootOutside returns a directory for Git to run from that removing target
 // will not delete. Windows refuses to delete a process's working directory,
 // and branch cleanup cannot start from a directory that removal deleted.
 func (s *Scope) rootOutside(ctx context.Context, target string) (string, error) {
 	within := func(path string) bool {
 		key, targetKey := pathKey(path), pathKey(target)
-		return key == targetKey || strings.HasPrefix(key, strings.TrimSuffix(targetKey, "/")+"/")
+		return key == targetKey || keyInside(key, targetKey)
 	}
 	if !within(s.repo.path) {
 		return s.repo.path, nil
@@ -491,19 +580,12 @@ func lockedRemovalError(path, reason string) *ConditionError {
 	if reason != "" {
 		detail = "Git reported: " + reason + "."
 	}
-	quotedPath := "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
 	shell := ""
 	if runtime.GOOS == "windows" {
-		quotedPath = quotePowerShellPath(path)
 		shell = " in PowerShell"
 	}
 	return &ConditionError{
 		Reason: ReasonLocked, Path: path,
-		message: fmt.Sprintf("worktree %s is locked by Git. %s Run git worktree unlock %s from its repository%s, then retry deletion.", path, detail, quotedPath, shell),
+		message: fmt.Sprintf("worktree %s is locked by Git. %s Run git worktree unlock %s from its repository%s, then retry deletion.", path, detail, utils.QuoteShellPath(path), shell),
 	}
-}
-
-func quotePowerShellPath(path string) string {
-	// PowerShell also recognizes typographic single quotes as delimiters.
-	return "'" + strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛").Replace(path) + "'"
 }

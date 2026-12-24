@@ -83,6 +83,7 @@ type checkoutProbe struct {
 	dotGitTargetIsDir     bool
 	dotGitTargetKey       string
 	dotGitTargetParentKey string
+	owner                 os.FileInfo // from checkoutOwner
 	unreadable            bool
 	unreadableReason      string
 	unreadableErr         error
@@ -220,6 +221,15 @@ var defaultProbeTracker = newProbeFlightTracker(
 	defaultProbeActiveSlots,
 	defaultMaxStalledProbes,
 	doProbeCheckout,
+)
+
+// locationTracker resolves where a checkout lies without reading it.
+var locationTracker = newProbeFlightTracker(
+	defaultProbeActiveSlots,
+	defaultMaxStalledProbes,
+	func(path string) checkoutProbe {
+		return checkoutProbe{path: path, comparableKey: comparableWorktreePath(path)}
+	},
 )
 
 func newProbeFlightTracker(activeSlots, maxStalled int, run func(string) checkoutProbe) *probeFlightTracker {
@@ -557,14 +567,14 @@ func (t *probeFlightTracker) probeAllWithFreshness(ctx context.Context, paths []
 }
 
 func doProbeCheckout(path string) checkoutProbe {
-	key := lexicalProbeKey(path)
 	info, statErr := os.Stat(path)
 	if statErr != nil {
+		key := comparableWorktreePath(path)
 		if os.IsNotExist(statErr) {
 			return checkoutProbe{
 				path:          path,
 				exists:        false,
-				comparableKey: comparableWorktreePath(path),
+				comparableKey: key,
 			}
 		}
 		if isUnreadableProbeError(statErr) {
@@ -619,6 +629,7 @@ func doProbeCheckout(path string) checkoutProbe {
 		result.dotGitTarget = filepath.Clean(dotGit)
 		result.dotGitTargetIsDir = true
 		result.dotGitTargetKey = pathKey(result.dotGitTarget)
+		result.owner = checkoutOwner(result)
 		return result
 	}
 
@@ -644,6 +655,7 @@ func doProbeCheckout(path string) checkoutProbe {
 			result.dotGitTargetIsDir = true
 			result.dotGitTargetKey = pathKey(target)
 			result.dotGitTargetParentKey = pathKey(filepath.Dir(target))
+			result.owner = checkoutOwner(result)
 		}
 	}
 	return result
@@ -715,6 +727,29 @@ func (r *Repository) probeCheckouts(ctx context.Context, paths []string) (map[st
 
 func (r *Repository) probeCheckoutsFresh(ctx context.Context, paths []string) (map[string]checkoutProbe, error) {
 	return r.effectiveProbeTracker().probeAllFresh(ctx, paths, r.effectiveProbeTimeout())
+}
+
+// locateTimedOutCheckouts resolves the comparison keys of timed-out probes,
+// which hold only the path as written. The lookup has its own bound: reading a
+// checkout can stall where resolving its path does not. If this stalls too, the
+// key stays as written.
+func (r *Repository) locateTimedOutCheckouts(ctx context.Context, probes map[string]checkoutProbe) error {
+	var paths []string
+	for _, probe := range probes {
+		if errors.Is(probe.unreadableErr, ErrBacklinkProbeTimeout) {
+			paths = append(paths, probe.path)
+		}
+	}
+	locations, err := locationTracker.probeAll(ctx, paths, r.effectiveProbeTimeout())
+	if err != nil {
+		return err
+	}
+	for key, location := range locations {
+		probe := probes[key]
+		probe.comparableKey = location.comparableKey
+		probes[key] = probe
+	}
+	return nil
 }
 
 func (r *Repository) readWorktreeBacklinkFresh(ctx context.Context, path string) (string, error) {

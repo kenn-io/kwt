@@ -29,6 +29,7 @@ const (
 	RepositoryChanged           Reason = "repository_identity_changed"
 	MainWorktree                Reason = "main_worktree"
 	LockedWorktree              Reason = "locked_worktree"
+	NestedWorktree              Reason = "nested_worktree"
 	PathUnavailable             Reason = "path_unavailable"
 	RemovalFailed               Reason = "removal_failed"
 	CleanupIncomplete           Reason = "cleanup_incomplete"

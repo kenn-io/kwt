@@ -13,6 +13,7 @@ import (
 
 	managed "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/internal/command"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -87,8 +88,8 @@ func copyIndex(src, dst string) error {
 // Capture through a private index. Updating only the disk selections there
 // lets one Git patch carry both sources, including binary and mode changes.
 // It returns the commit the patch applies to.
-func captureTakes(ctx context.Context, root, dir string, takes []take, patch string) (string, error) {
-	g := git.NewWithContext(ctx, root)
+func captureTakes(ctx context.Context, root, dir string, takes []take, patch string, protectedNames []string) (string, error) {
+	g := git.NewWithoutCredentials(ctx, root, protectedNames)
 	head, err := g.RunWithContext(ctx, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return "", err
@@ -265,7 +266,8 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	}
 	defer os.RemoveAll(dir)
 	patch := filepath.Join(dir, "changes.patch")
-	head, err := captureTakes(ctx, root, dir, takes, patch)
+	protectedNames := credentials.ProtectedNames(m.config)
+	head, err := captureTakes(ctx, root, dir, takes, patch, protectedNames)
 	if err != nil {
 		return result, fmt.Errorf("capture --take: %w", err)
 	}
@@ -276,10 +278,10 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	}
 	var setting *models.RepositorySetting
 	if !opts.SkipSetup {
-		setting = m.copySetupFiles(result.Path)
+		setting = m.copySetupFiles(ctx, result.Path)
 	}
 	copied := setting != nil && len(setting.CopyFiles) > 0
-	if err := applyTakes(ctx, result.Path, patch, head, takes, copied); err != nil {
+	if err := applyTakes(ctx, result.Path, patch, head, takes, copied, protectedNames); err != nil {
 		err = fmt.Errorf("apply --take: %w", err)
 		// A canceled transfer must still clean up the acquired checkout.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -295,12 +297,12 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	return result, nil
 }
 
-func applyTakes(ctx context.Context, dst, patch, head string, takes []take, copied bool) error {
+func applyTakes(ctx context.Context, dst, patch, head string, takes []take, copied bool, protectedNames []string) error {
 	info, err := os.Stat(patch)
 	if err != nil {
 		return err
 	}
-	g := git.NewWithContext(ctx, dst)
+	g := git.NewWithoutCredentials(ctx, dst, protectedNames)
 	indexPath, err := g.RunWithContext(ctx, "rev-parse", "--git-path", "index")
 	if err != nil {
 		return err

@@ -36,6 +36,13 @@ func runBranches(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if branchesJSON {
+		// Other callers use a local Source as a branch name. Clients need the
+		// full ref because a tag can share that name.
+		for i := range branches {
+			if !branches[i].IsRemote {
+				branches[i].Source = "refs/heads/" + branches[i].Name
+			}
+		}
 		encoder := json.NewEncoder(cmd.OutOrStdout())
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(branches)

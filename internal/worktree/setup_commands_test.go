@@ -3,8 +3,14 @@ package worktree
 import (
 	"context"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
+
+	"go.kenn.io/kwt/internal/command"
 )
 
 // capturedCall records one invocation of the fake Executor.
@@ -17,35 +23,30 @@ type capturedCall struct {
 // fakeExecutor implements the Executor interface. Tests use it to assert the
 // exact name/args passed through from RunSetupCommands.
 type fakeExecutor struct {
-	calls   []capturedCall
-	outputs []string
-	errs    []error
+	calls []capturedCall
+	errs  []error
 }
 
 var _ Executor = (*fakeExecutor)(nil)
 
-func (f *fakeExecutor) ExecuteInDirWithOutput(_ context.Context, dir, name string, args ...string) (string, error) {
-	f.calls = append(f.calls, capturedCall{dir: dir, name: name, args: append([]string(nil), args...)})
-
-	var out string
-	if len(f.outputs) > 0 {
-		out = f.outputs[0]
-		f.outputs = f.outputs[1:]
-	}
+func (f *fakeExecutor) ExecuteWithOptions(_ context.Context, name string, args []string, opts *command.CommandOptions) error {
+	f.calls = append(f.calls, capturedCall{dir: opts.WorkingDir, name: name, args: append([]string(nil), args...)})
 
 	var err error
 	if len(f.errs) > 0 {
 		err = f.errs[0]
 		f.errs = f.errs[1:]
 	}
+	return err
+}
 
-	return out, err
+func setupRunIn(dir string) setupRun {
+	return setupRun{dir: dir, started: func(string) {}, failed: func(string, error) {}}
 }
 
 func TestRunSetupCommands_ShellInvocation(t *testing.T) {
 	exec := &fakeExecutor{
-		outputs: []string{"ok1", "ok2"},
-		errs:    []error{nil, errors.New("fail")},
+		errs: []error{nil, errors.New("fail")},
 	}
 	dir := t.TempDir()
 	ctx := t.Context()
@@ -54,7 +55,7 @@ func TestRunSetupCommands_ShellInvocation(t *testing.T) {
 		"ln -s ~/foo bar && touch baz",
 	}
 
-	results := RunSetupCommands(ctx, exec, dir, cmds)
+	results := RunSetupCommands(ctx, exec, setupRunIn(dir), cmds)
 
 	if len(results) != 2 {
 		t.Fatalf("expected 2 results, got %d", len(results))
@@ -77,17 +78,11 @@ func TestRunSetupCommands_ShellInvocation(t *testing.T) {
 	if results[0].Err != nil {
 		t.Errorf("results[0].Err = %v; want nil", results[0].Err)
 	}
-	if results[0].Output != "ok1" {
-		t.Errorf("results[0].Output = %q; want \"ok1\"", results[0].Output)
-	}
 	if results[0].Command != cmds[0] {
 		t.Errorf("results[0].Command = %q; want %q", results[0].Command, cmds[0])
 	}
 	if results[1].Err == nil {
 		t.Errorf("results[1].Err = nil; want non-nil")
-	}
-	if results[1].Output != "ok2" {
-		t.Errorf("results[1].Output = %q; want \"ok2\"", results[1].Output)
 	}
 }
 
@@ -96,7 +91,7 @@ func TestRunSetupCommands_SkipEmpty(t *testing.T) {
 	dir := t.TempDir()
 	ctx := t.Context()
 
-	results := RunSetupCommands(ctx, exec, dir, []string{"", "   ", "echo hi", "\t\n"})
+	results := RunSetupCommands(ctx, exec, setupRunIn(dir), []string{"", "   ", "echo hi", "\t\n"})
 
 	if len(results) != 1 {
 		t.Fatalf("expected 1 result after skipping empties, got %d", len(results))
@@ -110,26 +105,52 @@ func TestRunSetupCommands_SkipEmpty(t *testing.T) {
 }
 
 func TestRunSetupCommands_IndexAlignment(t *testing.T) {
-	// Regression: the legacy implementation appended to errs only on failure,
-	// so outputs[i] and errs[i] drifted. The new []SetupResult shape gives
-	// each command a self-contained entry, even when earlier ones succeeded.
+	// Each command keeps its own outcome, even when earlier ones succeeded.
 	exec := &fakeExecutor{
-		outputs: []string{"o1", "o2", "o3"},
-		errs:    []error{nil, errors.New("boom"), nil},
+		errs: []error{nil, errors.New("boom"), nil},
 	}
 	ctx := t.Context()
-	results := RunSetupCommands(ctx, exec, "/dir", []string{"a", "b", "c"})
+	results := RunSetupCommands(ctx, exec, setupRunIn("/dir"), []string{"a", "b", "c"})
 
 	if len(results) != 3 {
 		t.Fatalf("expected 3 results, got %d", len(results))
 	}
-	if results[0].Err != nil || results[0].Output != "o1" || results[0].Command != "a" {
-		t.Errorf("result 0 = %+v; want {Command: a, Output: o1, Err: nil}", results[0])
+	if results[0].Err != nil || results[0].Command != "a" {
+		t.Errorf("result 0 = %+v; want {Command: a, Err: nil}", results[0])
 	}
-	if results[1].Err == nil || results[1].Output != "o2" || results[1].Command != "b" {
-		t.Errorf("result 1 = %+v; want {Command: b, Output: o2, Err: non-nil}", results[1])
+	if results[1].Err == nil || results[1].Command != "b" {
+		t.Errorf("result 1 = %+v; want {Command: b, Err: non-nil}", results[1])
 	}
-	if results[2].Err != nil || results[2].Output != "o3" || results[2].Command != "c" {
-		t.Errorf("result 2 = %+v; want {Command: c, Output: o3, Err: nil}", results[2])
+	if results[2].Err != nil || results[2].Command != "c" {
+		t.Errorf("result 2 = %+v; want {Command: c, Err: nil}", results[2])
+	}
+}
+
+func TestRunSetupCommands_LeavesBackgroundProcessRunning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup commands use a POSIX shell")
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	run := setupRunIn(t.TempDir())
+	run.output = writer
+
+	// The background process keeps the output open until the gate is written,
+	// which happens only after RunSetupCommands returns.
+	results := RunSetupCommands(t.Context(), command.NewStandardExecutor(), run,
+		[]string{"mkfifo gate; { read line < gate; echo $line; } &"})
+
+	if len(results) != 1 || results[0].Err != nil {
+		t.Fatalf("results = %+v", results)
+	}
+	_ = writer.Close()
+	if err := os.WriteFile(filepath.Join(run.dir, "gate"), []byte("still running\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := io.ReadAll(reader); err != nil || string(output) != "still running\n" {
+		t.Fatalf("background output = %q, %v", output, err)
 	}
 }

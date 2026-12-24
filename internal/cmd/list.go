@@ -46,6 +46,15 @@ Use --json flag to output in JSON format for scripting.`,
 
   # Show all worktrees from base directory (from anywhere)
   kwt list -g`,
+	Args: func(cmd *cobra.Command, args []string) error {
+		err := rejectArguments(cmd, args)
+		if err == nil || !listJSON {
+			return err
+		}
+		return writeCommandFailure(cmd, service.Descriptor{
+			Code: service.InvalidRequest, Message: err.Error(),
+		}, 2, true, "list")
+	},
 	PersistentPreRunE: globalOnlyPreRun,
 	RunE:              runList,
 }

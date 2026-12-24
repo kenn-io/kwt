@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
+	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
@@ -313,7 +314,10 @@ func projectClaimHasExpectedIdentity(
 		return false
 	}
 	for _, identity := range expected {
-		if lifecycle.EqualProjectIdentity(claim.Identity, identity) {
+		if lifecycle.EqualProjectIdentity(
+			repositoryurl.NormalizeGitHubAuthority(claim.Identity),
+			repositoryurl.NormalizeGitHubAuthority(identity),
+		) {
 			return true
 		}
 	}

@@ -41,7 +41,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Download test runner
         shell: bash
@@ -171,7 +171,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
       - name: Download test runner
         shell: bash
@@ -309,14 +309,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Check lint config
-        run: make lint-config-check
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
 
-      # The action builds the kit analyzers from .custom-gcl.yml.
       - name: golangci-lint
-        uses: step-security/golangci-lint-action@v9.3.0
-        with:
-          version: v2.15.0
+        run: make lint DOWNLOAD_RETRY="kit-retry 3 5"
 
   docs:
     name: Docs

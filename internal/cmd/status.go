@@ -29,7 +29,6 @@ var (
 	statusCSV       bool
 	statusVerbose   bool
 	statusGlobal    bool
-	statusNoFetch   bool
 	statusStaleDays int
 )
 
@@ -49,11 +48,12 @@ for managing multiple AI coding agents working in parallel across different work
   # Watch mode with 5 second interval
   kwt status --watch
 
-  # Filter modified worktrees
-  kwt status --filter modified
+  # Show worktrees with uncommitted changes, however old
+  kwt status --filter changed
   
   # Global status from anywhere
   kwt status --global`,
+	Args: rejectArguments,
 	RunE: withGracefulSignals(runStatus),
 }
 
@@ -62,17 +62,20 @@ func init() {
 
 	statusCmd.Flags().BoolVarP(&statusWatch, "watch", "w", false, "Auto-refresh mode")
 	statusCmd.Flags().IntVarP(&statusInterval, "interval", "i", 5, "Refresh interval in seconds for watch mode")
-	statusCmd.Flags().StringVarP(&statusFilter, "filter", "f", "", "Filter by status (changed, up to date, inactive)")
+	statusCmd.Flags().StringVarP(&statusFilter, "filter", "f", "", "Filter by status ("+statusFilterNames+")")
 	statusCmd.Flags().StringVarP(&statusSort, "sort", "s", "", "Sort by field (branch, modified, activity)")
 	statusCmd.Flags().BoolVar(&statusJSON, "json", false, "Output as JSON")
 	statusCmd.Flags().BoolVar(&statusCSV, "csv", false, "Output as CSV")
 	statusCmd.Flags().BoolVarP(&statusVerbose, "verbose", "v", false, "Show additional information")
 	statusCmd.Flags().BoolVarP(&statusGlobal, "global", "g", false, "Show all worktrees from base directory")
-	statusCmd.Flags().BoolVar(&statusNoFetch, "no-fetch", false, "Skip remote status check (faster)")
+	statusCmd.Flags().Bool("no-fetch", false, "Has no effect; kept for existing scripts")
 	statusCmd.Flags().IntVar(&statusStaleDays, "stale-days", 14, "Days of inactivity before marking as stale")
 }
 
 func runStatus(cmd *cobra.Command, args []string) error {
+	if err := validateStatusFilter(statusFilter); err != nil {
+		return err
+	}
 	if statusWatch {
 		return runStatusWatch(cmd, time.Duration(statusInterval)*time.Second)
 	}
@@ -172,8 +175,8 @@ func displayWatchHeader(statuses []*models.WorktreeStatus) error {
 
 	fmt.Printf("Worktrees Status (%s) - Updated: %s\n",
 		currentRepo, time.Now().Format("15:04:05"))
-	fmt.Printf("Total: %d | Changed: %d | Up to date: %d | Inactive: %d\n\n",
-		summary.Total, summary.Modified, summary.Clean, summary.Stale)
+	fmt.Printf("Total: %d | Changed: %d | Staged: %d | Conflicted: %d | Up to date: %d | Inactive: %d\n\n",
+		summary.Total, summary.Modified, summary.Staged, summary.Conflicted, summary.Clean, summary.Stale)
 
 	return nil
 }
@@ -234,7 +237,7 @@ func collectWorktreeStatuses(ctx context.Context, cfg *models.Config, printer *u
 	}
 
 	collector := status.NewStatusCollectorWithOptions(status.StatusCollectorOptions{
-		FetchRemote:    !statusNoFetch,
+		FetchRemote:    true,
 		StaleThreshold: time.Duration(statusStaleDays) * 24 * time.Hour,
 		BaseDir:        cfg.Worktree.BaseDir,
 		ProtectedNames: credentials.ProtectedNames(cfg),
@@ -248,6 +251,10 @@ func collectWorktreeStatuses(ctx context.Context, cfg *models.Config, printer *u
 		for _, diagnostic := range collection.Diagnostics {
 			if shared.IsBacklinkUnreadable(diagnostic.Err) {
 				_, _ = fmt.Fprintf(os.Stderr, "warning: status unavailable for %s: %v\n", diagnostic.Path, diagnostic.Err)
+				continue
+			}
+			if errors.Is(diagnostic.Err, status.ErrWorktreeMissing) {
+				_, _ = fmt.Fprintf(os.Stderr, "warning: worktree folder %s is missing; reconnect its drive, or run kwt doctor if it was deleted\n", diagnostic.Path)
 				continue
 			}
 			diagnostics = append(diagnostics, fmt.Errorf("status unavailable for %s: %w", diagnostic.Path, diagnostic.Err))
@@ -316,10 +323,12 @@ func getCurrentRepository() string {
 }
 
 type statusSummary struct {
-	Total    int
-	Modified int
-	Clean    int
-	Stale    int
+	Total      int
+	Modified   int
+	Staged     int
+	Conflicted int
+	Clean      int
+	Stale      int
 }
 
 func calculateSummary(statuses []*models.WorktreeStatus) statusSummary {
@@ -329,6 +338,10 @@ func calculateSummary(statuses []*models.WorktreeStatus) statusSummary {
 		switch s.Status {
 		case models.WorktreeStatusModified:
 			summary.Modified++
+		case models.WorktreeStatusStaged:
+			summary.Staged++
+		case models.WorktreeStatusConflict:
+			summary.Conflicted++
 		case models.WorktreeStatusClean:
 			summary.Clean++
 		case models.WorktreeStatusStale:
@@ -339,33 +352,36 @@ func calculateSummary(statuses []*models.WorktreeStatus) statusSummary {
 	return summary
 }
 
-func filterStatuses(statuses []*models.WorktreeStatus, filter string) []*models.WorktreeStatus {
-	var filtered []*models.WorktreeStatus
+// statusFilters maps each filter name to its test. Change filters read the
+// counts, because an inactive worktree can still hold uncommitted changes.
+var statusFilters = map[string]func(*models.WorktreeStatus) bool{
+	"changed":    func(s *models.WorktreeStatus) bool { return countTotalChanges(s.GitStatus) > 0 },
+	"modified":   func(s *models.WorktreeStatus) bool { return countTotalChanges(s.GitStatus) > 0 },
+	"staged":     func(s *models.WorktreeStatus) bool { return s.GitStatus.Staged > 0 },
+	"conflicted": func(s *models.WorktreeStatus) bool { return s.GitStatus.Conflicts > 0 },
+	"conflict":   func(s *models.WorktreeStatus) bool { return s.GitStatus.Conflicts > 0 },
+	"up to date": func(s *models.WorktreeStatus) bool { return s.Status == models.WorktreeStatusClean },
+	"clean":      func(s *models.WorktreeStatus) bool { return s.Status == models.WorktreeStatusClean },
+	"inactive":   func(s *models.WorktreeStatus) bool { return s.Status == models.WorktreeStatusStale },
+	"stale":      func(s *models.WorktreeStatus) bool { return s.Status == models.WorktreeStatusStale },
+}
 
+const statusFilterNames = "changed, staged, conflicted, up to date, inactive"
+
+func validateStatusFilter(filter string) error {
+	if _, ok := statusFilters[filter]; filter != "" && !ok {
+		return fmt.Errorf("unknown status filter %q; use one of: %s", filter, statusFilterNames)
+	}
+	return nil
+}
+
+func filterStatuses(statuses []*models.WorktreeStatus, filter string) []*models.WorktreeStatus {
+	matches := statusFilters[filter]
+	filtered := make([]*models.WorktreeStatus, 0, len(statuses))
 	for _, s := range statuses {
-		switch filter {
-		case "modified", "changed":
-			if s.Status == models.WorktreeStatusModified {
-				filtered = append(filtered, s)
-			}
-		case "clean", "up to date":
-			if s.Status == models.WorktreeStatusClean {
-				filtered = append(filtered, s)
-			}
-		case "stale", "inactive":
-			if s.Status == models.WorktreeStatusStale {
-				filtered = append(filtered, s)
-			}
-		case "staged":
-			if s.Status == models.WorktreeStatusStaged {
-				filtered = append(filtered, s)
-			}
-		case "conflict", "conflicted":
-			if s.Status == models.WorktreeStatusConflict {
-				filtered = append(filtered, s)
-			}
+		if matches(s) {
+			filtered = append(filtered, s)
 		}
 	}
-
 	return filtered
 }

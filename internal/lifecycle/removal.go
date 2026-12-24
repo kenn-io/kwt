@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
@@ -23,6 +24,10 @@ import (
 type RemovalSessionCondition = tmux.RemovalSessionCondition
 type RemovalSessionConditionError = tmux.RemovalSessionConditionError
 
+// ProcessWorkingDirectoryLive is the conflict reason of a removal refused
+// because processes use the worktree.
+const ProcessWorkingDirectoryLive = "process_working_directory_live"
+
 type RemovalRequest struct {
 	RepositoryPath     string                   `json:"repository_path"`
 	Path               string                   `json:"path"`
@@ -30,7 +35,8 @@ type RemovalRequest struct {
 	ExpectedBranch     string                   `json:"expected_branch,omitempty"`
 	ExpectedHead       string                   `json:"expected_head,omitempty"`
 	Expansion          ExpansionContext         `json:"expansion,omitempty"`
-	Force              bool                     `json:"force,omitempty"`
+	Force              bool                     `json:"force,omitempty"`           // Skips the uncommitted-changes and live-process checks
+	DiscardChanges     bool                     `json:"discard_changes,omitempty"` // Skips only the uncommitted-changes check
 	DeleteBranch       bool                     `json:"delete_branch,omitempty"`
 	ForceDeleteBranch  bool                     `json:"force_delete_branch,omitempty"`
 	Session            *RemovalSessionCondition `json:"session,omitempty"`
@@ -186,7 +192,7 @@ func (s *removalService) Remove(
 		Identity:             shared.IdentityPolicy{FileName: "kwt-generation", Value: request.ExpectedGeneration},
 		Conditions:           &shared.RemovalConditions{Generation: request.ExpectedGeneration, Branch: request.ExpectedBranch, Head: request.ExpectedHead},
 		DeferNativePreflight: request.Session == nil,
-		Force:                request.Force, DeleteObservedBranch: request.DeleteBranch, ForceObservedBranch: request.ForceDeleteBranch,
+		Force:                request.Force || request.DiscardChanges, DeleteObservedBranch: request.DeleteBranch, ForceObservedBranch: request.ForceDeleteBranch,
 		Claim: func(_ context.Context, preflight func() error, remove func() (shared.RemovalResult, error)) (bool, error) {
 			return reg.RemoveIfMatchAfter(request.Path, record, func() error {
 				cleanupCore, err := PrepareCoreWorkspaceRemoval(ctx, configSnapshot.Config, request.Path, request.ExpectedGeneration)
@@ -337,6 +343,9 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		if condition.Reason == shared.ReasonGenerationChanged {
 			message = fmt.Sprintf("worktree generation changed for %s", condition.Path)
 		}
+		if condition.Reason == shared.ReasonInitializedSubmodule {
+			message = submoduleRemovalMessage(result)
+		}
 		return service.NewError(service.Conflict, message, true, details, err)
 	}
 	var sessionCondition *RemovalSessionConditionError
@@ -346,13 +355,25 @@ func classifyRemovalError(err error, result RemovalResult) error {
 	}
 	var processCondition *worktreeProcessConditionError
 	if errors.As(err, &processCondition) {
-		details["reason"] = "process_working_directory_live"
+		details["reason"] = ProcessWorkingDirectoryLive
 		return service.NewError(service.Conflict, processCondition.Error(), true, details, err)
 	}
 	var processInspection *worktreeProcessInspectionError
 	if errors.As(err, &processInspection) {
 		details["reason"] = "process_working_directory_indeterminate"
 		return service.NewError(service.Conflict, processInspection.Error(), true, details, err)
+	}
+	var unreadable *shared.BacklinkUnreadableError
+	if errors.As(err, &unreadable) {
+		return service.NewError(service.RemovalFailed, unreadable.Error(), false, details, err)
+	}
+	if errors.Is(err, shared.ErrCreationInProgress) {
+		details["reason"] = "creation_in_progress"
+		return service.NewError(
+			service.Conflict,
+			"another worktree is being created in this repository; retry when it finishes",
+			true, details, err,
+		)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		prefix := "worktree removal canceled"
@@ -368,11 +389,26 @@ func classifyRemovalError(err error, result RemovalResult) error {
 			err,
 		)
 	}
+	if isSubmoduleRefusal(err) {
+		return service.NewError(service.RemovalFailed, submoduleRemovalMessage(result), false, details, err)
+	}
 	var commandError *gitcmd.GitError
-	isRemovalCommand := errors.As(err, &commandError) && len(commandError.Args) >= 2 &&
-		(commandError.Args[0] == "worktree" && commandError.Args[1] == "remove" || commandError.Args[0] == "branch" && (commandError.Args[1] == "-d" || commandError.Args[1] == "-D"))
+	isRemovalCommand := false
+	if errors.As(err, &commandError) {
+		args := commandError.Args
+		if len(args) > 2 && args[0] == "-c" {
+			args = args[2:]
+		}
+		isRemovalCommand = len(args) >= 2 &&
+			(args[0] == "worktree" && args[1] == "remove" || args[0] == "branch" && (args[1] == "-d" || args[1] == "-D"))
+	}
 	if isRemovalCommand || errors.Is(err, managed.ErrWorktreeCleanupIncomplete) {
-		return service.NewError(service.RemovalFailed, boundedDiagnostic(err), false, details, err)
+		message := boundedDiagnostic(err)
+		// Plain "git status" can hide the files that made Git refuse.
+		if strings.Contains(err.Error(), "contains modified or untracked files") {
+			message += `. Run "git status -u" in the worktree to list them.`
+		}
+		return service.NewError(service.RemovalFailed, message, false, details, err)
 	}
 	return service.NewError(service.Internal, "internal failure", false, details, err)
 }

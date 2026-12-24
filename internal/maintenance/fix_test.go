@@ -3,8 +3,12 @@ package maintenance
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,11 +69,14 @@ func TestFixerRepairsBeforePruningAndRegistryCleanup(t *testing.T) {
 	assert.Equal(t, []string{"maintain", "unregister"}, calls)
 }
 
-func TestFixerSkipsRepositoryPruneWhenAnyMissingRecordIsNotFixable(t *testing.T) {
-	var mutationCalls int
+func TestFixerPrunesOnlyFixableMissingRecords(t *testing.T) {
+	var pruned []string
 	fixer := &Fixer{
-		MaintainRepository: func(context.Context, string, shared.MaintenanceRequest) (shared.Inventory, error) {
-			mutationCalls++
+		MaintainRepository: func(_ context.Context, _ string, request shared.MaintenanceRequest) (shared.Inventory, error) {
+			assert.True(t, request.Prune)
+			for _, condition := range request.Expected {
+				pruned = append(pruned, condition.Path)
+			}
 			return shared.Inventory{}, nil
 		},
 	}
@@ -77,19 +84,18 @@ func TestFixerSkipsRepositoryPruneWhenAnyMissingRecordIsNotFixable(t *testing.T)
 		Root: "/repos/widget",
 		Worktrees: []shared.Entry{
 			{Path: "/worktrees/fixable", Exists: false, Prunable: true},
-			{Path: "/worktrees/ambiguous", Exists: false, Prunable: true},
+			{Path: "/worktrees/kept", Exists: false, Prunable: true},
 		},
 		Findings: []Finding{
 			{Code: MissingWorktreeDirectory, Path: "/worktrees/fixable", Fixable: true},
-			{Code: AmbiguousWorktreeBacklink, Path: "/worktrees/ambiguous", Fixable: false},
-			{Code: MissingWorktreeDirectory, Path: "/worktrees/ambiguous", Fixable: false},
+			{Code: MissingWorktreeDirectory, Path: "/worktrees/kept", Fixable: false},
 		},
 	}}}
 
 	err := fixer.Fix(t.Context(), report)
 
 	require.NoError(t, err)
-	assert.Zero(t, mutationCalls)
+	assert.Equal(t, []string{"/worktrees/fixable"}, pruned)
 }
 
 func TestFixerSkipsBacklinkRepairButContinuesOtherSafeCleanup(t *testing.T) {
@@ -257,42 +263,81 @@ func TestFixerReportsChangeAndCreationReleaseErrors(t *testing.T) {
 	require.ErrorIs(t, err, releaseErr)
 }
 
-func TestFixerPreservesNonemptyRegistryGenerationMismatch(t *testing.T) {
-	gitGeneration := "0123456789abcdef0123456789abcdef"
-	observed := &registry.WorktreeEntry{
-		Path:       "/worktrees/topic",
-		Repository: "github.com/acme/widget",
-		Branch:     "topic",
-		Generation: "fedcba9876543210fedcba9876543210",
-	}
-	report := Report{Repositories: []RepositoryReport{{
-		Worktrees: []shared.Entry{{
-			Path:             observed.Path,
-			Exists:           true,
-			Generation:       gitGeneration,
-			GenerationStatus: shared.GenerationValid,
-		}},
-		Findings: []Finding{{
-			Code: RegistryGenerationMismatch, Path: observed.Path, Fixable: true,
-		}},
-	}}}
-	var swapped bool
-	fixer := &Fixer{
-		Registry: &fakeRegistryMutator{compareAndSwap: func(string, *registry.WorktreeEntry, *registry.WorktreeEntry) (bool, error) {
-			swapped = true
-			return true, nil
-		}},
-		RegistryEntries: []*registry.WorktreeEntry{observed},
-		PathExists:      func(string) (bool, error) { return true, nil },
-		WithIdentity: func(_ context.Context, _ string, _ string, operation func(*shared.Scope) error) error {
-			return operation(nil)
-		},
-	}
+func TestDoctorReplacesRegistryRecordOnlyWhenItsWorktreeIsGone(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		retire   []string
+		replaced bool
+	}{
+		{name: "removed", retire: []string{"worktree", "remove"}, replaced: true},
+		{name: "moved", retire: []string{"worktree", "move"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			git := gitadapter.New(newMaintenanceTestRepository(t))
+			root, err := git.GetMainRepositoryPath()
+			require.NoError(t, err)
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			path := filepath.Join(base, "topic")
+			add := func(branch string) string {
+				t.Helper()
+				_, err := git.RunCommand("worktree", "add", "-b", branch, path)
+				require.NoError(t, err)
+				repo, err := git.WorktreeRepository(t.Context(), nil)
+				require.NoError(t, err)
+				generation, err := repo.EnsureIdentity(t.Context(), path,
+					shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+				require.NoError(t, err)
+				return generation
+			}
+			expires := time.Now().Add(time.Hour)
+			old := &registry.WorktreeEntry{
+				Path: path, Branch: "old", Generation: add("old"), RegisteredAt: time.Now(), ExpiresAt: &expires,
+			}
+			reg, err := registry.NewAt(t.TempDir())
+			require.NoError(t, err)
+			require.NoError(t, reg.Register(old))
+			args := append(tt.retire, path)
+			if !tt.replaced {
+				args = append(args, filepath.Join(base, "elsewhere"))
+			}
+			_, err = git.RunCommand(args...)
+			require.NoError(t, err)
+			generation := add("new")
+			entries := reg.List()
 
-	err := fixer.Fix(t.Context(), report)
+			report, err := NewInspector(&models.Config{
+				Projects: []models.Project{{Path: root}},
+			}, entries, nil).Inspect(t.Context())
+			require.NoError(t, err)
+			var mismatch *Finding
+			for i := range report.Repositories {
+				for j := range report.Repositories[i].Findings {
+					if finding := &report.Repositories[i].Findings[j]; finding.Code == RegistryGenerationMismatch {
+						mismatch = finding
+					}
+				}
+			}
+			require.NotNil(t, mismatch)
+			assert.Equal(t, tt.replaced, mismatch.Fixable)
+			// The fixer must also decide this from the state under the lock.
+			mismatch.Fixable = true
 
-	require.NoError(t, err)
-	assert.False(t, swapped)
+			require.NoError(t, (&Fixer{Registry: reg, RegistryEntries: entries}).Fix(t.Context(), report))
+
+			current, ok := reg.Get(path)
+			require.True(t, ok)
+			if !tt.replaced {
+				assert.Equal(t, old.Generation, current.Generation)
+				assert.NotNil(t, current.ExpiresAt)
+				return
+			}
+			assert.Equal(t, generation, current.Generation)
+			assert.Equal(t, "new", current.Branch)
+			assert.Nil(t, current.ExpiresAt)
+			assert.True(t, current.UnreviewedRemoteSource, "exec --on must still require kwt open")
+		})
+	}
 }
 
 func TestFixerCollapsesOnlyCompleteEquivalentRegistryAliasGroup(t *testing.T) {
@@ -881,4 +926,352 @@ func TestInventoryAndGenerationGuardsShareMutationScope(t *testing.T) {
 	discovered, err = discovery.DiscoverGlobalWorktreesContext(ctx, base, nil)
 	require.NoError(t, err)
 	require.Equal(t, replacement, discovered[0].Generation)
+}
+
+func TestDoctorDropsOnlyReplacedRegistration(t *testing.T) {
+	baseDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	first := gitadapter.New(newMaintenanceTestRepository(t))
+	second := gitadapter.New(newMaintenanceTestRepository(t))
+	run := func(g *gitadapter.Git, args ...string) string {
+		t.Helper()
+		output, err := g.RunCommand(args...)
+		require.NoError(t, err)
+		return strings.TrimSpace(output)
+	}
+	firstPath, secondPath := run(first, "rev-parse", "--show-toplevel"), run(second, "rev-parse", "--show-toplevel")
+	inspect := func() Report {
+		t.Helper()
+		inspector := NewInspector(&models.Config{
+			Projects: []models.Project{{Path: firstPath}, {Path: secondPath}},
+			Worktree: models.WorktreeConfig{BaseDir: baseDir},
+		}, nil, nil)
+		report, err := inspector.Inspect(t.Context())
+		require.NoError(t, err)
+		return report
+	}
+	replacedFinding := func(report Report, path string) *Finding {
+		t.Helper()
+		var found *Finding
+		for _, repository := range report.Repositories {
+			for _, finding := range repository.Findings {
+				if pathKey(finding.Path) == pathKey(path) && finding.Code != MissingGeneration {
+					require.Nil(t, found, "more than one finding for %s", path)
+					found = &finding
+				}
+			}
+		}
+		return found
+	}
+	// replace registers path in the first repository, deletes it, and lets the
+	// second repository take it over with an uncommitted file inside.
+	replace := func(name string) (path, stale string) {
+		t.Helper()
+		path = filepath.Join(baseDir, name)
+		branch := filepath.Base(name)
+		run(first, "worktree", "add", "-b", branch, path)
+		stale = run(gitadapter.New(path), "rev-parse", "--absolute-git-dir")
+		require.NoError(t, os.RemoveAll(path))
+		run(second, "worktree", "add", "-b", branch, path)
+		require.NoError(t, os.WriteFile(filepath.Join(path, "notes"), []byte("keep"), 0o600))
+		return path, stale
+	}
+
+	replaced, stale := replace("replaced")
+	foreign := run(gitadapter.New(replaced), "rev-parse", "--absolute-git-dir")
+	locked, lockedStale := replace("locked")
+	require.NoError(t, os.WriteFile(filepath.Join(lockedStale, "locked"), nil, 0o600))
+	// The original checkout was moved aside, so it still uses its registration.
+	moved := filepath.Join(baseDir, "moved")
+	run(first, "worktree", "add", "-b", "moved", moved)
+	movedStale := run(gitadapter.New(moved), "rev-parse", "--absolute-git-dir")
+	require.NoError(t, os.Rename(moved, moved+"-aside"))
+	run(second, "worktree", "add", "-b", "moved", moved)
+	outer := filepath.Join(baseDir, "outer")
+	run(first, "worktree", "add", "-b", "outer", outer)
+	nested, nestedStale := replace(filepath.Join("outer", "nested"))
+	link := filepath.Join(baseDir, "link")
+	run(first, "worktree", "add", "-b", "link", link)
+	linkStale := run(gitadapter.New(link), "rev-parse", "--absolute-git-dir")
+	require.NoError(t, os.RemoveAll(link))
+	target := filepath.Join(baseDir, "target")
+	run(second, "worktree", "add", "-b", "target", target)
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symbolic links are not supported on this filesystem: %v", err)
+	}
+	clone, cloneStale := replace(filepath.Join("outer", "clone"))
+	run(second, "worktree", "remove", "--force", clone)
+	run(second, "clone", secondPath, clone)
+	// linkTo replaces a recorded path with a symbolic link to target.
+	linkTo := func(name, target string) (path, stale string) {
+		t.Helper()
+		path = filepath.Join(baseDir, name)
+		run(first, "worktree", "add", "-b", filepath.Base(name), path)
+		stale = run(gitadapter.New(path), "rev-parse", "--absolute-git-dir")
+		require.NoError(t, os.RemoveAll(path))
+		require.NoError(t, os.Symlink(target, path))
+		return path, stale
+	}
+	outside, unrecorded := filepath.Join(baseDir, "outside"), filepath.Join(outer, "unrecorded")
+	run(second, "worktree", "add", "-b", "outside", outside)
+	nestedLink, nestedLinkStale := linkTo(filepath.Join("outer", "nested-link"), outside)
+	run(second, "worktree", "add", "-b", "unrecorded", unrecorded)
+	crossLink, crossLinkStale := linkTo("cross-link", unrecorded)
+	report := inspect()
+
+	finding := replacedFinding(report, replaced)
+	require.NotNil(t, finding)
+	assert.Equal(t, ReplacedWorktreeRegistration, finding.Code)
+	assert.True(t, finding.Fixable)
+	for _, path := range []string{locked, moved, nested, link, clone, nestedLink, crossLink} {
+		finding := replacedFinding(report, path)
+		require.NotNil(t, finding, path)
+		assert.False(t, finding.Fixable, path)
+	}
+
+	require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
+
+	assert.NoDirExists(t, stale)
+	for _, kept := range []string{
+		foreign, lockedStale, movedStale, nestedStale, linkStale, cloneStale, nestedLinkStale, crossLinkStale,
+	} {
+		assert.DirExists(t, kept)
+	}
+	contents, err := os.ReadFile(filepath.Join(replaced, "notes"))
+	require.NoError(t, err)
+	assert.Equal(t, "keep", string(contents))
+	assert.Equal(t, "replaced", run(gitadapter.New(replaced), "branch", "--show-current"))
+	assert.NotEmpty(t, run(first, "rev-parse", "refs/heads/replaced"))
+	assert.Nil(t, replacedFinding(inspect(), replaced))
+}
+
+// Git's repair rewrites the .git file at every recorded path, so it must not run
+// while a kept registration still points at another repository's checkout.
+func TestFixerSkipsBacklinkRepairWhileReplacedRegistrationRemains(t *testing.T) {
+	firstPath := newMaintenanceTestRepository(t)
+	first := gitadapter.New(firstPath)
+	second := gitadapter.New(newMaintenanceTestRepository(t))
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	path, broken := filepath.Join(parent, "topic"), filepath.Join(parent, "broken")
+	for _, args := range [][]string{
+		{"worktree", "add", "-b", "topic", path},
+		{"worktree", "add", "-b", "broken", broken},
+		{"worktree", "lock", path},
+	} {
+		_, err := first.RunCommand(args...)
+		require.NoError(t, err)
+	}
+	require.NoError(t, os.RemoveAll(path))
+	_, err = second.RunCommand("worktree", "add", "-b", "topic", path)
+	require.NoError(t, err)
+	foreign, err := os.ReadFile(filepath.Join(path, ".git"))
+	require.NoError(t, err)
+	outdated := "gitdir: " + filepath.Join(parent, "gone") + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte(outdated), 0o600))
+	inspector := NewInspector(&models.Config{Projects: []models.Project{{Path: firstPath}}}, nil, nil)
+	report, err := inspector.Inspect(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, report.Summary.FixableFindings)
+
+	require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
+
+	current, err := os.ReadFile(filepath.Join(path, ".git"))
+	require.NoError(t, err)
+	assert.Equal(t, string(foreign), string(current))
+	current, err = os.ReadFile(filepath.Join(broken, ".git"))
+	require.NoError(t, err)
+	assert.Equal(t, outdated, string(current))
+}
+
+func TestFixerKeepsRegistrationWhenReplacementChanged(t *testing.T) {
+	firstPath := newMaintenanceTestRepository(t)
+	first := gitadapter.New(firstPath)
+	second := gitadapter.New(newMaintenanceTestRepository(t))
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	path := filepath.Join(parent, "topic")
+	_, err = first.RunCommand("worktree", "add", "-b", "topic", path)
+	require.NoError(t, err)
+	stale, err := shared.ReadWorktreeBacklink(t.Context(), path)
+	require.NoError(t, err)
+	aside := path + "-aside"
+	require.NoError(t, os.Rename(path, aside))
+	_, err = second.RunCommand("worktree", "add", "-b", "topic", path)
+	require.NoError(t, err)
+	inspector := NewInspector(&models.Config{Projects: []models.Project{{Path: firstPath}}}, nil, nil)
+	report, err := inspector.Inspect(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Summary.FixableFindings)
+
+	// The owner restores its own checkout between inspection and repair.
+	require.NoError(t, os.RemoveAll(path))
+	require.NoError(t, os.Rename(aside, path))
+	require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
+
+	assert.DirExists(t, stale)
+	assert.FileExists(t, filepath.Join(path, "README.md"))
+}
+
+// Removal refuses to delete a nested checkout only while it is registered, so
+// the containing worktree must be looked up again under the repository lock.
+func TestFixerKeepsReplacedRegistrationThatBecameNested(t *testing.T) {
+	firstPath := newMaintenanceTestRepository(t)
+	first := gitadapter.New(firstPath)
+	second := gitadapter.New(newMaintenanceTestRepository(t))
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	container, outer := filepath.Join(parent, "container"), filepath.Join(parent, "outer")
+	path := filepath.Join(container, "topic")
+	_, err = first.RunCommand("worktree", "add", "-b", "outer", outer)
+	require.NoError(t, err)
+	_, err = first.RunCommand("worktree", "add", "-b", "topic", path)
+	require.NoError(t, err)
+	stale, err := shared.ReadWorktreeBacklink(t.Context(), path)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(path))
+	_, err = second.RunCommand("worktree", "add", "-b", "topic", path)
+	require.NoError(t, err)
+	inspector := NewInspector(&models.Config{Projects: []models.Project{{Path: firstPath}}}, nil, nil)
+	report, err := inspector.Inspect(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Summary.FixableFindings)
+
+	outerGitDir, err := shared.ReadWorktreeBacklink(t.Context(), outer)
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(filepath.Join(outer, ".git"), filepath.Join(container, ".git")))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(outerGitDir, "gitdir"), []byte(filepath.Join(container, ".git")+"\n"), 0o600,
+	))
+	require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
+
+	assert.DirExists(t, stale)
+	assert.FileExists(t, filepath.Join(path, "README.md"))
+}
+
+// The checkout that used the record may have been moved where kwt cannot find
+// it, so a record holding work that exists nowhere else must survive.
+func TestDoctorKeepsReplacedRegistrationWithUnsavedState(t *testing.T) {
+	for _, state := range []string{"staged changes", "detached commit"} {
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/late=%t", state, late), func(t *testing.T) {
+				first, firstPath, path, moved, stale := replacedRecord(t, "topic")
+				change := func() {
+					args := []string{"--git-dir=" + stale, "--work-tree=" + moved, "add", "staged"}
+					if state == "detached commit" {
+						commit, err := first.RunCommand("commit-tree", "-m", "only here", "HEAD^{tree}")
+						require.NoError(t, err)
+						args = []string{"--git-dir=" + stale, "update-ref", "--no-deref", "HEAD", strings.TrimSpace(commit)}
+					}
+					require.NoError(t, os.WriteFile(filepath.Join(moved, "staged"), []byte("work"), 0o600))
+					_, err := first.RunCommand(args...)
+					require.NoError(t, err)
+				}
+				if !late {
+					change()
+				}
+				inspector := NewInspector(&models.Config{Projects: []models.Project{{Path: firstPath}}}, nil, nil)
+				report, err := inspector.Inspect(t.Context())
+				require.NoError(t, err)
+				if late {
+					require.Equal(t, 1, report.Summary.FixableFindings)
+					change()
+				} else {
+					_, finding := inspectReplacedRecord(t, firstPath, path)
+					require.False(t, finding.Fixable)
+				}
+
+				require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
+
+				assert.DirExists(t, stale)
+				assert.NoFileExists(t, filepath.Join(stale, "index.lock"))
+				assert.NoFileExists(t, filepath.Join(stale, "HEAD.lock"))
+			})
+		}
+	}
+}
+
+// replacedRecord returns a first repository whose worktree was moved to moved
+// while a second repository took over path, and the record left at stale.
+func replacedRecord(t *testing.T, name string) (first *gitadapter.Git, root, path, moved, stale string) {
+	t.Helper()
+	root = newMaintenanceTestRepository(t)
+	first = gitadapter.New(root)
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	path, moved = filepath.Join(parent, name), filepath.Join(parent, "moved")
+	if dir := filepath.Dir(name); dir != "." {
+		_, err = first.RunCommand("worktree", "add", "-b", dir, filepath.Join(parent, dir))
+		require.NoError(t, err)
+	}
+	_, err = first.RunCommand("worktree", "add", "-b", "topic", path)
+	require.NoError(t, err)
+	stale, err = shared.ReadWorktreeBacklink(t.Context(), path)
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(path, moved))
+	_, err = gitadapter.New(newMaintenanceTestRepository(t)).RunCommand("worktree", "add", "-b", "topic", path)
+	require.NoError(t, err)
+	return first, root, path, moved, stale
+}
+
+func inspectReplacedRecord(t *testing.T, root, path string) (Report, Finding) {
+	t.Helper()
+	report, err := NewInspector(&models.Config{Projects: []models.Project{{Path: root}}}, nil, nil).Inspect(t.Context())
+	require.NoError(t, err)
+	for _, finding := range report.Repositories[0].Findings {
+		if finding.Code == ReplacedWorktreeRegistration && pathKey(finding.Path) == pathKey(path) {
+			return report, finding
+		}
+	}
+	require.Fail(t, "no replaced registration finding")
+	return Report{}, Finding{}
+}
+
+// Git takes these locks before it changes the index or HEAD, so a held lock
+// means the moved worktree is in use. With reftable refs, HEAD.lock stops nothing.
+func TestFixerKeepsReplacedRegistrationItCannotLock(t *testing.T) {
+	for _, name := range []string{"index.lock", "HEAD.lock", "reftable"} {
+		t.Run(name, func(t *testing.T) {
+			_, root, path, _, stale := replacedRecord(t, "topic")
+			report, finding := inspectReplacedRecord(t, root, path)
+			require.True(t, finding.Fixable)
+			lock := filepath.Join(stale, name)
+			require.NoError(t, os.WriteFile(lock, nil, 0o600))
+
+			require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
+
+			assert.FileExists(t, lock)
+			_, finding = inspectReplacedRecord(t, root, path)
+			assert.False(t, finding.Fixable)
+			assert.NoFileExists(t, filepath.Join(stale, map[string]string{"index.lock": "HEAD.lock", "HEAD.lock": "index.lock"}[name]))
+		})
+	}
+}
+
+// Staging must not succeed between the check for unsaved work and the deletion,
+// because the deletion would discard it.
+func TestFixerBlocksStagingWhileItChecksReplacedRegistration(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Git shim is a POSIX shell script")
+	}
+	_, root, path, moved, stale := replacedRecord(t, "topic")
+	report, _ := inspectReplacedRecord(t, root, path)
+	require.NoError(t, os.WriteFile(filepath.Join(moved, "late"), []byte("work"), 0o600))
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	shim := t.TempDir()
+	result := filepath.Join(shim, "result")
+	script := "#!/bin/sh\n" +
+		"case \"$*\" in *diff-index*) ;; *) exec '" + realGit + "' \"$@\" ;; esac\n" +
+		"'" + realGit + "' \"$@\"; status=$?\n" +
+		"if '" + realGit + "' --git-dir='" + stale + "' --work-tree='" + moved + "' add late 2>/dev/null; then echo staged; else echo refused; fi >'" + result + "'\n" +
+		"exit $status\n"
+	require.NoError(t, os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755))
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	require.NoError(t, (&Fixer{}).Fix(t.Context(), report))
+
+	outcome, err := os.ReadFile(result)
+	require.NoError(t, err)
+	assert.Equal(t, "refused\n", string(outcome))
 }

@@ -3,6 +3,7 @@ package prunepolicy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -59,11 +60,23 @@ func evaluateMergedCandidate(
 	}
 	requestedBase, ok := githubRepository(candidate.ProjectRepository)
 	if !ok {
-		return mergedOutcome(candidate, DoctorRequired, "project repository identity is unavailable")
+		message := "project repository identity is unavailable"
+		if candidate.ProjectRepository != "" {
+			message = fmt.Sprintf("project %q is not a supported github.com repository", candidate.ProjectRepository)
+		}
+		outcome := mergedOutcome(candidate, DoctorRequired, message)
+		if hint := pullrequest.SSHAliasHint(candidate.ProjectRepository); hint != "" {
+			outcome.Remediation = hint + " The URL of the branch's upstream remote must also name github.com."
+		}
+		return outcome
 	}
 	requestedSource, ok := githubRepository(candidate.SourceRepository)
 	if !ok || strings.TrimSpace(candidate.SourceBranch) == "" {
-		return mergedOutcome(candidate, SourceRepositoryUnavailable, "configured upstream does not identify a source repository and branch")
+		message := "configured upstream does not identify a source repository and branch"
+		if !ok && candidate.SourceRepository != "" {
+			message = fmt.Sprintf("upstream repository %q is not a supported github.com repository", candidate.SourceRepository)
+		}
+		return mergedOutcome(candidate, SourceRepositoryUnavailable, message)
 	}
 	observedProjectRepository := candidate.ProjectRepository
 	observedSourceRepository := candidate.SourceRepository

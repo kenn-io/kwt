@@ -208,6 +208,10 @@ type WorktreeStatus struct {
 	GitStatus    GitStatus     `json:"git_status"`    // Detailed git status
 	LastActivity time.Time     `json:"last_activity"` // Last modification time
 	IsCurrent    bool          `json:"is_current"`    // Whether this is the current worktree
+
+	// ChangeFingerprint differs after another edit to a file that already has
+	// uncommitted changes, which GitStatus does not show.
+	ChangeFingerprint uint64 `json:"-"`
 }
 
 // WorktreeState represents the overall state of a worktree.
@@ -249,9 +253,13 @@ const (
 )
 
 // WorktreeModels projects Git inventory into the application's display model.
+// It leaves out checkouts that another repository now owns.
 func WorktreeModels(entries []shared.Entry) []Worktree {
 	result := make([]Worktree, 0, len(entries))
 	for _, e := range entries {
+		if e.StaleGitDir != "" {
+			continue
+		}
 		result = append(result, Worktree{
 			Path: e.Path, Branch: e.Branch, CommitHash: e.Head, IsMain: e.IsMain,
 			Prunable: e.Prunable, CreatedAt: e.CreatedAt, Generation: e.Generation,
