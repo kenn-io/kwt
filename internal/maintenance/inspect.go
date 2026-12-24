@@ -85,6 +85,9 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		return shared.ReadWorktreeBacklink(ctx, path)
 	}
 	recordSnapshotUnreadable := func(snapshot RepositorySnapshot) {
+		if snapshot.Incomplete {
+			inventoryComplete = false
+		}
 		for _, wt := range snapshot.Worktrees {
 			if wt.Unreadable {
 				inventoryComplete = false
@@ -1563,7 +1566,8 @@ func (i *Inspector) inspectRepositoryContext(
 	inventory, err := repo.Inspect(ctx)
 	worktrees := inventory.Entries
 	// A worktree with an unusable .git gets its own finding.
-	if err != nil && !shared.IsIncompleteInventory(err) {
+	incomplete := shared.IsIncompleteInventory(err)
+	if err != nil && !incomplete {
 		return RepositorySnapshot{}, err
 	}
 	rootUnreadable := false
@@ -1622,7 +1626,7 @@ func (i *Inspector) inspectRepositoryContext(
 	snapshot := RepositorySnapshot{
 		Root: root, CommonDir: commonDir,
 		RepositoryIdentity: identity, LiveRepositoryIdentities: liveIdentities,
-		Worktrees: worktrees, CreatingWorktree: inventory.Creating,
+		Worktrees: worktrees, Incomplete: incomplete, CreatingWorktree: inventory.Creating,
 	}
 	if inspected != nil {
 		inspected[pathKey(commonDir)] = snapshot
