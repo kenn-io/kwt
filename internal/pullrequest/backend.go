@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -271,14 +273,17 @@ func (b *GitBackend) RemainingImport(ctx context.Context, workspace Workspace) (
 	return remaining, err
 }
 
-// remainingImport clears the path of workspace when neither its folder nor its
-// Git registration exists, and the branch when that does not exist. Its state is
-// workspaceMissing when only the registration is left. What cannot be checked
-// stays set, because the import's record protects contributor files.
+// remainingImport clears the path of workspace when neither its folder nor a Git
+// registration of a folder with that name exists, and the branch when that does
+// not exist. When only a registration is left, the path is the registered one and
+// the state is workspaceMissing. What cannot be checked stays set, because the
+// import's record protects contributor files.
 func remainingImport(ctx context.Context, scope *shared.Scope, workspace Workspace) (Workspace, error) {
 	unchecked := workspace
 	unchecked.leftoverUnchecked = true
-	registration, err := scope.InspectRegistration(ctx, workspace.Path)
+	// A disconnected drive can hide the folder and change how its path resolves,
+	// so registrations are compared by folder name only.
+	registered, err := scope.RegisteredPathsNamed(ctx, filepath.Base(workspace.Path))
 	if err != nil {
 		return unchecked, err
 	}
@@ -286,16 +291,33 @@ func remainingImport(ctx context.Context, scope *shared.Scope, workspace Workspa
 	if err != nil {
 		return unchecked, err
 	}
-	if !registration.Exists {
-		workspace.State = workspaceMissing
-		if registration.GitDir == "" {
-			workspace.Path = ""
+	folderExists, err := folderEntryExists(ctx, workspace.Path)
+	if err != nil {
+		return unchecked, err
+	}
+	if !folderExists {
+		workspace.Path = ""
+		if len(registered) != 0 {
+			workspace.Path, workspace.State = registered[0], workspaceMissing
 		}
 	}
 	if branchGone {
 		workspace.Branch = ""
 	}
 	return workspace, nil
+}
+
+// folderEntryExists looks path up in its parent folder with a time limit, since
+// the drive may not answer. Letter case does not matter: some file systems
+// ignore it.
+func folderEntryExists(ctx context.Context, path string) (bool, error) {
+	entries, err := shared.ReadDirBounded(ctx, filepath.Dir(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+		return strings.EqualFold(entry.Name(), filepath.Base(path))
+	}), err
 }
 
 func ensurePullRequestPushSafety(

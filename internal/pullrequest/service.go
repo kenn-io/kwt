@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -474,8 +475,9 @@ func (s *Service) importBranch(
 // forgetVanishedImports withdraws the records of imports of pr that did not
 // finish and left nothing behind, so that the next import can use the ordinary
 // branch name. A record stays while that name is taken, because the next import
-// must then choose another one, and when anything cannot be checked. The caller's
-// project claim keeps out an import that is still running.
+// must then choose another one, and when anything cannot be checked. A record
+// without a generation also stays, because its checkout may have moved unnoticed.
+// The caller's project claim keeps out an import that is still running.
 func (s *Service) forgetVanishedImports(
 	ctx context.Context,
 	records map[string]Provenance,
@@ -489,7 +491,7 @@ func (s *Service) forgetVanishedImports(
 	}
 	for _, key := range s.provenanceKeys(records, pr) {
 		record := records[key]
-		if ProvenanceComplete(record) || !s.sameProjectClone(record, project) ||
+		if ProvenanceComplete(record) || record.Workspace.Generation == "" || !s.sameProjectClone(record, project) ||
 			workspaceRegistered(byPath, record) || !vanished(record.Workspace) {
 			continue
 		}
@@ -497,7 +499,14 @@ func (s *Service) forgetVanishedImports(
 		if err != nil || !vanished(ordinary) {
 			return
 		}
-		if s.releaseReservation(ctx, importReservation{key: key, record: record}) == nil {
+		err = s.store.Update(ctx, func(current map[string]Provenance) error {
+			if !reflect.DeepEqual(current[key], record) {
+				return errors.New("pull-request import record changed")
+			}
+			delete(current, key)
+			return nil
+		})
+		if err == nil {
 			delete(records, key)
 		}
 	}

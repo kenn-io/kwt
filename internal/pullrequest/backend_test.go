@@ -469,17 +469,6 @@ func TestGitBackendListWorkspacesMarksMissingRegistrations(t *testing.T) {
 		states[filepath.Base(candidate.Path)] = candidate.State
 	}
 	assert.Equal(t, workspaceMissing, states["missing"])
-
-	// The folder may come back, so an import's record must outlast it.
-	imported := Workspace{Path: path, Branch: "missing-worktree"}
-	remaining, err := backend.RemainingImport(t.Context(), imported)
-	require.NoError(t, err)
-	assert.Equal(t, Workspace{Path: path, Branch: "missing-worktree", State: workspaceMissing}, remaining)
-	runGit(t, repo, "worktree", "prune")
-	runGit(t, repo, "branch", "-D", "missing-worktree")
-	remaining, err = backend.RemainingImport(t.Context(), imported)
-	require.NoError(t, err)
-	assert.Empty(t, remaining.Path+remaining.Branch)
 }
 
 func TestMapSharedChangeRequestErrorPreservesUnknownErrors(t *testing.T) {

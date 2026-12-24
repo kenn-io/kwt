@@ -1380,6 +1380,56 @@ func TestFailedImportLeavesOtherRecordsIntact(t *testing.T) {
 		assert.Empty(t, backend.workspaces)
 		assert.Equal(t, map[string]Provenance{pr.ID: other}, store.records)
 	})
+
+	// The record keeps contributor files from being opened as an ordinary
+	// worktree, so it may go only when nothing of the import can exist.
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, repo string, record *Provenance)
+		kept    bool
+	}{
+		{name: "nothing", prepare: func(*testing.T, string, *Provenance) {}},
+		{name: "folder", kept: true, prepare: func(t *testing.T, _ string, record *Provenance) {
+			require.NoError(t, os.Mkdir(record.Workspace.Path, 0o755))
+		}},
+		{name: "branch", kept: true, prepare: func(t *testing.T, repo string, record *Provenance) {
+			runGit(t, repo, "branch", record.Workspace.Branch)
+		}},
+		{name: "registration behind a dangling base folder link", kept: true, prepare: func(t *testing.T, repo string, record *Provenance) {
+			drive := filepath.Dir(record.Workspace.Path)
+			link := filepath.Join(t.TempDir(), "worktrees")
+			if err := os.Symlink(drive, link); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			record.Workspace.Path = filepath.Join(link, filepath.Base(record.Workspace.Path))
+			runGit(t, repo, "worktree", "add", "--detach", record.Workspace.Path)
+			require.NoError(t, os.Rename(drive, drive+"-disconnected"))
+		}},
+		{name: "finished import", kept: true, prepare: func(_ *testing.T, _ string, record *Provenance) {
+			record.SourceRepo, record.SourceBranch = pr.Source.Repository.Identity, pr.Source.Name
+		}},
+	} {
+		t.Run("next import after leftover: "+tc.name, func(t *testing.T) {
+			repo, backend := newBackendRepo(t)
+			record := removed
+			record.Workspace.Path = filepath.Join(t.TempDir(), "drive", "pr-42-old")
+			require.NoError(t, os.Mkdir(filepath.Dir(record.Workspace.Path), 0o755))
+			tc.prepare(t, repo, &record)
+			store := newMemoryStore()
+			store.records[pr.ID] = record
+
+			branch, err := newTestService(nil, backend, store).importBranch(t.Context(), testProject(), pr)
+
+			require.NoError(t, err)
+			if tc.kept {
+				assert.Equal(t, map[string]Provenance{pr.ID: record}, store.records)
+				assert.NotEqual(t, importBranchName(pr), branch)
+			} else {
+				assert.Empty(t, store.records)
+				assert.Equal(t, importBranchName(pr), branch)
+			}
+		})
+	}
 }
 
 func TestImportReportsNamingConflict(t *testing.T) {

@@ -27,6 +27,23 @@ func (s *Scope) InspectRegistration(ctx context.Context, path string) (Registrat
 	return s.repo.ObserveRegistration(ctx, path, "")
 }
 
+// RegisteredPathsNamed returns the recorded paths of linked worktrees whose last
+// element is name in any letter case. It reads only the repository's own files,
+// so a disconnected or stalled drive neither hides a registration nor delays the
+// answer. InspectRegistration resolves the paths and can miss one in that case.
+func (s *Scope) RegisteredPathsNamed(ctx context.Context, name string) ([]string, error) {
+	if err := s.check(ctx); err != nil {
+		return nil, err
+	}
+	admin := s.repo.buildAdminSnapshot()
+	if admin.err != nil {
+		return nil, admin.err
+	}
+	return slices.DeleteFunc(admin.checkoutPaths(), func(path string) bool {
+		return !strings.EqualFold(filepath.Base(path), name)
+	}), nil
+}
+
 // ObserveRegistration reads an exact linked registration and an optional identity
 // marker without locking or writing. It supports repository selection before a
 // Scope is acquired; mutations must revalidate through the held Scope.
