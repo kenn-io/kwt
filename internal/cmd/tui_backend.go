@@ -87,6 +87,7 @@ type tuiRemovalEndpoint struct {
 type tuiRemovalOperation struct {
 	request               kwt.RemovalRequest
 	row                   dashboard.Row
+	confirmed             dashboard.SessionDeletion
 	endpointRequest       workspaceRuntime.Request
 	config                *models.Config
 	remove                func(context.Context, kwt.RemovalRequest) (kwt.RemovalResult, error)
@@ -1744,11 +1745,12 @@ func sameRepositoryIdentity(left string, right string) bool {
 		equalRepositoryIdentity(normalizedLeft, normalizedRight)
 }
 
-func (b *tuiBackend) RemoveWorktree(ctx context.Context, row dashboard.Row, force bool) error {
+func (b *tuiBackend) RemoveWorktree(ctx context.Context, row dashboard.Row, force bool, confirmed dashboard.SessionDeletion) error {
 	operation, err := b.prepareRemoval(ctx, row, force)
 	if err != nil {
 		return err
 	}
+	operation.confirmed = confirmed
 	return operation.run(ctx)
 }
 
@@ -1793,7 +1795,7 @@ func (b *tuiBackend) prepareRemoval(
 			RepositoryPath: repoRoot,
 			Path:           row.Entry.Path, ExpectedGeneration: generation,
 			ExpectedBranch: branch, ExpectedHead: head, DiscardChanges: force,
-			ProcessCheckLast: true,
+			ProcessCheckLast: closesWithDeletion(row),
 		},
 		row: row, endpointRequest: removalEndpointRequest(row), config: cfg,
 		remove: removeWorktree, liveEndpoints: liveEndpoints,
@@ -1867,10 +1869,14 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 	return joinedErr
 }
 
-// stopSessions stops every session that belongs to the removed worktree.
+// stopSessions stops every session that belongs to the removed worktree, except
+// the one that this dashboard runs in.
 func (operation tuiRemovalOperation) stopSessions(ctx context.Context) error {
 	endpoints, cleanupErr := removalEndpointsWith(ctx, operation.row, operation.endpointRequest, operation.liveEndpoints)
 	for _, endpoint := range endpoints {
+		if operation.holdsDashboard(ctx, endpoint) {
+			continue
+		}
 		var err error
 		if endpoint.Protected {
 			err = operation.killProtectedEndpoint(ctx, endpoint.Endpoint, operation.endpointRequest)

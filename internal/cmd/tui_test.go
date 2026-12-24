@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1802,7 +1803,7 @@ func TestTUIBackendRemoveWorktreeFallsBackToRegisteredProjectRoot(t *testing.T) 
 	backend := newTUIBackendWithLaunchDir(cfg, "")
 	useInProcessTUIRemoval(t, backend)
 
-	err := backend.RemoveWorktree(t.Context(), row, false)
+	err := backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
 
 	require.NoError(t, err)
 	output := runTUITestGitOutput(t, repoPath, "worktree", "list", "--porcelain")
@@ -1837,7 +1838,7 @@ func TestTUIBackendRemoveWorktreeDelegatesToDaemon(t *testing.T) {
 		}, nil
 	}
 
-	err := backend.RemoveWorktree(t.Context(), row, false)
+	err := backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
 
 	require.NoError(t, err)
 	assert.Equal(t, utils.PathKey(repoPath), utils.PathKey(request.RepositoryPath))
@@ -1876,7 +1877,7 @@ func TestTUIBackendRemoveWorktreeDoesNotGateMutationOnCleanupInspection(t *testi
 		return nil, errors.New("tmux inventory unavailable")
 	}
 
-	err := backend.RemoveWorktree(t.Context(), row, false)
+	err := backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
 
 	assert.True(t, removed)
 	require.Error(t, err)
@@ -1967,7 +1968,7 @@ func TestTUIBackendRemoveWorktreeKillsEveryMatchingEndpointAfterRemoval(t *testi
 		killed = append(killed, endpoint)
 		return nil
 	}
-	err := backend.RemoveWorktree(t.Context(), row, false)
+	err := backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
 
 	require.NoError(t, err)
 	assert.Equal(t, []workspaceRuntime.Endpoint{
@@ -2027,7 +2028,7 @@ func TestTUIBackendRemoveWorktreeSweepsSessionsCreatedDuringRemoval(t *testing.T
 		return nil
 	}
 
-	err := backend.RemoveWorktree(t.Context(), row, false)
+	err := backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, inspections)
@@ -2094,7 +2095,7 @@ func TestTUIBackendRemoveWorktreeCleansProtectedEndpointWithoutSharedLiveness(t 
 		return nil
 	}
 
-	err := backend.RemoveWorktree(t.Context(), row, false)
+	err := backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
 
 	require.NoError(t, err)
 	assert.Equal(t, []workspaceRuntime.Endpoint{protectedEndpoint}, killed)
@@ -2229,7 +2230,7 @@ func TestTUIBackendRemoveWorktreeSkipsUnresolvedProtectedEndpoint(t *testing.T) 
 		return nil
 	}
 
-	err := backend.RemoveWorktree(t.Context(), row, false)
+	err := backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
 
 	require.NoError(t, err)
 }
@@ -2524,7 +2525,7 @@ func TestTUIBackendRemoveWorktreePublishesAfterSuccessfulMutation(t *testing.T) 
 	backend := newTUIBackendWithLaunchDir(cfg, "")
 	useInProcessTUIRemoval(t, backend)
 
-	err := backend.RemoveWorktree(t.Context(), row, false)
+	err := backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, published)
@@ -2623,7 +2624,7 @@ exec "$REAL_GIT" "$@"
 	backend := newTUIBackendWithLaunchDir(cfg, "")
 	useInProcessTUIRemoval(t, backend)
 
-	err = backend.RemoveWorktree(t.Context(), row, false)
+	err = backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
 
 	require.ErrorContains(t, err, "worktree removed, but files remain at ")
 	assert.True(t, reportsWorktreeRemoved(err))
@@ -2672,7 +2673,7 @@ func TestTUIBackendRemoveWorktreeUnregistersLegacyEntry(t *testing.T) {
 	}, "")
 	useInProcessTUIRemoval(t, backend)
 
-	err = backend.RemoveWorktree(t.Context(), row, false)
+	err = backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
 
 	require.NoError(t, err)
 	refreshedRegistry, err := registry.New()
@@ -2720,7 +2721,7 @@ func TestTUIBackendRemoveWorktreeRejectsReplacementGeneration(t *testing.T) {
 	}, "")
 	useInProcessTUIRemoval(t, backend)
 
-	err = backend.RemoveWorktree(t.Context(), row, true)
+	err = backend.RemoveWorktree(t.Context(), row, true, dashboard.SessionDeletion{})
 
 	require.ErrorContains(t, err, "generation changed")
 	var refreshRequired interface{ RefreshRequired() bool }
@@ -2751,7 +2752,7 @@ func TestTUIBackendRemoveWorktreeChangedHeadRequiresRefresh(t *testing.T) {
 	}, "")
 	useInProcessTUIRemoval(t, backend)
 
-	err := backend.RemoveWorktree(t.Context(), row, true)
+	err := backend.RemoveWorktree(t.Context(), row, true, dashboard.SessionDeletion{})
 
 	require.Error(t, err)
 	var refreshRequired interface{ RefreshRequired() bool }
@@ -2843,70 +2844,84 @@ func TestTUIBackendAcceptsDiscoveryLocalRepositoryIdentity(t *testing.T) {
 	}
 }
 
-func TestTUIBackendRemoveWorktreeDirtyErrorDoesNotSuggestCLIForce(t *testing.T) {
-	t.Setenv("KWT_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+func TestTUIBackendRefusedRemovalKeepsTheSession(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		dirty   bool
+		agents  []string
+		wantErr string
+	}{
+		{name: "uncommitted changes", dirty: true, wantErr: "uncommitted changes"},
+		{name: "agent started working after the question", agents: []string{"claude"}, wantErr: "in use"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("KWT_HOME", t.TempDir())
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
-	worktreePath := filepath.Join(t.TempDir(), "dirty-worktree")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "codex/dirty", worktreePath)
-	require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "dirty.txt"), []byte("dirty\n"), 0644))
+			repoPath := newTUITestRepo(t)
+			worktreePath := filepath.Join(t.TempDir(), "dirty-worktree")
+			runTUITestGit(t, repoPath, "worktree", "add", "-b", "codex/dirty", worktreePath)
+			if tt.dirty {
+				require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "dirty.txt"), []byte("dirty\n"), 0644))
+			}
 
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "global")},
-		Projects: []models.Project{{
-			Repository: "github.com/example/service-api",
-			Name:       "service-api",
-			Path:       repoPath,
-		}},
+			cfg := &models.Config{
+				Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "global")},
+				Projects: []models.Project{{
+					Repository: "github.com/example/service-api",
+					Name:       "service-api",
+					Path:       repoPath,
+				}},
+			}
+			row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{
+				RepositoryInfo: &url.RepositoryInfo{
+					Host:       "github.com",
+					Owner:      "example",
+					Repository: "service-api",
+					FullPath:   "github.com/example/service-api",
+				},
+				Branch: "codex/dirty",
+				Path:   worktreePath,
+				Generation: tuiTestWorktreeGeneration(
+					t,
+					repoPath,
+					worktreePath,
+				),
+			}, SessionLive: true}
+			backend := newTUIBackendWithLaunchDir(cfg, "")
+			useInProcessTUIRemoval(t, backend)
+			backend.liveEndpoints = func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error) {
+				return []workspaceRuntime.Endpoint{testCanonicalSessionEndpoint("topic")}, nil
+			}
+			// The session's processes are in the way in every case.
+			backend.removeWorktree = kwt.NewRemovalService(kwt.RemovalServiceOptions{
+				Home: os.Getenv("KWT_HOME"),
+				ProcessGuard: func(context.Context, string) error {
+					return service.NewError(service.Conflict, "in use", true, map[string]any{}, nil)
+				},
+			}).Remove
+			backend.setSessionPanes(func(context.Context, workspaceRuntime.Endpoint) (tmux.SessionPanes, error) {
+				return tmux.SessionPanes{PIDs: []int32{math.MaxInt32}, WorkingAgents: tt.agents}, nil
+			})
+			sessionStopped := false
+			backend.cleanupEndpoint = func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error {
+				sessionStopped = true
+				return nil
+			}
+
+			err := backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{Closes: true})
+
+			require.Error(t, err)
+			assert.False(t, sessionStopped, "a refused removal must leave the session running")
+			assert.Contains(t, err.Error(), tt.wantErr)
+			assert.NotContains(t, err.Error(), "kwt remove --force")
+			var refreshRequired interface{ RefreshRequired() bool }
+			require.ErrorAs(t, err, &refreshRequired)
+			assert.True(t, refreshRequired.RefreshRequired())
+			assert.DirExists(t, worktreePath)
+		})
 	}
-	row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{
-		RepositoryInfo: &url.RepositoryInfo{
-			Host:       "github.com",
-			Owner:      "example",
-			Repository: "service-api",
-			FullPath:   "github.com/example/service-api",
-		},
-		Branch: "codex/dirty",
-		Path:   worktreePath,
-		Generation: tuiTestWorktreeGeneration(
-			t,
-			repoPath,
-			worktreePath,
-		),
-	}, SessionLive: true}
-	backend := newTUIBackendWithLaunchDir(cfg, "")
-	useInProcessTUIRemoval(t, backend)
-	backend.liveEndpoints = func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error) {
-		return []workspaceRuntime.Endpoint{testCanonicalSessionEndpoint("topic")}, nil
-	}
-	// The session's processes are in the way too, but closing it would not help.
-	backend.removeWorktree = kwt.NewRemovalService(kwt.RemovalServiceOptions{
-		Home: os.Getenv("KWT_HOME"),
-		ProcessGuard: func(context.Context, string) error {
-			return service.NewError(service.Conflict, "in use", true, map[string]any{}, nil)
-		},
-	}).Remove
-	backend.setSessionPanes(func(context.Context, workspaceRuntime.Endpoint) (tmux.SessionPanes, error) {
-		return tmux.SessionPanes{}, nil
-	})
-	sessionStopped := false
-	backend.cleanupEndpoint = func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error {
-		sessionStopped = true
-		return nil
-	}
-
-	err := backend.RemoveWorktree(t.Context(), row, false)
-
-	require.Error(t, err)
-	assert.False(t, sessionStopped, "a refused removal must leave the session running")
-	assert.Contains(t, err.Error(), "uncommitted changes")
-	assert.NotContains(t, err.Error(), "kwt remove --force")
-	var refreshRequired interface{ RefreshRequired() bool }
-	require.ErrorAs(t, err, &refreshRequired)
-	assert.True(t, refreshRequired.RefreshRequired())
-	assert.DirExists(t, worktreePath)
 }
 
 func TestTUIBackendForceRemoveDeletesDirtyWorktree(t *testing.T) {
@@ -2954,7 +2969,7 @@ func TestTUIBackendForceRemoveDeletesDirtyWorktree(t *testing.T) {
 		},
 	}).Remove
 
-	err := backend.RemoveWorktree(t.Context(), row, true)
+	err := backend.RemoveWorktree(t.Context(), row, true, dashboard.SessionDeletion{})
 
 	require.NoError(t, err)
 	assert.True(t, processesChecked, "discarding changes must not skip the live-process check")
@@ -3576,7 +3591,7 @@ func TestTUIBackendRemoveWorktreeRejectsBrokenGitFile(t *testing.T) {
 	backend := newTUIBackendWithLaunchDir(cfg, "")
 	useInProcessTUIRemoval(t, backend)
 
-	err := backend.RemoveWorktree(t.Context(), row, false)
+	err := backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
 
 	require.Error(t, err)
 	output := runTUITestGitOutput(t, repoPath, "worktree", "list", "--porcelain")
@@ -3721,7 +3736,7 @@ func TestTUIBackendRemovesLaunchWorktreeOutsideGlobalBase(t *testing.T) {
 	require.NotNil(t, row.Entry)
 	require.NotEmpty(t, row.Entry.Generation)
 
-	err = backend.RemoveWorktree(t.Context(), row, false)
+	err = backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
 
 	require.NoError(t, err)
 	assert.NoDirExists(t, worktreePath)
@@ -4596,7 +4611,7 @@ func TestTUIBackendRemovalDoesNotBlockInventoryConfiguration(t *testing.T) {
 	row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{
 		Path: worktreePath, Branch: "topic", Generation: generation,
 	}}
-	go func() { done <- backend.RemoveWorktree(t.Context(), row, false) }()
+	go func() { done <- backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{}) }()
 	<-entered
 
 	applied := make(chan error, 1)
@@ -4636,7 +4651,7 @@ func TestTUIBackendRemovalPreparationDoesNotBlockInventoryConfiguration(t *testi
 		Generation: "0123456789abcdef0123456789abcdef",
 	}}
 	done := make(chan error, 1)
-	go func() { done <- backend.RemoveWorktree(t.Context(), row, false) }()
+	go func() { done <- backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{}) }()
 	<-entered
 
 	applied := make(chan error, 1)

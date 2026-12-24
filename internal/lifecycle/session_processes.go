@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 
 	"github.com/shirou/gopsutil/v4/process"
 	"go.kenn.io/kwt/service"
 )
 
 // onlyProcessesDetail marks a refusal of a RemovalRequest with ProcessCheckLast.
-// A daemon that does not know the field never sets it.
 const onlyProcessesDetail = "only_processes"
 
 // OnlyProcessesBlockRemoval reports whether err refused a removal that passed
@@ -22,6 +23,25 @@ func OnlyProcessesBlockRemoval(err error) bool {
 	}
 	only, _ := refusal.Details[onlyProcessesDetail].(bool)
 	return only
+}
+
+// RunsInSession reports whether this process is, or descends from, one of the
+// given tmux pane processes.
+func RunsInSession(ctx context.Context, panes []int32) bool {
+	pid := int32(os.Getpid())
+	for pid > 1 {
+		if slices.Contains(panes, pid) {
+			return true
+		}
+		current, err := process.NewProcessWithContext(ctx, pid)
+		if err != nil {
+			return false
+		}
+		if pid, err = current.PpidWithContext(ctx); err != nil {
+			return false
+		}
+	}
+	return false
 }
 
 // CheckProcessesOutsideSession runs the live-process check without the processes

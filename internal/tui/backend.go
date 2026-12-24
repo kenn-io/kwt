@@ -94,8 +94,8 @@ type SessionDeletion struct {
 	// HoldsDashboard means that this dashboard runs in the session, so the
 	// session stays open.
 	HoldsDashboard bool
-	// WorkingAgent names the agent at work in the session, if one says so.
-	WorkingAgent string
+	// WorkingAgents names the agents that say they are at work in the session.
+	WorkingAgents []string
 }
 
 type Backend interface {
@@ -121,8 +121,9 @@ type Backend interface {
 	CreateWorktree(ctx context.Context, row Row, branch, source string) (string, error)
 	MaterializeWorktree(ctx context.Context, row Row) (string, error)
 	// RemoveWorktree closes the row's live session if that is the only thing in
-	// the way of the deletion.
-	RemoveWorktree(ctx context.Context, row Row, force bool) error
+	// the way and confirmed, which the question was built from, says so. An agent
+	// that confirmed does not name keeps its session.
+	RemoveWorktree(ctx context.Context, row Row, force bool, confirmed SessionDeletion) error
 	// DescribeDeletion lets the question name what RemoveWorktree would close.
 	DescribeDeletion(ctx context.Context, row Row) SessionDeletion
 	UnregisterWorkspace(row Row) error

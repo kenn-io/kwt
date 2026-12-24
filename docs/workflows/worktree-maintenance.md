@@ -188,7 +188,9 @@ When kwt declines or cannot finish a mutation, it reports a specific outcome:
   deletes the worktree. It runs every other check first, so a refusal for
   another reason, such as uncommitted files, a Git lock, or a process outside the
   session, leaves the session open. The dashboard does not close the session of
-  an imported pull request, a Core workspace, or the session it runs in.
+  an imported pull request, a Core workspace, a session that shares its windows
+  with another one, or the session it runs in. If an agent starts working after
+  you were asked, its session stays open too.
 - An `unreadable` worktree means its `.git` file or its repository timed out or
   failed with a permission or I/O error. Read-only commands keep working for healthy siblings,
   and mutating commands (`remove`, `prune`, `doctor --fix`) refuse the

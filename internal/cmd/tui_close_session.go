@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"go.kenn.io/kwt/internal/lifecycle"
@@ -26,25 +27,46 @@ func closesWithDeletion(row dashboard.Row) bool {
 	return row.SessionLive && row.Entry != nil && !row.Entry.Protected && !row.Endpoint.IsCore()
 }
 
+// closablePanes reads the session at endpoint. It returns false if the session
+// must stay open: kwt cannot read it, kwt runs in it, or it has no running panes
+// of its own to compare with the processes in the worktree.
+func (read sessionPanesFunc) closablePanes(ctx context.Context, endpoint workspaceRuntime.Endpoint) (tmux.SessionPanes, bool) {
+	panes, err := read(ctx, endpoint)
+	if err != nil {
+		return tmux.SessionPanes{}, false
+	}
+	// A process can lose TMUX from its environment.
+	panes.HoldsCaller = panes.HoldsCaller || lifecycle.RunsInSession(ctx, panes.PIDs)
+	return panes, !panes.HoldsCaller && len(panes.PIDs) > 0
+}
+
 func (b *tuiBackend) DescribeDeletion(ctx context.Context, row dashboard.Row) dashboard.SessionDeletion {
 	if !closesWithDeletion(row) {
 		return dashboard.SessionDeletion{}
 	}
-	panes, err := (*b.sessionPanes.Load())(ctx, row.Endpoint)
-	if err != nil {
-		// The deletion looks again and keeps a session that it cannot read.
-		return dashboard.SessionDeletion{Closes: true}
-	}
+	panes, closable := b.sessionPanes.Load().closablePanes(ctx, row.Endpoint)
 	return dashboard.SessionDeletion{
-		Closes: !panes.HoldsCaller, HoldsDashboard: panes.HoldsCaller, WorkingAgent: panes.WorkingAgent,
+		Closes: closable, HoldsDashboard: panes.HoldsCaller, WorkingAgents: panes.WorkingAgents,
 	}
 }
 
+// holdsDashboard reports whether this dashboard runs in the session at endpoint.
+// The kwt remove command sets no sessionPanes, because --force also ends the
+// session that the command runs in.
+func (operation tuiRemovalOperation) holdsDashboard(ctx context.Context, endpoint tuiRemovalEndpoint) bool {
+	if operation.sessionPanes == nil || endpoint.Protected || endpoint.Endpoint.IsCore() {
+		return false
+	}
+	panes, _ := operation.sessionPanes.closablePanes(ctx, endpoint.Endpoint)
+	return panes.HoldsCaller
+}
+
 // closeBlockingSession closes the worktree's own session if the deletion's
-// question said so and only that session's processes use the worktree. It
-// returns false, and the caller keeps the refusal it has, if nothing was closed.
+// question said so, only that session's processes use the worktree, and no agent
+// works in it that the question did not name. It returns false, and the caller
+// keeps the refusal it has, if nothing was closed.
 func (operation tuiRemovalOperation) closeBlockingSession(ctx context.Context) (closed bool, err error) {
-	if !closesWithDeletion(operation.row) {
+	if !operation.confirmed.Closes || !closesWithDeletion(operation.row) {
 		return false, nil
 	}
 	endpoints, err := operation.liveEndpoints(ctx, operation.endpointRequest)
@@ -53,9 +75,14 @@ func (operation tuiRemovalOperation) closeBlockingSession(ctx context.Context) (
 	}
 	var pids []int32
 	for _, endpoint := range endpoints {
-		panes, err := operation.sessionPanes(ctx, endpoint)
-		if err != nil || panes.HoldsCaller {
+		panes, closable := operation.sessionPanes.closablePanes(ctx, endpoint)
+		if !closable {
 			return false, nil
+		}
+		for _, agent := range panes.WorkingAgents {
+			if !slices.Contains(operation.confirmed.WorkingAgents, agent) {
+				return false, nil
+			}
 		}
 		pids = append(pids, panes.PIDs...)
 	}
@@ -67,8 +94,11 @@ func (operation tuiRemovalOperation) closeBlockingSession(ctx context.Context) (
 		row := operation.row
 		row.Endpoint, row.SessionName = endpoint, endpoint.SessionName
 		killErr := operation.killSession(row)
-		// The session can be gone even though closing it reported a problem.
-		if _, readErr := operation.sessionPanes(ctx, endpoint); killErr == nil || readErr != nil {
+		if killErr != nil {
+			// The session can be gone even though closing it reported a problem.
+			_, readErr := operation.sessionPanes(ctx, endpoint)
+			closed = closed || errors.Is(readErr, tmux.ErrSessionAbsent)
+		} else {
 			closed = true
 		}
 		err = errors.Join(err, killErr)

@@ -577,7 +577,7 @@ func (b *fakeBackend) PreviewWorktree(row Row, branch string) (Row, error) {
 
 func (b *fakeBackend) DescribeDeletion(context.Context, Row) SessionDeletion { return b.deletion }
 
-func (b *fakeBackend) RemoveWorktree(ctx context.Context, row Row, force bool) error {
+func (b *fakeBackend) RemoveWorktree(ctx context.Context, row Row, force bool, _ SessionDeletion) error {
 	b.removeCalls = append(b.removeCalls, rowPath(row))
 	b.removeForces = append(b.removeForces, force)
 	if b.removeWorktree != nil {
@@ -2124,7 +2124,7 @@ func TestModelDeleteLiveWorktreeConfirmsAndCallsRemove(t *testing.T) {
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	row.SessionLive = true
 	row.SessionName = "kwt-workspace-kwt-feature"
-	backend := &fakeBackend{deletion: SessionDeletion{Closes: true, WorkingAgent: "claude"}}
+	backend := &fakeBackend{deletion: SessionDeletion{Closes: true, WorkingAgents: []string{"claude"}}}
 	model := NewModel(backend, "/worktrees")
 	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
 

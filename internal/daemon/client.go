@@ -414,6 +414,9 @@ func (c *Client) RemoveWorktree(
 		if expansionErr == nil {
 			request.Expansion = expansion
 		}
+		// A daemon refuses the whole request if it does not know a field.
+		request.ProcessCheckLast = request.ProcessCheckLast &&
+			slices.Contains(c.capabilities, CapabilityProcessCheckLast)
 		payload = request
 	}
 	var result kwt.RemovalResult
