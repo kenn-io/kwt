@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/cmd/hub"
 	"go.kenn.io/kwt/internal/cmd/pr"
+	"go.kenn.io/kwt/internal/cmd/remote"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/lifecycle"
 	internalssh "go.kenn.io/kwt/internal/ssh"
@@ -145,6 +146,7 @@ func init() {
 		daemonctl.Commands(),
 		hub.Commands(),
 		pr.Commands(),
+		remote.Commands(),
 	} {
 		rootCmd.AddCommand(commands...)
 	}

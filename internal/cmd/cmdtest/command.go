@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -69,4 +70,13 @@ func MarkFlagsChanged(t *testing.T, cmd *cobra.Command, names ...string) {
 		}
 		cmd.Flags().Lookup(name).Changed = true
 	}
+}
+
+func CompletionValues(completions []string) []string {
+	values := make([]string, 0, len(completions))
+	for _, completion := range completions {
+		value, _, _ := strings.Cut(completion, "\t")
+		values = append(values, value)
+	}
+	return values
 }
