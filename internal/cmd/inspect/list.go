@@ -1,4 +1,4 @@
-package cmd
+package inspect
 
 import (
 	"fmt"
@@ -62,7 +62,6 @@ Use --json flag to output in JSON format for scripting.`,
 }
 
 func init() {
-	rootCmd.AddCommand(listCmd)
 
 	listCmd.Flags().BoolVarP(&listVerbose, "verbose", "v", false, "Show detailed information")
 	listCmd.Flags().BoolVar(&listJSON, "json", false, "Output in JSON format")

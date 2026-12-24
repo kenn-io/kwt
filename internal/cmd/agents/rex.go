@@ -1,4 +1,4 @@
-package cmd
+package agents
 
 import (
 	"context"
@@ -445,7 +445,7 @@ func runRexKill(ctx context.Context, sessionID string, asJSON bool, executables 
 }
 
 func init() {
-	rootCmd.AddCommand(rexCmd)
+
 	rexCmd.AddCommand(
 		rexListCmd,
 		rexAttachCmd,

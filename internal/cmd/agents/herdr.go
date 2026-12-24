@@ -1,4 +1,4 @@
-package cmd
+package agents
 
 import (
 	"bytes"
@@ -33,8 +33,6 @@ type herdrClient interface {
 	Kill(context.Context, string) error
 	Rename(context.Context, string, string) (*herdrcore.Terminal, error)
 }
-
-func init() { rootCmd.AddCommand(newHerdrCommand(herdrcore.NewClient())) }
 
 func newHerdrCommand(client herdrClient) *cobra.Command {
 	parent := &cobra.Command{
@@ -479,7 +477,7 @@ func herdrLoginShellCommand(ctx context.Context, stripNames []string) *exec.Cmd 
 	return command
 }
 
-func isHerdrRunHelper(command *cobra.Command) bool {
+func IsHerdrRunHelper(command *cobra.Command) bool {
 	return command.Name() == "_run-command" && command.Parent() != nil && command.Parent().Name() == "herdr"
 }
 
