@@ -11,6 +11,7 @@ import (
 	managed "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
+	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/herdrcore"
 	"go.kenn.io/kwt/internal/registry"
@@ -383,7 +384,7 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		waitErr, waitDetails := lockWaitDetails(err, details)
 		return service.NewError(
 			service.Busy,
-			formatLockWaitMessage(prefix, waitErr),
+			discovery.LockWaitMessage(prefix, waitErr),
 			true,
 			waitDetails,
 			err,

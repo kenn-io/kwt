@@ -783,6 +783,13 @@ worktrees by name while still handling healthy siblings, and
 `kwt prune --merged` fails closed when an unreadable directory under `BaseDir`
 could hold a competing backlink.
 
+`kwt list -g`, `kwt status -g`, `kwt open`, `kwt doctor`, and the dashboard give
+each repository 12 seconds to respond. If it does not, all its worktrees under
+`worktree.basedir` are listed as unreadable, without a branch, and the other
+repositories list as usual. The background daemon, which serves the dashboard and
+`kwt list`, then reports that repository without waiting for it again for one
+minute.
+
 When another repository's checkout has taken over the path of a registered
 worktree, such as a second clone that shares the same worktree directory, the
 listing leaves that entry out and keeps the healthy worktrees. Commands in the

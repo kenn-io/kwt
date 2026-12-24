@@ -71,7 +71,12 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 
 	inspected := make(map[string]RepositorySnapshot)
 	inspectRepo := func(path string) (RepositorySnapshot, error) {
-		snapshot, err := i.inspectRepository(ctx, path, inspected)
+		var snapshot RepositorySnapshot
+		err := discovery.ReadRepository(ctx, path, func(ctx context.Context) error {
+			var err error
+			snapshot, err = i.inspectRepository(ctx, path, inspected)
+			return err
+		})
 		if snapshot.CreatingWorktree != "" {
 			creating[pathKey(snapshot.CreatingWorktree)] = true
 		}

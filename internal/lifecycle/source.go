@@ -24,12 +24,7 @@ import (
 	shared "go.kenn.io/kwt/worktree"
 )
 
-const (
-	maxDashboardRepositoryScans = 8
-	// Longer than one checkout probe, so a single unresponsive linked worktree
-	// does not hide the rest of its repository.
-	repositoryScanTimeout = 2 * shared.DefaultBacklinkProbeTimeout
-)
+const maxDashboardRepositoryScans = 8
 
 type repositoryScanResult struct {
 	entries []Entry
@@ -273,16 +268,6 @@ func lockWaitDetails(err error, base map[string]any) (*shared.LockWaitError, map
 	return waitErr, details
 }
 
-func formatLockWaitMessage(prefix string, waitErr *shared.LockWaitError) string {
-	if waitErr == nil || waitErr.Holder == nil || waitErr.Holder.PID <= 0 {
-		return prefix
-	}
-	if waitErr.Holder.Command != "" {
-		return fmt.Sprintf("%s (worktree lock held by pid %d, %s)", prefix, waitErr.Holder.PID, waitErr.Holder.Command)
-	}
-	return fmt.Sprintf("%s (worktree lock held by pid %d)", prefix, waitErr.Holder.PID)
-}
-
 func classifyInventoryError(err error) error {
 	if err == nil {
 		return nil
@@ -294,7 +279,7 @@ func classifyInventoryError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return service.NewError(
 			service.InventoryTimeout,
-			formatLockWaitMessage("inventory refresh timed out", waitErr),
+			discovery.LockWaitMessage("inventory refresh timed out", waitErr),
 			true,
 			details,
 			err,
@@ -303,7 +288,7 @@ func classifyInventoryError(err error) error {
 	if errors.Is(err, context.Canceled) {
 		return service.NewError(
 			service.InventoryFailed,
-			formatLockWaitMessage("inventory refresh canceled", waitErr),
+			discovery.LockWaitMessage("inventory refresh canceled", waitErr),
 			true,
 			details,
 			err,
@@ -488,6 +473,14 @@ func (s *currentSource) loadDashboard(
 			if shared.IsIncompleteInventory(loadErr) {
 				return nil, nil, loadErr
 			}
+			// Without an entry, the dashboard would save the folder as a
+			// workspace that is not a repository.
+			if shared.IsBacklinkUnreadable(loadErr) {
+				launchEntries = []Entry{{
+					Path: request.LaunchDirectory, Unreadable: true,
+					UnreadableReason: shared.BacklinkUnreadableReason(loadErr),
+				}}
+			}
 		}
 		entries = mergeEntries(entries, launchEntries)
 	}
@@ -578,39 +571,28 @@ func entriesForRepository(
 	if strings.TrimSpace(path) == "" {
 		return nil, nil
 	}
-	callerCtx := ctx
-	ctx, cancel := context.WithTimeout(callerCtx, repositoryScanTimeout)
-	defer cancel()
-	defer func() {
-		if err == nil || ctx.Err() == nil || callerCtx.Err() != nil {
-			return
+	err = discovery.ReadRepository(ctx, path, func(ctx context.Context) error {
+		g := git.NewForInventory(ctx, path, protectedNames)
+		repo, err := g.WorktreeRepository(ctx, nil)
+		if err != nil {
+			return err
 		}
-		// Drop the cause: only this repository timed out, not the inventory.
-		waitErr, _ := lockWaitDetails(err, nil)
-		err = &shared.BacklinkUnreadableError{Path: path, Reason: formatLockWaitMessage(
-			fmt.Sprintf("repository did not respond within %s", repositoryScanTimeout), waitErr,
-		)}
-	}()
-	g := git.NewForInventory(ctx, path, protectedNames)
-	repo, err := g.WorktreeRepository(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	listed, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	worktrees := models.WorktreeModels(listed)
-	if err != nil {
-		return nil, err
-	}
-	info, err := internalworktree.RepositoryInfoWithProjects(g, projects)
-	if err != nil {
-		return nil, err
-	}
-	repositoryURL, _ := g.GetRepositoryURL()
-	entries = make([]Entry, 0, len(worktrees))
-	for _, worktree := range worktrees {
-		entries = append(entries, modelEntry(worktree, repositoryURL, info))
-	}
-	return entries, nil
+		listed, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+		if err != nil {
+			return err
+		}
+		info, err := internalworktree.RepositoryInfoWithProjects(g, projects)
+		if err != nil {
+			return err
+		}
+		repositoryURL, _ := g.GetRepositoryURL()
+		entries = make([]Entry, 0, len(listed))
+		for _, worktree := range models.WorktreeModels(listed) {
+			entries = append(entries, modelEntry(worktree, repositoryURL, info))
+		}
+		return nil
+	})
+	return entries, err
 }
 
 func publicEntries(entries []*discovery.GlobalWorktreeEntry) []Entry {
