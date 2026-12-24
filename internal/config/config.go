@@ -313,7 +313,7 @@ func Init() error {
 	}
 	applyGlobalDefaults(viper.GetViper())
 	var err error
-	unknownSettings, err = readGlobalInto(viper.GetViper(), filepath.Join(configDir, configName+"."+configType), nil)
+	unknownSettings, err = readGlobalInto(viper.GetViper(), filepath.Join(configDir, configName+"."+configType))
 	return err
 }
 
@@ -459,6 +459,12 @@ func LoadForTargetFrom(
 ) (*models.Config, error) {
 	if base == nil {
 		return nil, fmt.Errorf("base configuration is required")
+	}
+	if raw := base.Worktree.UnsetBaseDir; raw != "" {
+		// Expand it again, so that the merged config also records it as unset.
+		copied := *base
+		copied.Worktree.BaseDir = raw
+		base = &copied
 	}
 	settings := make(map[string]any)
 	if err := mapstructure.Decode(base, &settings); err != nil {
@@ -785,7 +791,7 @@ func LoadGlobalSnapshotAtWithExpansion(
 		return nil, err
 	}
 	globalViper := viper.New()
-	if _, err := loadGlobalSettings(globalViper, data, expandPath); err != nil {
+	if _, err := loadGlobalSettings(globalViper, data); err != nil {
 		return nil, fmt.Errorf("failed to read config %s: %w", configPath, err)
 	}
 	applyGlobalDefaults(globalViper)
@@ -935,6 +941,14 @@ func expandConfigPathsWith(
 	}
 	if expandPath == nil {
 		expandPath = utils.ExpandPath
+	}
+	// Expansion does not join or clean an absolute path, so the text after the
+	// root is exactly what the variables produced.
+	if root, err := filepath.Abs(string(filepath.Separator)); err == nil {
+		expanded, err := expandPath(root + cfg.Worktree.BaseDir)
+		if err == nil && strings.TrimSpace(strings.TrimPrefix(expanded, root)) == "" {
+			cfg.Worktree.UnsetBaseDir = cfg.Worktree.BaseDir
+		}
 	}
 	expandedPath, err := expandPath(cfg.Worktree.BaseDir)
 	if err != nil {

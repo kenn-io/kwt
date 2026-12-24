@@ -177,6 +177,10 @@ type Workspace struct {
 type WorktreeConfig struct {
 	BaseDir   string `mapstructure:"basedir"`    // Base directory for creating worktrees
 	AutoMkdir bool   `mapstructure:"auto_mkdir"` // Automatically create directories
+
+	// UnsetBaseDir is the configured basedir when its variables have no value.
+	// BaseDir is then the folder kwt runs in, where kwt must not create worktrees.
+	UnsetBaseDir string `mapstructure:"-" toml:"-" json:",omitempty"`
 }
 
 // FinderConfig contains fuzzy finder configuration options.

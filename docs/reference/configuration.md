@@ -105,9 +105,9 @@ Listing and removing worktrees keep working.
 
 The default places newly created worktrees under `~/.kwt/worktrees`. Relative
 paths in a trusted repository-local `.kwt.toml` are resolved from that
-repository's root. `worktree.basedir` cannot be empty in either file. In the
-global file, that includes a value such as `"$WORKTREES"` when the variable is
-not set.
+repository's root. `worktree.basedir` cannot be empty in either file. When the
+global value is only a variable, such as `"$WORKTREES"`, and that variable is
+empty or not set, commands still work, but kwt refuses to create a worktree there.
 For a detected bare-container repository (`.bare/` with a checked-out `main/`
 worktree), generated paths preserve the repository's flat sibling layout
 instead: the container is the base and the sanitized branch name is the

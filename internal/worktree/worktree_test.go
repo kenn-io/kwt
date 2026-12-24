@@ -1459,7 +1459,7 @@ func TestPreparePathResolvesRepositoryBaseDir(t *testing.T) {
 	} {
 		t.Run(baseDir, func(t *testing.T) {
 			manager := newMockManager(&mockGit{repoPath: repo}, &models.Config{
-				Worktree:           models.WorktreeConfig{BaseDir: filepath.Join(root, "global")},
+				Worktree:           models.WorktreeConfig{BaseDir: filepath.Join(root, "global"), UnsetBaseDir: "$KWT_TEST_EMPTY"},
 				Naming:             models.NamingConfig{Template: "{{.Branch}}"},
 				RepositorySettings: []models.RepositorySetting{{Repository: "**", BaseDir: baseDir}},
 			})

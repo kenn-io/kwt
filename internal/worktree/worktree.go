@@ -581,12 +581,14 @@ func (m *Manager) generateWorktreePathForRepository(
 	if err != nil {
 		return "", fmt.Errorf("failed to expand worktree base: %w", err)
 	}
+	unsetBaseDir := m.config.Worktree.UnsetBaseDir
 	if len(m.config.RepositorySettings) > 0 {
 		repoRoot, err := m.git.GetMainRepositoryPath()
 		if err != nil {
 			return "", fmt.Errorf("failed to get repository path: %w", err)
 		}
 		if setting := findRepoSetting(m.config.RepositorySettings, repoRoot); setting != nil && setting.BaseDir != "" {
+			unsetBaseDir = ""
 			baseDir, err = utils.ExpandPathReferences(setting.BaseDir)
 			if err != nil {
 				return "", fmt.Errorf("failed to expand repository basedir: %w", err)
@@ -597,6 +599,11 @@ func (m *Manager) generateWorktreePathForRepository(
 				baseDir = filepath.Join(repoRoot, baseDir)
 			}
 		}
+	}
+	if unsetBaseDir != "" {
+		return "", &RefusedPathError{message: fmt.Sprintf(
+			"worktree.basedir is %q, but the variable is empty or not set", unsetBaseDir,
+		)}
 	}
 	namingTemplate := m.config.Naming.Template
 

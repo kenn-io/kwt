@@ -86,20 +86,16 @@ func LoadTrustedMergeDrivers() ([]string, error) {
 
 func readGlobalViper(path string) (*viper.Viper, error) {
 	current := viper.New()
-	_, err := readGlobalInto(current, path, nil)
+	_, err := readGlobalInto(current, path)
 	return current, err
 }
 
-func readGlobalInto(
-	target *viper.Viper,
-	path string,
-	expandPath func(string) (string, error),
-) (unknown []string, err error) {
+func readGlobalInto(target *viper.Viper, path string) (unknown []string, err error) {
 	data, err := readGlobalData(path)
 	if err != nil {
 		return nil, err
 	}
-	unknown, err = loadGlobalSettings(target, data, expandPath)
+	unknown, err = loadGlobalSettings(target, data)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config %s: %w", path, err)
 	}
