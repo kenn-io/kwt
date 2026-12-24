@@ -343,7 +343,11 @@ func workspaceCleanupOption(identity string) string {
 // WorkspacePathIdentity is the value kwt records in a worktree session's
 // workspace identity option for worktreeDir.
 func WorkspacePathIdentity(worktreeDir string) string {
-	digest := sha256.Sum256([]byte(utils.PathKey(worktreeDir)))
+	return hashPathKey(utils.PathKey(worktreeDir))
+}
+
+func hashPathKey(key string) string {
+	digest := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(digest[:])
 }
 

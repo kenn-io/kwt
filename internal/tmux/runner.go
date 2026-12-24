@@ -313,7 +313,7 @@ func (r *WorkspaceRunner) validateExistingWorkspaceIdentity(
 			session,
 		)}
 	}
-	if workspaceIdentity != WorkspacePathIdentity(worktreeDir) {
+	if !matchesWorkspaceIdentity(workspaceIdentity, session, worktreeDir) {
 		return &SessionSafetyError{Reason: fmt.Sprintf(
 			"tmux session %q belongs to a different workspace identity",
 			session,
