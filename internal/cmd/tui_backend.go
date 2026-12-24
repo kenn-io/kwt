@@ -1597,7 +1597,7 @@ func (b *tuiBackend) materializeWorktree(
 	opts := worktree.CreateOptions{Branch: row.Fleet.Branch, RequireGeneration: true, SkipSetup: true}
 	if !branchExisted {
 		opts.Source, err = resolveFetchedRemoteSource(repo, row.Fleet.Branch)
-	} else if err := fastForwardToHubHead(ctx, repo, credentials.ProtectedNames(cfg), row.Fleet); err != nil {
+	} else if err := fastForwardToHubHead(ctx, repo, project.Path, credentials.ProtectedNames(cfg), row.Fleet); err != nil {
 		return "", err
 	}
 	var created shared.CreateResult
@@ -1621,15 +1621,15 @@ func (b *tuiBackend) materializeWorktree(
 // fastForwardToHubHead moves an old local branch to the head that the hub
 // reported. It never moves a branch that has commits of its own, and says what
 // to do when the branch cannot reach that head.
-func fastForwardToHubHead(ctx context.Context, repo *git.Git, protectedNames []string, info *dashboard.FleetInfo) error {
+func fastForwardToHubHead(ctx context.Context, repo *git.Git, path string, protectedNames []string, info *dashboard.FleetInfo) error {
 	want := strings.TrimSpace(info.RemoteHead)
 	if want == "" {
 		return nil
 	}
 	if _, err := repo.RunWithContext(ctx, "cat-file", "-e", want+"^{commit}"); err != nil {
 		return fmt.Errorf(
-			"could not sync %s: commit %s from %s is not in this repository; push it there, run git fetch here, and sync again",
-			info.Branch, shortCommit(want), info.MaterializeHost,
+			"could not sync %s: commit %s from %s is not in this repository; push it there, run git fetch in %s, and sync again",
+			info.Branch, shortCommit(want), info.MaterializeHost, path,
 		)
 	}
 	repository, err := repo.WorktreeRepository(ctx, protectedNames)
@@ -1644,8 +1644,8 @@ func fastForwardToHubHead(ctx context.Context, repo *git.Git, protectedNames []s
 	// Creation explains a branch that did not move because it is checked out.
 	if _, err := repo.RunWithContext(ctx, "merge-base", "--is-ancestor", "refs/heads/"+info.Branch, want); err != nil {
 		return fmt.Errorf(
-			"could not sync %s: your local branch has commits that %s does not have; run kwt add %s here, then merge or rebase",
-			info.Branch, info.MaterializeHost, info.Branch,
+			"could not sync %s: your local branch has commits that %s does not have; run kwt add %s in %s, then merge or rebase",
+			info.Branch, info.MaterializeHost, info.Branch, path,
 		)
 	}
 	return nil
