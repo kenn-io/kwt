@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/gofrs/flock"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -40,9 +42,52 @@ func TestExecuteInWorktreeStopsWhenCommandContextIsCanceled(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	err := executeInWorktree(canceled, &models.Worktree{Path: t.TempDir()}, &execArgs{commandArgs: []string{"git", "--version"}})
+	err := executeInWorktree(canceled, &models.Worktree{Path: t.TempDir()}, &execArgs{commandArgs: []string{"git", "--version"}}, nil)
 
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestSelectExecWorktreeSearchesAllProjectsOnlyOutsideRepository(t *testing.T) {
+	base := newShortTUITestRoot(t)
+	initCommandTestConfig(t, base)
+	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: base}}
+	runTUITestGit(t, newTUITestRepo(t), "worktree", "add", "-b", "outer", filepath.Join(base, "outer"))
+	t.Chdir(t.TempDir())
+
+	selected, err := selectExecWorktree(t.Context(), cfg, "outer", false)
+	require.NoError(t, err)
+	require.Equal(t, "outer", selected.Branch)
+
+	// A repository Git cannot read must not send the command to another project.
+	require.NoError(t, os.WriteFile(".git", []byte("gitdir: /missing\n"), 0600))
+	_, err = selectExecWorktree(t.Context(), cfg, "outer", false)
+	require.Error(t, err)
+}
+
+// Git sets GIT_DIR for an alias such as "!kwt" run in a linked worktree.
+func TestExecUsesTargetRepositoryFromGitAlias(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell as the stay shell")
+	}
+	base := newShortTUITestRoot(t)
+	initCommandTestConfig(t, base)
+	source := newTUITestRepo(t)
+	target := filepath.Join(base, "two")
+	runTUITestGit(t, source, "worktree", "add", "-b", "two", target)
+	log := filepath.Join(base, "log")
+	probe := filepath.Join(base, "probe")
+	require.NoError(t, os.WriteFile(probe, []byte("#!/bin/sh\ngit symbolic-ref --short HEAD >> \"$KWT_EXEC_LOG\"\n"), 0o700))
+	t.Setenv("KWT_EXEC_LOG", log)
+	t.Setenv("SHELL", probe)
+	t.Setenv("GIT_DIR", filepath.Join(source, ".git"))
+
+	require.NoError(t, executeInWorktree(t.Context(), &models.Worktree{Path: target}, &execArgs{
+		stay: true, commandArgs: []string{probe},
+	}, nil))
+
+	got, err := os.ReadFile(log)
+	require.NoError(t, err)
+	require.Equal(t, "two\ntwo\n", string(got))
 }
 
 func TestExecRelativePortable(t *testing.T) {
@@ -68,26 +113,22 @@ func TestExecRelativePortable(t *testing.T) {
 	target, err := selectExecWorktree(t.Context(), &models.Config{}, "feature", false)
 	require.NoError(t, err)
 	run := func(relative bool) error {
-		return executeInWorktree(t.Context(), target, &execArgs{relative: relative, commandArgs: args})
+		return executeInWorktree(t.Context(), target, &execArgs{relative: relative, commandArgs: args}, nil)
 	}
-	check := func(dir string, relative bool) {
+	check := func(dir string) {
 		t.Helper()
 		physical, err := filepath.EvalSymlinks(dir)
 		require.NoError(t, err)
 		got, err := os.ReadFile(marker)
 		require.NoError(t, err)
-		pwd := physical
-		if !relative {
-			pwd = os.Getenv("PWD")
-		}
-		require.Equal(t, physical+"\n--relative\n"+pwd, string(got))
+		require.Equal(t, physical+"\n--relative\n"+physical, string(got))
 		require.NoError(t, os.Remove(marker))
 	}
 	require.NoError(t, run(true))
-	check(targetPath, true)
+	check(targetPath)
 	t.Chdir(filepath.Join(source, sub))
 	require.NoError(t, run(false))
-	check(targetPath, false)
+	check(targetPath)
 	require.Error(t, run(true))
 	require.NoFileExists(t, marker)
 	dest := filepath.Join(targetPath, sub)
@@ -98,11 +139,11 @@ func TestExecRelativePortable(t *testing.T) {
 	require.NoError(t, os.Remove(dest))
 	require.NoError(t, os.Mkdir(dest, 0755))
 	require.NoError(t, run(true))
-	check(dest, true)
+	check(dest)
 	global, err := selectExecWorktree(t.Context(), &models.Config{Worktree: models.WorktreeConfig{BaseDir: base}}, "feature", true)
 	require.NoError(t, err)
-	require.NoError(t, executeInWorktree(t.Context(), global, &execArgs{relative: true, commandArgs: args}))
-	check(dest, true)
+	require.NoError(t, executeInWorktree(t.Context(), global, &execArgs{relative: true, commandArgs: args}, nil))
+	check(dest)
 	target.Generation = "00000000000000000000000000000000"
 	require.ErrorContains(t, run(true), "generation")
 	require.NoFileExists(t, marker)
@@ -200,11 +241,11 @@ func TestExecRelativeChecksRegistration(t *testing.T) {
 	foreign := selectMain(other)
 	target := selectMain(source)
 	args := &execArgs{relative: true, commandArgs: []string{"git", "--version"}}
-	err := executeInWorktree(t.Context(), foreign, args)
+	err := executeInWorktree(t.Context(), foreign, args, nil)
 	require.ErrorContains(t, err, "same repository")
 	require.ErrorIs(t, err, shared.ErrWorktreeRepositoryMismatch)
 	target.Generation = "00000000000000000000000000000000"
-	err = executeInWorktree(t.Context(), target, args)
+	err = executeInWorktree(t.Context(), target, args, nil)
 	var condition *shared.ConditionError
 	require.ErrorAs(t, err, &condition)
 	require.Equal(t, shared.ReasonGenerationChanged, condition.Reason)
@@ -230,7 +271,7 @@ func TestExecRelativeDuringConcurrentCreation(t *testing.T) {
 	t.Setenv("KWT_EXEC_TEST_MARKER", marker)
 	exe, err := os.Executable()
 	require.NoError(t, err)
-	require.NoError(t, executeInWorktree(t.Context(), target, &execArgs{relative: true, commandArgs: []string{exe, "-test.run=^TestExecRelativeHelper$", "--", "child"}}))
+	require.NoError(t, executeInWorktree(t.Context(), target, &execArgs{relative: true, commandArgs: []string{exe, "-test.run=^TestExecRelativeHelper$", "--", "child"}}, nil))
 	require.FileExists(t, marker)
 }
 
@@ -258,7 +299,7 @@ func TestExecRelativeSourceWithoutGeneration(t *testing.T) {
 	require.NoError(t, err)
 	marker := filepath.Join(t.TempDir(), "child")
 	t.Setenv("KWT_EXEC_TEST_MARKER", marker)
-	require.NoError(t, executeInWorktree(t.Context(), target, &execArgs{relative: true, commandArgs: []string{exe, "-test.run=^TestExecRelativeHelper$", "--", "child"}}))
+	require.NoError(t, executeInWorktree(t.Context(), target, &execArgs{relative: true, commandArgs: []string{exe, "-test.run=^TestExecRelativeHelper$", "--", "child"}}, nil))
 	require.FileExists(t, marker)
 }
 
@@ -276,10 +317,54 @@ func TestExecRelativeStayPWD(t *testing.T) {
 	t.Setenv("SHELL", exe)
 	t.Setenv("KWT_EXEC_SHELL_PROBE", marker)
 	t.Setenv("PWD", "stale")
-	require.NoError(t, executeInWorktree(t.Context(), target, &execArgs{relative: true, stay: true, commandArgs: []string{exe, "-test.run=^TestExecRelativeHelper$"}}))
+	require.NoError(t, executeInWorktree(t.Context(), target, &execArgs{relative: true, stay: true, commandArgs: []string{exe, "-test.run=^TestExecRelativeHelper$"}}, nil))
 	got, err := os.ReadFile(marker)
 	require.NoError(t, err)
 	physical, err := filepath.EvalSymlinks(targetPath)
 	require.NoError(t, err)
 	require.Equal(t, physical, string(got))
+}
+
+// tokenProbe writes a shell script that records the kwt tokens it can see.
+func tokenProbe(t *testing.T) (script, seen string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script")
+	}
+	dir := t.TempDir()
+	script, seen = filepath.Join(dir, "probe"), filepath.Join(dir, "seen")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\necho \"[$KWT_GITHUB_TOKEN$CUSTOM_FLEET_TOKEN]\" >> '"+seen+"'\n"), 0700))
+	t.Setenv("KWT_GITHUB_TOKEN", "github-secret")
+	t.Setenv("CUSTOM_FLEET_TOKEN", "fleet-secret")
+	t.Setenv("SHELL", script)
+	return script, seen
+}
+
+func TestExecHidesCredentials(t *testing.T) {
+	script, seen := tokenProbe(t)
+	protected := credentials.ProtectedNames(&models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_FLEET_TOKEN"}})
+
+	require.NoError(t, executeInWorktree(t.Context(), &models.Worktree{Path: t.TempDir()}, &execArgs{stay: true, commandArgs: []string{script}}, protected))
+
+	got, err := os.ReadFile(seen)
+	require.NoError(t, err)
+	require.Equal(t, "[]\n[]\n", string(got), "the command and the shell that follows it")
+}
+
+func TestCdShellHidesCredentials(t *testing.T) {
+	_, seen := tokenProbe(t)
+	initCommandTestConfig(t, t.TempDir())
+	viper.Set("cd.launch_shell", true)
+	viper.Set("fleet.token_env", "CUSTOM_FLEET_TOKEN")
+	t.Setenv("KWT_CD_SHIM", "")
+	repo := newTUITestRepo(t)
+	runTUITestGit(t, repo, "worktree", "add", "-b", "feature", filepath.Join(newShortTUITestRoot(t), "feature"))
+	t.Chdir(repo)
+	cmd, _, _ := fleetTestCommand()
+
+	require.NoError(t, runCd(cmd, []string{"feature"}))
+
+	got, err := os.ReadFile(seen)
+	require.NoError(t, err)
+	require.Equal(t, "[]\n", string(got))
 }

@@ -1423,7 +1423,7 @@ func TestOpenSelectedWorktreeStartSessionDoesNotPromptForTargetTrust(t *testing.
 	require.NoError(t, readErr)
 
 	require.NoError(t, err)
-	assert.NotContains(t, string(output), "Trust this file and load it?")
+	assert.NotContains(t, string(output), "and load it?")
 	assert.True(t, runner.ensured)
 	assert.False(t, runner.attached)
 }
@@ -1531,7 +1531,7 @@ func TestOpenSelectedWorktreeGuardedOpenDoesNotPromptForTargetTrust(t *testing.T
 	require.NoError(t, readErr)
 
 	require.NoError(t, err)
-	assert.NotContains(t, string(output), "Trust this file and load it?")
+	assert.NotContains(t, string(output), "and load it?")
 	assert.NotEqual(t, "focus", runner.layout.Name)
 	assert.True(t, runner.ensured)
 	assert.True(t, runner.attached)
@@ -1604,7 +1604,7 @@ func TestOpenSelectedDirectoryWorkspaceGuardedOpenDoesNotPromptForTargetTrust(t 
 	require.NoError(t, readErr)
 
 	require.NoError(t, err)
-	assert.NotContains(t, string(output), "Trust this file and load it?")
+	assert.NotContains(t, string(output), "and load it?")
 	assert.NotEqual(t, "focus", runner.layout.Name)
 	assert.True(t, runner.ensured)
 	assert.True(t, runner.attached)

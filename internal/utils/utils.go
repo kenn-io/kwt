@@ -58,6 +58,23 @@ func Unique[T comparable](slice []T) []T {
 	return result
 }
 
+// KWTHome returns kwt's home directory: KWT_HOME, or ~/.config/kwt.
+func KWTHome() string {
+	if kwtHome := os.Getenv("KWT_HOME"); kwtHome != "" {
+		if expanded, err := ExpandPath(kwtHome); err == nil {
+			return expanded
+		}
+		return kwtHome
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		// Fallback to current directory if home is not available
+		return filepath.Join(".", ".config", "kwt")
+	}
+	return filepath.Join(home, ".config", "kwt")
+}
+
 // ExpandPath expands environment variables, tilde (~), and converts relative paths to absolute paths.
 // It returns an error if the path cannot be expanded.
 func ExpandPath(path string) (string, error) {
@@ -65,6 +82,26 @@ func ExpandPath(path string) (string, error) {
 		return "", nil
 	}
 
+	path, err := ExpandPathReferences(path)
+	if err != nil {
+		return "", err
+	}
+
+	// Step 3: Convert to absolute path if relative
+	if !filepath.IsAbs(path) {
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			return "", fmt.Errorf("failed to get absolute path: %w", err)
+		}
+		path = absPath
+	}
+
+	return path, nil
+}
+
+// ExpandPathReferences expands environment variables and a leading tilde. It
+// leaves a relative path relative, for callers that choose its starting folder.
+func ExpandPathReferences(path string) (string, error) {
 	// Step 1: Expand environment variables
 	path = os.ExpandEnv(path)
 
@@ -81,23 +118,15 @@ func ExpandPath(path string) (string, error) {
 		}
 	}
 
-	// Step 3: Convert to absolute path if relative
-	if !filepath.IsAbs(path) {
-		absPath, err := filepath.Abs(path)
-		if err != nil {
-			return "", fmt.Errorf("failed to get absolute path: %w", err)
-		}
-		path = absPath
-	}
-
 	return path, nil
 }
 
 // CanonicalPath normalizes a filesystem path for identity comparison:
 // absolute, symlink-resolved when the path exists, and cleaned. Two paths that
 // name the same directory compare equal even when one goes through a symlink
-// (e.g. /tmp vs /private/tmp on macOS). Best effort: a path that cannot be
-// resolved is still cleaned and returned.
+// (e.g. /tmp vs /private/tmp on macOS) or, on macOS, spells it in another letter
+// case or Unicode form. Best effort: a path that cannot be resolved is still
+// cleaned and returned.
 func CanonicalPath(path string) string {
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
@@ -105,13 +134,19 @@ func CanonicalPath(path string) string {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
-	return filepath.Clean(path)
+	return StoredPath(filepath.Clean(path))
 }
 
 // PathKey returns a canonical path key suitable for identity maps. Windows
 // filesystem paths compare case-insensitively and Git may vary separators.
 func PathKey(path string) string {
 	return platformPathKey(CanonicalPath(path), runtime.GOOS)
+}
+
+// RecordedPathKey applies the platform's comparison rules to path as written.
+// Unlike PathKey, its result does not change when the path is created or removed.
+func RecordedPathKey(path string) string {
+	return platformPathKey(path, runtime.GOOS)
 }
 
 func platformPathKey(path string, goos string) string {
@@ -222,7 +257,8 @@ func MatchPath(pattern, path string) bool {
 		return pattern == path
 	}
 
-	matched, err := doublestar.Match(pattern, path)
+	// Git and filepath use different separators on Windows.
+	matched, err := doublestar.Match(filepath.ToSlash(pattern), filepath.ToSlash(path))
 	if err != nil {
 		// Invalid pattern, fall back to exact match
 		return pattern == path
@@ -261,4 +297,18 @@ func EscapeForShell(s string) string {
 	s = strings.ReplaceAll(s, `$`, `\$`)  // Escape dollar signs (variable expansion)
 	s = strings.ReplaceAll(s, "`", "\\`") // Escape backticks (command substitution)
 	return s
+}
+
+// QuoteShellPath quotes a path for a command that kwt prints: for PowerShell on
+// Windows, and for a POSIX shell elsewhere.
+func QuoteShellPath(path string) string {
+	if runtime.GOOS == "windows" {
+		return quotePowerShellPath(path)
+	}
+	return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'"
+}
+
+func quotePowerShellPath(path string) string {
+	// PowerShell also recognizes typographic single quotes as delimiters.
+	return "'" + strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛").Replace(path) + "'"
 }

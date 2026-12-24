@@ -60,7 +60,7 @@ func runGroup(ctx context.Context, t *target, n int, clock func() time.Time, com
 				return
 			}
 			if !phase("setup", func() error {
-				errs := appworktree.CopyFilesWithGlob(filesystem.NewStandardFileSystem(), f.Repo, l.path, []string{"deps/**"})
+				errs := appworktree.CopyFilesWithGlob(filesystem.NewStandardFileSystem(), f.Repo, l.path, []string{"deps/**"}, appworktree.CopyProtection{})
 				if len(errs) > 0 {
 					return errs[0]
 				}

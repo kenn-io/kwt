@@ -264,9 +264,9 @@ func TestStatusBearingGlobalRefreshMakesExistingProjectFreshnessStale(t *testing
 
 	model, refreshCmd := updateModel(t, model, press("r"))
 	require.NotNil(t, refreshCmd)
-	model, _ = updateModel(t, model, press("d"))
+	model, _ = updateModel(t, model, press("n"))
 
-	assert.Equal(t, confirmNone, model.confirm.kind)
+	assert.Equal(t, inputNone, model.inputMode)
 	assert.Contains(t, viewContent(model), "project inventory is refreshing")
 }
 
@@ -593,6 +593,7 @@ func TestModelQueuesRemovalFIFOAndKeepsNavigationResponsive(t *testing.T) {
 	}}
 	first := testRow("widget", "one", "/work/one")
 	second := testRow("widget", "two", "/work/two")
+	backend.rows = []Row{second}
 	model := currentModelWithRows(t, backend, first, second)
 
 	model, firstCmd := confirmDeleteRow(t, model, 0)
@@ -609,14 +610,73 @@ func TestModelQueuesRemovalFIFOAndKeepsNavigationResponsive(t *testing.T) {
 	model, _ = updateModel(t, model, press("k"))
 	assert.NotEqual(t, before, model.cursor)
 	release <- struct{}{}
-	model, nextCmd := updateModel(t, model, <-messages)
+	model, reload := updateModel(t, model, <-messages)
+	require.NotNil(t, reload)
+	model, nextCmd := updateModel(t, model, reload())
 	require.NotNil(t, nextCmd)
-	go func() { messages <- nextCmd() }()
+	batch, ok := nextCmd().(tea.BatchMsg)
+	require.True(t, ok)
+	go func() { messages <- batch[len(batch)-1]() }()
 	assert.Equal(t, "/work/two", <-started)
 	release <- struct{}{}
 	model, _ = updateModel(t, model, <-messages)
 	assert.Nil(t, model.removalActive)
 	assert.Empty(t, model.removalQueue)
+}
+
+func TestQueuedDeletionRunsOnlyWhileRowIsUnchanged(t *testing.T) {
+	tests := []struct {
+		name    string
+		dirty   bool
+		change  func(*Row)
+		deleted bool
+	}{
+		{name: "unchanged", change: func(*Row) {}, deleted: true},
+		{name: "unchanged discard", dirty: true, change: func(*Row) {}, deleted: true},
+		{name: "new commit", change: func(row *Row) { row.Entry.CommitHash = "bbbbbbbb" }},
+		{name: "session started", change: func(row *Row) { row.SessionLive = true }},
+		{name: "file edited", change: func(row *Row) { row.Status.GitStatus.Modified = 1 }},
+		// A future-dated commit keeps LastActivity unchanged after an edit.
+		{name: "discarded file edited again", dirty: true, change: func(row *Row) {
+			row.Status.ChangeFingerprint = 1
+		}},
+	}
+	for _, tt := range tests {
+		for _, confirmedDuringReload := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/during reload %t", tt.name, confirmedDuringReload), func(t *testing.T) {
+				first := testRow("widget", "one", "/work/one")
+				second := testRow("widget", "two", "/work/two")
+				if tt.dirty {
+					second.Status.GitStatus.Modified = 1
+				}
+				entry, status := *second.Entry, *second.Status
+				changed := Row{Entry: &entry, Status: &status}
+				tt.change(&changed)
+				backend := &fakeBackend{rows: []Row{first, changed}}
+				model := currentModelWithRows(t, backend, first, second)
+
+				model, removeFirst := confirmDeleteRow(t, model, 0)
+				if !confirmedDuringReload {
+					model, _ = confirmDeleteRow(t, model, 1)
+				}
+				model, reload := updateModel(t, model, removeFirst())
+				if confirmedDuringReload {
+					model, _ = confirmDeleteRow(t, model, 0)
+				}
+				require.Nil(t, model.removalActive)
+				model, cmd := updateModel(t, model, reload())
+				if tt.deleted {
+					require.NotNil(t, model.removalActive)
+					assert.Equal(t, "/work/two", rowPath(model.removalActive.row))
+					assert.NotNil(t, cmd)
+				} else {
+					assert.Nil(t, model.removalActive)
+					assert.Contains(t, viewContent(model), "two was not deleted")
+				}
+				assert.Empty(t, model.removalQueue)
+			})
+		}
+	}
 }
 
 func TestRemovalCompletionRefreshesOnlyAffectedProject(t *testing.T) {
@@ -2298,6 +2358,35 @@ func TestModelShellAndAttachHandoffsQuitFirst(t *testing.T) {
 	assert.Equal(t, HandoffAttach, model.Handoff().Kind)
 	assert.Equal(t, "/w/kwt/feature", rowPath(model.Handoff().Row))
 	assert.Equal(t, "focus", model.Handoff().LayoutName)
+}
+
+func TestLeavingDuringADeletionAsksFirst(t *testing.T) {
+	oldValidate := validateShellDirectory
+	validateShellDirectory = func(string) error { return nil }
+	t.Cleanup(func() { validateShellDirectory = oldValidate })
+	first, second := testRow("kwt", "one", "/work/one"), testRow("kwt", "two", "/work/two")
+	model := currentModelWithRows(t, &fakeBackend{}, first, second)
+	model, _ = confirmDeleteRow(t, model, 0)
+	model.cursor = 1
+
+	asked, cmd := updateModel(t, model, press("c"))
+	require.Nil(t, cmd)
+	require.Equal(t, HandoffNone, asked.Handoff().Kind)
+
+	stayed, cmd := updateModel(t, asked, press("n"))
+	assert.Nil(t, cmd)
+	assert.Equal(t, HandoffNone, stayed.Handoff().Kind)
+	assert.NotNil(t, stayed.removalActive)
+
+	left, cmd := updateModel(t, asked, press("y"))
+	require.NotNil(t, cmd)
+	assert.Equal(t, tea.QuitMsg{}, cmd())
+	assert.Equal(t, HandoffShell, left.Handoff().Kind)
+
+	left, cmd = updateModel(t, asked, tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl}))
+	require.NotNil(t, cmd)
+	assert.Equal(t, tea.QuitMsg{}, cmd())
+	assert.Equal(t, HandoffNone, left.Handoff().Kind)
 }
 
 func TestModelSyncKeyDoesNotOpenShellForLocalRow(t *testing.T) {

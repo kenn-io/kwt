@@ -2,6 +2,7 @@ package pullrequest_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -38,6 +39,8 @@ type transactionFixture struct {
 	backend                      *pr.GitBackend
 	manager                      *appworktree.Manager
 	store                        *pr.FileStore
+	claimProject                 func() (func() error, error)
+	releaseProject               func() error
 }
 
 func transactionGit(t *testing.T, root string, args ...string) string {
@@ -68,9 +71,14 @@ func newTransactionFixture(t *testing.T, probe bool) *transactionFixture {
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), fmt.Appendf(nil, "[[projects]]\nrepository = 'github.com/acme/widget'\nname = 'widget'\npath = %q\n", root), 0o600))
 	expansion, err := lifecycle.CaptureExpansionContext()
 	require.NoError(t, err)
-	claim, err := lifecycle.ObserveProjectClaim(t.Context(), home, root, expansion)
-	require.NoError(t, err)
-	release, err := lifecycle.AcquireRequiredProjectClaim(t.Context(), home, claim)
+	claimProject := func() (func() error, error) {
+		claim, err := lifecycle.ObserveProjectClaim(t.Context(), home, root, expansion)
+		if err != nil {
+			return nil, err
+		}
+		return lifecycle.AcquireRequiredProjectClaim(t.Context(), home, claim)
+	}
+	release, err := claimProject()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, release()) })
 	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: t.TempDir(), AutoMkdir: true}}
@@ -94,7 +102,7 @@ func newTransactionFixture(t *testing.T, probe bool) *transactionFixture {
 		script := `#!/bin/sh
 previous=
 for arg in "$@"; do
- if [ "$previous" = worktree ] && { [ "$arg" = add ] || [ "$arg" = remove ]; }; then
+ if [ "$arg" = fetch ] || { [ "$previous" = worktree ] && { [ "$arg" = add ] || [ "$arg" = remove ]; }; }; then
   WORKTREE_TEST_ACTION="$arg" "$WORKTREE_TEST_BINARY" -test.run=^TestImportTransactionLockProbe$ || exit 1
  fi
  previous="$arg"
@@ -111,7 +119,7 @@ exec "$WORKTREE_TEST_REAL_GIT" "$@"
 		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
 	backend := pr.NewGitBackend(gitadapter.New(root), manager, project, func() (pr.WorktreeCreationGuard, error) { return state, nil }, "", nil)
-	return &transactionFixture{root: root, home: home, path: path, provenance: provenance, project: project, provider: transactionProvider{request}, backend: backend, manager: manager, store: pr.NewFileStore(provenance)}
+	return &transactionFixture{root: root, home: home, path: path, provenance: provenance, project: project, provider: transactionProvider{request}, backend: backend, manager: manager, store: pr.NewFileStore(provenance), claimProject: claimProject, releaseProject: release}
 }
 
 func TestImportTransactionLockProbe(t *testing.T) {
@@ -147,7 +155,17 @@ func TestImportTransactionLockProbe(t *testing.T) {
 		require.NoError(t, release())
 	}
 	require.False(t, acquired, "registry path lease must outlive Git cleanup")
-	assertLock(os.Getenv("WORKTREE_TEST_PROVENANCE")+".lock", action == "add")
+	// Other repositories read this file, so slow Git work must not hold its
+	// lock. The record must exist before the contributor's files do.
+	assertLock(os.Getenv("WORKTREE_TEST_PROVENANCE")+".lock", false)
+	require.NoError(t, pr.NewFileStore(os.Getenv("WORKTREE_TEST_PROVENANCE")).View(t.Context(), func(records map[string]pr.Provenance) error {
+		require.Len(t, records, 1)
+		for _, record := range records {
+			require.Equal(t, os.Getenv("WORKTREE_TEST_PATH"), record.Workspace.Path)
+			require.NotEmpty(t, record.Workspace.Generation)
+		}
+		return nil
+	}))
 	assertLock(filepath.Join(os.Getenv("WORKTREE_TEST_ROOT"), ".git", "kwt-worktree.lock"), true)
 }
 
@@ -166,44 +184,79 @@ func TestImportTransactionFinalizesIdentityWithoutDeadlock(t *testing.T) {
 	}))
 }
 
-// afterTransactionStore keeps the real provenance lock/save and injects a
-// filesystem failure only after the application's transaction has completed.
-type afterTransactionStore struct {
-	*pr.FileStore
-	after func()
+func TestConcurrentImportConverges(t *testing.T) {
+	f := newTransactionFixture(t, false)
+	require.NoError(t, f.releaseProject())
+	statuses, errs := make(chan pr.ImportStatus, 2), make(chan error, 2)
+	for range 2 {
+		go func() {
+			release, err := f.claimProject()
+			if err != nil {
+				statuses <- ""
+				errs <- err
+				return
+			}
+			result, err := pr.NewService(f.provider, f.backend, f.store).Import(t.Context(), f.project, "17")
+			statuses <- result.Status
+			errs <- errors.Join(err, release())
+		}()
+	}
+	require.NoError(t, <-errs)
+	require.NoError(t, <-errs)
+	require.ElementsMatch(t, []pr.ImportStatus{pr.ImportCreated, pr.ImportExisting}, []pr.ImportStatus{<-statuses, <-statuses})
 }
 
-func (s afterTransactionStore) Update(ctx context.Context, fn func(map[string]pr.Provenance) error) error {
+// recordFailureStore uses the real provenance lock and makes the save that
+// records a created workspace fail. Replacing the save destination with a
+// directory fails os.Rename on all supported platforms.
+type recordFailureStore struct {
+	*pr.FileStore
+	t       *testing.T
+	path    string
+	before  func()
+	updates int
+}
+
+func (s *recordFailureStore) Update(ctx context.Context, fn func(map[string]pr.Provenance) error) error {
+	s.updates++
+	if s.updates != 2 {
+		return s.FileStore.Update(ctx, fn)
+	}
+	saved := s.path + ".saved"
+	defer func() {
+		require.NoError(s.t, os.Remove(s.path))
+		require.NoError(s.t, os.Rename(saved, s.path))
+	}()
 	return s.FileStore.Update(ctx, func(records map[string]pr.Provenance) error {
 		if err := fn(records); err != nil {
 			return err
 		}
-		s.after()
+		if s.before != nil {
+			s.before()
+		}
+		require.NoError(s.t, os.Rename(s.path, saved))
+		require.NoError(s.t, os.Mkdir(s.path, 0o700))
 		return nil
 	})
 }
 
+func requireNoImportRecords(t *testing.T, store *pr.FileStore) {
+	t.Helper()
+	require.NoError(t, store.View(t.Context(), func(records map[string]pr.Provenance) error {
+		require.Empty(t, records)
+		return nil
+	}))
+}
+
 func TestImportProvenanceFailureRollsBackUnderFreshLock(t *testing.T) {
 	f := newTransactionFixture(t, true)
-	before, err := os.ReadFile(f.provenance)
-	require.NoError(t, err)
-	// Replacing the save destination with a directory fails os.Rename on all
-	// supported platforms. Keep the previous file under its own fixture path.
-	backup := f.provenance + ".saved"
-	store := afterTransactionStore{FileStore: f.store, after: func() {
-		require.NoError(t, os.Rename(f.provenance, backup))
-		require.NoError(t, os.Mkdir(f.provenance, 0o700))
-	}}
-	_, err = pr.NewService(f.provider, f.backend, store).Import(t.Context(), f.project, "17")
+	store := &recordFailureStore{FileStore: f.store, t: t, path: f.provenance}
+	_, err := pr.NewService(f.provider, f.backend, store).Import(t.Context(), f.project, "17")
 	require.Error(t, err)
 	require.ErrorContains(t, err, "rolled it back")
 	require.NoDirExists(t, f.path)
 	require.NotContains(t, transactionGit(t, f.root, "for-each-ref", "--format=%(refname)"), "refs/heads/pr-17-feature-widgets")
-	after, readErr := os.ReadFile(backup)
-	require.NoError(t, readErr)
-	require.Equal(t, before, after)
-	require.NoError(t, os.Remove(f.provenance))
-	require.NoError(t, os.Rename(backup, f.provenance))
+	requireNoImportRecords(t, f.store)
 }
 
 func TestImportRollbackPreservesActivePlainCreation(t *testing.T) {
@@ -225,11 +278,8 @@ func TestImportRollbackPreservesActivePlainCreation(t *testing.T) {
 			require.NoError(t, <-done)
 		}
 	})
-	before, err := os.ReadFile(f.provenance)
-	require.NoError(t, err)
-	backup := f.provenance + ".saved"
 	var beforeRefs string
-	store := afterTransactionStore{FileStore: f.store, after: func() {
+	store := &recordFailureStore{FileStore: f.store, t: t, path: f.provenance, before: func() {
 		launched = true
 		go func() {
 			_, err := f.manager.Create(plainCtx, appworktree.CreateOptions{Branch: "concurrent", Path: plainPath, NewBranch: true, RequireGeneration: true})
@@ -237,15 +287,18 @@ func TestImportRollbackPreservesActivePlainCreation(t *testing.T) {
 		}()
 		require.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil }, 5*time.Second, 10*time.Millisecond)
 		beforeRefs = transactionGit(t, f.root, "for-each-ref", "--format=%(refname) %(objectname)")
-		require.NoError(t, os.Rename(f.provenance, backup))
-		require.NoError(t, os.Mkdir(f.provenance, 0o700))
 	}}
-	_, err = pr.NewService(f.provider, f.backend, store).Import(t.Context(), f.project, "17")
+	_, err := pr.NewService(f.provider, f.backend, store).Import(t.Context(), f.project, "17")
 	require.ErrorContains(t, err, "rollback failed")
 	require.ErrorIs(t, err, managed.ErrWorktreeCleanupIncomplete)
 	require.DirExists(t, f.path)
-	after, readErr := os.ReadFile(backup)
+	generation, readErr := os.ReadFile(filepath.Join(transactionGit(t, f.path, "rev-parse", "--absolute-git-dir"), "kwt-generation"))
 	require.NoError(t, readErr)
-	require.Equal(t, before, after)
+	require.NoError(t, f.store.View(t.Context(), func(records map[string]pr.Provenance) error {
+		require.Equal(t, strings.TrimSpace(string(generation)), records[f.provider.request.ID].Workspace.Generation, "a leftover contributor checkout must stay protected")
+		return nil
+	}))
+	_, err = pr.NewService(f.provider, f.backend, f.store).Import(t.Context(), f.project, "17")
+	require.ErrorContains(t, err, f.path, "a retry must not report the leftover as imported")
 	require.Equal(t, beforeRefs, transactionGit(t, f.root, "for-each-ref", "--format=%(refname) %(objectname)"))
 }

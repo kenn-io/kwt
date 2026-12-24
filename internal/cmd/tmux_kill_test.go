@@ -54,6 +54,7 @@ func runSyntheticTmuxKill(t *testing.T, input, pattern, flag string) (string, st
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "calls")
 	script := `#!/bin/sh
+[ "$1" != -u ] || shift
 if [ "$1" = kill-session ] || [ "$3" = kill-session ]; then
   for arg do target=$arg; done
   printf '%s\n' "${target#=}" >> "$KWT_FAKE_LOG"

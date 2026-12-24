@@ -51,7 +51,8 @@ func (w savedWorktree) entry(session, path, generation string) tmuxrestore.Entry
 func TestSavedWorktreeSessionOpensThroughKwt(t *testing.T) {
 	w := newSavedWorktree(t)
 
-	err := openSavedWorktreeSession(nil, nil)(t.Context(), w.entry(w.session, w.path, w.generation), nil)
+	// The session was saved on another branch of the same checkout.
+	err := openSavedWorktreeSession(nil, nil)(t.Context(), w.entry("kwt-wt-old-branch", w.path, w.generation), nil)
 
 	require.NoError(t, err)
 	assert.True(t, w.runner.ensured)
@@ -64,9 +65,6 @@ func TestSavedWorktreeSessionThatNoLongerMatchesIsLeftAlone(t *testing.T) {
 	for name, entry := range map[string]func(savedWorktree) tmuxrestore.Entry{
 		"another checkout at the path": func(w savedWorktree) tmuxrestore.Entry {
 			return w.entry(w.session, w.path, "fedcba9876543210fedcba9876543210")
-		},
-		"kwt names the session differently": func(w savedWorktree) tmuxrestore.Entry {
-			return w.entry("an-older-name", w.path, w.generation)
 		},
 		"the worktree is gone": func(w savedWorktree) tmuxrestore.Entry {
 			return w.entry(w.session, filepath.Join(w.path, "removed"), w.generation)

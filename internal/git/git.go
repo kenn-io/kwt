@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -74,6 +75,12 @@ func NewWithContext(ctx context.Context, workDir string) *Git {
 	return &Git{workDir: workDir, ctx: ctx}
 }
 
+// NewWithoutCredentials creates a Git instance with kwt's environment except
+// protectedNames. Hooks and filters that Git starts then cannot read them.
+func NewWithoutCredentials(ctx context.Context, workDir string, protectedNames []string) *Git {
+	return &Git{workDir: workDir, ctx: ctx, environment: credentials.StripEnvironment(os.Environ(), protectedNames)}
+}
+
 // NewForInventory creates a Git instance isolated from repository-routing
 // variables and credentials inherited by a long-lived daemon.
 func NewForInventory(
@@ -102,7 +109,7 @@ func WithoutRepositoryBindings(env []string) []string {
 	result := make([]string, 0, len(env)+1)
 	for _, entry := range env {
 		name, _, ok := strings.Cut(entry, "=")
-		if ok && isInventoryGitRedirect(name) {
+		if ok && slices.Contains(RepositoryBindings(), strings.ToUpper(name)) {
 			continue
 		}
 		result = append(result, entry)
@@ -110,13 +117,11 @@ func WithoutRepositoryBindings(env []string) []string {
 	return result
 }
 
-func isInventoryGitRedirect(name string) bool {
-	switch strings.ToUpper(name) {
-	case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE":
-		return true
-	default:
-		return false
-	}
+// RepositoryBindings names the variables that point Git at one repository
+// regardless of the working directory. Git sets some of them for hooks and
+// for aliases that run a shell command.
+func RepositoryBindings() []string {
+	return []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE"}
 }
 
 // NewFromCwd creates a new Git instance using the current working directory.

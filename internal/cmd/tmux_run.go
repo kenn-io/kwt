@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,10 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
-	"go.kenn.io/kwt/internal/discovery"
-	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/tmux"
-	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -20,7 +18,7 @@ var (
 	tmuxRunWorktree    string
 	tmuxRunIdentifier  string
 	tmuxRunContext     string
-	tmuxRunDetach      bool
+	tmuxRunAttach      bool
 	tmuxRunAutoCleanup bool
 )
 
@@ -32,9 +30,10 @@ var tmuxRunCmd = &cobra.Command{
 	Long: `Run command in a new tmux session with persistence and monitoring.
 
 Creates a new tmux session and executes the specified command within it.
-By default, the session persists after command completion (tmux native behavior).
-The session can be detached, monitored, and attached to later.`,
-	Example: `  # Run command (session persists after completion)
+The command runs in the background; use --no-detach to attach to it immediately.
+When the command ends, its session stays with the output and exit status until
+you close it with 'kwt tmux kill'. Use --auto-cleanup to remove it instead.`,
+	Example: `  # Run command in the background (session persists after completion)
   kwt tmux run "npm run dev"
 
   # Run with automatic session cleanup on completion
@@ -61,7 +60,7 @@ func init() {
 	tmuxRunCmd.Flags().StringVarP(&tmuxRunWorktree, "worktree", "w", "", "Run in specific worktree")
 	tmuxRunCmd.Flags().StringVar(&tmuxRunIdentifier, "id", "", "Custom identifier for the session")
 	tmuxRunCmd.Flags().StringVar(&tmuxRunContext, "context", "", "Context for the session (default: 'run')")
-	tmuxRunCmd.Flags().BoolVar(&tmuxRunDetach, "no-detach", false, "Stay attached to the session after creation")
+	tmuxRunCmd.Flags().BoolVar(&tmuxRunAttach, "no-detach", false, "Stay attached to the session after creation")
 	tmuxRunCmd.Flags().BoolVar(&tmuxRunAutoCleanup, "auto-cleanup", false, "Automatically kill session when command completes")
 }
 
@@ -72,7 +71,7 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 	}
 
 	command := strings.Join(args, " ")
-	workingDir, err := determineWorkingDirectory(cfg)
+	workingDir, err := determineWorkingDirectory(cmd, cfg)
 	if err != nil {
 		return fmt.Errorf("failed to determine working directory: %w", err)
 	}
@@ -106,6 +105,7 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 		Identifier: identifier,
 		WorkingDir: workingDir,
 		Command:    finalCommand,
+		KeepOnExit: !tmuxRunAutoCleanup,
 		Metadata: map[string]string{
 			"created_by":   "kwt tmux run",
 			"auto_cleanup": fmt.Sprintf("%t", tmuxRunAutoCleanup),
@@ -129,22 +129,23 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Persistence: Session will remain after command completes\n")
 	}
 
-	if !tmuxRunDetach {
+	if tmuxRunAttach {
 		fmt.Printf("\nAttaching to session (use Ctrl+B, D to detach)...\n")
 		return sessionManager.AttachSessionDirect(session)
 	}
 
 	fmt.Printf("\nSession created and running in background.\n")
-	fmt.Printf("Use 'kwt tmux attach %s' to attach to this session.\n", identifier)
+	quotedName := "'" + strings.ReplaceAll(session.SessionName, "'", `'\''`) + "'"
+	fmt.Printf("Attach with: kwt tmux attach %s\n", quotedName)
 	fmt.Printf("Use 'kwt tmux list' to see all sessions.\n")
 
 	return nil
 }
 
-func determineWorkingDirectory(cfg *models.Config) (string, error) {
-	if tmuxRunWorktree != "" {
+func determineWorkingDirectory(cmd *cobra.Command, cfg *models.Config) (string, error) {
+	if tmuxRunWorktree != "" || commandFlagChanged(cmd, "worktree") {
 		// Worktree specified - find and validate it
-		return resolveWorktreePath(tmuxRunWorktree, cfg)
+		return resolveWorktreePath(commandContext(cmd), tmuxRunWorktree, cfg)
 	}
 
 	// Use current working directory
@@ -156,44 +157,22 @@ func determineWorkingDirectory(cfg *models.Config) (string, error) {
 	return cwd, nil
 }
 
-func resolveWorktreePath(worktreePattern string, cfg *models.Config) (string, error) {
-	// Try to resolve as exact path first
-	if filepath.IsAbs(worktreePattern) {
-		if _, err := os.Stat(worktreePattern); err == nil {
-			return worktreePattern, nil
+// resolveWorktreePath finds the directory named by a --worktree flag. It accepts
+// any existing absolute path and otherwise selects like kwt get and kwt exec.
+func resolveWorktreePath(ctx context.Context, pattern string, cfg *models.Config) (string, error) {
+	if err := maximumOneSelector(nil, []string{pattern}); err != nil {
+		return "", err
+	}
+	if filepath.IsAbs(pattern) {
+		if _, err := os.Stat(pattern); err == nil {
+			return pattern, nil
 		}
 	}
-
-	// Check if we're in a git repository and can resolve locally
-	g, err := git.NewFromCwd()
-	if err == nil {
-		// Try to find matching worktree in current repository
-		wm := worktree.New(g, cfg)
-		matches, err := wm.GetMatchingWorktrees(worktreePattern)
-		if err == nil && len(matches) > 0 {
-			if len(matches) == 1 {
-				return matches[0].Path, nil
-			}
-			return "", fmt.Errorf("multiple worktrees match pattern '%s', please be more specific", worktreePattern)
-		}
-	}
-
-	// Try global worktree discovery
-	entries, err := discovery.DiscoverGlobalWorktrees(cfg.Worktree.BaseDir, cfg.Projects)
+	selected, err := selectExecWorktree(ctx, cfg, pattern, false)
 	if err != nil {
-		return "", fmt.Errorf("failed to discover worktrees: %w", err)
+		return "", err
 	}
-
-	matches := discovery.FilterGlobalWorktrees(entries, worktreePattern)
-	if len(matches) == 0 {
-		return "", fmt.Errorf("no worktree found matching pattern: %s", worktreePattern)
-	}
-
-	if len(matches) > 1 {
-		return "", fmt.Errorf("multiple worktrees match pattern '%s', please be more specific", worktreePattern)
-	}
-
-	return matches[0].Path, nil
+	return selected.Path, nil
 }
 
 func generateIdentifierFromCommand(command, workingDir string) string {

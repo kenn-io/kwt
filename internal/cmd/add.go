@@ -182,6 +182,11 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		if len(addTakes) != 0 && !addBranch {
 			return fmt.Errorf("--take requires -b")
 		}
+		if len(addTakes) != 0 {
+			if err := rejectUnreviewedTake(commandContext, ctx.Git); err != nil {
+				return err
+			}
+		}
 
 		var branch string
 		var path string
@@ -199,7 +204,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 
 			selectedBranch, err := ctx.GetFinder().SelectBranch(branches)
 			if err != nil {
-				return fmt.Errorf("branch selection cancelled")
+				return pickerError("branch", err, "Run 'kwt branches' and pass a branch name instead of -i.")
 			}
 
 			branch = selectedBranch.Name
