@@ -80,3 +80,5 @@ func CompletionValues(completions []string) []string {
 	}
 	return values
 }
+
+func AllowRemovalProcesses(context.Context, string) error { return nil }

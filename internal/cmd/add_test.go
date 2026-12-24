@@ -494,7 +494,7 @@ func TestAddExistingLocalBranchDefersWorkspaceLaunchUntilReview(t *testing.T) {
 	cmdtest.Git(t, repoPath, "checkout", "main")
 	t.Chdir(repoPath)
 
-	runner := &recordingOpenWorkspaceRunner{}
+	runner := &cmdtest.RecordingRunner{}
 	oldNewRunner := newAddWorkspaceRunner
 	t.Cleanup(func() { newAddWorkspaceRunner = oldNewRunner })
 	newAddWorkspaceRunner = func(*models.Config, []string) workspaceRuntime.Runner {
@@ -506,7 +506,7 @@ func TestAddExistingLocalBranchDefersWorkspaceLaunchUntilReview(t *testing.T) {
 	err := runAdd(cmd, []string{"feature/local", worktreePath})
 
 	require.NoError(t, err)
-	assert.False(t, runner.attached)
+	assert.False(t, runner.Attached)
 	reg, err := registry.New()
 	require.NoError(t, err)
 	assert.True(t, reg.IsUnreviewedRemoteSource(worktreePath))
@@ -612,7 +612,7 @@ func TestAddLaunchPassesConfiguredCredentialName(t *testing.T) {
 	addBranch = true
 	addLayout = "shell"
 	viper.Set("fleet.token_env", "Custom_Fleet_Token")
-	runner := &recordingOpenWorkspaceRunner{}
+	runner := &cmdtest.RecordingRunner{}
 	var protectedNames []string
 	oldNewRunner := newAddWorkspaceRunner
 	t.Cleanup(func() { newAddWorkspaceRunner = oldNewRunner })
@@ -626,9 +626,9 @@ func TestAddLaunchPassesConfiguredCredentialName(t *testing.T) {
 	err := runAdd(cmd, []string{"credential-launch", worktreePath})
 
 	require.NoError(t, err)
-	assert.True(t, runner.ensured)
-	assert.True(t, runner.attached)
-	assert.NotEmpty(t, runner.generation)
+	assert.True(t, runner.Ensured)
+	assert.True(t, runner.Attached)
+	assert.NotEmpty(t, runner.Generation)
 	assert.ElementsMatch(
 		t,
 		[]string{"KWT_GITHUB_TOKEN", "KWT_FLEET_TOKEN", "Custom_Fleet_Token"},
@@ -652,7 +652,7 @@ func TestAddLaunchUsesBranchAfterRepositorySetup(t *testing.T) {
 		Repository:    repoPath,
 		SetupCommands: []string{"git switch -c feature/current"},
 	}})
-	runner := &recordingOpenWorkspaceRunner{}
+	runner := &cmdtest.RecordingRunner{}
 	originalRunner := newAddWorkspaceRunner
 	t.Cleanup(func() { newAddWorkspaceRunner = originalRunner })
 	newAddWorkspaceRunner = func(*models.Config, []string) workspaceRuntime.Runner { return runner }
@@ -669,9 +669,9 @@ func TestAddLaunchUsesBranchAfterRepositorySetup(t *testing.T) {
 		"feature/current",
 		worktreePath,
 	)
-	assert.True(t, runner.ensured)
-	assert.True(t, runner.attached)
-	assert.Equal(t, expected, runner.sessionName)
+	assert.True(t, runner.Ensured)
+	assert.True(t, runner.Attached)
+	assert.Equal(t, expected, runner.SessionName)
 }
 
 func putFakeTmuxOnPath(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/maintain"
 	"go.kenn.io/kwt/internal/cmd/pr"
 	"go.kenn.io/kwt/internal/cmd/remote"
+	"go.kenn.io/kwt/internal/cmd/sessions"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/lifecycle"
 	internalssh "go.kenn.io/kwt/internal/ssh"
@@ -80,7 +81,7 @@ func Execute() {
 	// A command group, not runnable until rejectUnknownSubcommands below, only
 	// prints help or an error.
 	if cmd, _, err := rootCmd.Find(os.Args[1:]); err == nil &&
-		(!cmd.Runnable() || cmd == agentHookRunCmd || cmd == workspaceBrowseCmd || cmd == landCmd || sessionSkipsConfig(cmd) || isHerdrRunHelper(cmd)) {
+		(!cmd.Runnable() || cmd == agentHookRunCmd || cmd == sessions.WorkspaceBrowseCmd || cmd == landCmd || sessions.SessionSkipsConfig(cmd) || isHerdrRunHelper(cmd)) {
 		skipConfigInit = true
 	}
 	rejectUnknownSubcommands(rootCmd)
@@ -149,6 +150,7 @@ func init() {
 		maintain.Commands(),
 		pr.Commands(),
 		remote.Commands(),
+		sessions.Commands(),
 	} {
 		rootCmd.AddCommand(commands...)
 	}
