@@ -68,6 +68,10 @@ const (
 	// symlinks, and unexpected metadata or traversal errors, while separating
 	// permission/I/O/timeout failures into Unreadable.
 	scanStrictAllowUnreadable
+	// scanReportMalformed is scanStrictAllowUnreadable, except that a folder
+	// below the base directory with a malformed .git file or a dangling .git
+	// symlink is a candidate, so the caller can report it.
+	scanReportMalformed
 	// scanStrictAll rejects every metadata, traversal, and unreadable error.
 	scanStrictAll
 )
@@ -186,7 +190,17 @@ func DiscoverGlobalWorktreesContext(
 // parallel backlink probes. Malformed .git files, dangling .git symlinks,
 // unexpected metadata errors, and an unreadable scan root return an error.
 func ScanGlobalWorktreePathsContext(ctx context.Context, baseDir string) (GlobalPathScan, error) {
-	candidates, unreadable, err := scanGlobalWorktreeCandidates(ctx, baseDir, scanStrictAllowUnreadable)
+	return scanGlobalWorktreePaths(ctx, baseDir, scanStrictAllowUnreadable)
+}
+
+// ScanGlobalWorktreePathsForDoctor is ScanGlobalWorktreePathsContext, except that
+// it also returns folders whose .git file is malformed or a dangling symlink.
+func ScanGlobalWorktreePathsForDoctor(ctx context.Context, baseDir string) (GlobalPathScan, error) {
+	return scanGlobalWorktreePaths(ctx, baseDir, scanReportMalformed)
+}
+
+func scanGlobalWorktreePaths(ctx context.Context, baseDir string, mode globalScanMode) (GlobalPathScan, error) {
+	candidates, unreadable, err := scanGlobalWorktreeCandidates(ctx, baseDir, mode)
 	if err != nil {
 		return GlobalPathScan{}, err
 	}
@@ -304,6 +318,10 @@ func scanGlobalTreeBounded(
 				return dirScanResult{err: fmt.Errorf("inspect base directory %s: %w", dir, unreadableErr)}
 			}
 			return dirScanResult{unreadable: &UnreadablePath{Path: dir, Reason: probe.UnreadableReason}}
+		}
+		malformed := probe.DanglingLink || probe.Exists && !probe.IsDir && probe.Target == ""
+		if mode == scanReportMalformed && probe.Err == nil && malformed && dir != baseDir {
+			return dirScanResult{candidate: &worktreeCandidate{path: dir}}
 		}
 		if probe.Err != nil {
 			if mode.rejectMalformed() {

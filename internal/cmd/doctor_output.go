@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -22,7 +23,9 @@ type doctorFindingPresentation struct {
 	Rank   int
 	Title  string
 	Action string
-	Known  bool
+	// Commands are the parts of Action that must each stay on one line.
+	Commands []string
+	Known    bool
 }
 
 type doctorFindingGroup struct {
@@ -87,7 +90,7 @@ func renderDoctorHuman(report maintenance.Report, options doctorRenderOptions) s
 	if report.Summary.FixableFindings > 0 {
 		writeDoctorLine(&output, "")
 		footer := fmt.Sprintf("Run kwt doctor --fix to repair confirmed issues. (%d available)", report.Summary.FixableFindings)
-		writeDoctorWrapped(&output, "", doctorStyled(options.Color, styles.action, footer), options.Width)
+		writeDoctorAction(&output, "", footer, nil, options, styles.action)
 	}
 	if creations := doctorCreations(report, options); creations != "" {
 		output.WriteString("\n" + creations)
@@ -160,7 +163,7 @@ func renderDoctorSection(
 			}
 		}
 		if showAction && action != "" {
-			writeDoctorWrapped(output, "    Next: ", doctorStyled(options.Color, styles.action, action), options.Width)
+			writeDoctorAction(output, "    Next: ", action, group.Presentation.Commands, options, styles.action)
 		}
 	}
 }
@@ -256,6 +259,7 @@ func doctorFindingGroups(report maintenance.Report) []doctorFindingGroup {
 			action := presentation.Action
 			if !finding.Fixable || action == "" {
 				action = finding.Remediation
+				presentation.Commands = finding.Commands
 			}
 			key := groupKey{fixable: finding.Fixable, code: finding.Code, action: action}
 			accumulator := accumulators[key]
@@ -435,6 +439,56 @@ func writeDoctorWrapped(output *strings.Builder, prefix, value string, width int
 		}
 		writeDoctorLine(output, linePrefix+line)
 	}
+}
+
+// writeDoctorAction wraps advice but never breaks a command, so it can be pasted.
+// Each of commands gets a line of its own, without the punctuation after it.
+func writeDoctorAction(
+	output *strings.Builder, prefix, action string, commands []string,
+	options doctorRenderOptions, style lipgloss.Style,
+) {
+	available := max(8, options.Width-runewidth.StringWidth(prefix))
+	var lines []string
+	for _, command := range commands {
+		before, after, found := strings.Cut(action, command)
+		if !found {
+			continue
+		}
+		lines = append(append(lines, wrapDoctorAdvice(before, available)...), command)
+		action = strings.TrimLeft(after, ",. ")
+	}
+	lines = append(lines, wrapDoctorAdvice(action, available)...)
+	for _, line := range lines {
+		writeDoctorLine(output, prefix+doctorStyled(options.Color, style, line))
+		prefix = strings.Repeat(" ", runewidth.StringWidth(prefix))
+	}
+}
+
+var doctorInlineCommand = regexp.MustCompile(`kwt doctor --fix|kwt doctor|kwt list|git worktree [a-z]+`)
+
+// wrapDoctorAdvice breaks text only at spaces outside short commands.
+func wrapDoctorAdvice(text string, width int) []string {
+	const joined = "\x00"
+	text = doctorInlineCommand.ReplaceAllStringFunc(strings.TrimSpace(text), func(command string) string {
+		return strings.ReplaceAll(command, " ", joined)
+	})
+	if text == "" {
+		return nil
+	}
+	words := strings.Split(text, " ")
+	lines := words[:1:1]
+	for _, word := range words[1:] {
+		last := &lines[len(lines)-1]
+		if runewidth.StringWidth(strings.ReplaceAll(*last+" "+word, joined, " ")) <= width {
+			*last += " " + word
+		} else {
+			lines = append(lines, word)
+		}
+	}
+	for index := range lines {
+		lines[index] = strings.ReplaceAll(lines[index], joined, " ")
+	}
+	return lines
 }
 
 func writeDoctorLine(output *strings.Builder, line string) {

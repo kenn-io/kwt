@@ -63,6 +63,9 @@ const (
 )
 
 type Finding struct {
+	// Commands lists the parts of Remediation to paste into a shell, in order.
+	// A command whose only arguments are flags does not need to be listed.
+	Commands            []string                      `json:"-"`
 	Code                FindingCode                   `json:"code"`
 	Severity            Severity                      `json:"severity"`
 	Path                string                        `json:"path,omitempty"`

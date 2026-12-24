@@ -123,7 +123,10 @@ branch and staged changes. Repairing one path also relinks every other folder in
 the repository, so doctor withholds the repair command until each live
 worktree links to its own record. A record keeps its name when the repository
 moves, so doctor compares names to check a link into the old location. Neither
-`--fix` nor the advice relinks a folder whose link names a different record.
+`--fix` nor the advice relinks a folder whose link names a different record. When
+the link names a folder that does not exist and no record has its name, doctor
+names `git worktree repair` for the user to decide. An empty or malformed `.git`
+file names no record, so `--fix` treats it like a missing one.
 
 A linked worktree whose administrative record is confirmed gone is reported as
 `project_unreachable`, with the repository location its `.git` file names. When
