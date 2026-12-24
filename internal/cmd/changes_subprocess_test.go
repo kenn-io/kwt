@@ -13,17 +13,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
-	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/service"
-	shared "go.kenn.io/kwt/worktree"
 )
 
 func TestChangesSubprocessInspectsPrimaryAndLinkedWorktreesWithGuards(t *testing.T) {
 	binary, cleanupBinary := buildDaemonTestBinaries(t)
-	primary, linked := newChangesSubprocessWorktrees(t)
-	home := newChangesSubprocessHome(t, primary)
+	primary, linked := cmdtest.NewWidgetWorktrees(t)
+	home := cmdtest.NewWidgetHome(t, primary)
 	registerDaemonCleanup(t, cleanupBinary, home)
 
 	primaryResult := runChangesSubprocessJSON(t, binary, home, primary, primary)
@@ -33,12 +33,12 @@ func TestChangesSubprocessInspectsPrimaryAndLinkedWorktreesWithGuards(t *testing
 	assert.Equal(t, "github.com/acme/widget", linkedResult.Worktree.Repository)
 	assert.Equal(
 		t,
-		utils.PathKey(canonicalTestPath(t, primary)),
+		utils.PathKey(cmdtest.CanonicalPath(t, primary)),
 		utils.PathKey(primaryResult.Worktree.Path),
 	)
 	assert.Equal(
 		t,
-		utils.PathKey(canonicalTestPath(t, linked)),
+		utils.PathKey(cmdtest.CanonicalPath(t, linked)),
 		utils.PathKey(linkedResult.Worktree.Path),
 	)
 	assert.NotEqual(t, primaryResult.Worktree.Generation, linkedResult.Worktree.Generation)
@@ -87,7 +87,7 @@ func TestChangesSubprocessInspectsPrimaryAndLinkedWorktreesWithGuards(t *testing
 			var exitErr *exec.ExitError
 			require.ErrorAs(t, err, &exitErr, "stdout=%s stderr=%s", stdout, stderr)
 			assert.Equal(t, 1, exitErr.ExitCode())
-			var envelope jsonErrorEnvelope
+			var envelope cli.ErrorEnvelope
 			require.NoError(t, json.Unmarshal(stdout, &envelope))
 			assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
 			assert.True(t, envelope.Error.Retryable)
@@ -100,8 +100,8 @@ func TestChangesSubprocessPreservesUnusualFilenamesAndCommandBoundary(t *testing
 		t.Skip("command recorder uses a POSIX shell")
 	}
 	binary, cleanupBinary := buildDaemonTestBinaries(t)
-	primary, _ := newChangesSubprocessWorktrees(t)
-	home := newChangesSubprocessHome(t, primary)
+	primary, _ := cmdtest.NewWidgetWorktrees(t)
+	home := cmdtest.NewWidgetHome(t, primary)
 	registerDaemonCleanup(t, cleanupBinary, home)
 	filenames := []string{
 		"line\nbreak.txt",
@@ -173,9 +173,9 @@ exec "$KWT_TEST_REAL_GIT" "$@"
 func TestChangesSubprocessRejectsInventoryWithoutConfigCapability(t *testing.T) {
 	binary, _ := buildDaemonTestBinaries(t)
 	fixture := buildDaemonFixture(t)
-	primary, _ := newChangesSubprocessWorktrees(t)
-	home := newDaemonTestHome(t, strings.Replace(
-		validDaemonConfig+fmt.Sprintf(`
+	primary, _ := cmdtest.NewWidgetWorktrees(t)
+	home := cmdtest.NewHome(t, strings.Replace(
+		cmdtest.DaemonConfig+fmt.Sprintf(`
 [fleet]
 token_env = "CUSTOM_FLEET_TOKEN"
 
@@ -204,7 +204,7 @@ path = %q
 	var exitErr *exec.ExitError
 	require.ErrorAs(t, err, &exitErr, "stdout=%s stderr=%s", stdout, stderr)
 	assert.Equal(t, 1, exitErr.ExitCode())
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout, &envelope))
 	assert.Equal(t, service.DaemonIncompatible, envelope.Error.Code)
 	assert.False(t, envelope.Error.Retryable)
@@ -227,45 +227,6 @@ func runChangesSubprocessJSON(
 	var result kwt.InspectionResult
 	require.NoError(t, json.Unmarshal(stdout, &result), "stdout=%s", stdout)
 	return result
-}
-
-func newChangesSubprocessWorktrees(t *testing.T) (string, string) {
-	t.Helper()
-	root := t.TempDir()
-	primary := filepath.Join(root, "primary")
-	linked := filepath.Join(root, "linked")
-	runTUITestGit(t, "", "init", "-b", "main", primary)
-	runTUITestGit(t, primary, "config", "user.name", "Test User")
-	runTUITestGit(t, primary, "config", "user.email", "test@example.com")
-	require.NoError(t, os.WriteFile(
-		filepath.Join(primary, "README.md"),
-		[]byte("# widget\n"),
-		0o644,
-	))
-	runTUITestGit(t, primary, "add", ".")
-	runTUITestGit(t, primary, "commit", "-m", "Initial commit")
-	runTUITestGit(t, primary, "worktree", "add", "-b", "feature", linked)
-	worktrees, err := openSharedWorktrees(t, git.New(primary)).List(t.Context(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	require.NoError(t, err)
-	require.Len(t, worktrees, 2)
-	return canonicalTestPath(t, primary), canonicalTestPath(t, linked)
-}
-
-func newChangesSubprocessHome(t *testing.T, primary string) string {
-	t.Helper()
-	return newDaemonTestHome(t, validDaemonConfig+fmt.Sprintf(`
-[[projects]]
-repository = "github.com/acme/widget"
-name = "widget"
-path = %q
-`, filepath.ToSlash(primary)))
-}
-
-func canonicalTestPath(t *testing.T, path string) string {
-	t.Helper()
-	resolved, err := filepath.EvalSymlinks(path)
-	require.NoError(t, err)
-	return resolved
 }
 
 func mapKeys(values map[string]json.RawMessage) []string {

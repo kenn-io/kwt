@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
 	shared "go.kenn.io/kwt/worktree"
@@ -25,13 +27,13 @@ func TestRecordOpenedWorktreeExactBranch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			branch := tc.branch
-			initCommandTestConfig(t, t.TempDir())
-			repo := newTUITestRepo(t)
-			other := newTUITestRepo(t)
+			cmdtest.InitConfig(t, t.TempDir())
+			repo := cmdtest.NewRepo(t)
+			other := cmdtest.NewRepo(t)
 			path := filepath.Join(t.TempDir(), "checkout")
-			runTUITestGit(t, repo, "worktree", "add", "-b", branch, path)
-			runTUITestGit(t, repo, "tag", branch)
-			generation, err := openSharedWorktrees(t, git.New(repo)).EnsureIdentity(t.Context(), path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			cmdtest.Git(t, repo, "worktree", "add", "-b", branch, path)
+			cmdtest.Git(t, repo, "tag", branch)
+			generation, err := cmdtest.OpenWorktrees(t, git.New(repo)).EnsureIdentity(t.Context(), path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 			require.NoError(t, err)
 			err = withCurrentWorktreeIdentity(t.Context(), repo, path, generation, func() error {
 				if tc.redirect {
@@ -52,12 +54,12 @@ func TestRecordOpenedWorktreeExactBranch(t *testing.T) {
 }
 
 func TestRecordOpenedWorktreeRefreshesReview(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	repo := newTUITestRepo(t)
-	runTUITestGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	cmdtest.InitConfig(t, t.TempDir())
+	repo := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repo, "remote", "add", "origin", "https://github.com/acme/widget.git")
 	path := filepath.Join(t.TempDir(), "checkout")
-	runTUITestGit(t, repo, "worktree", "add", "-b", "feature", path)
-	generation, err := openSharedWorktrees(t, git.New(repo)).EnsureIdentity(t.Context(), path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	cmdtest.Git(t, repo, "worktree", "add", "-b", "feature", path)
+	generation, err := cmdtest.OpenWorktrees(t, git.New(repo)).EnsureIdentity(t.Context(), path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	recordOpenedWorktree(t.Context(), path, generation)
 	reg, err := registry.New()
@@ -68,7 +70,7 @@ func TestRecordOpenedWorktreeRefreshesReview(t *testing.T) {
 	entry.Hash = "preserved"
 	entry.UnreviewedRemoteSource = true
 	require.NoError(t, reg.Register(entry))
-	runTUITestGit(t, path, "switch", "-c", "another")
+	cmdtest.Git(t, path, "switch", "-c", "another")
 	recordOpenedWorktree(t.Context(), path, generation)
 	reg, err = registry.New()
 	require.NoError(t, err)
@@ -80,7 +82,7 @@ func TestRecordOpenedWorktreeRefreshesReview(t *testing.T) {
 }
 
 func TestRecordOpenedWorktreeReportsRegistryFailure(t *testing.T) {
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	previous := newRemoteSourceRegistry
 	t.Cleanup(func() { newRemoteSourceRegistry = previous })
 	newRemoteSourceRegistry = func() (*registry.Registry, error) { return nil, errors.New("registry unavailable") }
@@ -88,16 +90,16 @@ func TestRecordOpenedWorktreeReportsRegistryFailure(t *testing.T) {
 }
 
 func TestCompletionOmitsEntriesWithoutRepository(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	reg, err := registry.New()
 	require.NoError(t, err)
 	require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: filepath.Join(t.TempDir(), "checkout"), Branch: "feature"}))
-	completions, _ := getGlobalWorktreeCompletions(nil, nil, "")
+	completions, _ := cli.GlobalWorktreeCompletions(nil, nil, "")
 	require.Empty(t, completions)
 }
 
 func TestRecordOpenedWorktreeReportsCanceledInspection(t *testing.T) {
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, recordOpenedWorktree(ctx, repo, "generation"), context.Canceled)
@@ -106,8 +108,8 @@ func TestRecordOpenedWorktreeReportsCanceledInspection(t *testing.T) {
 func TestRecordOpenedWorktreeLeavesUnchangedRegistryBytes(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("KWT_HOME", home)
-	repo := newTUITestRepo(t)
-	generation := ensureTestGeneration(t, repo, repo)
+	repo := cmdtest.NewRepo(t)
+	generation := cmdtest.EnsureGeneration(t, repo, repo)
 	branch, err := exactWorktreeBranch(t.Context(), repo)
 	require.NoError(t, err)
 	entry, err := json.Marshal(map[string]any{"path": repo, "branch": branch, "generation": generation, "future": map[string]any{"v": 3}})

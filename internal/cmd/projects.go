@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/table"
@@ -27,8 +29,8 @@ var (
 	projectsRemoveJSON           bool
 	loadProjectsConfig           = config.Load
 	registerProject              = registerProjectIdentityWithLifecycle
-	queryProjectsInventory       = queryCLIInventory
-	removeProjectThroughDaemon   = removeProjectViaDaemon
+	queryProjectsInventory       = daemonctl.QueryInventory
+	removeProjectThroughDaemon   = daemonctl.RemoveProject
 	projectsExpectedRepository   string
 	projectsExpectedRegistration string
 )
@@ -46,7 +48,7 @@ that external automation can consume without parsing the config file.`,
 	// caller's cwd .kwt.toml. The command still propagates global config
 	// initialization failures through Cobra.
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		if err := requireConfigInitialization(); err != nil {
+		if err := cli.RequireConfig(); err != nil {
 			code := "registration_failed"
 			if cmd == projectsRemoveCmd {
 				code = "unregistration_failed"
@@ -74,7 +76,7 @@ var projectsRemoveCmd = &cobra.Command{
 	Use:   "remove <path>",
 	Short: "Unregister a project without deleting its repository",
 	Args:  projectsExactArgs(1),
-	RunE:  withGracefulSignals(runProjectsRemove),
+	RunE:  cli.WithGracefulSignals(runProjectsRemove),
 }
 
 func init() {
@@ -109,7 +111,7 @@ func runProjects(cmd *cobra.Command, args []string) error {
 	)
 	if err != nil {
 		if projectsJSON {
-			return writeCommandFailure(
+			return cli.WriteFailure(
 				cmd,
 				service.AsError(err).Descriptor,
 				1,
@@ -354,7 +356,7 @@ func writeProjectServiceError(cmd *cobra.Command, typed *service.Error, jsonOutp
 	if typed.Code == service.InvalidRequest || typed.Code == service.ProjectNotFound {
 		exitCode = 2
 	}
-	return writeCommandFailure(
+	return cli.WriteFailure(
 		cmd,
 		typed.Descriptor,
 		exitCode,
@@ -434,7 +436,7 @@ func writeProjectCommandErrorWithRetry(
 	exitCode int,
 	retryable bool,
 ) error {
-	return writeCommandFailure(
+	return cli.WriteFailure(
 		cmd,
 		service.Descriptor{
 			Code: service.Code(code), Message: message, Retryable: retryable,

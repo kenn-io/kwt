@@ -8,13 +8,14 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/tmuxrestore"
 	"go.kenn.io/kwt/pkg/models"
 )
 
-func runOpenPane(ctx context.Context, command *CommandContext, args []string, agent string, agentSet bool) error {
+func runOpenPane(ctx context.Context, command *cli.CommandContext, args []string, agent string, agentSet bool) error {
 	socket, ok := tmuxrestore.SocketFromTMUX(os.Getenv("TMUX"))
 	pane := os.Getenv("TMUX_PANE")
 	if !ok || !strings.HasPrefix(pane, "%") {

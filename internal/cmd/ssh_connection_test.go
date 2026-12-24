@@ -7,24 +7,26 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
+	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
 	"go.kenn.io/kwt/service"
 )
 
 func TestAcquireSSHLeaseRequiresConnectionCapabilityForExtraMasters(t *testing.T) {
-	oldFactory := newDaemonController
-	oldAcquire := acquireSSHFromDaemon
+	oldFactory := daemonctl.NewController
+	oldAcquire := daemonctl.AcquireSSH
 	t.Cleanup(func() {
-		newDaemonController = oldFactory
-		acquireSSHFromDaemon = oldAcquire
+		daemonctl.NewController = oldFactory
+		daemonctl.AcquireSSH = oldAcquire
 	})
 	lifecycleOnly := []string{
 		kwtdaemon.CapabilitySSHLeaseHold,
 		kwtdaemon.CapabilitySSHLifecycle,
 	}
 	var forwarded []int
-	acquireSSHFromDaemon = func(
+	daemonctl.AcquireSSH = func(
 		_ context.Context,
 		_ *kwtdaemon.Client,
 		request kwt.SSHLeaseRequest,
@@ -34,8 +36,8 @@ func TestAcquireSSHLeaseRequiresConnectionCapabilityForExtraMasters(t *testing.T
 		return kwtdaemon.SSHLeaseResult{LeaseID: "lease"}, nil
 	}
 	useCapabilities := func(capabilities []string) {
-		newDaemonController = func() (daemonController, error) {
-			return &fakeDaemonController{observation: kwtdaemon.Observation{
+		daemonctl.NewController = func() (daemonctl.Controller, error) {
+			return &cmdtest.FakeController{Observation: kwtdaemon.Observation{
 				State:  kwtdaemon.RuntimeReady,
 				Client: &kwtdaemon.Client{},
 				Status: kwtdaemon.Status{Capabilities: capabilities},
@@ -44,17 +46,17 @@ func TestAcquireSSHLeaseRequiresConnectionCapabilityForExtraMasters(t *testing.T
 	}
 
 	useCapabilities(lifecycleOnly)
-	_, _, err := acquireSSHLeaseViaDaemon(
+	_, _, err := daemonctl.AcquireSSHLease(
 		t.Context(), kwt.SSHLeaseRequest{}, kwtdaemon.OperationCallbacks{},
 	)
 	require.NoError(t, err, "the shared master works on an older daemon")
-	_, _, err = acquireSSHLeaseViaDaemon(
+	_, _, err = daemonctl.AcquireSSHLease(
 		t.Context(), kwt.SSHLeaseRequest{Connection: 1}, kwtdaemon.OperationCallbacks{},
 	)
 	assert.True(t, service.IsCode(err, service.DaemonIncompatible), err)
 
 	useCapabilities(append(lifecycleOnly, kwtdaemon.CapabilitySSHLeaseConnections))
-	_, _, err = acquireSSHLeaseViaDaemon(
+	_, _, err = daemonctl.AcquireSSHLease(
 		t.Context(), kwt.SSHLeaseRequest{Connection: 1}, kwtdaemon.OperationCallbacks{},
 	)
 	require.NoError(t, err)
@@ -77,7 +79,7 @@ func TestSSHLeaseForwardsConnectionIndex(t *testing.T) {
 		_ context.Context,
 		request kwt.SSHLeaseRequest,
 		_ kwtdaemon.OperationCallbacks,
-	) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+	) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		requested = request.Connection
 		return kwtdaemon.SSHLeaseResult{LeaseID: "lease-1"}, control, nil
 	}

@@ -21,7 +21,9 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	gitadapter "go.kenn.io/kwt/internal/git"
@@ -330,7 +332,7 @@ func TestGuardedCoreAttachRequiresExactEndpointIdentity(t *testing.T) {
 	prAttachExpectedSession = "fixture"
 	prAttachExpectedRuntime, prAttachExpectedAddress, prAttachExpectedCreatedMS = "herdr-core", "t91", 123
 	cmd, _, _ := prTestCommand()
-	markCommandFlagsChanged(t, cmd, "expected-repository", "expected-registration", "expected-generation", "expected-session", "expected-runtime", "expected-address", "expected-created-ms")
+	cmdtest.MarkFlagsChanged(t, cmd, "expected-repository", "expected-registration", "expected-generation", "expected-session", "expected-runtime", "expected-address", "expected-created-ms")
 	guarded, err := validateExpectedPRAttachFlags(cmd)
 	require.NoError(t, err)
 	assert.True(t, guarded)
@@ -806,7 +808,7 @@ func TestRegisteredPRImportLosesToProjectRemoval(t *testing.T) {
 
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 	assert.Empty(t, serviceImpl.gotSelector)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
 }
@@ -832,7 +834,7 @@ func TestGuardedPRImportRejectsStaleProjectAuthorityBeforeMutation(t *testing.T)
 				prImportExpectedRegistration = "v1:" + strings.Repeat("a", 64)
 			}
 			cmd, stdout, _ := prTestCommand()
-			markCommandFlagsChanged(
+			cmdtest.MarkFlagsChanged(
 				t, cmd,
 				"expected-repository",
 				"expected-registration",
@@ -842,7 +844,7 @@ func TestGuardedPRImportRejectsStaleProjectAuthorityBeforeMutation(t *testing.T)
 
 			assert.True(t, service.IsCode(err, service.RegistrationChanged))
 			assert.Empty(t, serviceImpl.gotSelector)
-			var envelope jsonErrorEnvelope
+			var envelope cli.ErrorEnvelope
 			require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 			assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
 		})
@@ -866,7 +868,7 @@ func TestGuardedPRImportRejectsRegistrationReplacementBeforeMutation(t *testing.
 	prImportExpectedRepository = "github.com/acme/widget"
 	prImportExpectedRegistration = fingerprint
 	cmd, stdout, _ := prTestCommand()
-	markCommandFlagsChanged(
+	cmdtest.MarkFlagsChanged(
 		t, cmd,
 		"expected-repository",
 		"expected-registration",
@@ -890,7 +892,7 @@ func TestGuardedPRImportRejectsRegistrationReplacementBeforeMutation(t *testing.
 
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 	assert.Empty(t, serviceImpl.gotSelector)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
 }
@@ -958,7 +960,7 @@ func TestGuardedPRImportResolvesExpectedRegistrationBeforeProjectSelector(t *tes
 			prImportExpectedRegistration = fingerprint
 			prProject = original.Repository
 			cmd, stdout, _ := prTestCommand()
-			markCommandFlagsChanged(
+			cmdtest.MarkFlagsChanged(
 				t,
 				cmd,
 				"expected-repository",
@@ -969,7 +971,7 @@ func TestGuardedPRImportResolvesExpectedRegistrationBeforeProjectSelector(t *tes
 
 			assert.True(t, service.IsCode(err, service.RegistrationChanged))
 			assert.Empty(t, serviceImpl.gotSelector)
-			var envelope jsonErrorEnvelope
+			var envelope cli.ErrorEnvelope
 			require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 			assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
 		})
@@ -999,7 +1001,7 @@ func TestGuardedPRImportPreservesUnsupportedProviderError(t *testing.T) {
 	prImportExpectedRegistration = fingerprint
 	prProject = project.Repository
 	cmd, stdout, _ := prTestCommand()
-	markCommandFlagsChanged(
+	cmdtest.MarkFlagsChanged(
 		t,
 		cmd,
 		"expected-repository",
@@ -1010,7 +1012,7 @@ func TestGuardedPRImportPreservesUnsupportedProviderError(t *testing.T) {
 
 	assertPRCode(t, err, pullrequest.CodeUnsupportedProvider)
 	assert.Empty(t, serviceImpl.gotSelector)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, string(pullrequest.CodeUnsupportedProvider), string(envelope.Error.Code))
 }
@@ -1052,7 +1054,7 @@ func TestPRImportExpectedAuthorityIsAllOrNothing(t *testing.T) {
 			prImportExpectedRepository = test.repository
 			prImportExpectedRegistration = test.registration
 			cmd, _, _ := prTestCommand()
-			markCommandFlagsChanged(t, cmd, test.changed...)
+			cmdtest.MarkFlagsChanged(t, cmd, test.changed...)
 
 			guarded, err := validateExpectedPRImportFlags(cmd)
 
@@ -1287,7 +1289,7 @@ func TestRunPRAttachGuardUsesVerifiedLiveWorkspaceIdentity(t *testing.T) {
 	prAttachExpectedSession = recorded.SessionName
 	prAttachExpectedSocket = expectedSocket
 	cmd, _, _ := prTestCommand()
-	markCommandFlagsChanged(
+	cmdtest.MarkFlagsChanged(
 		t, cmd,
 		"expected-repository",
 		"expected-registration",
@@ -1369,7 +1371,7 @@ func TestRunPRAttachRejectsStaleGuardBeforeEnsuringSession(t *testing.T) {
 	prAttachExpectedSession = workspace.SessionName
 	prAttachExpectedSocket = workspace.TmuxSocketName
 	cmd, stdout, _ := prTestCommand()
-	markCommandFlagsChanged(
+	cmdtest.MarkFlagsChanged(
 		t, cmd,
 		"expected-repository",
 		"expected-registration",
@@ -1391,7 +1393,7 @@ func TestRunPRAttachRejectsStaleGuardBeforeEnsuringSession(t *testing.T) {
 
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 	assert.False(t, ensured)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
 }
@@ -1456,7 +1458,7 @@ func TestRunPRAttachRejectsRemovedRegistrationBeforeEnsuringSession(t *testing.T
 
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 	assert.False(t, ensured)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
 }
@@ -1538,7 +1540,7 @@ func TestRunPRAttachRejectsProvenanceReplacementWhileWaitingForProjectFence(t *t
 
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 	assert.False(t, ensured)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
 }
@@ -1606,7 +1608,7 @@ func TestRunPRAttachClassifiesDisappearanceWhileWaitingAsRegistrationChanged(t *
 	prAttachExpectedSession = workspace.SessionName
 	prAttachExpectedSocket = workspace.TmuxSocketName
 	cmd, stdout, _ := prTestCommand()
-	markCommandFlagsChanged(
+	cmdtest.MarkFlagsChanged(
 		t, cmd,
 		"expected-repository",
 		"expected-registration",
@@ -1628,7 +1630,7 @@ func TestRunPRAttachClassifiesDisappearanceWhileWaitingAsRegistrationChanged(t *
 
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 	assert.False(t, ensured)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
 }
@@ -1649,7 +1651,7 @@ func TestRunPRAttachClassifiesDeletedWorkspaceAsRegistrationChanged(t *testing.T
 	workspacePath := filepath.Join(t.TempDir(), branch)
 	runPRInspectionGit(t, repo, "branch", branch)
 	runPRInspectionGit(t, repo, "worktree", "add", workspacePath, branch)
-	generation, err := openSharedWorktrees(t, gitadapter.New(repo)).EnsureIdentity(t.Context(), workspacePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	generation, err := cmdtest.OpenWorktrees(t, gitadapter.New(repo)).EnsureIdentity(t.Context(), workspacePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	project := pullrequest.Project{
 		Identity: "github.com/acme/widget",
@@ -1690,7 +1692,7 @@ func TestRunPRAttachClassifiesDeletedWorkspaceAsRegistrationChanged(t *testing.T
 		workspace.Path,
 	)
 	cmd, stdout, _ := prTestCommand()
-	markCommandFlagsChanged(
+	cmdtest.MarkFlagsChanged(
 		t, cmd,
 		"expected-repository",
 		"expected-registration",
@@ -1713,7 +1715,7 @@ func TestRunPRAttachClassifiesDeletedWorkspaceAsRegistrationChanged(t *testing.T
 
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 	assert.False(t, ensured)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
 }
@@ -1726,7 +1728,7 @@ func TestRunPRAttachClassifiesDeletedProjectCheckoutAsChanged(t *testing.T) {
 	workspacePath := filepath.Join(t.TempDir(), branch)
 	runPRInspectionGit(t, repo, "branch", branch)
 	runPRInspectionGit(t, repo, "worktree", "add", workspacePath, branch)
-	generation, err := openSharedWorktrees(t, gitadapter.New(repo)).EnsureIdentity(t.Context(), workspacePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	generation, err := cmdtest.OpenWorktrees(t, gitadapter.New(repo)).EnsureIdentity(t.Context(), workspacePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	project := pullrequest.Project{
 		Identity: "github.com/acme/widget",
@@ -1767,7 +1769,7 @@ func TestRunPRAttachClassifiesDeletedProjectCheckoutAsChanged(t *testing.T) {
 		workspace.Path,
 	)
 	cmd, stdout, _ := prTestCommand()
-	markCommandFlagsChanged(
+	cmdtest.MarkFlagsChanged(
 		t, cmd,
 		"expected-repository",
 		"expected-registration",
@@ -1790,7 +1792,7 @@ func TestRunPRAttachClassifiesDeletedProjectCheckoutAsChanged(t *testing.T) {
 
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 	assert.False(t, ensured)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
 }
@@ -1803,7 +1805,7 @@ func TestRunPRAttachClassifiesReplacedProjectRegistrationAsChanged(t *testing.T)
 	workspacePath := filepath.Join(t.TempDir(), branch)
 	runPRInspectionGit(t, repo, "branch", branch)
 	runPRInspectionGit(t, repo, "worktree", "add", workspacePath, branch)
-	generation, err := openSharedWorktrees(t, gitadapter.New(repo)).EnsureIdentity(t.Context(), workspacePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	generation, err := cmdtest.OpenWorktrees(t, gitadapter.New(repo)).EnsureIdentity(t.Context(), workspacePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	project := pullrequest.Project{
 		Identity: "github.com/acme/widget",
@@ -1852,7 +1854,7 @@ func TestRunPRAttachClassifiesReplacedProjectRegistrationAsChanged(t *testing.T)
 		workspace.Path,
 	)
 	cmd, stdout, _ := prTestCommand()
-	markCommandFlagsChanged(
+	cmdtest.MarkFlagsChanged(
 		t, cmd,
 		"expected-repository",
 		"expected-registration",
@@ -1874,7 +1876,7 @@ func TestRunPRAttachClassifiesReplacedProjectRegistrationAsChanged(t *testing.T)
 
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 	assert.False(t, ensured)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
 }
@@ -1888,7 +1890,7 @@ func TestRunPRAttachHoldsWorktreeGenerationThroughSessionEstablishment(t *testin
 	runPRInspectionGit(t, repo, "branch", branch)
 	runPRInspectionGit(t, repo, "worktree", "add", workspacePath, branch)
 	g := gitadapter.New(repo)
-	generation, err := openSharedWorktrees(t, g).EnsureIdentity(t.Context(), workspacePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	generation, err := cmdtest.OpenWorktrees(t, g).EnsureIdentity(t.Context(), workspacePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	project := pullrequest.Project{
 		Identity: "github.com/acme/widget",
@@ -1936,7 +1938,7 @@ func TestRunPRAttachHoldsWorktreeGenerationThroughSessionEstablishment(t *testin
 		workspace.Path,
 	)
 	cmd, _, _ := prTestCommand()
-	markCommandFlagsChanged(
+	cmdtest.MarkFlagsChanged(
 		t, cmd,
 		"expected-repository",
 		"expected-registration",
@@ -1971,7 +1973,7 @@ func TestRunPRAttachHoldsWorktreeGenerationThroughSessionEstablishment(t *testin
 	mutationEntered := make(chan struct{})
 	mutationDone := make(chan error, 1)
 	go func() {
-		mutationDone <- openSharedWorktrees(t, gitadapter.New(repo)).WithIdentity(t.Context(), workspacePath, shared.IdentityPolicy{FileName: "kwt-generation", Value: generation}, func(*shared.Scope) error {
+		mutationDone <- cmdtest.OpenWorktrees(t, gitadapter.New(repo)).WithIdentity(t.Context(), workspacePath, shared.IdentityPolicy{FileName: "kwt-generation", Value: generation}, func(*shared.Scope) error {
 			close(mutationEntered)
 			return nil
 		},
@@ -2087,7 +2089,7 @@ func TestImportedWorkspaceProvenanceInitializesOwnedLegacyGeneration(
 	worktreePath := filepath.Join(t.TempDir(), branch)
 	runPRInspectionGit(t, repo, "branch", branch)
 	runPRInspectionGit(t, repo, "worktree", "add", worktreePath, branch)
-	_, err := openSharedWorktrees(t, gitadapter.New(repo)).ReadIdentity(t.Context(), worktreePath, "kwt-generation")
+	_, err := cmdtest.OpenWorktrees(t, gitadapter.New(repo)).ReadIdentity(t.Context(), worktreePath, "kwt-generation")
 	require.ErrorIs(t, err, os.ErrNotExist)
 
 	repository := "github.com/acme/widget"
@@ -2140,7 +2142,7 @@ func TestImportedWorkspaceProvenanceInitializesOwnedLegacyGeneration(
 	require.NoError(t, shared.ValidateWorktreeGeneration(
 		verified.liveGeneration,
 	))
-	persistedGeneration, err := openSharedWorktrees(t, gitadapter.New(repo)).ReadIdentity(t.Context(), worktreePath, "kwt-generation")
+	persistedGeneration, err := cmdtest.OpenWorktrees(t, gitadapter.New(repo)).ReadIdentity(t.Context(), worktreePath, "kwt-generation")
 	require.NoError(t, err)
 	assert.Equal(t, verified.liveGeneration, persistedGeneration)
 }
@@ -2158,7 +2160,7 @@ func testImportedWorkspaceProvenanceDiscardsAnotherRepositoryOwner(
 	runPRInspectionGit(
 		t, staleRepo, "worktree", "add", worktreePath, "stale-owner",
 	)
-	staleGeneration, err := openSharedWorktrees(t, gitadapter.New(staleRepo)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	staleGeneration, err := cmdtest.OpenWorktrees(t, gitadapter.New(staleRepo)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	runPRInspectionGit(
 		t, staleRepo, "worktree", "remove", "--force", worktreePath,
@@ -2167,7 +2169,7 @@ func testImportedWorkspaceProvenanceDiscardsAnotherRepositoryOwner(
 	runPRInspectionGit(
 		t, currentRepo, "worktree", "add", worktreePath, "current-owner",
 	)
-	currentGeneration, err := openSharedWorktrees(t, gitadapter.New(currentRepo)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	currentGeneration, err := cmdtest.OpenWorktrees(t, gitadapter.New(currentRepo)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	require.NotEqual(t, staleGeneration, currentGeneration)
 	staleRecordGeneration := staleGeneration
@@ -2586,7 +2588,7 @@ func TestRunPRAttachFollowsMatchingGeneration(t *testing.T) {
 			runPRInspectionGit(t, repo, "worktree", "add", workspacePath, recordedBranch)
 			workspacePath, err := filepath.EvalSymlinks(workspacePath)
 			require.NoError(t, err)
-			generation, err := openSharedWorktrees(t, gitadapter.New(repo)).EnsureIdentity(
+			generation, err := cmdtest.OpenWorktrees(t, gitadapter.New(repo)).EnsureIdentity(
 				t.Context(),
 				workspacePath,
 				shared.IdentityPolicy{FileName: "kwt-generation", Generate: true},
@@ -2666,7 +2668,7 @@ func TestRunPRAttachFollowsMatchingGeneration(t *testing.T) {
 				prAttachExpectedGeneration = generation
 				prAttachExpectedSession = recordedSession
 				prAttachExpectedSocket = expectedSocket
-				markCommandFlagsChanged(
+				cmdtest.MarkFlagsChanged(
 					t, cmd,
 					"expected-repository",
 					"expected-registration",
@@ -2960,11 +2962,11 @@ func TestProtectedWorkspaceOpenUsesPlatformPathIdentity(t *testing.T) {
 
 func TestProtectedWorkspaceOpenCoversFoldersInsideAnImport(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	root := utils.CanonicalPath(t.TempDir())
 	imported := filepath.Join(root, "pr-1")
-	runTUITestGit(t, repo, "worktree", "add", "-b", "pr-1", imported)
-	generation := ensureTestGeneration(t, repo, imported)
+	cmdtest.Git(t, repo, "worktree", "add", "-b", "pr-1", imported)
+	generation := cmdtest.EnsureGeneration(t, repo, imported)
 	inside := filepath.Join(imported, "docs", "guide")
 	require.NoError(t, os.MkdirAll(inside, 0o755))
 	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
@@ -2976,7 +2978,7 @@ func TestProtectedWorkspaceOpenCoversFoldersInsideAnImport(t *testing.T) {
 	require.NoError(t, rejectProtectedWorkspaceOpen(t.Context(), repo, ""), "another checkout stays ordinary")
 
 	moved := filepath.Join(root, "moved")
-	runTUITestGit(t, repo, "worktree", "move", imported, moved)
+	cmdtest.Git(t, repo, "worktree", "move", imported, moved)
 	require.ErrorContains(t, rejectProtectedWorkspaceOpen(t.Context(), filepath.Join(moved, "docs"), ""), "kwt pr attach "+moved)
 	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), moved, ""))
 
@@ -2985,7 +2987,7 @@ func TestProtectedWorkspaceOpenCoversFoldersInsideAnImport(t *testing.T) {
 	require.NoError(t, os.CopyFS(folderCopy, os.DirFS(moved)))
 	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), folderCopy, ""))
 	nested := filepath.Join(repo, "nested")
-	runTUITestGit(t, repo, "worktree", "move", moved, nested)
+	cmdtest.Git(t, repo, "worktree", "move", moved, nested)
 	require.NoError(t, os.CopyFS(repoCopy, os.DirFS(repo)))
 	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), filepath.Join(repoCopy, "nested"), ""))
 	require.NoError(t, rejectProtectedWorkspaceOpen(t.Context(), repoCopy, ""))
@@ -2994,7 +2996,7 @@ func TestProtectedWorkspaceOpenCoversFoldersInsideAnImport(t *testing.T) {
 func TestProtectedAncestorCheckStopsWhenCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := importedAncestor(ctx, newTUITestRepo(t), []pullrequest.Provenance{{Workspace: pullrequest.Workspace{
+	_, err := importedAncestor(ctx, cmdtest.NewRepo(t), []pullrequest.Provenance{{Workspace: pullrequest.Workspace{
 		Path: "/worktrees/elsewhere", Generation: "0123456789abcdef0123456789abcdef",
 	}}})
 	require.ErrorIs(t, err, context.Canceled)
@@ -3585,7 +3587,7 @@ func TestResolvePRProjectPrefersTheAddressAskedFor(t *testing.T) {
 
 func TestResolvePRProjectPrefersIdentityAndNameOverCallerRelativePaths(t *testing.T) {
 	caller := t.TempDir()
-	changeDir(t, caller)
+	cmdtest.ChangeDir(t, caller)
 	identityCollision := filepath.Join(caller, "github.com", "acme", "widget")
 	nameCollision := filepath.Join(caller, "widget")
 	require.NoError(t, os.MkdirAll(identityCollision, 0o755))
@@ -3608,7 +3610,7 @@ func TestResolvePRProjectPrefersIdentityAndNameOverCallerRelativePaths(t *testin
 
 func TestResolvePRProjectRejectsRelativeAndSymlinkPathSelectors(t *testing.T) {
 	caller := t.TempDir()
-	changeDir(t, caller)
+	cmdtest.ChangeDir(t, caller)
 	projectPath := filepath.Join(caller, "repos", "widget")
 	require.NoError(t, os.MkdirAll(projectPath, 0o755))
 	cfg := &models.Config{Projects: []models.Project{{
@@ -3693,13 +3695,13 @@ func TestPRImportRunsSetupOnlyForCreated(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("KWT_HOME", t.TempDir())
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	repo, err := filepath.EvalSymlinks(repo)
 	require.NoError(t, err)
-	runTUITestGit(t, repo, "branch", "feature/test")
-	runTUITestGit(t, repo, "remote", "add", "origin", repo)
-	runTUITestGit(t, repo, "remote", "set-url", "--push", "origin", "https://github.com/acme/widget.git")
-	head := strings.TrimSpace(runTUITestGitOutput(t, repo, "rev-parse", "HEAD"))
+	cmdtest.Git(t, repo, "branch", "feature/test")
+	cmdtest.Git(t, repo, "remote", "add", "origin", repo)
+	cmdtest.Git(t, repo, "remote", "set-url", "--push", "origin", "https://github.com/acme/widget.git")
+	head := strings.TrimSpace(cmdtest.GitOutput(t, repo, "rev-parse", "HEAD"))
 	marker := filepath.Join(t.TempDir(), "setup-runs")
 	cfg := testPRConfig()
 	cfg.Projects[0].Path = repo

@@ -1,4 +1,4 @@
-package cmd
+package cli
 
 import (
 	"bytes"
@@ -23,12 +23,12 @@ func TestWriteCommandFailureUsesSharedJSONEnvelope(t *testing.T) {
 		Details: map[string]any{"drain_deadline": "2026-08-10T01:02:03Z"},
 	}
 
-	err := writeCommandFailure(cmd, descriptor, 1, true, "list")
+	err := WriteFailure(cmd, descriptor, 1, true, "list")
 
 	var coded interface{ ExitCode() int }
 	require.ErrorAs(t, err, &coded)
 	assert.Equal(t, 1, coded.ExitCode())
-	var envelope jsonErrorEnvelope
+	var envelope ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, descriptor.Code, envelope.Error.Code)
 	assert.Equal(t, descriptor.Message, envelope.Error.Message)
@@ -45,7 +45,7 @@ func TestWriteCommandFailureOmitsEmptyDetails(t *testing.T) {
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&bytes.Buffer{})
 
-	_ = writeCommandFailure(cmd, service.Descriptor{
+	_ = WriteFailure(cmd, service.Descriptor{
 		Code: service.InvalidRequest, Message: "invalid request",
 	}, 2, true, "projects")
 

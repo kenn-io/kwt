@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/finder"
@@ -141,7 +142,7 @@ func findMatchingSessions(sessions []*tmux.Session, pattern string) []*tmux.Sess
 
 func createSessionFinder(cfg *models.Config) *finder.Finder {
 	// Use centralized factory for global finder
-	return CreateGlobalFinder(cfg)
+	return cli.CreateGlobalFinder(cfg)
 }
 
 func selectSessionWithFinder(sessions []*tmux.Session, cfg *models.Config) (*tmux.Session, error) {

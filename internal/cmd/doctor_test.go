@@ -16,7 +16,9 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/maintenance"
 	"go.kenn.io/kwt/internal/registry"
@@ -160,7 +162,7 @@ func TestDoctorReadOnlyReportsFixInstruction(t *testing.T) {
 
 	err := runDoctor(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	assert.Zero(t, fixCalls)
 	assert.Contains(t, stdout.String(), "kwt doctor --fix")
 	assert.Contains(t, stderr.String(), "kwt: inspect worktrees")
@@ -212,14 +214,14 @@ func TestDoctorFixRemovesOnlyInactiveCreationLocks(t *testing.T) {
 func TestDoctorInitializationFailureUsesMaintenanceErrorContract(t *testing.T) {
 	resetDoctorCommandDeps(t)
 	doctorJSON = true
-	oldInitErr := configInitErr
-	configInitErr = errors.New("config unavailable")
-	t.Cleanup(func() { configInitErr = oldInitErr })
+	oldInitErr := cli.ConfigInitErr
+	cli.ConfigInitErr = errors.New("config unavailable")
+	t.Cleanup(func() { cli.ConfigInitErr = oldInitErr })
 	cmd, stdout, stderr := doctorTestCommand()
 
 	err := doctorCmd.PersistentPreRunE(cmd, nil)
 
-	assertExitCode(t, err, 2)
+	cmdtest.AssertExitCode(t, err, 2)
 	var envelope maintenanceErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, "doctor", envelope.Command)
@@ -243,7 +245,7 @@ func TestDoctorRejectsUnsupportedGitVersion(t *testing.T) {
 
 			err := runDoctor(cmd, nil)
 
-			assertExitCode(t, err, 2)
+			cmdtest.AssertExitCode(t, err, 2)
 			assert.Contains(t, stderr.String(), "unsupported_git_version")
 			assert.Contains(t, stderr.String(), "Git 2.31")
 			if jsonOutput {
@@ -363,7 +365,7 @@ func TestDoctorRejectsQuietWithJSON(t *testing.T) {
 
 	err := runDoctor(cmd, nil)
 
-	assertExitCode(t, err, 2)
+	cmdtest.AssertExitCode(t, err, 2)
 	assert.Contains(t, stderr.String(), "mutually exclusive")
 }
 
@@ -428,7 +430,7 @@ func TestDoctorFixNoOpLeavesFinding(t *testing.T) {
 
 	err := runDoctor(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 }
 
 func TestDoctorFixReloadFailuresExitTwo(t *testing.T) {
@@ -481,7 +483,7 @@ func TestDoctorFixReloadFailuresExitTwo(t *testing.T) {
 
 			err := runDoctor(cmd, nil)
 
-			assertExitCode(t, err, 2)
+			cmdtest.AssertExitCode(t, err, 2)
 			assert.ErrorContains(t, err, tt.wantMessage)
 		})
 	}
@@ -497,7 +499,7 @@ func TestDoctorJSONEnvelope(t *testing.T) {
 
 	err := runDoctor(cmd, nil)
 
-	assertExitCode(t, err, 1)
+	cmdtest.AssertExitCode(t, err, 1)
 	var envelope map[string]any
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, float64(1), envelope["schema_version"])
@@ -532,7 +534,7 @@ func TestDoctorExitCodes(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
-			assertExitCode(t, err, tt.want)
+			cmdtest.AssertExitCode(t, err, tt.want)
 		})
 	}
 }
@@ -625,14 +627,6 @@ func doctorTestCommand() (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
 	cmd.SetErr(stderr)
 	cmd.SetContext(context.Background())
 	return cmd, stdout, stderr
-}
-
-func assertExitCode(t *testing.T, err error, want int) {
-	t.Helper()
-	require.Error(t, err)
-	var coded interface{ ExitCode() int }
-	require.ErrorAs(t, err, &coded)
-	assert.Equal(t, want, coded.ExitCode())
 }
 
 func resetDoctorCommandDeps(t *testing.T) {

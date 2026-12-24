@@ -17,7 +17,8 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/discovery"
 	dashboard "go.kenn.io/kwt/internal/tui"
@@ -30,8 +31,8 @@ func TestTUILaunchRepositoryBeforeGlobalInventory(t *testing.T) {
 		t.Run(location, func(t *testing.T) {
 			home, parent, base := t.TempDir(), t.TempDir(), t.TempDir()
 			t.Setenv("KWT_HOME", home)
-			repository := newTUITestRepoAt(t, filepath.Join(parent, "widget"))
-			runTUITestGit(t, repository, "checkout", "-b", "feature/launch")
+			repository := cmdtest.NewRepoAt(t, filepath.Join(parent, "widget"))
+			cmdtest.Git(t, repository, "checkout", "-b", "feature/launch")
 			require.NoError(t, os.WriteFile(filepath.Join(repository, "untracked.txt"), []byte("work in progress"), 0o600))
 			launch := repository
 			switch location {
@@ -40,7 +41,7 @@ func TestTUILaunchRepositoryBeforeGlobalInventory(t *testing.T) {
 				require.NoError(t, os.Mkdir(launch, 0o700))
 			case "linked-worktree":
 				launch = filepath.Join(parent, "linked")
-				runTUITestGit(t, repository, "worktree", "add", "-b", "feature/linked", launch)
+				cmdtest.Git(t, repository, "worktree", "add", "-b", "feature/linked", launch)
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(fmt.Sprintf(
 				"[worktree]\nbasedir = %q\n[[workspaces]]\nname = 'code'\npath = %q\n", base, parent,
@@ -249,7 +250,7 @@ func TestRepositoryInventoryUsesFreshCredentialNamesForStatus(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("command recorder uses a POSIX shell")
 	}
-	repository := newTUITestRepo(t)
+	repository := cmdtest.NewRepo(t)
 	backend := newTUIBackendWithLaunchDir(&models.Config{
 		Fleet: models.FleetConfig{TokenEnv: "OLD_FLEET_TOKEN"},
 	}, repository)
@@ -330,8 +331,8 @@ func TestTUIBackendMutationUsesLatestDaemonConfiguration(t *testing.T) {
 	viper.Set("naming.template", "{{.Branch}}")
 	viper.Set("naming.sanitize_chars", map[string]string{"/": "-"})
 
-	repository := newTUITestRepo(t)
-	runTUITestGit(t, repository, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	repository := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repository, "remote", "add", "origin", "https://github.com/acme/widget.git")
 	currentBase := filepath.Join(t.TempDir(), "current")
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	backend.resolveSessions = resolveStoppedWorkspaceSessions

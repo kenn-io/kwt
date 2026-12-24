@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/table"
 	"go.kenn.io/kwt/internal/tmux"
@@ -39,7 +41,7 @@ Supports various output formats and real-time monitoring.`,
 
   # Real-time monitoring
   kwt tmux list --watch`,
-	RunE: withGracefulSignals(runTmuxList),
+	RunE: cli.WithGracefulSignals(runTmuxList),
 }
 
 func init() {
@@ -61,7 +63,7 @@ func runTmuxList(cmd *cobra.Command, args []string) error {
 	sessionManager := tmux.NewSessionManager(nil)
 
 	if tmuxListWatch {
-		return runTmuxListWatch(commandContext(cmd), sessionManager, cfg)
+		return runTmuxListWatch(cli.Context(cmd), sessionManager, cfg)
 	}
 
 	return runTmuxListOnce(sessionManager, cfg)
@@ -93,7 +95,7 @@ func runTmuxListWatch(
 
 	clearScreen := "\033[H\033[2J"
 
-	cleanup, ctx := setupWatchMode(parent)
+	cleanup, ctx := cli.SetupWatchMode(parent)
 	defer cleanup()
 
 	refresh := func() error {
@@ -115,7 +117,7 @@ func runTmuxListWatch(
 		return nil
 	}
 
-	return runWatchLoop(ctx, refresh, 5*time.Second)
+	return cli.RunWatchLoop(ctx, refresh, 5*time.Second)
 }
 
 func outputSessionsJSON(sessions []*tmux.Session) error {
@@ -205,6 +207,26 @@ func outputSessionsTable(sessions []*tmux.Session, printer *ui.Printer) error {
 	}
 
 	return t.Println()
+}
+
+// sessionPickerError lists full session names because sessions can share a
+// context/identifier label.
+func sessionPickerError(err error, sessions []*tmux.Session) error {
+	count := make(map[string]int)
+	for _, session := range sessions {
+		count[session.SessionName]++
+	}
+	var help strings.Builder
+	help.WriteString("Pass the name of one of these sessions, without -i:")
+	shared := false
+	for _, session := range sessions {
+		fmt.Fprintf(&help, "\n  %s (%s)", session.SessionName, formatTmuxSessionLabel(session))
+		shared = shared || count[session.SessionName] > 1
+	}
+	if shared {
+		help.WriteString("\nA name listed twice is on both tmux servers and always needs the picker, so run the command in a terminal.")
+	}
+	return cli.PickerError("session", err, help.String())
 }
 
 func formatTmuxSessionLabel(session *tmux.Session) string {
