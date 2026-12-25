@@ -2381,8 +2381,8 @@ func TestTUIBackendCreateWorktreeWarnsAboutALocalBase(t *testing.T) {
 	require.NoError(t, err)
 	warnings := backend.notices.take()
 	require.Len(t, warnings, 1)
-	assert.Contains(t, warnings[0], "could not fetch origin's default branch")
-	assert.Contains(t, warnings[0], "starting from local main")
+	// The dashboard can cut the end of a long warning.
+	assert.True(t, strings.HasPrefix(warnings[0], "starting from local main, because origin's default branch could not be fetched"), warnings[0])
 }
 
 func TestTUIBackendCreateWorktreeLosesToProjectRemoval(t *testing.T) {

@@ -192,7 +192,7 @@ func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution
 		return "", "", fmt.Errorf("could not resolve default worktree base: remote default unavailable (%w); no local main, master, or primary worktree branch (%w)", remoteErr, localErr)
 	}
 	if remoteErr != nil {
-		notice(fmt.Sprintf("warning: could not fetch origin's default branch (%s); starting from local %s", fetchFailure(remoteErr), strings.TrimPrefix(local, "refs/heads/")))
+		notice(fmt.Sprintf("warning: starting from local %s, because origin's default branch could not be fetched (%s)", strings.TrimPrefix(local, "refs/heads/"), fetchFailure(remoteErr)))
 	}
 	return local, "", nil
 }
