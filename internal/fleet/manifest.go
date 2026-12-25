@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/kwt/internal/status"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	localworktree "go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 	"golang.org/x/sync/errgroup"
@@ -372,6 +373,10 @@ func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdent
 	kind := "branch"
 	ref := branch
 	if branch == "" || branch == "HEAD" {
+		// One that got a branch holds work that somebody continues.
+		if localworktree.IsTemporary(ctx, worktree.Path) {
+			return WorktreeManifest{}, false, nil
+		}
 		kind = "detached"
 		ref = head
 		branch = ""

@@ -62,17 +62,26 @@ func (s *FileStore) Put(ctx context.Context, manifest Manifest) error {
 		return err
 	}
 	if existing, ok := file.Hosts[manifest.HostID]; ok && hostInfoChanged(existing, manifest) {
-		file.Warnings = upsertWarning(file.Warnings, Warning{
-			Code:   "host_id_collision",
-			HostID: manifest.HostID,
-			Message: fmt.Sprintf(
-				"host ID %q changed host identity from %q/%q to %q/%q",
+		message := fmt.Sprintf(
+			"host ID %q changed host identity from %q/%q to %q/%q",
+			manifest.HostID,
+			existing.Host.Hostname,
+			existing.Host.Platform,
+			manifest.Host.Hostname,
+			manifest.Host.Platform,
+		)
+		if existing.Host.Hostname == manifest.Host.Hostname && existing.Host.Platform == manifest.Host.Platform {
+			message = fmt.Sprintf(
+				"the machine ID of host ID %q changed, for example after a reinstall; "+
+					"if this is the only machine with that host ID, run: kwt sync forget %s",
 				manifest.HostID,
-				existing.Host.Hostname,
-				existing.Host.Platform,
-				manifest.Host.Hostname,
-				manifest.Host.Platform,
-			),
+				manifest.HostID,
+			)
+		}
+		file.Warnings = upsertWarning(file.Warnings, Warning{
+			Code:    "host_id_collision",
+			HostID:  manifest.HostID,
+			Message: message,
 		})
 	}
 	file.Hosts[manifest.HostID] = manifest
