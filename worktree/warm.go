@@ -158,7 +158,8 @@ func (r *Repository) PrepareWarm(ctx context.Context, req WarmRequest) error {
 // spareChanges lists what keeps a spare from being claimed, ignored files
 // included, as Git's short status lines.
 func (s *Scope) spareChanges(ctx context.Context, path string) ([]string, error) {
-	out, err := s.repo.run(ctx, path, "status", "--porcelain", "--untracked-files=all", "--ignored")
+	// Refreshing the index could run a hook that waits for the lock held here.
+	out, err := s.repo.run(ctx, path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--ignored")
 	return strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' }), err
 }
 
