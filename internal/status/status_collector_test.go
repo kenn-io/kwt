@@ -189,6 +189,21 @@ func TestCollectAllBoundsWorkersAndDegradesOneRow(t *testing.T) {
 	assert.Equal(t, "/broken", result.Diagnostics[0].Path)
 }
 
+func TestCollectAllNeverReadsParentCheckoutForReplacedWorktree(t *testing.T) {
+	repo := newStatusTestRepositoryAt(t, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
+	replaced := filepath.Join(repo, "worktrees", "feature")
+	require.NoError(t, os.MkdirAll(filepath.Join(replaced, ".idea"), 0o755))
+
+	result, err := NewStatusCollectorWithOptions(StatusCollectorOptions{}).
+		CollectAll(t.Context(), []*models.Worktree{{Path: repo, Branch: "main"}, {Path: replaced, Branch: "feature"}})
+
+	require.NoError(t, err)
+	assert.Equal(t, models.WorktreeStatusUnknown, result.Statuses[1].Status)
+	require.Len(t, result.Diagnostics, 1)
+	assert.Equal(t, replaced, result.Diagnostics[0].Path)
+	assert.ErrorIs(t, result.Diagnostics[0].Err, ErrWorktreeMissing)
+}
+
 func TestLastActivityUsesRootHeadAndChangedFilesOnly(t *testing.T) {
 	repo := newStatusTestRepositoryAt(t, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
 	rootTime := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)

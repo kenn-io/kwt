@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -180,7 +181,7 @@ func mergeLocalConfig(store *TrustStore, prompter TrustPrompter, interactive boo
 
 	if !store.IsTrusted(absPath, sum) {
 		if !interactive {
-			fmt.Fprintf(os.Stderr, "kwt: skipping untrusted local config %s (non-interactive session)\n", absPath)
+			warnf("%s", UntrustedConfigNotice(absPath))
 			return nil
 		}
 		granted, err := prompter.PromptTrust(absPath, data)
@@ -388,6 +389,25 @@ func MergeCwdLocal() error {
 	return nil
 }
 
+// Warnings receives messages about repository configuration that kwt skipped.
+// Nil means stderr. The dashboard replaces it, because stderr would overwrite
+// its screen.
+var Warnings io.Writer
+
+func warnf(format string, args ...any) {
+	out := Warnings
+	if out == nil {
+		out = os.Stderr
+	}
+	_, _ = fmt.Fprintf(out, "kwt: "+format+"\n", args...)
+}
+
+// UntrustedConfigNotice says that kwt skipped the config at path and how to
+// make it apply.
+func UntrustedConfigNotice(path string) string {
+	return fmt.Sprintf("skipping untrusted config %s; run kwt config trust there to use it", path)
+}
+
 // LoadRepoLayoutDefault reads <repoRoot>/.kwt.toml (trust-gated, in isolation)
 // and returns its layouts.default. Returns "" when the file is absent,
 // untrusted in a non-interactive session, declined, a symlink or not a regular
@@ -401,7 +421,7 @@ func LoadRepoLayoutDefault(repoRoot string, interactive bool) (string, error) {
 
 	absPath, err := normalizeTargetConfigPath(path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "kwt: skipping target config: %v\n", err)
+		warnf("skipping target config: %v", err)
 		return "", nil
 	}
 
@@ -413,24 +433,24 @@ func LoadRepoLayoutDefault(repoRoot string, interactive bool) (string, error) {
 
 	store, err := LoadTrustStore(defaultTrustStorePath())
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "kwt: failed to load trust store (continuing empty): %v\n", err)
+		warnf("failed to load trust store (continuing empty): %v", err)
 		store = &TrustStore{path: defaultTrustStorePath()}
 	}
 	if !store.IsTrusted(absPath, sum) {
 		if !interactive {
-			fmt.Fprintf(os.Stderr, "kwt: skipping untrusted target config %s (non-interactive)\n", absPath)
+			warnf("%s", UntrustedConfigNotice(absPath))
 			return "", nil
 		}
 		granted, err := newStdioPrompter().PromptTrust(absPath, data)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "kwt: trust prompt failed, skipping target config: %v\n", err)
+			warnf("trust prompt failed, skipping target config: %v", err)
 			return "", nil
 		}
 		if !granted {
 			return "", nil
 		}
 		if err := store.Add(absPath, sum); err != nil {
-			fmt.Fprintf(os.Stderr, "kwt: failed to persist trust decision (continuing): %v\n", err)
+			warnf("failed to persist trust decision (continuing): %v", err)
 		}
 	}
 
@@ -460,6 +480,12 @@ func LoadForTargetFrom(
 	if base == nil {
 		return nil, fmt.Errorf("base configuration is required")
 	}
+	if raw := base.Worktree.UnsetBaseDir; raw != "" {
+		// Expand it again, so that the merged config also records it as unset.
+		copied := *base
+		copied.Worktree.BaseDir = raw
+		base = &copied
+	}
 	settings := make(map[string]any)
 	if err := mapstructure.Decode(base, &settings); err != nil {
 		return nil, fmt.Errorf("encode base config: %w", err)
@@ -487,7 +513,7 @@ func loadForTarget(
 	} else {
 		absPath, normalizeErr := normalizeTargetConfigPath(path)
 		if normalizeErr != nil {
-			fmt.Fprintf(os.Stderr, "kwt: skipping target config: %v\n", normalizeErr)
+			warnf("skipping target config: %v", normalizeErr)
 		} else {
 			data, readErr := os.ReadFile(absPath)
 			if readErr != nil {
@@ -495,23 +521,23 @@ func loadForTarget(
 			}
 			store, storeErr := LoadTrustStore(defaultTrustStorePath())
 			if storeErr != nil {
-				fmt.Fprintf(os.Stderr, "kwt: failed to load trust store (continuing empty): %v\n", storeErr)
+				warnf("failed to load trust store (continuing empty): %v", storeErr)
 				store = &TrustStore{path: defaultTrustStorePath()}
 			}
 			trusted := store.IsTrusted(absPath, computeSHA256(data))
 			if !trusted && interactive {
 				trusted, storeErr = newStdioPrompter().PromptTrust(absPath, data)
 				if storeErr != nil {
-					fmt.Fprintf(os.Stderr, "kwt: trust prompt failed, skipping target config: %v\n", storeErr)
+					warnf("trust prompt failed, skipping target config: %v", storeErr)
 					trusted = false
 				} else if trusted {
 					if storeErr = store.Add(absPath, computeSHA256(data)); storeErr != nil {
-						fmt.Fprintf(os.Stderr, "kwt: failed to persist trust decision (continuing): %v\n", storeErr)
+						warnf("failed to persist trust decision (continuing): %v", storeErr)
 					}
 				}
 			}
 			if !trusted {
-				fmt.Fprintf(os.Stderr, "kwt: skipping untrusted target config %s (non-interactive)\n", absPath)
+				warnf("%s", UntrustedConfigNotice(absPath))
 			} else {
 				local, parseErr := newLocalViper(data)
 				if parseErr != nil {
@@ -935,6 +961,14 @@ func expandConfigPathsWith(
 	}
 	if expandPath == nil {
 		expandPath = utils.ExpandPath
+	}
+	// Expansion does not join or clean an absolute path, so the text after the
+	// root is exactly what the variables produced.
+	if root, err := filepath.Abs(string(filepath.Separator)); err == nil {
+		expanded, err := expandPath(root + cfg.Worktree.BaseDir)
+		if err == nil && strings.TrimSpace(strings.TrimPrefix(expanded, root)) == "" {
+			cfg.Worktree.UnsetBaseDir = cfg.Worktree.BaseDir
+		}
 	}
 	expandedPath, err := expandPath(cfg.Worktree.BaseDir)
 	if err != nil {

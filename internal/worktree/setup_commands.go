@@ -20,7 +20,7 @@ type SetupResult struct {
 	Err     error
 }
 
-// setupRun is where and how setup commands run. A nil env inherits kwt's.
+// setupRun is where and how setup commands run.
 type setupRun struct {
 	dir string
 	env []string

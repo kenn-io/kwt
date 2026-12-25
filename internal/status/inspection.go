@@ -64,7 +64,12 @@ func NewInspectionService(options InspectionServiceOptions) *inspectionService {
 			if err != nil {
 				return "", err
 			}
-			return repo.ReadIdentity(ctx, path, "kwt-generation")
+			generation, err := repo.ReadIdentity(ctx, path, "kwt-generation")
+			if err != nil {
+				return "", err
+			}
+			// The registration keeps its generation after the folder is replaced.
+			return generation, CheckWorktreeRoot(ctx, path)
 		},
 		collectChanges: CollectChanges,
 		gitBudget:      collectChangesTimeout,
@@ -341,6 +346,15 @@ func inspectionInvalid(message string) error {
 }
 
 func inspectionFailure(cause error) error {
+	if errors.Is(cause, ErrWorktreeMissing) {
+		return service.NewError(
+			service.NotFound,
+			ErrWorktreeMissing.Error()+"; run kwt doctor",
+			false,
+			nil,
+			cause,
+		)
+	}
 	message := "worktree inspection failed"
 	if errors.Is(cause, git.ErrStdoutLimitExceeded) {
 		message = "worktree change list is too large to inspect"

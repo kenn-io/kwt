@@ -39,6 +39,7 @@ underlying tmux error.
 | `kwt open`       | Open a workspace session or split a tmux pane into it.                           |
 | `kwt list`       | List worktrees.                                                                  |
 | `kwt status`     | Show Git status, sync state, and activity.                                       |
+| `kwt expire`     | Change when a worktree expires.                                                  |
 | `kwt land`       | Check a fast-forward between two local worktrees.                                |
 | `kwt changes`    | Inspect changed files in one exact worktree.                                     |
 | `kwt diff`       | Compare a worktree or selected paths with a local commit.                        |
@@ -63,6 +64,15 @@ underlying tmux error.
 | `kwt serve`      | Run the local service daemon in the foreground.                                  |
 | `kwt completion` | Generate shell completion and integration.                                       |
 | `kwt version`    | Show version and build information.                                              |
+
+When you enter a full branch name, `kwt get`, `exec`, `cd`, and `open` accept
+either Unicode spelling of an accented letter. In `project:branch`, only the branch name accepts either spelling.
+If both spellings exist, the exact spelling wins. Partial patterns still
+match the original spelling.
+
+Local `kwt remove` asks before removing a worktree matched by the other
+spelling or by `project:branch`. Without a terminal, use the exact branch
+name or absolute path. Global removal is unchanged.
 
 ## Examples
 
@@ -120,6 +130,9 @@ Outside a Git repository, these three commands search all projects. If several
 worktrees match, kwt opens a picker. Without a terminal, the command fails and
 lists the matches.
 
+Shell completion for these commands also covers all projects there. It offers
+`project:branch` where the branch alone would match several worktrees.
+
 `kwt tmux run -w` and `kwt herdr run -w` select a worktree in the same way. They
 have no `-g`, so inside a repository, name a worktree of another project by its
 absolute path.
@@ -133,7 +146,9 @@ target worktree, the command fails before launch. Only a caller at the root
 can map to the target root. You cannot combine `--relative` with `--temp`.
 The command and the `--stay` shell run without `GIT_DIR`, `GIT_WORK_TREE`,
 `GIT_COMMON_DIR`, `GIT_INDEX_FILE` and `GIT_NAMESPACE`, so Git uses the target
-worktree even when kwt runs from a Git alias or hook. `kwt cd` and the
+worktree even when kwt runs from a Git alias or hook. They also run without
+`KWT_GITHUB_TOKEN`, `KWT_FLEET_TOKEN` and the configured fleet token variable,
+because programs in a checkout can come from its branch. `kwt cd` and the
 dashboard start their shells the same way.
 
 The command's `PWD` names the directory it starts in. Ctrl+C goes to the
@@ -163,6 +178,8 @@ With a canonical network origin, `kwt add --expires <duration> <branch>` records
 these fields for a new checkout, which qualifies until its expiry. An already
 reviewed complete entry without an expiry also qualifies. For an unregistered Git worktree with an existing generation, inspect its contents
 first and explicitly open it on the host to record review without an expiry.
+For an imported pull request, `kwt pr attach <path>` on the host records the
+review the same way; `kwt open` still refuses it.
 Opening the same checkout generation again refreshes its branch and fills in a
 canonical repository identity when the origin provides one, while retaining
 other registry metadata. Opening does not replace an entry for another or
@@ -173,6 +190,8 @@ registry and open it again to retry. Only a successful, generation-guarded
 worktree open records review; opening a directory workspace does not.
 
 Missing, ambiguous, unreviewed, expired and changed checkouts are refused.
+Opening an expired checkout does not renew it; run
+[`kwt expire`](#kwt-expire) on the host.
 Reviewed pull-request workspaces can run commands directly; `kwt pr attach`
 attaches to their protected sessions separately.
 There is no file transfer, creation, setup or picker. You cannot combine
@@ -219,7 +238,8 @@ to retain the files. kwt also leaves the checkout alone if it
 cannot verify ownership, the directory changed, the worktree is locked,
 or HEAD moved or attached to a branch. It prints the retained path to
 stderr without changing the command’s exit status. Inspect it before removing
-it with `git worktree remove <path>`.
+it with `git worktree remove <path>`. To continue work there, create a branch;
+until then, `kwt sync publish` leaves the checkout out.
 kwt never deletes a branch during this cleanup. A crash or SIGKILL can leave a
 registered checkout; inspect it, then run `git worktree remove --force <path>`
 to remove it. If Git left it locked while initializing, unlock it first with
@@ -497,6 +517,12 @@ replacement reports its active lease count, waits through
 `daemon.replacement_grace`, then invalidates remaining leases and terminates
 their verified masters; a successor never adopts them as live connections.
 
+When the daemon stops, it asks all of its masters to exit at the same time and
+gives them up to five seconds in total. A master that does not react stays, and
+the daemon log records the failure. The masters of a daemon that was itself
+killed stay too. Such masters end `ssh.idle_timeout` after their last session,
+or after one minute if that setting is shorter.
+
 ## Short-lived SSH commands and copies
 
 ```sh
@@ -537,9 +563,14 @@ distinction.
 ## `kwt add` and `kwt branches`
 
 When `kwt add -b` creates a branch, it fetches `origin` and starts from its
-default branch. If that remote base is unavailable, it falls back to local
-`main`, then `master`, then the branch checked out in the primary worktree. Kwt
-does not fetch a remote with another name in place of `origin`.
+default branch. The fetch does not change your `FETCH_HEAD` or import tags. If
+no `origin` is configured, or the fetch fails or takes longer than two minutes,
+kwt starts from local `main`, then `master`, then the branch checked out in the
+primary worktree. Kwt does not fetch a remote with another name in place of
+`origin`. After a failed fetch, `kwt add` prints one line to stderr with
+the reason and the branch it used; the dashboard falls back without a message.
+If the branch name already exists or conflicts with an existing branch, creation
+stops before fetching.
 
 The dashboard never lets Git or SSH ask for a login on its terminal. A program
 that you set up to ask in its own window, such as `GIT_ASKPASS`, still can.
@@ -569,7 +600,9 @@ worktree and branch and runs no setup. Disk selections reject paths marked
 assume-unchanged or skip-worktree. In a sparse checkout, kwt omits staged
 changes outside the sparse area from the new worktree without a message.
 Submodule changes are not supported. You cannot combine `--take` with `--from`
-or `-i`. If kwt cannot establish checkout identity, it keeps the worktree
+or `-i`. kwt refuses `--take` in an imported pull request, and in a branch
+checkout that you have not opened yet with `kwt open`, because setup commands and
+layouts would run code you have not reviewed. If kwt cannot establish checkout identity, it keeps the worktree
 without applying the selection or running setup.
 
 Commands that create, open, or register worktrees take turns within one project,
@@ -624,6 +657,30 @@ acknowledgement that opts in to its layout and pane commands.
 `name`, a source-qualified display `label`, the full source ref, and
 `is_remote` fields for interactive clients. `source` is `refs/heads/<name>` for
 a local branch, so a tag with the same name cannot change what it resolves to.
+
+`--expires <duration>` records when `kwt prune --expired` may remove the new
+worktree. Use Go durations such as `12h` or whole days such as `7d`. Nothing is
+removed until you run that command.
+
+## `kwt expire`
+
+```sh
+kwt expire feature/experiment 7d
+kwt expire /path/to/worktree never
+```
+
+`kwt expire <worktree> <duration|never>` sets, extends, or clears the expiration
+of an existing worktree. The duration counts from now and takes the same values
+as `kwt add --expires`. `never` keeps the worktree until you remove it.
+
+Name the worktree by its exact branch in the current repository or by its
+absolute path. Partial matches are refused, as is a branch checked out in
+several worktrees or one whose folder is missing or unreadable. The main
+worktree cannot expire. `kwt list --json` reports the current expiration as
+`expires_at`.
+
+Changing an expiration does not count as reviewing the checkout for
+`kwt exec --on`.
 
 ## `kwt open`
 
@@ -754,7 +811,8 @@ and report `tmux_attach_mode: "none"`. A workspace with a `.kwt.toml` carries
 ## `kwt list`
 
 `kwt list` and `kwt status` accept no path. Run them inside the repository you
-want, or pass `-g` for every repository.
+want, or pass `-g` to list the worktrees under `worktree.basedir` from every
+repository.
 
 The command obtains inventory from the same-machine daemon, including when a
 remote shell invokes kwt. Its human output and machine-readable schema are
@@ -775,7 +833,9 @@ below), `session_name`, `tmux_socket_name`, and `tmux_attach_mode`. When a
 registered checkout, its `.git` backlink, or its repository cannot be read (for example due to
 permissions, I/O errors, or a timed-out probe such as a macOS TCC prompt), the
 entry remains in the list with `unreadable: true` and `unreadable_reason`
-instead of failing the rest of the repository or global listing. `kwt status`
+instead of failing the rest of the repository or global listing. A worktree
+with an expiration also has `expires_at`, an RFC 3339 time that may be in the
+past; change it with [`kwt expire`](#kwt-expire). `kwt status`
 warns on stderr while keeping healthy sibling output valid on stdout,
 `kwt doctor` skips Git inside unreadable checkouts and flags them as
 `project_unreachable`, `kwt remove` and `kwt prune --expired` refuse unreadable
@@ -920,6 +980,15 @@ Both exit 1 and discard the snapshot.
 
 ## `kwt status`
 
+`kwt status` shows the worktrees of the repository that contains the current
+directory, and fails outside a repository. `--global` works anywhere and shows
+the worktrees of every repository under `worktree.basedir`. It leaves out
+checkouts elsewhere, such as a project's main checkout in another directory.
+
+The table adds a `PATH` column with `--global`, or when a worktree has no branch,
+as in the middle of a rebase. It adds an `AHEAD/BEHIND` column when any count is
+not zero, or with `--verbose`.
+
 `--filter` selects worktrees by one of these names. Any other name is an error.
 
 | Filter                    | Worktrees                                                                 |
@@ -927,7 +996,7 @@ Both exit 1 and discard the snapshot.
 | `changed` (`modified`)    | Any uncommitted change, including staged, untracked, and conflicted files |
 | `staged`                  | At least one staged file                                                  |
 | `conflicted` (`conflict`) | At least one unresolved file                                              |
-| `up to date` (`clean`)    | No uncommitted changes, and recent activity                               |
+| `clean` (`up to date`)    | No uncommitted changes, and recent activity                               |
 | `inactive` (`stale`)      | No activity within `--stale-days`, with or without uncommitted changes    |
 
 The three change filters ignore age, so an inactive worktree with old edits
@@ -940,15 +1009,24 @@ matches. The summary counts each worktree once, by its status; an `unknown`
 worktree counts only in `Total`. `is_current` marks only the innermost checkout
 that contains the current directory.
 
+`--csv` prints one row per worktree with its change counts, `repository`, and
+`path`. `--watch` redraws the table every `--interval` seconds, which must be at
+least 1. It cannot be combined with `--json` or `--csv`.
+
 Ahead and behind counts compare a branch with the last fetched state of its
-upstream; `kwt status` never contacts the network. `--no-fetch` is kept for
-existing scripts and changes nothing.
+upstream, and are zero for a branch without one; `kwt status` never contacts the
+network. `--no-fetch` is kept for existing scripts and changes nothing.
 
 If a worktree folder is missing, `kwt status` warns on stderr, reports that
-worktree as `unknown`, and still prints the others. The `--verbose` table also
-shows `unknown` for its ahead and behind counts. Reconnect the drive if the
+worktree as `unknown`, and still prints the others. The `AHEAD/BEHIND` column
+also shows `unknown` for it. Reconnect the drive if the
 folder is on one; otherwise run `kwt doctor`. `--global` finds worktrees by their
 folders, so it does not list a missing one.
+
+A folder without a valid `.git` file counts as missing too, for example one that an
+editor recreated after you deleted the worktree. `kwt changes`, `kwt diff`,
+`kwt exec`, and opening a workspace refuse such a folder, because Git run there
+could act on a checkout in a parent folder. `kwt sync publish` leaves it out.
 
 ## `kwt changes`
 
@@ -1106,12 +1184,19 @@ worktree and directory-workspace session names.
 An exact match wins over partial matches. If several sessions still match, a
 picker opens.
 
+When the command of a `kwt tmux run` session has ended, `kwt tmux list` shows
+`finished` and the exit status in the `STATUS` column. JSON has `finished` and
+`exit_status`, and CSV has the same two columns at the end. A command that a
+signal ended has no exit status: JSON omits the field and CSV leaves it empty.
+Every other session is `running`, and its `finished` is `false`.
+
 `kwt tmux list --watch` refreshes the table until you press Ctrl+C. It cannot be
 combined with `--json` or `--csv`.
 
 `kwt tmux kill` asks for confirmation before terminating selected sessions.
 Pass `--yes` to skip confirmation; `--force` remains supported as a compatible
-alias.
+alias. In a script, where standard input is not a terminal, it kills nothing and
+exits 1 without `--yes`. Answering no also kills nothing, and exits 0.
 
 ## `kwt rex`
 
@@ -1272,6 +1357,10 @@ When upgrading from an older `kwt` before ownership sidecars existed, exact
 matches adopt automatically; hooks pointing at a moved `kwt` path need
 `kwt agent-hook install --replace` once. Codex asks you to trust new hooks once
 through `/hooks`.
+
+Codex lists each hook by a name such as `kwt session start`; a reinstall keeps
+names you changed and does not add names to hooks that are already current,
+because Codex would ask you to review them again.
 
 Use `--dry-run` with `install` or `uninstall` to preview config changes
 without writing files, running hooks, or granting trust. Preview JSON includes
@@ -1558,6 +1647,20 @@ Known limits:
 
 ## `kwt remove`
 
+`kwt remove <pattern>` deletes without asking only when the pattern is one
+worktree's exact branch name, including case, or its absolute path. A match on
+part of a branch name or path, or on several worktrees, opens the picker.
+Without a terminal on stdin the command deletes nothing, lists the candidates,
+and exits `1`, so repeating a removal cannot delete a similarly named worktree.
+`--dry-run` and `--force` follow the same rule. An empty pattern, such as an
+unset variable in `kwt remove "$branch"`, is refused; omit the argument to open
+the picker.
+
+With `-g`, `<repository>:<branch>` also counts as an exact name. An exact branch
+name still asks when it is part of another worktree's name or path; pass the
+absolute path to select one worktree unattended. Detached worktrees share the
+label `HEAD`, so select them by path.
+
 `--if-generation <id>` makes a single-worktree removal conditional on the
 `generation` value returned by `kwt list --json`. Kwt stores this random
 identity in the worktree's Git administrative directory and compares it while
@@ -1587,6 +1690,11 @@ owns the inner folder, or kwt cannot confirm its owner, the refusal points to
 already gone does not block removal.
 The CLI and TUI retain selection, output, fleet publication, and tmux-session
 cleanup; stale inventory alone never authorizes deletion.
+`-b` deletes the branch when Git considers it merged. It also deletes a branch
+that is still at the fetched `origin` commit where `kwt add -b` started it, even
+if your local default branch is behind. kwt records that commit in
+`branch.<name>.kwtbase` in the repository's Git configuration.
+`--force-delete-branch` skips these checks.
 When several worktrees are selected, kwt removes nested ones before the
 worktrees that contain them, attempts each one, and prints each failure as it
 happens. It exits `1` if any selected worktree was refused or not
@@ -1795,11 +1903,22 @@ kwt prune --merged
 is already absent reports `doctor_required` and points to `kwt doctor --fix`;
 expiration pruning no longer silently unregisters it. `--force` is available
 only for expiration policy and never bypasses the generation requirement.
+
+Each outcome names the branch checked out now, or `detached_commit` when there
+is none. A detached worktree is kept and reports `unreachable_commit`, even with
+`--force`, when its commit is not in any branch, remote-tracking branch, tag, or
+the latest stash, because removal could lose that work. Create a branch to keep
+the commit, or discard the worktree with `kwt remove`.
+
 Ignored build artifacts do not count as dirty for expiration policy and are
 removed with the worktree; use `--dry-run` to preview the decision. Kwt
 rechecks the complete expiration record before removal. If another command
 extends or clears the expiration after inspection, the worktree is preserved
 with `expiration_policy_changed`.
+
+Both policies keep a worktree with an initialized submodule and report
+`initialized_submodule`. `--expired --force` removes it, and so does confirming
+the removal of a merged worktree with local files.
 
 `--merged` inventories linked worktrees from configured projects, the global
 worktree directory, and finalized registry entries, then confirms GitHub
@@ -1851,6 +1970,30 @@ Git commands run against candidate worktrees without kwt's GitHub or fleet
 credentials in their environment, including during lock-scoped validation and
 removal. This prevents worktree-selected filters, hooks, or filesystem monitors
 from receiving those tokens.
+
+If a contributor deleted the fork, an imported worktree can still be pruned when
+the pull request number and head commit match its import record.
+
+An imported worktree that is on another branch reports `import_branch_mismatch`
+and names the branch to switch back to. A repository without a remote reports
+`no_remote`: it has no pull requests to check, so it does not affect the exit
+status.
+
+### Worktrees in use
+
+Before each removal, both policies run the same live-process check as
+[`kwt remove`](#kwt-remove). A worktree that a process uses as its working
+directory stays in place and reports `process_working_directory_live` with the
+process IDs. If kwt cannot inspect a process of the current user, the worktree
+reports `process_working_directory_indeterminate`. Neither `--force` nor
+confirming the prompt skips this check. `kwt remove --force` does.
+
+For a merged worktree with local files, kwt checks before it asks for
+confirmation and again before removal, so interactive, JSON, and dry runs report
+the same reason.
+
+On Linux, the systemd user manager, the system's SSH server, `ssh-agent`, and
+`gpg-agent` always hide their working directory. Neither command counts them.
 
 ### Merged worktree confirmation
 

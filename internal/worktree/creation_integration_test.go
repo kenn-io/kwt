@@ -1366,7 +1366,7 @@ func TestManagerCreateDefaultFetchAllowsHookToListWorktrees(t *testing.T) {
 	require.NoFileExists(t, failure, "the default-branch fetch must permit native hooks to list worktrees")
 	transactions, err := os.ReadFile(refs)
 	require.NoError(t, err, "the reference-transaction hook must run")
-	assert.Contains(t, string(transactions), "refs/kwt/origin/default", "the hook must run during the default-branch fetch")
+	assert.Contains(t, string(transactions), "refs/kwt/origin/fetch-", "the hook must run during the default-branch fetch")
 	listed, err := os.ReadFile(report)
 	require.NoError(t, err)
 	assert.Contains(t, string(listed), "listed")

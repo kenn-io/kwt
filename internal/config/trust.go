@@ -9,8 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gofrs/flock"
 	"go.kenn.io/kwt/internal/utils"
@@ -66,11 +69,11 @@ func LoadTrustStore(path string) (*TrustStore, error) {
 
 	var tf trustFile
 	if err := json.Unmarshal(data, &tf); err != nil {
-		fmt.Fprintf(os.Stderr, "kwt: ignoring malformed trust store %s: %v\n", path, err)
+		warnf("ignoring malformed trust store %s: %v", path, err)
 		return s, nil
 	}
 	if tf.Version != trustStoreVersion {
-		fmt.Fprintf(os.Stderr, "kwt: ignoring trust store %s with unknown version %d\n", path, tf.Version)
+		warnf("ignoring trust store %s with unknown version %d", path, tf.Version)
 		return s, nil
 	}
 
@@ -253,12 +256,19 @@ func (p *stdioPrompter) PromptTrustPreview(
 	fmt.Fprintf(&b, "  path: %s\n", sanitizeForTerminal(absPath))
 	fmt.Fprintf(&b, "  size: %d bytes\n\n", size)
 	b.WriteString("--- file contents ---\n")
-	b.WriteString(strings.TrimRight(preview, "\n"))
+	lines := writeNumberedLines(&b, strings.TrimRight(preview, "\n"))
 	if truncated {
-		fmt.Fprintf(&b, "\n... (truncated, showing first %d of %d bytes)", promptPreviewLimit, size)
+		fmt.Fprintf(&b, "... (truncated, showing first %d of %d bytes)\n", promptPreviewLimit, size)
 	}
-	b.WriteString("\n--------------------\n\n")
-	b.WriteString("Trust this file and load it? [y/N]: ")
+	b.WriteString("--------------------\n\n")
+	if truncated {
+		// A "y" here would trust settings that were never on screen.
+		fmt.Fprintf(&b, "This file is too long to review here, so kwt skips it.\nTo trust it, read the whole file, then run: kwt config trust --yes %s\n",
+			sanitizeForTerminal(utils.QuoteShellPath(absPath)))
+		_, err := io.WriteString(p.out, b.String())
+		return false, err
+	}
+	fmt.Fprintf(&b, "Trust this file (%d lines) and load it? [y/N]: ", lines)
 	if _, err := io.WriteString(p.out, b.String()); err != nil {
 		return false, fmt.Errorf("write prompt: %w", err)
 	}
@@ -269,6 +279,31 @@ func (p *stdioPrompter) PromptTrustPreview(
 	}
 	response = strings.ToLower(strings.TrimSpace(response))
 	return response == "y" || response == "yes", nil
+}
+
+// longSpaces is more than indentation or alignment needs.
+var longSpaces = regexp.MustCompile(`[ \t]{41,}`)
+
+// writeNumberedLines writes text with line numbers and returns the number of
+// lines. It folds long runs of blank lines and of spaces, which could otherwise
+// move the settings above them off the screen.
+func writeNumberedLines(b *strings.Builder, text string) int {
+	lines := strings.Split(text, "\n")
+	for i := 0; i < len(lines); i++ {
+		end := i
+		for end < len(lines) && strings.TrimSpace(lines[end]) == "" {
+			end++
+		}
+		if end-i > 3 {
+			fmt.Fprintf(b, "     | (lines %d to %d are blank)\n", i+1, end)
+			i = end - 1
+			continue
+		}
+		fmt.Fprintf(b, "%4d | %s\n", i+1, longSpaces.ReplaceAllStringFunc(lines[i], func(run string) string {
+			return fmt.Sprintf("(%d spaces)", len(run))
+		}))
+	}
+	return len(lines)
 }
 
 // PromptTrustRequirement renders a daemon-provided, already bounded and
@@ -284,11 +319,16 @@ func PromptTrustRequirement(requirement TrustRequiredError) (bool, error) {
 
 // sanitizeForTerminal replaces terminal control characters with a visible
 // `\xHH` escape so untrusted input cannot inject ANSI/OSC sequences, overwrite
-// output via carriage return, or otherwise forge the surrounding prompt. Tab
+// output via carriage return, or otherwise forge the surrounding prompt.
+// Invisible characters become `\uHHHH`, because some change the order in which
+// text is shown, so a setting could look like something else. Tab
 // and newline pass through unchanged since they are needed for normal layout.
 // C1 controls (U+0080–U+009F) are also escaped because modern terminals still
 // honor them when they arrive via UTF-8 (`0xC2 0x80`..`0xC2 0x9F`).
 func sanitizeForTerminal(s string) string {
+	// Escaped, the "\r" of a Windows line ending would make a blank line look
+	// like text, and long runs of them would not be folded.
+	s = strings.ReplaceAll(s, "\r\n", "\n")
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
@@ -297,6 +337,9 @@ func sanitizeForTerminal(s string) string {
 			b.WriteRune(r)
 		case r < 0x20 || (r >= 0x7f && r <= 0x9f):
 			fmt.Fprintf(&b, "\\x%02x", r)
+		case unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp):
+			// Without the quotes, this is Go's \u or \U escape.
+			b.WriteString(strings.Trim(strconv.QuoteRuneToASCII(r), "'"))
 		default:
 			b.WriteRune(r)
 		}

@@ -164,7 +164,7 @@ func TestWriteConfigNotesPreservesNoninteractiveWarning(t *testing.T) {
 	writeConfigNotes(&stderr, []kwt.Note{{
 		Code: "untrusted_config_skipped", Path: "/repo/.kwt.toml",
 	}}, false, false)
-	assert.Equal(t, "kwt: skipping untrusted local config /repo/.kwt.toml (non-interactive session)\n", stderr.String())
+	assert.Equal(t, "kwt: skipping untrusted config /repo/.kwt.toml; run kwt config trust there to use it\n", stderr.String())
 }
 
 func TestWriteConfigNotesWarnsWhenUnsafeLocalConfigIsSkipped(t *testing.T) {

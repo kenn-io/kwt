@@ -75,6 +75,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handlePing(w, r)
 		return
 	}
+	if path == provePath {
+		s.handleProve(w, r)
+		return
+	}
 	if strings.HasPrefix(path, "/api/v1/fleet/") {
 		if !s.authorized(r) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)

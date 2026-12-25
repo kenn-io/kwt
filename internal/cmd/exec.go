@@ -15,8 +15,10 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/status"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
@@ -83,7 +85,11 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 		}
 
 		if len(args) == 1 && args[0] == "--relative" {
-			return getWorktreeCompletions(cmd, nil, toComplete)
+			// This works only inside one repository.
+			return limitCompletion(cmd, func(ctx context.Context) []string {
+				completions, _ := repositoryCompletions(ctx, toComplete, true)
+				return completions
+			})
 		}
 		if len(args) == 0 || (len(args) == 1 && !strings.HasPrefix(args[0], "-")) {
 			return getWorktreeCompletions(cmd, args, toComplete)
@@ -278,7 +284,7 @@ func runExec(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	err = executeInWorktree(commandContext(cmd), target, parsedArgs)
+	err = executeInWorktree(commandContext(cmd), target, parsedArgs, credentials.ProtectedNames(cfg))
 	if parsedArgs.stay {
 		// The interrupt ended the command, not the shell opened after it.
 		return silenceChildFailure(cmd, err)
@@ -379,6 +385,9 @@ func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern s
 // execDirectory returns where a command for target starts. With relative, that
 // is the caller's subdirectory mapped into target.
 func execDirectory(ctx context.Context, target *models.Worktree, relative bool) (string, error) {
+	if err := status.CheckWorktreeRoot(ctx, target.Path); errors.Is(err, status.ErrWorktreeMissing) {
+		return "", fmt.Errorf("cannot run in %s: %w", target.Path, err)
+	}
 	if !relative {
 		// Git reports forward slashes on Windows, and this also becomes PWD.
 		return filepath.FromSlash(target.Path), nil
@@ -471,14 +480,14 @@ func runChild(child *exec.Cmd, signals <-chan os.Signal) error {
 	}
 }
 
-func executeInWorktree(ctx context.Context, target *models.Worktree, args *execArgs) error {
+func executeInWorktree(ctx context.Context, target *models.Worktree, args *execArgs, protectedNames []string) error {
 	dir, err := execDirectory(ctx, target, args.relative)
 	if err != nil {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 	cmd.Dir = dir
-	cmd.Env = git.WithoutRepositoryBindings(os.Environ())
+	cmd.Env = checkoutEnvironment(protectedNames)
 	cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
@@ -495,7 +504,7 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 		if dirErr != nil {
 			return errors.Join(err, dirErr)
 		}
-		shell := shellCommand(ctx, dir)
+		shell := shellCommand(ctx, dir, protectedNames)
 		shell.Env = updateEnvVar(shell.Env, "PWD", dir)
 		// Run the shell regardless of the original command's exit status
 		_ = shell.Run()

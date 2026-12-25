@@ -177,6 +177,11 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		if len(addTakes) != 0 && !addBranch {
 			return fmt.Errorf("--take requires -b")
 		}
+		if len(addTakes) != 0 {
+			if err := rejectUnreviewedTake(commandContext, ctx.Git); err != nil {
+				return err
+			}
+		}
 
 		var branch string
 		var path string
@@ -326,6 +331,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			created, mutationErr := ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{
 				Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
 				RequireGeneration: addExpires != "" || launch,
+				Notice:            func(message string) { fmt.Fprintf(os.Stderr, "[kwt] %s\n", message) },
 			})
 			worktreePath, worktreeGeneration = created.Path, created.IdentityValue
 			if mutationErr != nil {

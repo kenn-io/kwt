@@ -1,18 +1,96 @@
-# kwt
+<p align="center">
+  <img src="https://kwt.sh/favicon.svg" width="160" height="160" alt="kwt logo">
+</p>
 
-`kwt` is a workspace engine for local and remote coding agents.
+<h1 align="center">kwt</h1>
 
-Shipped as a single Go binary with an on-demand local daemon, `kwt` manages the
-stateful plumbing behind parallel AI-assisted development: isolated Git
-worktrees and plain directory workspaces, tmux, Herdr Core and Rex sessions, live
-coding-agent status and reboot-safe conversation recovery (Claude Code, Codex,
-and Antigravity CLI), inert pull-request checkouts, reviewed OpenSSH connection
-leases, and multi-machine fleet visibility. Use the built-in terminal dashboard
-and JSON CLI directly, or embed its Go packages and daemon in front ends and
-tools.
+<p align="center">
+  <a href="https://github.com/kenn-io/kwt/blob/main/go.mod"><img src="https://img.shields.io/github/go-mod/go-version/kenn-io/kwt" alt="Go version"></a>
+  <a href="https://github.com/kenn-io/kwt/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-yellow.svg" alt="License: Apache-2.0"></a>
+  <a href="https://kwt.sh"><img src="https://img.shields.io/badge/Docs-kwt.sh-blue" alt="Docs"></a>
+  <a href="https://discord.gg/fDnmxB8Wkq"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
+</p>
 
-Website and documentation: [kwt.sh](https://kwt.sh) and
-[kwt.sh/docs](https://kwt.sh/docs/).
+<p align="center">
+  <a href="https://kwt.sh/docs/">Documentation</a> ·
+  <a href="https://kwt.sh/docs/get-started/install/">Setup Guide</a> ·
+  <a href="https://kwt.sh/docs/get-started/quickstart/#work-interactively">Interactive TUI</a>
+</p>
+
+**A workspace engine for local and remote coding agents.**
+
+kwt gives each coding agent its own Git worktree or plain directory, with a
+terminal session to run in. It ships as a single Go binary with an on-demand
+local daemon that coordinates worktree inventory, locks, repository trust, and
+SSH connections. Use the built-in terminal dashboard and JSON CLI directly, or
+embed its Go packages and daemon in front ends and tools.
+
+<p align="center">
+  <img src="https://kwt.sh/assets/dashboard.svg" alt="The kwt dashboard listing six worktrees across two repositories, with columns for repo, branch, changes, heads, activity, and workspace.">
+</p>
+
+## What you can do
+
+- **Run agents side by side.** Give each branch an isolated Git worktree, or
+  register a plain folder as a
+  [directory workspace](docs/workflows/directory-workspaces.md).
+- **Choose your terminal backend.** Open workspaces in tmux or
+  [Herdr Core](docs/workflows/agent-workspaces.md#choose-herdr-core), and manage
+  [Rex sessions](docs/reference/cli.md#kwt-rex) locally or on another host.
+- **See what each agent is doing.** Hooks for Claude Code, Codex, and
+  Antigravity CLI record live [agent status](docs/workflows/agent-workspaces.md#track-agent-status-with-hooks).
+- **Recover after a reboot.** Bring back tmux windows, pane layouts, and Claude
+  Code, Codex, and Antigravity CLI conversations with
+  [`kwt session`](docs/reference/cli.md#kwt-session).
+- **Review pull requests safely.** Import a PR into a checkout where setup and
+  agent commands stay off until you choose to run them. See
+  [pull-request automation](docs/reference/pull-requests.md).
+- **Work across machines.** Reuse reviewed
+  [OpenSSH connections](docs/reference/cli.md#ssh-connection-leases) and opt in to
+  [multi-machine sync](docs/multi-machine-sync.md) to see worktrees on every
+  host.
+- **Script it or embed it.** Drive the same lifecycle through JSON commands, or
+  [build on the Go packages and daemon](docs/integrations/embedding.md).
+
+## Install
+
+On macOS and Linux, install with Homebrew:
+
+```sh
+brew install kenn-io/tap/kwt
+```
+
+Or install v0.11.0 with Go:
+
+```sh
+go install go.kenn.io/kwt/cmd/kwt@v0.11.0
+```
+
+Or install from [PyPI](https://pypi.org/project/kwt/):
+
+```sh
+uv tool install kwt   # or: pip install kwt
+```
+
+Prebuilt macOS, Linux, and Windows archives with checksums are on
+[GitHub Releases](https://github.com/kenn-io/kwt/releases). See the
+[installation guide](docs/get-started/install.md) for archive, source-build,
+and shell-completion instructions.
+
+Requirements:
+
+- macOS 13 or newer, Linux, or Windows.
+- Git 2.20 or newer. `kwt doctor`, `kwt land`, and `kwt prune` require Git 2.31 or newer.
+  Checking out an existing branch with `kwt add`, `kwt pr import`, and
+  `kwt exec --temp` require Git 2.42.0 or newer on macOS and Linux, or Git for
+  Windows 2.53.0.windows.3 or newer.
+- Herdr Core (`hc`) for the optional [Core workspace backend](docs/workflows/agent-workspaces.md#choose-herdr-core)
+  and `kwt herdr` terminal commands.
+- tmux 2.6 or newer for the default workspace backend and `kwt tmux`; tmux 3.0 or newer for
+  `kwt open --pane`, `destroy-unattached` handling, and `kwt session`
+  conversation saving; tmux 3.2 or newer for `KWT_TMUX_CLIENT_FEATURES` (3.4 or
+  newer for hyperlinks). Worktree commands work without tmux.
+- Go 1.27.5 or newer when installing or building from source.
 
 ## Work interactively
 
@@ -102,46 +180,6 @@ optional loopback hub (exposed over private HTTPS) so the dashboard tracks
 branches and dirty state across machines. See
 [multi-machine sync](docs/multi-machine-sync.md) and the
 [CLI reference](docs/reference/cli.md#ssh-route-resolution).
-
-## Install
-
-On macOS and Linux, install with Homebrew:
-
-```sh
-brew install kenn-io/tap/kwt
-```
-
-Or install v0.11.0 with Go:
-
-```sh
-go install go.kenn.io/kwt/cmd/kwt@v0.11.0
-```
-
-Or install from [PyPI](https://pypi.org/project/kwt/):
-
-```sh
-uv tool install kwt   # or: pip install kwt
-```
-
-Prebuilt macOS, Linux, and Windows archives with checksums are on
-[GitHub Releases](https://github.com/kenn-io/kwt/releases). See the
-[installation guide](docs/get-started/install.md) for archive, source-build,
-and shell-completion instructions.
-
-Requirements:
-
-- macOS 13 or newer, Linux, or Windows.
-- Git 2.20 or newer. `kwt doctor`, `kwt land`, and `kwt prune` require Git 2.31 or newer.
-  Checking out an existing branch with `kwt add`, `kwt pr import`, and
-  `kwt exec --temp` require Git 2.42.0 or newer on macOS and Linux, or Git for
-  Windows 2.53.0.windows.3 or newer.
-- Herdr Core (`hc`) for the optional [Core workspace backend](docs/workflows/agent-workspaces.md#choose-herdr-core)
-  and `kwt herdr` terminal commands.
-- tmux 2.6 or newer for the default workspace backend and `kwt tmux`; tmux 3.0 or newer for
-  `kwt open --pane`, `destroy-unattached` handling, and `kwt session`
-  conversation saving; tmux 3.2 or newer for `KWT_TMUX_CLIENT_FEATURES` (3.4 or
-  newer for hyperlinks). Worktree commands work without tmux.
-- Go 1.27.5 or newer when installing or building from source.
 
 ## Safety boundaries
 

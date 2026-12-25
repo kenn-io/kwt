@@ -33,12 +33,17 @@ workflow.
 
 ## Inspect current state
 
-Use `kwt status` for a cross-project summary of branch, dirty files, ahead and
-behind counts, recent activity, and optional multi-machine state:
+Use `kwt status` for a summary of the current repository's worktrees: branch,
+uncommitted changes, commits ahead or behind upstream, and recent activity. Add
+`--global` to cover the worktrees of every repository under `worktree.basedir`:
 
 ```sh
 kwt status
+kwt status --global
 ```
+
+`--global` leaves out checkouts elsewhere, such as a project's main checkout in
+another directory. Run `kwt status` inside that project to see them.
 
 Use `kwt changes` to list the exact changed files in one registered worktree:
 
@@ -91,6 +96,21 @@ Use `--json` for a versioned report or
 `--quiet` when a script only checks the exit status. Doctor requires Git 2.31
 or newer.
 
+## Set an expiration
+
+Give a trial worktree an expiration when you create it, then change it if the
+trial turns into real work:
+
+```sh
+kwt add -b trial --expires 7d
+kwt expire trial 30d
+kwt expire trial never
+```
+
+`kwt expire` takes an exact branch or an absolute path. `kwt list --json` shows
+the date as `expires_at`. An expired worktree stays until you run
+`kwt prune --expired`.
+
 ## Remove merged or expired worktrees
 
 `kwt prune` requires an explicit policy and Git 2.31 or newer. Preview every
@@ -110,7 +130,9 @@ kwt prune --merged
 
 Expiration pruning targets live worktrees whose configured expiration time has
 passed. `--force` allows removing a dirty expired worktree while still
-enforcing kwt's generation checks.
+enforcing kwt's generation checks. A detached worktree whose commit is in no
+branch, tag, or stash is kept, even with `--force`; create a branch for the
+commit first.
 
 Merged pruning requires a confirmed merged GitHub pull request whose head SHA
 matches the worktree's `HEAD`, and it preserves the local branch. In an
@@ -119,12 +141,15 @@ worktree that still contains local files. JSON and unattended runs report
 `confirmation_required` and skip removal. Merged pruning has no `--force`
 flag.
 
+Both policies skip a worktree that a running process, such as an agent, uses as
+its working directory. `--force` and confirming the prompt do not change that.
+
 Bare `kwt prune` exits with a usage error; use `kwt doctor --fix` for
 structural metadata cleanup.
 
 ## Remove one worktree directly
 
-Preview pattern matching before deleting anything:
+Preview the target before deleting anything:
 
 ```sh
 kwt remove --dry-run feature/old
@@ -136,6 +161,9 @@ Remove the worktree alone, or remove its local branch too:
 kwt remove feature/old
 kwt remove -b feature/old
 ```
+
+Part of a branch name or path opens the picker. Without a terminal, kwt lists
+the candidates and deletes nothing.
 
 Direct removal refuses dirty worktrees and checkouts used as the working
 directory of a live process, listing the blocking PIDs. `--force` overrides
