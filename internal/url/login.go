@@ -41,11 +41,11 @@ func WithoutLogin(remote string) string {
 }
 
 // withoutShortFormLogin hides the secret in user:secret@host/path. Git reads
-// the first colon as the end of the host, so what follows is a path, and a
-// folder name that starts with @ is an ordinary one.
+// the first colon as the end of the host, so what follows is a path. After
+// user@host: an @ belongs to a folder name, as in git@host:alice@example.com/repo.
 func withoutShortFormLogin(remote string) string {
-	_, path, _, ok := splitSCPLikeURL(remote)
-	if !ok {
+	_, path, user, ok := splitSCPLikeURL(remote)
+	if !ok || user != "" {
 		return remote
 	}
 	first, _, _ := strings.Cut(path, "/")
