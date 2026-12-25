@@ -13,6 +13,8 @@ import (
 	"go.kenn.io/kit/fslink"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
+
+	"go.kenn.io/kwt/internal/utils"
 )
 
 // WarmRequest describes an application-selected spare and its existing marker
@@ -36,9 +38,8 @@ func (req WarmRequest) validate() error {
 // PrepareWarm takes the pool lock before the repository lock. Materialization
 // holds only the pool lock so foreground operations can continue during reset;
 // the spare's native Git lock keeps removal and replacement away until it is ready.
-// No claim takes a spare whose files changed, so one that still carries spare
-// evidence loses those changes and is prepared again. It keeps its HEAD, and
-// repositories inside it make preparation fail instead.
+// It keeps a ready spare whose files changed, because the marker does not prove
+// that nobody works there, and returns an error since no claim can use it.
 func (r *Repository) PrepareWarm(ctx context.Context, req WarmRequest) error {
 	if err := req.validate(); err != nil {
 		return err
@@ -49,7 +50,7 @@ func (r *Repository) PrepareWarm(ctx context.Context, req WarmRequest) error {
 	}
 	return r.coordinator.withFileLock(ctx, pool, func() error {
 		var metadata string
-		fill, locked, reused := false, false, false
+		fill, locked := false, false
 		err := r.WithLock(ctx, func(s *Scope) error {
 			if err := s.rejectCreation(); err != nil {
 				return err
@@ -59,25 +60,19 @@ func (r *Repository) PrepareWarm(ctx context.Context, req WarmRequest) error {
 				if err != nil {
 					return err
 				}
-				switch state {
-				case "preparing":
-				case "ready":
-					if changed, err := r.spareChanged(ctx, req.Path); err != nil || !changed {
-						return err
-					}
-				default:
+				if state == "ready" {
+					return s.checkReadySpare(ctx, req.Path)
+				}
+				if state != "preparing" {
 					return nil
 				}
-				metadata, reused = dir, true
+				metadata = dir
 				// Another owner's lock means its work may still be using the index.
 				if locked, err = spareLocked(dir, req); err != nil {
 					return err
 				}
-				// Only an interrupted preparation is known to have left its own.
-				if state == "preparing" {
-					if err := os.Remove(filepath.Join(dir, "index.lock")); err != nil && !errors.Is(err, os.ErrNotExist) {
-						return err
-					}
+				if err := os.Remove(filepath.Join(dir, "index.lock")); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
 				}
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return err
@@ -139,17 +134,6 @@ func (r *Repository) PrepareWarm(ctx context.Context, req WarmRequest) error {
 		if _, err = r.run(ctx, req.Path, "-c", "submodule.recurse=false", "reset", "--hard", "HEAD"); err != nil {
 			return err
 		}
-		if reused {
-			// A single -f leaves other repositories alone.
-			if _, err = r.run(ctx, req.Path, "clean", "-fdx"); err != nil {
-				return err
-			}
-			if changed, err := r.spareChanged(ctx, req.Path); err != nil {
-				return err
-			} else if changed {
-				return fmt.Errorf("warm checkout still has changed or untracked files after cleanup: %s", req.Path)
-			}
-		}
 		return r.WithLock(ctx, func(s *Scope) error {
 			state, current, err := s.warmState(ctx, req)
 			if err != nil {
@@ -171,10 +155,26 @@ func (r *Repository) PrepareWarm(ctx context.Context, req WarmRequest) error {
 	})
 }
 
-// spareChanged reports files that make a spare unusable, ignored ones included.
-func (r *Repository) spareChanged(ctx context.Context, path string) (bool, error) {
-	out, err := r.run(ctx, path, "status", "--porcelain", "--untracked-files=all", "--ignored")
-	return strings.TrimSpace(string(out)) != "", err
+// spareChanges lists what keeps a spare from being claimed, ignored files
+// included, as Git's short status lines.
+func (s *Scope) spareChanges(ctx context.Context, path string) ([]string, error) {
+	out, err := s.repo.run(ctx, path, "status", "--porcelain", "--untracked-files=all", "--ignored")
+	return strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' }), err
+}
+
+func (s *Scope) checkReadySpare(ctx context.Context, path string) error {
+	changes, err := s.spareChanges(ctx, path)
+	if err != nil || len(changes) == 0 {
+		return err
+	}
+	const limit = 3
+	shown := strings.Join(changes[:min(limit, len(changes))], ", ")
+	if extra := len(changes) - limit; extra > 0 {
+		shown += fmt.Sprintf(" and %d more", extra)
+	}
+	return &ConditionError{Reason: ReasonDirty, Path: path, message: fmt.Sprintf(
+		"prepared worktree %s cannot be used because its files changed: %s; undo the changes, or remove it with: git -C %s worktree remove --force %s",
+		path, shown, utils.QuoteShellPath(s.repo.path), utils.QuoteShellPath(path))}
 }
 
 func (s *Scope) warmState(ctx context.Context, req WarmRequest) (string, string, error) {
@@ -336,7 +336,8 @@ func (s *Scope) ClaimWarm(ctx context.Context, req WarmClaimRequest) (CreateResu
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return CreateResult{}, false, err
 	}
-	if changed, err := s.repo.spareChanged(ctx, req.Warm.Path); err != nil || changed {
+	changes, err := s.spareChanges(ctx, req.Warm.Path)
+	if err != nil || len(changes) > 0 {
 		return CreateResult{}, false, err
 	}
 	if opts.Mode != managed.CheckoutNewBranch {

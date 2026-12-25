@@ -93,7 +93,7 @@ func TestWarmPreparationAndClaimLockOrder(t *testing.T) {
 	require.NoDirExists(t, result.Path)
 }
 
-func TestWarmClaimUsesLatestRevisionAndPreparationReplacesChangedSpare(t *testing.T) {
+func TestWarmClaimUsesLatestRevisionAndPreservesChangedSpare(t *testing.T) {
 	t.Parallel()
 	root, _ := fixture(t)
 	repo := openHookless(t, root, kwtPolicy())
@@ -107,20 +107,11 @@ func TestWarmClaimUsesLatestRevisionAndPreparationReplacesChangedSpare(t *testin
 	_, claimed, err := repo.ClaimWarm(t.Context(), claim)
 	require.NoError(t, err)
 	require.False(t, claimed)
-	// With a branch it is no longer a spare, so its files are not kwt's to delete.
-	git(t, req.Path, "checkout", "-b", "taken")
-	require.NoError(t, repo.PrepareWarm(t.Context(), req))
+	require.ErrorContains(t, repo.PrepareWarm(t.Context(), req), "notes")
 	data, err := os.ReadFile(notes)
 	require.NoError(t, err)
 	require.Equal(t, "user work", string(data))
-	git(t, req.Path, "checkout", "--detach")
-	nested := filepath.Join(req.Path, "nested")
-	git(t, root, "init", nested)
-	require.Error(t, repo.PrepareWarm(t.Context(), req))
-	require.DirExists(t, filepath.Join(nested, ".git"))
-	require.NoError(t, os.RemoveAll(nested))
-	require.NoError(t, repo.PrepareWarm(t.Context(), req))
-	require.NoFileExists(t, notes)
+	require.NoError(t, os.Remove(notes))
 	result, claimed, err := repo.ClaimWarm(t.Context(), claim)
 	require.NoError(t, err)
 	require.True(t, claimed)
