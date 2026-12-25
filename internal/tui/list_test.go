@@ -484,3 +484,10 @@ func TestCoreWorkspaceStateUsesExistingColumn(t *testing.T) {
 	row.SessionLive = false
 	assert.Equal(t, "core off", formatWorkspace(row))
 }
+
+func TestDashboardShowsInvisibleCharactersInNames(t *testing.T) {
+	row := Row{Entry: &discovery.GlobalWorktreeEntry{Branch: "topic\u202egnp", Path: "/w/topic"}}
+	values := dashboardCellValues(row, time.Now())
+	assert.Equal(t, `topic\u202egnp`, values[dashboardColumnBranch])
+	assert.NotContains(t, rowLabel(row), "\u202e")
+}

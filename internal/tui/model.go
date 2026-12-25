@@ -17,6 +17,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"go.kenn.io/kwt/internal/url"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
@@ -308,7 +309,7 @@ func (m Model) View() tea.View {
 		b.WriteString(m.renderFooter())
 	}
 
-	view := tea.NewView(b.String())
+	view := tea.NewView(utils.PrintableFrame(b.String()))
 	view.AltScreen = true
 	return view
 }
@@ -1734,7 +1735,7 @@ func (m Model) startNewBranch() (Model, tea.Cmd) {
 	}
 	m.inputMode = inputNewBranch
 	m.branchRow = row
-	m.input.Prompt = fmt.Sprintf("new branch in %s: ", rowRepoName(row))
+	m.input.Prompt = fmt.Sprintf("new branch in %s: ", utils.Printable(rowRepoName(row)))
 	m.input.SetValue("")
 	return m, m.input.Focus()
 }
@@ -1843,7 +1844,7 @@ func (m Model) startDelete() (Model, tea.Cmd) {
 		m.confirm = confirmState{
 			kind: confirmUnregister,
 			row:  row,
-			text: fmt.Sprintf("unregister workspace %s? (directory is kept) [y/N]", row.Workspace.Name),
+			text: fmt.Sprintf("unregister workspace %s? (directory is kept) [y/N]", utils.Printable(row.Workspace.Name)),
 		}
 		return m, nil
 	}
@@ -2366,7 +2367,7 @@ func (m Model) renderHeader() string {
 func (m Model) renderRows() string {
 	rows := m.filteredRows()
 	if len(m.rows) == 0 && !m.fetching {
-		return fmt.Sprintf("no worktrees under %s — create one with kwt add", m.baseDir)
+		return fmt.Sprintf("no worktrees under %s — create one with kwt add", utils.Printable(m.baseDir))
 	}
 	if len(rows) == 0 {
 		return "no matching worktrees"
@@ -2450,7 +2451,7 @@ func (m Model) renderWarnings() string {
 		return ""
 	}
 	const maxLines = 3
-	lines := strings.Split(m.wrap("warning: "+strings.Join(m.warnings, "; ")), "\n")
+	lines := strings.Split(m.wrap("warning: "+utils.PrintableText(strings.Join(m.warnings, "; "))), "\n")
 	if len(lines) > maxLines {
 		lines = lines[:maxLines]
 		lines[maxLines-1] = truncateWithEllipsis(lines[maxLines-1]+"...", m.width)
@@ -2490,12 +2491,12 @@ func (m Model) renderStatusLine() string {
 // first error that is too long is cut, because part of it is better than none.
 func (m Model) renderErrors(room int) string {
 	if m.height <= 0 {
-		return m.wrap(m.theme.error.Render(m.err.Error()))
+		return m.wrap(m.theme.error.Render(utils.PrintableText(m.err.Error())))
 	}
 	errs := errorList(m.err)
 	var lines []string
 	for i, err := range errs {
-		next := strings.Split(m.wrap(err.Error()), "\n")
+		next := strings.Split(m.wrap(utils.PrintableText(err.Error())), "\n")
 		left := len(errs) - i
 		fit := max(room, 1) - len(lines)
 		if left > 1 {
@@ -2552,13 +2553,13 @@ func (m Model) statusText() string {
 	projectDiagnostic := m.projectFresh[projectFreshnessKey(project)].Diagnostic
 	switch {
 	case projectDiagnostic != nil:
-		return m.theme.warning.Render(projectRefreshErrorMessage(projectDiagnostic))
+		return m.theme.warning.Render(utils.PrintableText(projectRefreshErrorMessage(projectDiagnostic)))
 	case m.globalFresh.Diagnostic != nil:
-		return m.theme.warning.Render(m.globalFreshnessDiagnostic())
+		return m.theme.warning.Render(utils.PrintableText(m.globalFreshnessDiagnostic()))
 	case m.inventoryMessage != "":
-		return m.theme.warning.Render(m.inventoryMessage)
+		return m.theme.warning.Render(utils.PrintableText(m.inventoryMessage))
 	case m.message != "":
-		return m.theme.success.Render(m.message)
+		return m.theme.success.Render(utils.PrintableText(m.message))
 	default:
 		return m.renderSelectionDetails()
 	}
@@ -2588,7 +2589,7 @@ func (m Model) renderSelectionDetails() string {
 	if row.Entry == nil && row.Fleet != nil {
 		location := "remote"
 		if row.Fleet.MaterializeHost != "" {
-			location = "remote on " + row.Fleet.MaterializeHost
+			location = "remote on " + utils.Printable(row.Fleet.MaterializeHost)
 		}
 		detail := location
 		if row.Fleet.RemotePath != "" {
@@ -2598,7 +2599,7 @@ func (m Model) renderSelectionDetails() string {
 			detail += "\npress s to sync (branch must be pushed/fetched here)"
 		}
 		if row.Fleet.RemoteAhead > 0 {
-			upstream := strings.TrimSpace(row.Fleet.RemoteUpstream)
+			upstream := utils.Printable(strings.TrimSpace(row.Fleet.RemoteUpstream))
 			if upstream == "" {
 				upstream = "upstream"
 			}
@@ -2738,10 +2739,10 @@ func (m Model) projectPerspectiveLabel() string {
 	}
 	for _, option := range m.projectSwitchOptionsForQuery("") {
 		if option.key == m.projectPerspective {
-			return option.display
+			return utils.Printable(option.display)
 		}
 	}
-	return m.projectPerspective
+	return utils.Printable(m.projectPerspective)
 }
 
 func (m Model) projectSwitchOptionRows() []projectSwitchOption {
@@ -2890,7 +2891,7 @@ func (m Model) renderProjectSwitchView() string {
 func (m Model) renderExistingBranchView() string {
 	var b strings.Builder
 	b.WriteString("Add existing branch")
-	if name := rowRepoName(m.branchRow); name != "" {
+	if name := utils.Printable(rowRepoName(m.branchRow)); name != "" {
 		b.WriteString(" in ")
 		b.WriteString(name)
 	}
@@ -2942,7 +2943,7 @@ func (m Model) renderExistingBranchView() string {
 			if index == selected {
 				cursor = "▸"
 			}
-			label := branchDisplayLabel(branch)
+			label := utils.Printable(branchDisplayLabel(branch))
 			location := "local"
 			if branch.IsRemote {
 				location = "remote"
@@ -3025,7 +3026,7 @@ func projectSwitchDisplayName(option projectSwitchOption) string {
 	if option.key == "" {
 		return "All"
 	}
-	return option.display
+	return utils.Printable(option.display)
 }
 
 func indexProjectSwitchOption(options []projectSwitchOption, targetKey string) int {

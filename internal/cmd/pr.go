@@ -1818,7 +1818,7 @@ func writePRError(cmd *cobra.Command, err error) error {
 	cmd.Root().SilenceUsage = true
 	cmd.Root().SilenceErrors = true
 	_ = writePRJSON(cmd, pullrequest.ErrorEnvelope{Error: typed})
-	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "kwt pr: %s: %s\n", typed.Code, typed.Message)
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "kwt pr: %s: %s\n", typed.Code, utils.PrintableText(typed.Message))
 	return &prCommandError{err: typed}
 }
 

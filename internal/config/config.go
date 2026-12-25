@@ -399,13 +399,13 @@ func warnf(format string, args ...any) {
 	if out == nil {
 		out = os.Stderr
 	}
-	_, _ = fmt.Fprintf(out, "kwt: "+format+"\n", args...)
+	_, _ = fmt.Fprintf(out, "kwt: %s\n", utils.PrintableText(fmt.Sprintf(format, args...)))
 }
 
 // UntrustedConfigNotice says that kwt skipped the config at path and how to
 // make it apply.
 func UntrustedConfigNotice(path string) string {
-	return fmt.Sprintf("skipping untrusted config %s; run kwt config trust there to use it", path)
+	return fmt.Sprintf("skipping untrusted config %s; run kwt config trust there to use it", utils.Printable(path))
 }
 
 // LoadRepoLayoutDefault reads <repoRoot>/.kwt.toml (trust-gated, in isolation)

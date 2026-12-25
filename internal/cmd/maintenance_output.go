@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/maintenance"
+	"go.kenn.io/kwt/internal/utils"
 	"golang.org/x/term"
 )
 
@@ -86,6 +87,6 @@ func writeMaintenanceError(
 			},
 		})
 	}
-	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "kwt %s: %s: %s\n", command, code, message)
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "kwt %s: %s: %s\n", command, code, utils.PrintableText(message))
 	return &maintenanceCommandError{code: exitCode, err: fmt.Errorf("%s", message)}
 }

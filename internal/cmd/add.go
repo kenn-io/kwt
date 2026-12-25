@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/url"
+	"go.kenn.io/kwt/internal/utils"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
@@ -331,7 +332,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			created, mutationErr := ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{
 				Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
 				RequireGeneration: addExpires != "" || launch,
-				Notice:            func(message string) { fmt.Fprintf(os.Stderr, "[kwt] %s\n", message) },
+				Notice:            func(message string) { fmt.Fprintf(os.Stderr, "[kwt] %s\n", utils.PrintableText(message)) },
 			})
 			worktreePath, worktreeGeneration = created.Path, created.IdentityValue
 			if mutationErr != nil {
@@ -483,7 +484,7 @@ func resolveRemoteBranchSource(
 
 // printAddResult reports a successful worktree creation.
 func printAddResult(w io.Writer, branch string, expiresAt *time.Time) {
-	_, _ = fmt.Fprintf(w, "Created worktree for branch '%s'\n", branch)
+	_, _ = fmt.Fprintf(w, "Created worktree for branch '%s'\n", utils.Printable(branch))
 	if expiresAt != nil {
 		_, _ = fmt.Fprintf(w, "Worktree expires at %s\n", expiresAt.Format(time.RFC3339))
 	}

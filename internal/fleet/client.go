@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -344,5 +345,5 @@ func writeFleetWarning(warn io.Writer, err error) {
 	if warn == nil || err == nil {
 		return
 	}
-	_, _ = fmt.Fprintf(warn, "warning: sync publish failed: %v\n", err)
+	_, _ = fmt.Fprintf(warn, "warning: sync publish failed: %s\n", utils.PrintableText(err.Error()))
 }

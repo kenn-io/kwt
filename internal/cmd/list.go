@@ -9,6 +9,7 @@ import (
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/registry"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
@@ -103,7 +104,7 @@ func runList(cmd *cobra.Command, args []string) error {
 	}
 	if listJSON {
 		if err := addWorktreeExpirations(worktrees); err != nil {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "kwt list: expirations are missing: %v\n", err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "kwt list: expirations are missing: %s\n", utils.PrintableText(err.Error()))
 		}
 		return ctx.Printer.PrintWorktreesJSON(worktrees)
 	}

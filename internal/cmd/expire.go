@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/url"
+	"go.kenn.io/kwt/internal/utils"
 	shared "go.kenn.io/kwt/worktree"
 )
 
@@ -91,9 +92,9 @@ func runExpire(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if expiresAt == nil {
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s does not expire\n", selected.Path)
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s does not expire\n", utils.Printable(selected.Path))
 	} else {
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s expires at %s\n", selected.Path, expiresAt.Format(time.RFC3339))
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s expires at %s\n", utils.Printable(selected.Path), expiresAt.Format(time.RFC3339))
 	}
 	return err
 }

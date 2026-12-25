@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/herdrcore"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 type herdrClient interface {
@@ -105,10 +106,10 @@ replacement shell. On a launch error, inspect list --all before retrying.`,
 				}, nil)
 			}
 			if attach {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created Core terminal: %s (%s)\nWorking directory: %s\n", terminal.Address, id, directory)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created Core terminal: %s (%s)\nWorking directory: %s\n", terminal.Address, utils.Printable(id), utils.Printable(directory))
 				return client.Attach(commandContext(cmd), terminal.Address)
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created Core terminal: %s\nWorking directory: %s\n", id, directory)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created Core terminal: %s\nWorking directory: %s\n", utils.Printable(id), utils.Printable(directory))
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Attach with 'kwt herdr attach %s' (Ctrl+\\ detaches).\n", terminal.Address)
 			return nil
 		}),
@@ -141,7 +142,7 @@ func writeHerdrResult(cmd *cobra.Command, result any, mutationErr error) error {
 		if errors.Is(err, syscall.EPIPE) {
 			// Stderr may share the closed pipe, so print before restoring SIGPIPE.
 			if !cmd.SilenceErrors && !cmd.Root().SilenceErrors {
-				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Error:", resultErr)
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Error:", utils.PrintableText(resultErr.Error()))
 			}
 			cmd.Root().SilenceErrors = true
 		}
@@ -189,7 +190,11 @@ func newHerdrListCommand(client herdrClient) *cobra.Command {
 					return err
 				}
 				for _, terminal := range terminals {
-					if _, err := fmt.Fprintln(writer, strings.Join(herdrTerminalColumns(terminal, agentStatus), "\t")); err != nil {
+					columns := herdrTerminalColumns(terminal, agentStatus)
+					for i := range columns {
+						columns[i] = utils.Printable(columns[i])
+					}
+					if _, err := fmt.Fprintln(writer, strings.Join(columns, "\t")); err != nil {
 						return err
 					}
 				}
@@ -329,7 +334,7 @@ func newHerdrKillCommand(client herdrClient) *cobra.Command {
 			if !confirmed && len(terminals) > 0 {
 				_, _ = fmt.Fprintln(out, "Stop and remove these Core terminals?")
 				for _, terminal := range terminals {
-					_, _ = fmt.Fprintf(out, "  %s %s\n", terminal.Address, terminal.Identifier())
+					_, _ = fmt.Fprintf(out, "  %s %s\n", terminal.Address, utils.Printable(terminal.Identifier()))
 				}
 				_, _ = fmt.Fprint(out, "Continue? (y/N): ")
 				var response string

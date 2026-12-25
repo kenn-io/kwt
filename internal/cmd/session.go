@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	kwttmux "go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/tmuxrestore"
+	"go.kenn.io/kwt/internal/utils"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -204,7 +205,7 @@ func saveSessions(cmd *cobra.Command, store tmuxrestore.Store, executable string
 		Home:       userHomeDir(),
 	}, sockets)
 	for _, err := range errs {
-		fmt.Fprintln(cmd.ErrOrStderr(), "warning:", err)
+		fmt.Fprintln(cmd.ErrOrStderr(), "warning:", utils.PrintableText(err.Error()))
 	}
 	return listed, nil
 }
@@ -242,7 +243,7 @@ func runSessionSnapshot(cmd *cobra.Command, _ []string) error {
 		if entry.Panes == 1 {
 			panes = "pane"
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "%s  %s  %d %s%s\n", entry.ID, entry.Session, entry.Panes, panes, note)
+		fmt.Fprintf(cmd.OutOrStdout(), "%s  %s  %d %s%s\n", entry.ID, utils.Printable(entry.Session), entry.Panes, panes, note)
 	}
 	return nil
 }
@@ -405,7 +406,7 @@ func printRestoreReports(cmd *cobra.Command, reports []tmuxrestore.EntryReport) 
 		case report.Reason != "":
 			line += " (" + report.Reason + ")"
 		}
-		fmt.Fprintln(out, line)
+		fmt.Fprintln(out, utils.Printable(line))
 		for _, note := range report.Notes {
 			fmt.Fprintln(out, "  "+note)
 		}
@@ -424,7 +425,7 @@ func printRestoreReports(cmd *cobra.Command, reports []tmuxrestore.EntryReport) 
 			if len(pane.Dropped) > 0 {
 				detail += "; launch flags dropped: " + strings.Join(pane.Dropped, " ")
 			}
-			fmt.Fprintln(out, detail)
+			fmt.Fprintln(out, utils.Printable(detail))
 		}
 	}
 	return nil

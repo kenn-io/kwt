@@ -524,8 +524,8 @@ func renderPruneReport(
 				cmd.OutOrStdout(),
 				"[%s] %s: %s\n",
 				group.reason,
-				group.paths[0],
-				group.message,
+				utils.Printable(group.paths[0]),
+				utils.Printable(group.message),
 			); err != nil {
 				return err
 			}
@@ -533,12 +533,12 @@ func renderPruneReport(
 			cmd.OutOrStdout(),
 			"[%s] %s\n",
 			group.reason,
-			group.message,
+			utils.Printable(group.message),
 		); err != nil {
 			return err
 		} else {
 			for _, path := range group.paths {
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", path); err != nil {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", utils.Printable(path)); err != nil {
 					return err
 				}
 			}
@@ -547,7 +547,7 @@ func renderPruneReport(
 			if _, err := fmt.Fprintf(
 				cmd.OutOrStdout(),
 				"  remediation: %s\n",
-				group.remediation,
+				utils.Printable(group.remediation),
 			); err != nil {
 				return err
 			}
