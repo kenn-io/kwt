@@ -69,11 +69,11 @@ func LoadTrustStore(path string) (*TrustStore, error) {
 
 	var tf trustFile
 	if err := json.Unmarshal(data, &tf); err != nil {
-		fmt.Fprintf(os.Stderr, "kwt: ignoring malformed trust store %s: %v\n", path, err)
+		warnf("ignoring malformed trust store %s: %v", path, err)
 		return s, nil
 	}
 	if tf.Version != trustStoreVersion {
-		fmt.Fprintf(os.Stderr, "kwt: ignoring trust store %s with unknown version %d\n", path, tf.Version)
+		warnf("ignoring trust store %s with unknown version %d", path, tf.Version)
 		return s, nil
 	}
 

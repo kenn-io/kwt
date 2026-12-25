@@ -34,10 +34,10 @@ INSTALL_DIR ?= $(GO_PATH_FIRST)/bin
 # fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
 # faster engine. Each fastgcl release supports exactly one golangci-lint version,
 # so update both together.
-FASTGCL_VERSION := v0.0.3
+FASTGCL_VERSION := v0.0.4
 CUSTOM_GCL := ./custom-gcl
 # Keep the renderer pin explicit so the sibling-pins check can validate it.
-KENNLINT := go run go.kenn.io/kit/cmd/kennlint@v0.63.1-0.20261204120028-b78c0022f2f4
+KENNLINT := go run go.kenn.io/kit/cmd/kennlint@v0.72.0
 TEST_PACKAGES ?= ./...
 TEST_CLEAN_ENV := env -i \
 	APPDATA="$(APPDATA)" \

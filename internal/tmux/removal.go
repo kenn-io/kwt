@@ -279,7 +279,8 @@ func (g *removalSessionGuard) validateSharedEndpointAbsence(
 
 func isExplicitlyAbsentRemovalServerDiagnostic(stderr string) bool {
 	diagnostic := strings.TrimSpace(stderr)
-	if strings.HasPrefix(diagnostic, "no server running on ") {
+	if strings.HasPrefix(diagnostic, "no server running on ") ||
+		isServerExitedDiagnostic(diagnostic) {
 		return true
 	}
 	return strings.HasPrefix(diagnostic, "error connecting to ") &&

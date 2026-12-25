@@ -574,7 +574,9 @@ func (m Model) mergeStructuralDashboard(rows []Row, warnings []string) Model {
 		markStale(previous)
 		markStale(rows[index])
 	}
-	return m.replaceInventoryRows(rows, warnings, false)
+	// This load reads no repository, so it cannot repeat or clear what an
+	// earlier repository load reported.
+	return m.replaceInventoryRows(rows, appendUniqueStrings(m.warnings, warnings...), false)
 }
 
 func sameGeneration(left, right Row) bool {
@@ -1051,6 +1053,7 @@ func (m Model) startFetch() (Model, tea.Cmd) {
 			m.projectFresh[project] = freshness
 		} else {
 			m.globalFresh.Current = false
+			m.warnings = nil
 		}
 		return m.startInventory(request)
 	}
@@ -1276,6 +1279,9 @@ func (m Model) rowScopeCurrent(row Row) bool {
 }
 
 func (m Model) handleInputKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
+	if msg.String() == "ctrl+c" {
+		return m.requestQuit(Handoff{})
+	}
 	if m.inputMode == inputProjectSwitch {
 		return m.handleProjectSwitchKey(msg)
 	}
@@ -1457,10 +1463,6 @@ func (m Model) handleProjectSwitchKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if msg.String() == "ctrl+c" {
-		return m.requestQuit(Handoff{})
-	}
-
 	return m.appendProjectSwitchText(msg.Key().Text), nil
 }
 
@@ -1510,9 +1512,6 @@ func (m Model) handleExistingBranchKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 			m.branchCursor = 0
 		}
 		return m, nil
-	}
-	if msg.String() == "ctrl+c" {
-		return m.requestQuit(Handoff{})
 	}
 	return m.appendExistingBranchText(msg.Key().Text), nil
 }
@@ -2265,7 +2264,7 @@ func (m Model) killSessionCmd(row Row) tea.Cmd {
 	label := m.rowLabel(row)
 	return func() tea.Msg {
 		if err := m.backend.KillSession(row); err != nil {
-			return actionDoneMsg{err: err}
+			return actionDoneMsg{err: err, refresh: actionRefreshRequired(err)}
 		}
 		return actionDoneMsg{message: fmt.Sprintf("killed workspace for %s", label), refresh: true}
 	}
@@ -2481,7 +2480,13 @@ func (m Model) renderWarnings() string {
 	if len(m.warnings) == 0 {
 		return ""
 	}
-	return m.theme.warning.Render("warning: " + strings.Join(m.warnings, "; "))
+	const maxLines = 3
+	lines := strings.Split(m.wrap("warning: "+strings.Join(m.warnings, "; ")), "\n")
+	if len(lines) > maxLines {
+		lines = lines[:maxLines]
+		lines[maxLines-1] = truncateWithEllipsis(lines[maxLines-1]+"...", m.width)
+	}
+	return m.theme.warning.Render(strings.Join(lines, "\n"))
 }
 
 func (m Model) warningLines() int {

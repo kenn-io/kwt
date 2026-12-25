@@ -35,6 +35,9 @@ type Row struct {
 	Endpoint    workspaceRuntime.Endpoint
 	Creating    bool
 	Removing    bool
+	// HubUnavailable means the sync hub could not be read, so whether another
+	// machine has this branch is unknown.
+	HubUnavailable bool
 }
 
 type InventoryScope int

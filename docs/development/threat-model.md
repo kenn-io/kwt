@@ -73,6 +73,14 @@ driver on contributor-controlled files that pull request attributes select.
 Ordinary developer credentials and environment variables outside `kwt`'s own
 credential surfaces remain the user's responsibility.
 
+## Sync hub authority
+
+The hub listens on a fixed loopback port, which another account on its machine
+can take while the hub is stopped. A client therefore proves the hub with a
+challenge before it sends the bearer token or a manifest. The check runs before
+every such request. It does not cover another account that takes the port in the
+moment between the check and the request.
+
 ## Local daemon authority
 
 The operating-system account is the local daemon trust boundary. The daemon

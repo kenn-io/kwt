@@ -657,181 +657,153 @@ func TestManagerGetWorktreePath(t *testing.T) {
 	}
 }
 
-func TestManagerGetMatchingWorktrees(t *testing.T) {
-	mockG := &mockGit{
-		worktrees: []models.Worktree{
-			{Path: "/path/to/feature-test", Branch: "feature/test"},
-			{Path: "/path/to/main", Branch: "main"},
-			{Path: "/path/to/bugfix", Branch: "bugfix/issue-123"},
-			{Path: "/path/to/feature-auth", Branch: "feature/auth"},
-			{Path: "/path/to/feature-api", Branch: "feature/api"},
-		},
+func TestMatchRemovalWorktrees(t *testing.T) {
+	const composed = "crème"
+	const decomposed = "cre\u0300me"
+	first := models.Worktree{Branch: composed}
+	second := models.Worktree{Branch: decomposed}
+	angstroms := []models.Worktree{{Branch: "\u00c5"}, {Branch: "\u212b"}}
+	defaults := []models.Worktree{
+		{Path: "/path/to/feature-test", Branch: "feature/test"},
+		{Path: "/path/to/main", Branch: "main"},
+		{Path: "/path/to/bugfix", Branch: "bugfix/issue-123"},
+		{Path: "/path/to/feature-auth", Branch: "feature/auth"},
+		{Path: "/path/to/feature-api", Branch: "feature/api"},
 	}
-
-	m := newMockManager(mockG, &models.Config{})
-
-	tests := []struct {
-		name         string
-		pattern      string
-		wantCount    int
-		wantBranches []string
+	features := []string{"feature/test", "feature/auth", "feature/api"}
+	for _, tt := range []struct {
+		name, pattern string
+		worktrees     []models.Worktree
+		want          []string
 	}{
-		{
-			name:         "MatchMultiple",
-			pattern:      "feature",
-			wantCount:    3,
-			wantBranches: []string{"feature/test", "feature/auth", "feature/api"},
-		},
-		{
-			name:         "MatchSingle",
-			pattern:      "main",
-			wantCount:    1,
-			wantBranches: []string{"main"},
-		},
-		{
-			name:         "MatchPath",
-			pattern:      "bugfix",
-			wantCount:    1,
-			wantBranches: []string{"bugfix/issue-123"},
-		},
-		{
-			name:         "NoMatch",
-			pattern:      "nonexistent",
-			wantCount:    0,
-			wantBranches: []string{},
-		},
-		{
-			name:         "CaseInsensitive",
-			pattern:      "FEATURE",
-			wantCount:    3,
-			wantBranches: []string{"feature/test", "feature/auth", "feature/api"},
-		},
-	}
-
-	for _, tt := range tests {
+		{"MatchMultiple", "feature", defaults, features},
+		{"MatchSingle", "main", defaults, []string{"main"}},
+		{"MatchPath", "bugfix", defaults, []string{"bugfix/issue-123"}},
+		{"NoMatch", "nonexistent", defaults, nil},
+		{"CaseInsensitive", "FEATURE", defaults, features},
+		{"composed branch", decomposed, []models.Worktree{first}, []string{composed}},
+		{"decomposed branch", composed, []models.Worktree{second}, []string{decomposed}},
+		{"exact composed", composed, []models.Worktree{first, second}, []string{composed}},
+		{"exact decomposed", decomposed, []models.Worktree{first, second}, []string{decomposed}},
+		{"exact A with ring", "\u00c5", angstroms, []string{"\u00c5"}},
+		{"exact angstrom sign", "\u212b", angstroms, []string{"\u212b"}},
+		{"case folded", "CRE\u0300ME", []models.Worktree{first, second}, []string{decomposed}},
+		{"substring", "CRÈ", []models.Worktree{{Branch: "topic/" + decomposed}}, nil},
+		{"case siblings", "fix", []models.Worktree{{Branch: "fix"}, {Branch: "Fix"}}, []string{"fix", "Fix"}},
+		{"ambiguous", "CAFÉ-CRE\u0300ME", []models.Worktree{{Branch: "CAFÉ-CRÈME"}, {Branch: "CAFE\u0301-CRE\u0300ME"}}, []string{"CAFÉ-CRÈME", "CAFE\u0301-CRE\u0300ME"}},
+		{"accent significant", composed, []models.Worktree{{Branch: "creme"}}, nil},
+		{"prefix before path", "cafe", []models.Worktree{{Branch: "topic/cafe\u0301"}, {Branch: "other", Path: "/cafeteria"}}, []string{"topic/cafe\u0301"}},
+		{"all raw prefixes", "cre", []models.Worktree{second, {Branch: "creme-x"}}, []string{decomposed, "creme-x"}},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			matches, err := m.GetMatchingWorktrees(tt.pattern)
-			if err != nil {
-				t.Errorf("GetMatchingWorktrees() unexpected error = %v", err)
-				return
+			matches, err := new(Manager).MatchRemovalWorktrees(tt.worktrees, tt.pattern)
+			require.NoError(t, err)
+			var got []string
+			for _, match := range matches {
+				got = append(got, match.Branch)
 			}
-
-			if len(matches) != tt.wantCount {
-				t.Errorf("GetMatchingWorktrees() returned %d matches, want %d", len(matches), tt.wantCount)
-			}
-
-			// Check that all expected branches are found
-			foundBranches := make(map[string]bool)
-			for _, wt := range matches {
-				foundBranches[wt.Branch] = true
-			}
-
-			for _, expectedBranch := range tt.wantBranches {
-				if !foundBranches[expectedBranch] {
-					t.Errorf("Expected branch %s not found in matches", expectedBranch)
-				}
-			}
+			assert.ElementsMatch(t, tt.want, got)
 		})
 	}
 }
 
-func TestManagerGetMatchingWorktreesResolvesEquivalentPaths(t *testing.T) {
+func TestMatchRemovalWorktreesResolvesEquivalentPaths(t *testing.T) {
 	target := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "worktree-alias")
 	if err := os.Symlink(target, alias); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	m := newMockManager(&mockGit{
-		worktrees: []models.Worktree{{
-			Path:   target,
-			Branch: "feature/equivalent-path",
-		}},
-	}, &models.Config{})
+	worktrees := []models.Worktree{{
+		Path:   target,
+		Branch: "feature/equivalent-path",
+	}}
 
-	matches, err := m.GetMatchingWorktrees(alias)
-
+	matches, err := new(Manager).MatchRemovalWorktrees(worktrees, alias)
 	require.NoError(t, err)
+
 	require.Len(t, matches, 1)
 	assert.Equal(t, "feature/equivalent-path", matches[0].Branch)
 }
 
-func TestManagerGetMatchingWorktreesPrefersExactPath(t *testing.T) {
+func TestMatchRemovalWorktreesPrefersExactPath(t *testing.T) {
 	exactPath := filepath.Join(t.TempDir(), "task")
-	m := newMockManager(&mockGit{
-		worktrees: []models.Worktree{
-			{Path: exactPath, Branch: "feature/task"},
-			{Path: exactPath + "-old", Branch: "feature/task-old"},
-		},
-	}, &models.Config{})
+	worktrees := []models.Worktree{
+		{Path: exactPath, Branch: "feature/task"},
+		{Path: exactPath + "-old", Branch: "feature/task-old"},
+	}
 
-	matches, err := m.GetMatchingWorktrees(exactPath)
-
+	matches, err := new(Manager).MatchRemovalWorktrees(worktrees, exactPath)
 	require.NoError(t, err)
+
 	require.Len(t, matches, 1)
 	assert.Equal(t, "feature/task", matches[0].Branch)
 }
 
-func TestManagerGetMatchingWorktreesPrefersCaseFoldedWindowsExactPath(
+func TestMatchRemovalWorktreesPrefersCaseFoldedWindowsExactPath(
 	t *testing.T,
 ) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows path comparison")
 	}
-	m := newMockManager(&mockGit{
-		worktrees: []models.Worktree{
-			{Path: `C:\work\foo`, Branch: "feature/foo"},
-			{Path: `C:\work\foo-old`, Branch: "feature/foo-old"},
-		},
-	}, &models.Config{})
+	worktrees := []models.Worktree{
+		{Path: `C:\work\foo`, Branch: "feature/foo"},
+		{Path: `C:\work\foo-old`, Branch: "feature/foo-old"},
+	}
 
-	matches, err := m.GetMatchingWorktrees(`c:\WORK\foo`)
-
+	matches, err := new(Manager).MatchRemovalWorktrees(worktrees, `c:\WORK\foo`)
 	require.NoError(t, err)
+
 	require.Len(t, matches, 1)
 	assert.Equal(t, `C:\work\foo`, matches[0].Path)
 }
 
-func TestManagerGetMatchingWorktreesPrefersAbsolutePathOverBranchSubstring(
+func TestMatchRemovalWorktreesPrefersAbsolutePathOverBranchSubstring(
 	t *testing.T,
 ) {
 	exactPath := filepath.Join(t.TempDir(), "task")
 	unrelatedPath := filepath.Join(t.TempDir(), "unrelated")
-	m := newMockManager(&mockGit{
-		worktrees: []models.Worktree{
-			{Path: exactPath, Branch: "feature/task"},
-			{
-				Path:   unrelatedPath,
-				Branch: "topic" + filepath.ToSlash(exactPath),
-			},
+	worktrees := []models.Worktree{
+		{Path: exactPath, Branch: "feature/task"},
+		{
+			Path:   unrelatedPath,
+			Branch: "topic" + filepath.ToSlash(exactPath),
 		},
-	}, &models.Config{})
+	}
 
-	matches, err := m.GetMatchingWorktrees(exactPath)
-
+	matches, err := new(Manager).MatchRemovalWorktrees(worktrees, exactPath)
 	require.NoError(t, err)
+
 	require.Len(t, matches, 1)
 	assert.Equal(t, exactPath, matches[0].Path)
 }
 
-func TestManagerGetMatchingWorktreesPrefersBranchOverRelativeSymlink(t *testing.T) {
+func TestMatchRemovalWorktreesPrefersBranchOverRelativeSymlink(t *testing.T) {
 	currentPath := t.TempDir()
 	mainPath := t.TempDir()
 	t.Chdir(currentPath)
 	if err := os.Symlink(".", "main"); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	m := newMockManager(&mockGit{
-		worktrees: []models.Worktree{
-			{Path: currentPath, Branch: "feature/current"},
-			{Path: mainPath, Branch: "main"},
-		},
-	}, &models.Config{})
+	worktrees := []models.Worktree{
+		{Path: currentPath, Branch: "feature/current"},
+		{Path: mainPath, Branch: "main"},
+	}
 
-	matches, err := m.GetMatchingWorktrees("main")
-
+	matches, err := new(Manager).MatchRemovalWorktrees(worktrees, "main")
 	require.NoError(t, err)
+
 	require.Len(t, matches, 1)
 	assert.Equal(t, mainPath, matches[0].Path)
+}
+
+func TestExactMatchesProjectSpelling(t *testing.T) {
+	type target struct{ project, branch string }
+	want := target{"café", "FIX"}
+	items := []target{want, {"cafe\u0301", "fix"}}
+	matches, _ := ExactMatches(items, "café:fix", func(item target) (string, string, string) {
+		return item.project, item.branch, ""
+	})
+	require.Equal(t, []target{want}, matches)
 }
 
 func TestManagerFindWorktreesMatchingRules(t *testing.T) {
@@ -844,6 +816,9 @@ func TestManagerFindWorktreesMatchingRules(t *testing.T) {
 			{Path: filepath.Join(root, "two"), Branch: "Fix"},
 			{Path: filepath.Join(root, "detached"), Branch: "HEAD"},
 			{Path: filepath.Join(root, "three"), Branch: "header"},
+			{Branch: "crème"},
+			{Branch: "Cre\u0300me"},
+			{Branch: "cafe\u0301"},
 		},
 	}, &models.Config{})
 
@@ -855,6 +830,10 @@ func TestManagerFindWorktreesMatchingRules(t *testing.T) {
 		{"Fix", []string{"Fix"}},
 		{"FIX", []string{"fix", "Fix"}},
 		{"api:fix", []string{"fix"}},
+		{"cre\u0300me", []string{"crème"}},
+		{"api:cre\u0300me", []string{"crème"}},
+		{"api:café", []string{"cafe\u0301"}},
+		{"web:café", nil},
 		{"API:fix", []string{"fix"}},
 		{"api:fi", nil},
 		{"web:fix", nil},
@@ -1459,7 +1438,7 @@ func TestPreparePathResolvesRepositoryBaseDir(t *testing.T) {
 	} {
 		t.Run(baseDir, func(t *testing.T) {
 			manager := newMockManager(&mockGit{repoPath: repo}, &models.Config{
-				Worktree:           models.WorktreeConfig{BaseDir: filepath.Join(root, "global")},
+				Worktree:           models.WorktreeConfig{BaseDir: filepath.Join(root, "global"), UnsetBaseDir: "$KWT_TEST_EMPTY"},
 				Naming:             models.NamingConfig{Template: "{{.Branch}}"},
 				RepositorySettings: []models.RepositorySetting{{Repository: "**", BaseDir: baseDir}},
 			})

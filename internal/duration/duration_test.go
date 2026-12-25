@@ -80,6 +80,11 @@ func TestParse(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "days beyond the representable range",
+			input:   "999999d",
+			wantErr: true,
+		},
+		{
 			name:    "negative duration",
 			input:   "-1h",
 			wantErr: true,
