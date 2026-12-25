@@ -37,7 +37,9 @@ kwt pr attach /path/from/import-result
 Direct `kwt open` and dashboard attachment refuse imported pull-request
 workspaces. The protected command rechecks the live worktree and its recorded
 project before it creates or repairs the isolated session: a protected tmux
-session, or with `workspace.backend = "herdr-core"` a Core terminal.
+session, or with `workspace.backend = "herdr-core"` a Core terminal. It also
+records your review, so `kwt exec --on` can then run commands in the workspace
+from another machine.
 
 ## Working with `gh stack`
 
@@ -63,7 +65,8 @@ PR identity:
 
 `kwt prune --merged` conservatively requires the worktree to be back on its
 recorded import branch before auto-pruning, so switching to another stack branch
-does not cause premature cleanup. Legacy provenance records created without a
+does not cause premature cleanup. Until then it reports `import_branch_mismatch`
+and names the recorded branch. Legacy provenance records created without a
 worktree generation still require the recorded branch to match; switch back to
 the recorded branch if `kwt pr attach` reports `workspace no longer matches its
 pull-request provenance` on an older import.
@@ -358,6 +361,10 @@ policies require Git 2.31 or newer for their worktree inventory and repair
 operations.
 
 ## Listing contract
+
+The list leaves out pull requests whose head repository is gone, such as a
+deleted fork, because they cannot be imported. When it does, kwt prints how many
+it left out on stderr.
 
 ```json
 {

@@ -158,11 +158,20 @@ The v1 API is intentionally small:
 | Route                                         | Purpose                             |
 | --------------------------------------------- | ----------------------------------- |
 | `GET /api/v1/ping`                            | Health and runtime metadata.        |
+| `POST /api/v1/prove`                          | Prove that the hub has the token.   |
 | `POST /api/v1/fleet/hosts/{host_id}/manifest` | Store one host manifest.            |
 | `GET /api/v1/fleet/state`                     | Return grouped multi-machine state. |
 | `DELETE /api/v1/fleet/hosts/{host_id}`        | Forget a retired host.              |
 
 Forgetting a host the hub does not know returns `404`.
+
+A client calls `/api/v1/prove` before each request that carries the bearer token.
+It sends a random 32-byte `challenge` and, as `client`, the HMAC-SHA256 of the
+text `kwt sync client v1` and the challenge, keyed with the token. Both are
+Base64 in JSON. The hub checks `client` first, so that nobody without the token
+can collect answers and test tokens against them. It answers with `hub`, the
+HMAC of `kwt sync hub v1` and the challenge. A client that gets no valid answer
+sends nothing else.
 
 Manifest requests are capped at 1 MiB. The hub rejects missing bearer auth,
 unknown schema versions, host ID mismatches, invalid host IDs, invalid project

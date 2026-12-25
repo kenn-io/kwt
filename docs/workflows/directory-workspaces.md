@@ -17,7 +17,8 @@ directory updates its name. Paths cannot contain `#`, which tmux reserves for
 format expansion.
 
 Running `kwt` from inside a plain directory also registers and selects it
-automatically (except for your home directory).
+automatically (except for your home directory). If the name is already taken,
+the dashboard shows a warning; add the folder with `--name` instead.
 
 ## Browse folders before registering
 

@@ -121,6 +121,44 @@ func TestRemovalServiceRemovesWorktreeAndRegistryRecord(t *testing.T) {
 	assert.False(t, registered)
 }
 
+// Local main is behind the fetched commit where kwt started the branch.
+func TestRemovalServiceDeletesOnlyUnusedNewBranches(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		steps   [][]string
+		deleted bool
+	}{
+		{name: "never committed to", deleted: true},
+		{name: "own commit", steps: [][]string{{"commit", "--allow-empty", "-m", "mine"}}},
+		{name: "made by the user to keep a commit", steps: [][]string{{"checkout", "-b", "keep"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repositoryPath, _ := removalRepository(t, "other")
+			runRemovalGit(t, repositoryPath, "commit", "--allow-empty", "-m", "teammate")
+			worktreePath := filepath.Join(t.TempDir(), "idea")
+			runRemovalGit(t, repositoryPath, "worktree", "add", "-b", "idea", worktreePath, "HEAD")
+			start, err := git.New(repositoryPath).RunCommand("rev-parse", "HEAD")
+			require.NoError(t, err)
+			runRemovalGit(t, repositoryPath, "config", "branch.idea.kwtbase", strings.TrimSpace(start))
+			runRemovalGit(t, repositoryPath, "reset", "--hard", "HEAD~1")
+			for _, step := range tt.steps {
+				runRemovalGit(t, worktreePath, step...)
+			}
+			generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
+
+			result, err := newFixtureRemovalService(RemovalServiceOptions{Home: t.TempDir()}).Remove(t.Context(), RemovalRequest{
+				RepositoryPath: repositoryPath, Path: worktreePath,
+				ExpectedGeneration: generation, DeleteBranch: true,
+			})
+
+			assert.True(t, result.WorktreeRemoved)
+			assert.Equal(t, tt.deleted, result.BranchDeleted)
+			assert.Equal(t, tt.deleted, err == nil, "%v", err)
+		})
+	}
+}
+
 func TestRemovalServiceUsesConfiguredProcessGuard(t *testing.T) {
 	repositoryPath, worktreePath := removalRepository(t, "process-guard")
 	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})

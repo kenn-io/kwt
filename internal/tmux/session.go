@@ -22,6 +22,10 @@ type Session struct {
 	StartTime   time.Time
 	HistorySize int
 	Metadata    map[string]string
+	// Finished reports that the command of a kwt tmux run session has ended.
+	Finished bool
+	// ExitStatus is nil until the command ends, and when a signal ended it.
+	ExitStatus *int
 }
 
 type SessionOptions struct {

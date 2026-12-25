@@ -344,7 +344,7 @@ func TestExecHidesCredentials(t *testing.T) {
 	script, seen := tokenProbe(t)
 	protected := credentials.ProtectedNames(&models.Config{Fleet: models.FleetConfig{TokenEnv: "CUSTOM_FLEET_TOKEN"}})
 
-	require.NoError(t, executeInWorktree(t.Context(), &models.Worktree{Path: t.TempDir()}, &execArgs{stay: true, commandArgs: []string{script}}, protected))
+	require.NoError(t, executeInWorktree(t.Context(), &models.Worktree{Path: newTUITestRepo(t)}, &execArgs{stay: true, commandArgs: []string{script}}, protected))
 
 	got, err := os.ReadFile(seen)
 	require.NoError(t, err)

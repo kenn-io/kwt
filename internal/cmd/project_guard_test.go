@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
+	"go.kenn.io/kwt/internal/status"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
@@ -112,6 +113,26 @@ func TestWorktreeSessionEstablishmentCancelsWhileWaitingForMutationLock(t *testi
 	case <-time.After(5 * time.Second):
 		require.FailNow("session establishment did not honor cancellation while waiting for the mutation lock")
 	}
+}
+
+// Git run in the replaced folder answers from the parent checkout, so the session
+// and the registry entry would get that checkout's branch.
+func TestWorktreeSessionEstablishmentRejectsReplacedWorktreeFolder(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	repoPath := newTUITestRepo(t)
+	path := filepath.Join(repoPath, "worktrees", "feature")
+	runTUITestGit(t, repoPath, "worktree", "add", "-b", "feature", path)
+	generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(path))
+	require.NoError(t, os.MkdirAll(path, 0o755))
+
+	_, err = runWorktreeSessionEstablishment(t.Context(), path, generation, nil, func(session string) error {
+		t.Errorf("established session %q for a folder that is not a checkout", session)
+		return nil
+	})
+
+	assert.ErrorIs(t, err, status.ErrWorktreeMissing)
 }
 
 func TestRequiredProjectGuardRejectsUnexpectedRepository(t *testing.T) {
