@@ -455,6 +455,47 @@ func TestRemoveRunsOutsideTheCheckoutItOpenedFrom(t *testing.T) {
 	require.Error(t, err)
 }
 
+// stopRebase leaves a rebase waiting in a checkout without changed files.
+func stopRebase(t *testing.T, path string) {
+	t.Helper()
+	git(t, path, "-c", "sequence.editor=echo break >>", "rebase", "-i", "HEAD")
+	require.Empty(t, git(t, path, "status", "--porcelain"))
+}
+
+// Neither Git's status nor "git worktree remove" protects a stopped rebase.
+func TestRemovalKeepsOperationInProgress(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		req     worktree.RemovalRequest
+		removed bool
+	}{
+		{name: "plain"},
+		{name: "Git checks the files", req: worktree.RemovalRequest{DeferNativePreflight: true}},
+		{name: "only file changes accepted", req: worktree.RemovalRequest{Force: true, DeferNativePreflight: true, Conditions: &worktree.RemovalConditions{RequireNoOperation: true}}},
+		{name: "force", req: worktree.RemovalRequest{Force: true, DeferNativePreflight: true}, removed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, path := fixture(t)
+			stopRebase(t, path)
+			tc.req.Path = path
+
+			result, err := open(t, root, kwtPolicy()).Remove(t.Context(), tc.req)
+
+			require.Equal(t, tc.removed, result.CheckoutRemoved)
+			if tc.removed {
+				require.NoError(t, err)
+				return
+			}
+			var condition *worktree.ConditionError
+			require.ErrorAs(t, err, &condition)
+			require.Equal(t, worktree.ReasonOperationInProgress, condition.Reason)
+			git(t, path, "rebase", "--continue")
+		})
+	}
+}
+
 // A fenced removal whose worktree disappeared before inspection names a
 // generation that no longer exists; callers treat that as a refreshable
 // conflict, not an internal failure.

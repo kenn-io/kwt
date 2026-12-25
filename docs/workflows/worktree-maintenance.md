@@ -177,6 +177,11 @@ alongside `-b`.
 submodules can only be removed with `--force`. Git does not report its local
 changes first, so check them yourself.
 
+Direct removal and `kwt prune` also keep a worktree with a rebase, merge,
+cherry-pick, revert, or bisect in progress, even if its files are clean. Finish or
+abort the operation, or use `kwt remove --force`. `kwt prune` reports
+`operation_in_progress`.
+
 A Git-locked worktree stays intact even with `--force`. The error prints Git's
 lock reason when recorded and gives you the quoted `git worktree unlock`
 command. Check why the worktree was locked before unlocking it from its

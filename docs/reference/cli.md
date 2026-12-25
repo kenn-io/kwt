@@ -240,6 +240,7 @@ or HEAD moved or attached to a branch. It prints the retained path to
 stderr without changing the command’s exit status. Inspect it before removing
 it with `git worktree remove <path>`. To continue work there, create a branch;
 until then, `kwt sync publish` leaves the checkout out.
+An unfinished merge or rebase that did not move HEAD does not keep the checkout.
 kwt never deletes a branch during this cleanup. A crash or SIGKILL can leave a
 registered checkout; inspect it, then run `git worktree remove --force <path>`
 to remove it. If Git left it locked while initializing, unlock it first with
@@ -1708,9 +1709,15 @@ remove it otherwise. The refusal prints a `kwt remove -g -f <path>` command that
 works from any directory. Git does not check such a worktree for local changes
 first, so look before you use it.
 
-`--dry-run` shows the reason under a worktree that removal would refuse even
-with `--force`, such as one that Git has locked. It does not check for local
-changes or running processes. `--force-delete-branch` without `-b` is an error,
+Without `--force`, removal also refuses while a rebase, merge, cherry-pick,
+revert, bisect, or `git am` is in progress in the worktree, even if its files are
+clean, and names the operation. Confirming "discard changes" in the dashboard
+does not skip this check.
+
+`--dry-run` shows the reason under a worktree that removal would refuse, such as
+one that Git has locked or, without `--force`, one with a rebase in progress. It
+does not check for local changes or running processes.
+`--force-delete-branch` without `-b` is an error,
 and nothing is removed. A pattern that matches only the primary checkout is also
 an error, because kwt never removes that checkout.
 
@@ -2029,6 +2036,13 @@ line, while redirected output receives bounded phase and count milestones.
 Dry-runs revalidate Git's current inventory under the same
 repository lock as removal and report `locked_worktree`, `main_worktree`, or
 `nested_worktree` instead of claiming those paths would be removed.
+
+A worktree with a rebase, merge, cherry-pick, revert, bisect, or `git am` in
+progress reports `operation_in_progress` and names the operation. `--expired
+--force` removes it, unless it is at a detached commit that no branch, tag, or
+stash contains. Merged pruning keeps it without asking for confirmation. It can
+report another reason during a rebase or bisect, because those detach the
+worktree from its branch.
 
 Neither policy removes a worktree that contains another registered worktree of
 the same repository, even with `--force`. The candidate reports
