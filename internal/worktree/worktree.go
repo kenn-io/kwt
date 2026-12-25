@@ -522,7 +522,7 @@ func (m *Manager) preparePath(
 			return "", fmt.Errorf("failed to create directory: %w", err)
 		}
 	} else if !generated {
-		if err := requireFolder(filepath.Dir(path)); err != nil {
+		if err := requireFolder(filepath.Dir(filepath.Clean(path))); err != nil {
 			return "", err
 		}
 	}
