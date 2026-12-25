@@ -35,6 +35,12 @@ func OpenWorktrees(ctx context.Context, opts shared.RepositoryOptions) (*shared.
 	return coordinator.Open(ctx, opts)
 }
 
+// StartCommitKey names the config entry that records the fetched commit where
+// kwt started a new branch. Git drops the entry when it deletes the branch.
+func StartCommitKey(branch string) string {
+	return "branch." + branch + ".kwtbase"
+}
+
 // WorktreeExecution translates kwt's credentials and process settings for
 // application preparation that runs before acquiring a creation reservation.
 func (g *Git) WorktreeExecution(protectedNames []string, config []gitcmd.Config) (shared.RepositoryOptions, error) {

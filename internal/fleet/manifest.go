@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/kwt/internal/status"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	localworktree "go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 	"golang.org/x/sync/errgroup"
@@ -376,6 +377,10 @@ func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdent
 	kind := "branch"
 	ref := branch
 	if branch == "" || branch == "HEAD" {
+		// One that got a branch holds work that somebody continues.
+		if localworktree.IsTemporary(ctx, worktree.Path) {
+			return WorktreeManifest{}, false, nil
+		}
 		kind = "detached"
 		ref = head
 		branch = ""
@@ -403,6 +408,10 @@ func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdent
 	}
 
 	changeStatus, lastActivity, err := collectChangeStatus(ctx, cfg, worktree, branch)
+	if errors.Is(err, status.ErrWorktreeMissing) {
+		// The commit read above can belong to a checkout in a parent folder.
+		return WorktreeManifest{}, false, nil
+	}
 	if err != nil {
 		return WorktreeManifest{}, false, err
 	}

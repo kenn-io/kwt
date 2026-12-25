@@ -785,6 +785,17 @@ func TestRemoveGlobalNameIsNotExactWhileRepositoryDoesNotRespond(t *testing.T) {
 	assert.NoDirExists(t, path)
 }
 
+func TestRemoveLocalEquivalentBranch(t *testing.T) {
+	repo, base := newRemovalTestRepo(t)
+	runTUITestGit(t, repo, "remote", "add", "origin", "https://github.com/acme/café.git")
+	addRemovalTestWorktree(t, repo, base, "crème", "checkout")
+	removeDryRun = true
+	for _, pattern := range []string{"cre\u0300me", "café:cre\u0300me", "café:crème"} {
+		cmd, _, _ := fleetTestCommand()
+		require.ErrorContains(t, runRemove(cmd, []string{pattern}), "no terminal")
+	}
+}
+
 func TestRemoveInexactPatternAsksInTerminal(t *testing.T) {
 	for _, tt := range []struct {
 		name             string

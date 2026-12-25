@@ -288,7 +288,7 @@ func removeLocalWorktree(
 
 	if len(args) > 0 {
 		// Get all matching worktrees
-		matches, err := ctx.WorktreeManager.GetMatchingWorktrees(args[0])
+		matches, err := ctx.WorktreeManager.MatchRemovalWorktrees(worktrees, args[0])
 		if err != nil {
 			return 0, err
 		}

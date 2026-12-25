@@ -19,7 +19,6 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
-	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/prunepolicy"
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/registry"
@@ -236,7 +235,7 @@ func removePruneMergedCandidate(
 						candidate.Policy.Path,
 						candidate.RegistryEntry,
 						func() error {
-							cleanup, guardErr := lifecycle.PrepareCoreWorkspaceRemoval(ctx, cfg, candidate.Policy.Path, candidate.Policy.Generation)
+							cleanup, guardErr := preparePruneRemoval(ctx, cfg, candidate.Policy.Path, candidate.Policy.Generation)
 							if guardErr != nil {
 								return guardErr
 							}
@@ -1032,7 +1031,15 @@ func defaultInspectPruneMergedCandidates(
 					"worktree backlink does not match its verified Git administrative directory",
 				)
 			}
-			if root.configured && !hasConfiguredRepository {
+			switch {
+			case inspection.Exists && backlinkMatches && liveRepository == "" &&
+				repositoryHasNoRemote(git.NewWithContext(ctx, inspection.Path), protectedNames):
+				candidate.InitialOutcome = initialMergedOutcome(
+					candidate.Policy,
+					prunepolicy.NoRemote,
+					"repository has no remote, so there are no pull requests to check",
+				)
+			case root.configured && !hasConfiguredRepository:
 				candidate.InitialOutcome = initialMergedOutcome(
 					candidate.Policy,
 					prunepolicy.DoctorRequired,
@@ -1153,6 +1160,11 @@ func repositoryIdentityFromGit(g *git.Git, protectedNames []string) string {
 	return identity
 }
 
+func repositoryHasNoRemote(g *git.Git, protectedNames []string) bool {
+	remotes, err := g.RunCommandWithoutCredentials(protectedNames, "remote")
+	return err == nil && strings.TrimSpace(remotes) == ""
+}
+
 func attachMergedRegistrySnapshot(
 	candidate *pruneMergedCandidate, entries []*registry.WorktreeEntry,
 ) {
@@ -1211,6 +1223,7 @@ func attachMergedProvenance(
 	}
 	sort.Strings(keys)
 	pathMatches := 0
+	recordedBranch := ""
 	for _, key := range keys {
 		record := records[key]
 		if !samePRPath(record.Workspace.Path, candidate.Policy.Path) {
@@ -1224,11 +1237,24 @@ func attachMergedProvenance(
 		}
 		pathMatches++
 		if record.Workspace.Branch != candidate.Policy.Branch || candidate.Policy.Provenance != nil {
+			// Without a generation, the record may describe an earlier worktree here.
+			if record.Workspace.Generation != "" {
+				recordedBranch = record.Workspace.Branch
+			}
 			continue
 		}
 		copy := record
 		candidate.Policy.Provenance = &copy
 		candidate.ProvenanceKey = key
+	}
+	if pathMatches == 1 && recordedBranch != "" && candidate.InitialOutcome == nil {
+		candidate.InitialOutcome = initialMergedOutcome(
+			candidate.Policy,
+			prunepolicy.ImportBranchMismatch,
+			fmt.Sprintf("worktree is not on %s, the branch its pull request was imported on", recordedBranch),
+		)
+		candidate.InitialOutcome.Remediation = fmt.Sprintf("Switch the worktree back to %s, then retry.", recordedBranch)
+		return
 	}
 	if pathMatches != 1 || (pathMatches == 1 && candidate.Policy.Provenance == nil) {
 		if pathMatches > 0 && candidate.InitialOutcome == nil {

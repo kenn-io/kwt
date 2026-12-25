@@ -16,7 +16,8 @@ worktrees:
 - `WORKSPACE` shows `remote` when a row exists on another machine but not here.
 - Selected-row details name the source machine and path.
 - `HEADS` shows `local only`, `remote only`, or a differing source host. Local
-  rows can also show Git push and pull counts such as `↑2` or `↓1`.
+  rows can also show Git push and pull counts such as `↑2` or `↓1`. If the hub
+  cannot be read, a warning gives the reason and `unknown` replaces `local only`.
 - `CHANGES` shows local counts such as `~3 ?2`, or prefixes them with `remote`
   when only another machine reported changes.
 - Wide terminals can show a `MACHINES` column. Narrower views keep worktree
@@ -32,7 +33,9 @@ kwt sync status
 
 Select a remote-only branch row and press `s`. kwt uses the matching local
 project and its normal worktree naming rules. The branch must already be
-available in the local repository or on a fetched remote.
+available in the local repository or on a fetched remote. If you still have an
+old local copy of the branch that is only behind, kwt moves it forward to the
+reported commit. It never moves a local branch that has commits of its own.
 
 If the source machine has unpushed commits, push or fetch them first. When the
 hub supplied a head commit, kwt verifies that the new worktree matches it and
@@ -65,6 +68,14 @@ directly in `config.toml`. A hub URL must use HTTPS unless it names a loopback
 host. The hub itself accepts only a loopback listen address, so expose it
 through a private TLS endpoint that forwards to the listener.
 
+Before a client sends the token or its worktree list, it checks that the hub has
+the same token. Another program that listens on the hub's port, for example while
+the hub is stopped, receives neither. Update kwt on the hub machine first. An
+updated client does not sync with an older hub, and reports that the hub did not
+prove that it has your token. Older clients still work with an updated hub.
+
+Set `hub_url` to the final address of the hub. Clients do not follow redirects.
+
 Start the hub and publish from a client with:
 
 ```sh
@@ -83,7 +94,8 @@ rows from the last publication.
 
 Each machine reports the Git facts it can see locally: branch or detached head,
 head commit, ahead and behind counts against its own remote-tracking refs, dirty
-counts, path, and last activity.
+counts, path, and last activity. It leaves out checkouts made by
+`kwt exec --temp`, also those that kwt kept, until you create a branch in them.
 
 The combined view does not claim ancestry that no machine proved. If two hosts
 report different heads, kwt says they differ. It says one is behind only when
@@ -104,6 +116,10 @@ own, then forget the shared ID to clear the warning. kwt tells machines apart by
 a random ID in `~/.config/kwt/machine-id` (or `$KWT_HOME/machine-id`), so a new
 hostname alone does not cause the warning. Do not copy that file to another
 machine, for example with synced dotfiles.
+
+A reinstall or a deleted kwt home also gives the machine a new ID, and kwt then
+warns that the machine ID changed. If no other machine uses that host ID, run
+`kwt sync forget <host_id>` to clear the warning.
 
 See [Multi-machine sync architecture](design/multi-machine-sync.md) for the
 manifest identity, merge, freshness, and trust model.

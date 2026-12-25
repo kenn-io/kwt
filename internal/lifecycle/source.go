@@ -334,7 +334,8 @@ func (s *currentSource) loadRepository(
 				err,
 			)
 		}
-		return Result{}, err
+		// The user must correct a config file, so the message names it.
+		return Result{}, service.NewError(service.InventoryFailed, boundedDiagnostic(err), false, nil, err)
 	}
 	if request.ForceGlobal {
 		entries, loadErr := s.loadGlobal(ctx, resolved.Config)

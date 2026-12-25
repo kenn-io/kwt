@@ -1107,3 +1107,26 @@ func FilterGlobalWorktrees(entries []*GlobalWorktreeEntry, pattern string) []*Gl
 
 	return matches
 }
+
+// UniqueName returns the name to complete typed with: the branch or
+// project:branch, whichever starts with typed and which FilterGlobalWorktrees
+// resolves to entry alone. An ambiguous branch that starts with typed gives
+// project:branch. The result is "" if there is no such name.
+func UniqueName(entries []*GlobalWorktreeEntry, entry *GlobalWorktreeEntry, typed string) string {
+	unique := func(name string) bool {
+		matches := FilterGlobalWorktrees(entries, name)
+		return len(matches) == 1 && matches[0] == entry
+	}
+	branchTyped := strings.HasPrefix(entry.Branch, typed)
+	if entry.Branch != "" && branchTyped && unique(entry.Branch) {
+		return entry.Branch
+	}
+	if entry.RepositoryInfo == nil {
+		return ""
+	}
+	name := entry.RepositoryInfo.Repository + ":" + entry.Branch
+	if (branchTyped || strings.HasPrefix(name, typed)) && unique(name) {
+		return name
+	}
+	return ""
+}

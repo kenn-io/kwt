@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/status"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
@@ -84,7 +85,11 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 		}
 
 		if len(args) == 1 && args[0] == "--relative" {
-			return getWorktreeCompletions(cmd, nil, toComplete)
+			// This works only inside one repository.
+			return limitCompletion(cmd, func(ctx context.Context) []string {
+				completions, _ := repositoryCompletions(ctx, toComplete, true)
+				return completions
+			})
 		}
 		if len(args) == 0 || (len(args) == 1 && !strings.HasPrefix(args[0], "-")) {
 			return getWorktreeCompletions(cmd, args, toComplete)
@@ -384,6 +389,9 @@ func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern s
 // execDirectory returns where a command for target starts. With relative, that
 // is the caller's subdirectory mapped into target.
 func execDirectory(ctx context.Context, target *models.Worktree, relative bool) (string, error) {
+	if err := status.CheckWorktreeRoot(ctx, target.Path); errors.Is(err, status.ErrWorktreeMissing) {
+		return "", fmt.Errorf("cannot run in %s: %w", target.Path, err)
+	}
 	if !relative {
 		// Git reports forward slashes on Windows, and this also becomes PWD.
 		return filepath.FromSlash(target.Path), nil
