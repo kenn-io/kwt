@@ -2323,6 +2323,68 @@ func TestTUIBackendCreateWorktreePublishesAfterSuccessfulMutation(t *testing.T) 
 	assert.Equal(t, utils.PathKey(path), utils.PathKey(publishedPath))
 }
 
+// A login prompt would read the same keyboard as the dashboard.
+func TestTUIBackendCreateWorktreeNeverAsksForALogin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Git wrapper is a POSIX shell script")
+	}
+	resetFleetCommandDeps(t)
+	t.Setenv("KWT_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := newShortTUITestRoot(t)
+	repoPath := newTUITestRepoAt(t, filepath.Join(root, "repo"))
+	addLocalTUIOrigin(t, repoPath)
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	wrapper, log := t.TempDir(), filepath.Join(t.TempDir(), "fetch.log")
+	require.NoError(t, os.WriteFile(filepath.Join(wrapper, "git"), []byte(
+		"#!/bin/sh\ncase \" $* \" in *\" fetch \"*) echo \"prompt=$GIT_TERMINAL_PROMPT ssh=$GIT_SSH_COMMAND\" >> \""+log+"\";; esac\nexec \""+realGit+"\" \"$@\"\n",
+	), 0o755)) //nolint:gosec // The wrapper must be executable.
+	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_TERMINAL_PROMPT", "1")
+	t.Setenv("SSH_ASKPASS_REQUIRE", "")
+	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: filepath.Join(root, "worktrees"), AutoMkdir: true}}
+	backend := newTUIBackendWithLaunchDir(cfg, "")
+	stubTUITargetConfig(backend, cfg)
+
+	_, err = backend.CreateWorktree(t.Context(), dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{Branch: "main", Path: repoPath}}, "topic", "")
+
+	require.NoError(t, err)
+	fetches, err := os.ReadFile(log)
+	require.NoError(t, err)
+	for line := range strings.Lines(strings.TrimSpace(string(fetches))) {
+		assert.Equal(t, "prompt=0 ssh=SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force ssh -o BatchMode=yes", strings.TrimSpace(line))
+	}
+}
+
+func TestTUIBackendCreateWorktreeWarnsAboutALocalBase(t *testing.T) {
+	resetFleetCommandDeps(t)
+	t.Setenv("KWT_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := newShortTUITestRoot(t)
+	repoPath := newTUITestRepoAt(t, filepath.Join(root, "repo"))
+	addLocalTUIOrigin(t, repoPath)
+	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: filepath.Join(root, "worktrees"), AutoMkdir: true}}
+	backend := newTUIBackendWithLaunchDir(cfg, "")
+	stubTUITargetConfig(backend, cfg)
+	backend.notices.hold(true)
+	row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{Branch: "main", Path: repoPath}}
+
+	_, err := backend.CreateWorktree(t.Context(), row, "fetched", "")
+	require.NoError(t, err)
+	assert.Empty(t, backend.notices.take(), "progress is not a warning")
+
+	runTUITestGit(t, repoPath, "remote", "set-url", "origin", filepath.Join(root, "missing.git"))
+	_, err = backend.CreateWorktree(t.Context(), row, "local", "")
+	require.NoError(t, err)
+	warnings := backend.notices.take()
+	require.Len(t, warnings, 1)
+	// The dashboard can cut the end of a long warning.
+	assert.True(t, strings.HasPrefix(warnings[0], "starting from local main, because origin's default branch could not be fetched"), warnings[0])
+}
+
 func TestTUIBackendCreateWorktreeLosesToProjectRemoval(t *testing.T) {
 	resetFleetCommandDeps(t)
 	home := t.TempDir()
