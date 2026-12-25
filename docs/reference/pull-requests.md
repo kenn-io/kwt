@@ -21,7 +21,9 @@ kwt pr import github:github.com/acme/widget#17 \
   --project github.com/acme/widget --json
 ```
 
-The result includes `workspace.path`. Review that exact checkout before running
+If the result is `already_linked`, use `kwt open` as described under
+[Link a PR to work you already started](#link-a-pr-to-work-you-already-started).
+Otherwise, review the imported checkout at `workspace.path` before running
 project code:
 
 ```sh
@@ -38,6 +40,55 @@ Direct `kwt open` and dashboard attachment refuse imported pull-request
 workspaces. The protected command rechecks the live worktree and its recorded
 project before it creates or repairs the isolated session: a protected tmux
 session, or with `workspace.backend = "herdr-core"` a Core terminal.
+
+## Link a PR to work you already started
+
+After you push a branch and open a PR, run `kwt pr link` from the worktree
+root to associate the PR with that checkout:
+
+```sh
+kwt pr link 17
+```
+
+From elsewhere, specify the worktree root and the registered project:
+
+```sh
+kwt pr link 17 /path/to/existing-worktree --project github.com/acme/widget
+```
+
+As with `kwt pr import`, you can pass a PR number, a GitHub URL, or an opaque
+ID from `kwt pr list`. The checkout must be a linked Git worktree of the
+selected project, not its primary checkout. The local branch name can differ,
+but the branch must track exactly one upstream matching the PR's source
+repository and branch. For a fork PR, that means tracking the fork, not the
+base repository. The upstream can use the same SSH host alias and port as the
+project’s `origin` fetch URL. For example, if `origin` is
+`git@github-work:acme/widget.git`, the fork can use
+`git@github-work:octocat/widget.git`.
+
+Linking does not fetch, check out, reset, push, change Git configuration, run
+setup, or touch uncommitted files. It only records metadata (including the
+worktree's durable generation). Links live in `pull-request-links.json` beside
+`pull-requests.json`, separately from protected-import provenance. A reused
+path, changed worktree generation, or different checked-out branch does not
+inherit the link.
+
+`kwt pr link` returns JSON with `status: "linked"`, or `"already_linked"` if
+repeated for the same association. kwt refuses to replace a live link or a
+protected import. If you import the PR while the linked worktree is on another
+branch, the protected import takes precedence when you switch back.
+
+**Linked worktrees remain ordinary workspaces.** Use `kwt open`, not
+`kwt pr attach`. Linking does not move or restart sessions.
+
+- `kwt pr list` reports `linked: true`, `imported: false`, and the existing
+  `workspace`.
+- `kwt pr import` returns that workspace with `status: "already_linked"`
+  instead of creating another checkout. With `--start-session`, it returns a
+  `session_start_error` directing you to `kwt open`.
+- Linked results report `tmux_attach_mode: "none"` because PR discovery does
+  not resolve ordinary session endpoints. The protected tmux and Core
+  guarantees below apply only to imports.
 
 ## Working with `gh stack`
 
@@ -85,7 +136,8 @@ kwt owns GitHub discovery, Git refs, worktree naming, push routing, and protecte
 session setup. A client should render the records returned by kwt and pass the
 selected pull-request ID back. It should not reproduce those rules itself.
 
-`kwt pr list` and `kwt pr import` are noninteractive and always emit JSON. The
+`kwt pr list`, `kwt pr link`, and `kwt pr import` are noninteractive and always
+emit JSON. The
 examples keep `--json` explicit to document that the caller depends on the
 automation contract.
 
@@ -113,7 +165,8 @@ before creating the worktree. A changed or replaced project returns the
 retryable `registration_changed` error without importing anything. The two
 flags are an all-or-nothing contract; ordinary interactive use may omit both.
 
-Every successful import response includes `tmux_attach_mode: "protected"`.
+Every successful import response, except an `already_linked` ordinary-worktree
+result described above, includes `tmux_attach_mode: "protected"`.
 When repository identity verifies the session name, it also includes the
 deterministic `tmux_socket_name`. A protected result with no socket is protected
 but unresolved: it is not the default tmux server, and clients must not attach

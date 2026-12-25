@@ -44,6 +44,7 @@ type fakePRService struct {
 	importErr   error
 	gotState    string
 	gotSelector string
+	gotPath     string
 	gotProject  pullrequest.Project
 }
 
@@ -56,6 +57,11 @@ func (f *fakePRService) List(_ context.Context, project pullrequest.Project, sta
 func (f *fakePRService) Import(_ context.Context, project pullrequest.Project, selector string) (pullrequest.ImportResult, error) {
 	f.gotProject = project
 	f.gotSelector = selector
+	return f.result, f.importErr
+}
+
+func (f *fakePRService) Link(_ context.Context, project pullrequest.Project, selector, path string) (pullrequest.ImportResult, error) {
+	f.gotProject, f.gotSelector, f.gotPath = project, selector, path
 	return f.result, f.importErr
 }
 

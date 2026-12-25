@@ -99,6 +99,7 @@ type PullRequest struct {
 	HeadSHA    string     `json:"head_sha"`
 	MergedAt   *time.Time `json:"merged_at,omitempty"`
 	Imported   bool       `json:"imported"`
+	Linked     bool       `json:"linked,omitempty"`
 	Workspace  *Workspace `json:"workspace,omitempty"`
 }
 
@@ -193,6 +194,8 @@ type ImportStatus string
 const (
 	ImportCreated  ImportStatus = "created"
 	ImportExisting ImportStatus = "already_imported"
+	ImportLinked   ImportStatus = "already_linked"
+	LinkCreated    ImportStatus = "linked"
 )
 
 type ImportResult struct {

@@ -2078,7 +2078,15 @@ to resolve the block:
 
 ## `kwt pr`
 
-`kwt pr list` and `kwt pr import` are the noninteractive, structured boundary
+Use `kwt pr link <pull-request> [workspace-path]` to associate a PR with an
+existing worktree. Run it from the worktree root or pass the root path. The
+branch must track the PR's source repository and branch. Linking preserves
+files, commits, Git configuration, and sessions. It returns `status: "linked"`
+or `"already_linked"`. `kwt pr import` reuses a linked worktree and returns
+`"already_linked"`. Use `kwt open` for these worktrees, not `kwt pr attach`.
+See [Link a PR to work you already started](pull-requests.md#link-a-pr-to-work-you-already-started).
+
+`kwt pr list`, `kwt pr link`, and `kwt pr import` are the structured boundary
 for pull-request clients. kwt owns provider calls, ref handling, branch and
 workspace naming, normal worktree creation and setup, push configuration,
 provenance, and session naming. See [Pull-request
@@ -2087,10 +2095,13 @@ Every imported workspace record includes `tmux_attach_mode: "protected"`.
 An attachable record also includes `tmux_socket_name`; an empty socket means the
 protected endpoint is unresolved, not that the default tmux server should be
 used.
-With `workspace.backend = "herdr-core"`, `pr list` and `pr import` report
-`workspace_runtime: "herdr-core"` and omit `tmux_socket_name`.
+For imported workspaces with `workspace.backend = "herdr-core"`, `pr list`
+and `pr import` report `workspace_runtime: "herdr-core"` and omit
+`tmux_socket_name`.
 `workspace_address` and `workspace_created_ms` appear only for a verified live
 Core terminal; neither command starts Core.
+For linked worktrees, `pr import --start-session` returns a
+`session_start_error` directing you to `kwt open`. For protected imports,
 `pr import --start-session` additionally establishes a blank shell-only
 session (a Core terminal under herdr Core) without attaching, for clients that
 provide their own direct presentation. It does not execute configured layouts

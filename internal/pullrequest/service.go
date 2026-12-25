@@ -47,6 +47,7 @@ type Service struct {
 	provider          Provider
 	backend           WorkspaceBackend
 	store             Store
+	links             Store
 	projectIdentities []string
 }
 
@@ -84,10 +85,7 @@ func (s *Service) List(ctx context.Context, project Project, state string) ([]Pu
 	if err != nil {
 		return nil, NewError(CodeWorkspaceCreation, "failed to inspect project workspaces", false, err)
 	}
-	paths := make(map[string]Workspace, len(workspaces))
-	for _, workspace := range workspaces {
-		paths[utils.CanonicalPath(workspace.Path)] = workspace
-	}
+	paths := workspacePaths(workspaces)
 	records := make(map[string]Provenance)
 	if err := s.store.View(ctx, func(current map[string]Provenance) error {
 		for key, record := range current {
@@ -97,6 +95,10 @@ func (s *Service) List(ctx context.Context, project Project, state string) ([]Pu
 	}); err != nil {
 		return nil, NewError(CodeWorkspaceCreation, "failed to read pull-request provenance", false, err)
 	}
+	linkRecords, err := s.loadLinks(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for i := range prs {
 		prs[i].Source.IsFork = !EqualRepositoryIdentity(prs[i].Source.Repository.Identity, prs[i].Repository.Identity)
 		_, record, ok := s.findProvenance(records, paths, project, prs[i])
@@ -105,18 +107,18 @@ func (s *Service) List(ctx context.Context, project Project, state string) ([]Pu
 			if workspace, live := matchingProvenanceWorkspace(paths, record); live {
 				prs[i].Imported = true
 				prs[i].Workspace = &workspace
+				continue
 			}
+		}
+		if workspace, linked := s.linkedWorkspaceFromRecords(linkRecords, project, prs[i], paths); linked {
+			prs[i].Linked = true
+			prs[i].Workspace = &workspace
 		}
 	}
 	return prs, nil
 }
 
-func (s *Service) Import(ctx context.Context, project Project, selector string) (result ImportResult, err error) {
-	repository, err := RepositoryFromProject(project)
-	if err != nil {
-		return result, err
-	}
-	project.Identity = repository.Identity
+func (s *Service) resolvePullRequest(ctx context.Context, repository Repository, selector string) (result PullRequest, err error) {
 	number, err := ParseSelector(selector, repository.Identity)
 	if err != nil {
 		return result, err
@@ -134,9 +136,25 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 		return result, NewError(CodeInaccessibleHead, "pull-request head repository or branch is unavailable", false, nil)
 	}
 	pr.Source.IsFork = !EqualRepositoryIdentity(pr.Source.Repository.Identity, pr.Repository.Identity)
-	branch, err := s.importBranch(ctx, project, pr)
+	return pr, nil
+}
+
+func (s *Service) Import(ctx context.Context, project Project, selector string) (result ImportResult, err error) {
+	repository, err := RepositoryFromProject(project)
 	if err != nil {
 		return result, err
+	}
+	project.Identity = repository.Identity
+	pr, err := s.resolvePullRequest(ctx, repository, selector)
+	if err != nil {
+		return result, err
+	}
+	branch, linked, err := s.importTarget(ctx, project, pr)
+	if err != nil {
+		return result, err
+	}
+	if linked != nil {
+		return linkedResult(pr, project, *linked), nil
 	}
 	if coordinator, ok := s.backend.(WorkspaceCreationCoordinator); ok {
 		release, acquireErr := coordinator.AcquireWorkspaceCreation(ctx, branch)
@@ -169,13 +187,10 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 	if err != nil {
 		return result, NewError(CodeWorkspaceCreation, "failed to inspect project workspaces", false, err)
 	}
-	byPath := make(map[string]Workspace, len(workspaces))
-	for _, workspace := range workspaces {
-		byPath[utils.CanonicalPath(workspace.Path)] = workspace
-	}
+	byPath := workspacePaths(workspaces)
 	var reservation importReservation
 	err = s.store.Update(ctx, func(records map[string]Provenance) error {
-		if currentBranch := s.importBranchFromState(
+		if currentBranch, _ := s.importBranchFromState(
 			records,
 			byPath,
 			project,
@@ -240,14 +255,23 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 				result.PullRequest.Workspace = &result.Workspace
 				return nil
 			}
-			// A checkout that may come back keeps its record, which is what
-			// protects it from being opened as an ordinary worktree.
-			if sameClone && !workspaceRegistered(byPath, record) {
-				delete(records, recordKey)
-				reservation.replacedKey, reservation.replaced = recordKey, &record
-			}
 		}
 
+		// Only reuse a link after checking for a live protected import, and
+		// before changing any records to reserve a new checkout.
+		if workspace, linked, linkErr := s.linkedWorkspace(ctx, project, pr, byPath); linkErr != nil {
+			return linkErr
+		} else if linked {
+			result = linkedResult(pr, project, workspace)
+			return nil
+		}
+
+		// A checkout that may come back keeps its record, which is what
+		// protects it from being opened as an ordinary worktree.
+		if ok && s.sameProjectClone(record, project) && !workspaceRegistered(byPath, record) {
+			delete(records, recordKey)
+			reservation.replacedKey, reservation.replaced = recordKey, &record
+		}
 		planned, planErr := s.backend.PlanWorkspace(branch)
 		if planErr != nil {
 			return planErr
@@ -268,7 +292,7 @@ func (s *Service) Import(ctx context.Context, project Project, selector string) 
 	if err != nil {
 		return ImportResult{}, AsError(err, CodeWorkspaceCreation, "pull-request import failed")
 	}
-	if result.Status == ImportExisting {
+	if result.Status == ImportExisting || result.Status == ImportLinked {
 		return result, nil
 	}
 	workspace, leftover, err := s.createReserved(ctx, pr, project, reservation)
@@ -408,11 +432,13 @@ func (s *Service) newProvenance(pr PullRequest, project Project, workspace Works
 	}
 }
 
-func (s *Service) importBranch(
+// importTarget runs under the caller's project claim. Reusing an ordinary
+// link needs neither a destination directory nor a workspace creation lease.
+func (s *Service) importTarget(
 	ctx context.Context,
 	project Project,
 	pr PullRequest,
-) (string, error) {
+) (string, *Workspace, error) {
 	records := make(map[string]Provenance)
 	if err := s.store.View(ctx, func(current map[string]Provenance) error {
 		for key, record := range current {
@@ -420,7 +446,7 @@ func (s *Service) importBranch(
 		}
 		return nil
 	}); err != nil {
-		return "", NewError(
+		return "", nil, NewError(
 			CodeWorkspaceCreation,
 			"failed to read pull-request provenance",
 			false,
@@ -431,18 +457,25 @@ func (s *Service) importBranch(
 	// with an older workspace snapshot and look removed.
 	workspaces, err := s.backend.ListWorkspaces(ctx)
 	if err != nil {
-		return "", NewError(
+		return "", nil, NewError(
 			CodeWorkspaceCreation,
 			"failed to inspect project workspaces",
 			false,
 			err,
 		)
 	}
-	byPath := make(map[string]Workspace, len(workspaces))
-	for _, workspace := range workspaces {
-		byPath[utils.CanonicalPath(workspace.Path)] = workspace
+	paths := workspacePaths(workspaces)
+	branch, canReuseLink := s.importBranchFromState(records, paths, project, pr)
+	if canReuseLink {
+		ws, linked, err := s.linkedWorkspace(ctx, project, pr, paths)
+		if err != nil {
+			return "", nil, err
+		}
+		if linked {
+			return "", &ws, nil
+		}
 	}
-	return s.importBranchFromState(records, byPath, project, pr), nil
+	return branch, nil, nil
 }
 
 func (s *Service) importBranchFromState(
@@ -450,15 +483,19 @@ func (s *Service) importBranchFromState(
 	byPath map[string]Workspace,
 	project Project,
 	pr PullRequest,
-) string {
+) (branch string, canReuseLink bool) {
 	_, record, ok := s.findProvenance(records, byPath, project, pr)
 	if !ok {
-		return importBranchName(pr)
+		return importBranchName(pr), true
 	}
-	if _, live := matchingProvenanceWorkspace(byPath, record); live && s.sameProjectClone(record, project) {
-		return record.Workspace.Branch
+	// Live imports, unfinished reservations and conflicts with another clone
+	// must go through the coordinated import checks, even if a link exists.
+	sameClone := s.sameProjectClone(record, project)
+	if _, live := matchingProvenanceWorkspace(byPath, record); live && sameClone {
+		return record.Workspace.Branch, false
 	}
-	return reassociationBranchName(pr, records, s.provenanceKeys(records, pr))
+	branch = reassociationBranchName(pr, records, s.provenanceKeys(records, pr))
+	return branch, sameClone || ProjectMissing(record.Project.Path)
 }
 
 // reassociationBranchName avoids the branches of all earlier imports of pr,
