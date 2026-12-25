@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -150,7 +151,7 @@ func (s *removalService) Remove(
 		}
 	}
 
-	reg, err := registry.NewAt(s.home)
+	reg, err := registry.NewAt(s.registryDir(request.Expansion))
 	if err != nil {
 		return result, classifyRemovalError(err, result)
 	}
@@ -284,6 +285,24 @@ func (s *removalService) Remove(
 		return result, classifyRemovalError(mutationErr, result)
 	}
 	return result, nil
+}
+
+// registryDir returns the registry folder that the caller uses. The entries and
+// creation locks there are the ones that kwt add and kwt pr import write.
+func (s *removalService) registryDir(caller ExpansionContext) string {
+	if caller.Environment != nil {
+		return registry.DirFor(s.home, caller.HomeDirectory, func(name string) string {
+			return caller.Environment[normalizedEnvironmentName(name)]
+		})
+	}
+	userHome, _ := os.UserHomeDir()
+	return registry.DirFor(s.home, userHome, func(name string) string {
+		if name == "KWT_HOME" {
+			// The daemon always runs with KWT_HOME, also when the user has not set it.
+			return ""
+		}
+		return os.Getenv(name)
+	})
 }
 
 func quiescePreflightAndTerminate(

@@ -10,8 +10,8 @@ There is no init step. Run `kwt` inside any Git repository and kwt registers it
 automatically. The dashboard opens on that repository's checkouts while
 refreshing your other registered projects in the background. Plain folders that
 are not Git repositories work too as directory workspaces with tmux sessions.
-Registrations live in `registry.json` under `KWT_HOME`. kwt writes nothing into
-your repository.
+Registrations live in `~/.config/kwt/config.toml`, or `$KWT_HOME/config.toml`.
+kwt writes nothing into your repository.
 
 See [Quickstart](https://kwt.sh/docs/get-started/quickstart/),
 [Install](https://kwt.sh/docs/get-started/install/), and

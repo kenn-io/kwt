@@ -223,7 +223,8 @@ Global configuration lives at `~/.config/kwt/config.toml`, or
 files require explicit trust before use (run `kwt config trust [path]` to
 review and trust one without opening a workspace). `KWT_HOME` also holds
 `registry.json`, `pull-requests.json`, and saved tmux sessions under `tmux/`,
-isolating kwt's state in one directory.
+isolating kwt's state in one directory. Without `KWT_HOME`, `registry.json` is in
+the [platform's config directory](docs/reference/configuration.md).
 
 See the [configuration reference](docs/reference/configuration.md) for paths,
 layouts, agents, repository setup, trusted PR merge drivers, daemon and SSH
