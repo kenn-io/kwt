@@ -10,12 +10,14 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/prunepolicy"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
+	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
 )
 
@@ -30,6 +32,7 @@ var (
 	openPruneExpiredRegistry = func() (pruneExpiredRegistry, error) {
 		return registry.New()
 	}
+	checkPruneProcesses          = lifecycle.CheckWorktreeProcesses
 	validatePruneExpiredWorktree = inspectPruneRemoval
 	removePruneExpiredWorktree   = func(ctx context.Context, g *git.Git, path string, force bool, conditions shared.RemovalConditions,
 		claim func(func() (shared.RemovalResult, error)) (bool, error)) (bool, error) {
@@ -163,13 +166,17 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 		conditions shared.RemovalConditions
 		outcome    prunepolicy.Outcome
 		eligible   bool
+		// The registry keeps the branch from registration, so report what is
+		// checked out now once Git has been inspected.
+		branch, detachedCommit string
 	}
 	prepared := make([]preparedExpiredCandidate, 0, len(expired))
 	progress.Phase("validate candidates", len(expired))
 	for index, entry := range expired {
 		candidate := preparedExpiredCandidate{
 			entry:   entry,
-			outcome: prunepolicy.Outcome{Path: entry.Path, Branch: entry.Branch},
+			outcome: prunepolicy.Outcome{Path: entry.Path},
+			branch:  entry.Branch,
 		}
 		switch {
 		case entry.IsMain:
@@ -191,16 +198,21 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 				candidate.outcome.Remediation = "Restore filesystem access and retry."
 				break
 			}
-			candidate.git = git.NewWithContext(cmd.Context(), entry.Path)
-			expectedGitDir, gitDirErr := expiredWorktreeGitDir(cmd.Context(), candidate.git, entry.Path)
-			if gitDirErr != nil {
-				candidate.outcome = pruneOutcomeForError(entry.Path, entry.Branch, gitDirErr)
+			candidate.git = git.NewForInventory(cmd.Context(), entry.Path, credentials.ProtectedNames(cfg))
+			live, inspectErr := inspectExpiredWorktree(cmd.Context(), candidate.git, entry.Path)
+			if inspectErr != nil {
+				candidate.outcome = pruneOutcomeForError(entry.Path, entry.Branch, inspectErr)
 				break
 			}
+			candidate.branch = live.Branch
+			if live.Detached {
+				candidate.branch, candidate.detachedCommit = "", live.Head
+			}
 			candidate.conditions = shared.RemovalConditions{
-				ExpectedGitDir: expectedGitDir,
-				Generation:     entry.Generation,
-				RequireClean:   !pruneForce,
+				ExpectedGitDir:       live.GitDir,
+				Generation:           entry.Generation,
+				RequireClean:         !pruneForce,
+				RequireReachableHead: true,
 			}
 			if err := validatePruneExpiredWorktree(cmd.Context(), candidate.git, entry.Path, candidate.conditions); err != nil {
 				candidate.outcome = pruneOutcomeForError(entry.Path, entry.Branch, err)
@@ -243,7 +255,7 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 					cmd.Context(), candidate.git, entry.Path, pruneForce, candidate.conditions,
 					func(remove func() (shared.RemovalResult, error)) (bool, error) {
 						return reg.RemoveIfMatchAfter(entry.Path, entry, func() error {
-							cleanup, guardErr := lifecycle.PrepareCoreWorkspaceRemoval(cmd.Context(), cfg, entry.Path, entry.Generation)
+							cleanup, guardErr := preparePruneRemoval(cmd.Context(), cfg, entry.Path, entry.Generation)
 							if guardErr != nil {
 								return guardErr
 							}
@@ -287,6 +299,10 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 				return outcome
 			}()
 		}
+		// An unreachable commit was read under the lock and may be newer.
+		if outcome.Reason != prunepolicy.UnreachableCommit {
+			outcome.Branch, outcome.DetachedCommit = candidate.branch, candidate.detachedCommit
+		}
 		report.Outcomes = append(report.Outcomes, outcome)
 		progress.Set(index + 1)
 	}
@@ -320,18 +336,18 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func expiredWorktreeGitDir(ctx context.Context, g *git.Git, path string) (string, error) {
+func inspectExpiredWorktree(ctx context.Context, g *git.Git, path string) (shared.Entry, error) {
 	if _, backlinkErr := shared.ReadWorktreeBacklink(ctx, path); backlinkErr != nil {
-		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
+		return shared.Entry{}, &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
 	}
 	repo, err := g.WorktreeRepository(ctx, nil)
 	if err != nil {
-		return "", err
+		return shared.Entry{}, err
 	}
 	inventory, err := repo.Inspect(ctx)
 	inspections := inventory.Entries
 	if err != nil {
-		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
+		return shared.Entry{}, &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
 	}
 	matches := make([]shared.Entry, 0, 1)
 	for _, inspection := range inspections {
@@ -340,15 +356,15 @@ func expiredWorktreeGitDir(ctx context.Context, g *git.Git, path string) (string
 		}
 	}
 	if len(matches) != 1 {
-		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
+		return shared.Entry{}, &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
 	}
 	inspection := matches[0]
 	if inspection.Unreadable || inspection.GitDirError != "" || inspection.GitDir == "" ||
 		inspection.DotGitTarget == "" ||
 		utils.PathKey(inspection.DotGitTarget) != utils.PathKey(inspection.GitDir) {
-		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
+		return shared.Entry{}, &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
 	}
-	return inspection.GitDir, nil
+	return inspection, nil
 }
 
 func expirationPolicyChangedOutcome(entry *registry.WorktreeEntry) prunepolicy.Outcome {
@@ -392,10 +408,19 @@ func pruneOutcomeForError(path string, branch string, err error) prunepolicy.Out
 		case shared.ReasonUpstreamBranchChanged:
 			outcome.Reason = prunepolicy.SourceBranchMismatch
 			outcome.Message = "worktree upstream branch changed after candidate selection"
+		case shared.ReasonUnreachableCommit:
+			outcome.Reason = prunepolicy.UnreachableCommit
+			outcome.Branch, outcome.DetachedCommit = "", conditionErr.Commit
+			outcome.Message = "no branch, tag, or stash contains the detached commit"
+			outcome.Remediation = "Review the commit and create a branch to keep it, or discard the worktree with kwt remove."
 		case shared.ReasonDirty:
 			outcome.Reason = prunepolicy.DirtyWorktree
 			outcome.Message = "worktree has uncommitted changes"
 			outcome.Remediation = "Commit or discard the changes, or use --force with --expired."
+		case shared.ReasonInitializedSubmodule:
+			outcome.Reason = prunepolicy.InitializedSubmodule
+			outcome.Message = "worktree has an initialized submodule"
+			outcome.Remediation = "Check the submodule for work to keep, then use --force with --expired or run kwt remove --force."
 		case shared.ReasonLocked:
 			outcome.Reason = prunepolicy.LockedWorktree
 			outcome.Message = "worktree is locked"
@@ -408,8 +433,27 @@ func pruneOutcomeForError(path string, branch string, err error) prunepolicy.Out
 			outcome.Reason = prunepolicy.MainWorktree
 			outcome.Message = "main worktrees are never eligible for policy removal"
 			outcome.Remediation = "Remove the expiration from the main-worktree registry entry."
+		default:
+			outcome.Reason = prunepolicy.Reason(conditionErr.Reason)
+			outcome.Message = conditionErr.Error()
 		}
 		return outcome
+	}
+	var refusal *service.Error
+	if errors.As(err, &refusal) {
+		reason, _ := refusal.Details["reason"].(string)
+		switch prunepolicy.Reason(reason) {
+		case prunepolicy.ProcessLive:
+			outcome.Reason = prunepolicy.ProcessLive
+			outcome.Message = refusal.Message
+			outcome.Remediation = "Stop the listed processes, then retry."
+			return outcome
+		case prunepolicy.ProcessIndeterminate:
+			outcome.Reason = prunepolicy.ProcessIndeterminate
+			outcome.Message = refusal.Message
+			outcome.Remediation = "Stop the listed processes and retry, or run kwt remove --force if they do not use the worktree."
+			return outcome
+		}
 	}
 	if errors.Is(err, shared.ErrWorktreeNotFound) {
 		outcome.Reason = prunepolicy.GenerationChanged
@@ -452,7 +496,15 @@ func renderPruneReport(
 			groupsByKey[key] = group
 			groupKeys = append(groupKeys, key)
 		}
-		group.paths = append(group.paths, outcome.Path)
+		path := outcome.Path
+		if report.Policy == "expired" {
+			if outcome.DetachedCommit != "" {
+				path += " (detached at " + outcome.DetachedCommit + ")"
+			} else if outcome.Branch != "" {
+				path += " (" + outcome.Branch + ")"
+			}
+		}
+		group.paths = append(group.paths, path)
 	}
 	sort.Slice(groupKeys, func(i, j int) bool {
 		left := groupsByKey[groupKeys[i]]
@@ -512,24 +564,35 @@ func renderPruneReport(
 	return err
 }
 
+// inspectPruneRemoval runs the checks of a real removal and then declines it, so
+// a dry run reports the same skips.
 func inspectPruneRemoval(ctx context.Context, g *git.Git, path string, conditions shared.RemovalConditions) error {
 	repo, err := g.WorktreeRepository(ctx, nil)
 	if err != nil {
 		return err
 	}
-	check, err := repo.InspectRemoval(ctx, shared.RemovalRequest{Path: path, Force: !conditions.RequireClean, Conditions: &conditions})
-	if err != nil {
-		return err
-	}
-	if check.Dirty {
-		return &shared.ConditionError{Reason: shared.ReasonDirty, Path: path}
-	}
-	return nil
+	_, err = repo.Remove(ctx, shared.RemovalRequest{Path: path, Force: !conditions.RequireClean, Conditions: &conditions,
+		Claim: func(context.Context, func() error, func() (shared.RemovalResult, error)) (bool, error) {
+			return false, nil
+		}})
+	return err
 }
 
-// checkCoreWorkspaceRemoval previews removal's Core check for a dry run. It
-// runs without the removal lock, so the locked check stays authoritative.
+// preparePruneRemoval refuses to prune a worktree that a Core workspace or a
+// live process uses. Neither --force nor a confirmed prompt skips it: both
+// accept losing files, not the checkout of a running agent.
+func preparePruneRemoval(ctx context.Context, cfg *models.Config, path, generation string) (func() error, error) {
+	cleanup, err := lifecycle.PrepareCoreWorkspaceRemoval(ctx, cfg, path, generation)
+	if err != nil {
+		return nil, err
+	}
+	return cleanup, checkPruneProcesses(ctx, path)
+}
+
+// checkCoreWorkspaceRemoval previews removal's Core and live-process checks for
+// a dry run. It runs without the removal lock, so the locked checks stay
+// authoritative.
 func checkCoreWorkspaceRemoval(ctx context.Context, cfg *models.Config, path, generation string) error {
-	_, err := lifecycle.PrepareCoreWorkspaceRemoval(ctx, cfg, path, generation)
+	_, err := preparePruneRemoval(ctx, cfg, path, generation)
 	return err
 }

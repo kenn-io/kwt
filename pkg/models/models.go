@@ -47,6 +47,7 @@ type Worktree struct {
 	TmuxAttachMode   TmuxAttachMode `json:"tmux_attach_mode"`            // Client attachment policy for the selected endpoint
 	Unreadable       bool           `json:"unreadable,omitempty"`        // Worktree checkout or .git backlink could not be read
 	UnreadableReason string         `json:"unreadable_reason,omitempty"` // Diagnostic reason when Unreadable is true
+	ExpiresAt        *time.Time     `json:"expires_at,omitempty"`        // When kwt prune --expired may remove this worktree; set only by kwt list --json
 	Prunable         bool           `json:"-"`                           // Git reports this worktree entry as stale/prunable
 }
 
@@ -177,6 +178,10 @@ type Workspace struct {
 type WorktreeConfig struct {
 	BaseDir   string `mapstructure:"basedir"`    // Base directory for creating worktrees
 	AutoMkdir bool   `mapstructure:"auto_mkdir"` // Automatically create directories
+
+	// UnsetBaseDir is the configured basedir when its variables have no value.
+	// BaseDir is then the folder kwt runs in, where kwt must not create worktrees.
+	UnsetBaseDir string `mapstructure:"-" toml:"-" json:",omitempty"`
 }
 
 // FinderConfig contains fuzzy finder configuration options.

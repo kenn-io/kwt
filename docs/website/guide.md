@@ -75,10 +75,11 @@ See [Track agent status with hooks](https://kwt.sh/docs/workflows/agent-workspac
 
 ## 6. Inspect changes
 
-`kwt status` summarizes every worktree across your projects. `kwt changes` lists
-changed files in one worktree, separating staged changes from working-tree
-edits, untracked files, renames, deletions, and conflicts. Both commands are
-read-only. In JSON mode, every worktree carries a `generation` ID. Pass
+`kwt status` summarizes the current repository's worktrees. `kwt status --global`
+covers every repository's worktrees under `worktree.basedir`, but not checkouts
+elsewhere. `kwt changes` lists changed files in one worktree, separating staged
+changes from working-tree edits, untracked files, renames, deletions, and
+conflicts. Both commands are read-only. In JSON mode, every worktree carries a `generation` ID. Pass
 `--expected-generation` so kwt fails safely if the directory was replaced after
 you inspected it.
 

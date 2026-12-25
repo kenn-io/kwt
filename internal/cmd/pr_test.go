@@ -94,6 +94,7 @@ func withPRCommandDeps(t *testing.T, cfg *models.Config, service prService) {
 	oldInspectProjectClone := inspectPRProjectClone
 	oldReadWorkspaceGeneration := readPRWorkspaceGeneration
 	oldWithWorkspaceGeneration := withPRWorkspaceGeneration
+	oldRecordReview := recordPRWorkspaceReview
 	t.Cleanup(func() {
 		loadPRConfig = oldLoad
 		loadPRTargetConfig = oldTargetLoad
@@ -117,7 +118,9 @@ func withPRCommandDeps(t *testing.T, cfg *models.Config, service prService) {
 		inspectPRProjectClone = oldInspectProjectClone
 		readPRWorkspaceGeneration = oldReadWorkspaceGeneration
 		withPRWorkspaceGeneration = oldWithWorkspaceGeneration
+		recordPRWorkspaceReview = oldRecordReview
 	})
+	recordPRWorkspaceReview = func(context.Context, string, string) error { return nil }
 	loadPRConfig = func() (*models.Config, error) { return cfg, nil }
 	loadPRTargetConfig = func(string, bool) (*models.Config, error) { return cfg, nil }
 	newPRService = func(
@@ -381,6 +384,7 @@ func TestPRConfigInitializationFailureUsesJSONContract(t *testing.T) {
 func TestRunPRListWritesStructuredOutput(t *testing.T) {
 	service := &fakePRService{prs: []pullrequest.PullRequest{{
 		ID: "github:github.com/acme/widget#17", Number: 17, Title: "Improve widgets",
+		Source: pullrequest.Branch{Repository: pullrequest.Repository{Identity: "github.com/octocat/widget"}},
 	}}}
 	withPRCommandDeps(t, testPRConfig(), service)
 	prState = "all"
@@ -1201,19 +1205,33 @@ func TestRunPRAttachPreservesLegacyGenerationForUnguardedSession(t *testing.T) {
 		}
 		return tmux.ProtectedWorkspaceSocketName(got.SessionName, got.Path), nil
 	}
+	attaches := 0
 	attachExistingPRWorkspaceSession = func(
 		context.Context,
 		pullrequest.Workspace,
 		*models.Config,
 		string,
 	) error {
+		attaches++
 		return nil
+	}
+	// The review permits remote commands, so it must name the verified checkout.
+	var reviewErr error
+	recordPRWorkspaceReview = func(_ context.Context, path, generation string) error {
+		assert.Equal(t, live.Path, path)
+		assert.Equal(t, live.Generation, generation)
+		return reviewErr
 	}
 	cmd, _, _ := prTestCommand()
 
 	err := runPRAttach(cmd, []string{recorded.Path})
 
 	require.NoError(t, err)
+	require.Equal(t, 1, attaches)
+
+	reviewErr = errors.New("registry unavailable")
+	require.Error(t, runPRAttach(cmd, []string{recorded.Path}))
+	assert.Equal(t, 1, attaches, "an unrecorded review must stop the attach")
 }
 
 func TestRunPRAttachGuardUsesVerifiedLiveWorkspaceIdentity(t *testing.T) {
@@ -2542,17 +2560,19 @@ func TestRunPRAttachRejectsStaleProvenanceAgainstLiveInventory(t *testing.T) {
 	assert.False(t, attached)
 }
 
-func TestRunPRAttachSucceedsAfterBranchSwitchWithMatchingGeneration(t *testing.T) {
+func TestRunPRAttachFollowsMatchingGeneration(t *testing.T) {
 	info, ok := urlutil.CanonicalRepositoryInfo("github.com/acme/widget")
 	require.True(t, ok)
 	for _, tc := range []struct {
 		name    string
 		guarded bool
 		detach  bool
+		move    bool
 	}{
 		{name: "unguarded branch switch", guarded: false, detach: false},
 		{name: "guarded branch switch", guarded: true, detach: false},
 		{name: "guarded detached HEAD", guarded: true, detach: true},
+		{name: "branch switch and worktree move", move: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -2609,6 +2629,13 @@ func TestRunPRAttachSucceedsAfterBranchSwitchWithMatchingGeneration(t *testing.T
 					return nil
 				},
 			))
+			if tc.move {
+				movedPath := workspacePath + "-moved"
+				runPRInspectionGit(t, repo, "worktree", "move", workspacePath, movedPath)
+				workspacePath = movedPath
+				recordedSession = tmux.WorkspaceSessionName(info, recordedBranch, workspacePath)
+				expectedSocket = tmux.ProtectedWorkspaceSocketName(recordedSession, workspacePath)
+			}
 			cfg := &models.Config{Projects: []models.Project{{
 				Repository: project.Identity,
 				Name:       project.Name,
@@ -2655,6 +2682,16 @@ func TestRunPRAttachSucceedsAfterBranchSwitchWithMatchingGeneration(t *testing.T
 				_ *models.Config,
 			) (string, error) {
 				ensuredWorkspace = got
+				// Protection of the session relies on the stored paths.
+				require.NoError(t, pullrequest.NewFileStore(prStorePath()).View(
+					t.Context(),
+					func(records map[string]pullrequest.Provenance) error {
+						stored := records["github:github.com/acme/widget#32"].Workspace
+						assert.True(t, samePRPath(workspacePath, stored.Path), stored.Path)
+						assert.Equal(t, recordedSession, stored.SessionName)
+						return nil
+					},
+				))
 				return expectedSocket, nil
 			}
 			attached := false

@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/fleet"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/worktree"
@@ -874,4 +875,73 @@ func TestAddTakeFlagRefusals(t *testing.T) {
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
+	setup := func(t *testing.T) (source string, take func() (string, error)) {
+		t.Helper()
+		resetFleetCommandDeps(t)
+		resetAddCommandFlags(t)
+		repo := newTUITestRepo(t)
+		initCommandTestConfig(t, t.TempDir())
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		runTUITestGit(t, repo, "branch", "contributor")
+		t.Chdir(repo)
+		source = filepath.Join(newShortTUITestRoot(t), "contributor")
+		cmd, _, _ := fleetTestCommand()
+		require.NoError(t, runAdd(cmd, []string{"contributor", source}))
+		require.NoError(t, os.WriteFile(filepath.Join(source, "extra"), []byte("new"), 0600))
+		return source, func() (string, error) {
+			t.Chdir(source)
+			addBranch, addNoLaunch, addTakes = true, true, []string{".:extra"}
+			dst := filepath.Join(t.TempDir(), "spike")
+			cmd, _, _ := fleetTestCommand()
+			return dst, runAdd(cmd, []string{"spike", dst})
+		}
+	}
+
+	t.Run("existing branch", func(t *testing.T) {
+		source, take := setup(t)
+		dst, err := take()
+		require.ErrorContains(t, err, "kwt open")
+		assert.NoDirExists(t, dst)
+		assert.Empty(t, runTUITestGitOutput(t, source, "branch", "--list", "spike"))
+
+		// Opening the checkout records that it was reviewed.
+		generation, err := readPRWorkspaceGeneration(source, source)
+		require.NoError(t, err)
+		require.NoError(t, recordOpenedWorktree(t.Context(), source, generation))
+		dst, err = take()
+		require.NoError(t, err)
+		assert.FileExists(t, filepath.Join(dst, "extra"))
+	})
+
+	t.Run("reviewed after a move", func(t *testing.T) {
+		source, _ := setup(t)
+		moved := filepath.Join(newShortTUITestRoot(t), "moved")
+		// Windows cannot move the folder that Git runs in.
+		runTUITestGit(t, ".", "worktree", "move", source, moved)
+		t.Chdir(moved)
+		require.ErrorContains(t, rejectUnreviewedTake(t.Context(), git.New(moved)), "kwt open")
+
+		generation, err := readPRWorkspaceGeneration(moved, moved)
+		require.NoError(t, err)
+		require.NoError(t, recordOpenedWorktree(t.Context(), moved, generation))
+		require.NoError(t, rejectUnreviewedTake(t.Context(), git.New(moved)))
+	})
+
+	t.Run("pull request", func(t *testing.T) {
+		source, take := setup(t)
+		generation, err := readPRWorkspaceGeneration(source, source)
+		require.NoError(t, err)
+		require.NoError(t, recordOpenedWorktree(t.Context(), source, generation))
+		// A moved import keeps its generation but not its recorded path.
+		require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
+			records["pr"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{Path: filepath.Join(t.TempDir(), "before-move"), Generation: generation}}
+			return nil
+		}))
+		dst, err := take()
+		require.ErrorContains(t, err, "pull request")
+		assert.NoDirExists(t, dst)
+	})
 }

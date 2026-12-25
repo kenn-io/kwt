@@ -40,8 +40,26 @@ type StatusCollector struct {
 	runHead         func(context.Context, string) (string, error)
 }
 
-// ErrWorktreeMissing reports a recorded worktree whose folder does not exist.
-var ErrWorktreeMissing = errors.New("worktree folder is missing")
+// ErrWorktreeMissing reports a recorded worktree whose folder does not exist or
+// is no longer a checkout.
+var ErrWorktreeMissing = errors.New("worktree folder is missing or has no valid .git file")
+
+// CheckWorktreeRoot returns ErrWorktreeMissing when path has no valid .git of its
+// own. Git then searches the parent folders, so with a worktree base directory
+// inside a repository it would answer from that repository's checkout.
+func CheckWorktreeRoot(ctx context.Context, path string) error {
+	gitDir, err := shared.ReadWorktreeBacklink(ctx, path)
+	if err != nil {
+		return err
+	}
+	if gitDir == "" {
+		return ErrWorktreeMissing
+	}
+	if _, err := os.Stat(gitDir); errors.Is(err, os.ErrNotExist) {
+		return ErrWorktreeMissing
+	}
+	return nil
+}
 
 type Diagnostic struct {
 	Path string
@@ -204,11 +222,11 @@ func (c *StatusCollector) collectOne(ctx context.Context, worktree *models.Workt
 	}
 
 	porcelain, err := c.collectPorcelain(ctx, g)
+	// Checked after Git ran so a folder replaced while Git reads it counts too.
+	if rootErr := CheckWorktreeRoot(ctx, worktree.Path); rootErr != nil {
+		return nil, rootErr
+	}
 	if err != nil {
-		// Checked after the failure so a folder removed while Git reads it counts too.
-		if _, statErr := os.Stat(worktree.Path); errors.Is(statErr, os.ErrNotExist) {
-			return nil, ErrWorktreeMissing
-		}
 		return nil, err
 	}
 	if !c.fetchRemote {

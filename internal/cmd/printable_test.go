@@ -3,12 +3,14 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/herdrcore"
 	"go.kenn.io/kwt/internal/maintenance"
 	"go.kenn.io/kwt/internal/ui"
@@ -78,6 +80,25 @@ func TestNamesAreSafeToPrint(t *testing.T) {
 		assert.NotContains(t, output, "\u009b")
 		assert.NotContains(t, output, "\u202e")
 	}
+}
+
+func TestExpirePrintsASafePath(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	repo := newTUITestRepo(t)
+	runTUITestGit(t, repo, "worktree", "add", "-b", "feature", filepath.Join(newShortTUITestRoot(t), deceptiveName))
+	t.Chdir(repo)
+	for _, lifetime := range []string{"1d", expireNever} {
+		cmd, stdout, _ := fleetTestCommand()
+		require.NoError(t, runExpire(cmd, []string{"feature", lifetime}))
+		assert.Contains(t, stdout.String(), `topic\x9b2J\u202egnp`)
+		assert.NotContains(t, stdout.String(), "\u202e")
+	}
+}
+
+func TestUntrustedConfigNoticeIsSafeToPrint(t *testing.T) {
+	notice := config.UntrustedConfigNotice("/w/" + deceptiveName + "/.kwt.toml")
+	assert.Contains(t, notice, `/w/topic\x9b2J\u202egnp/.kwt.toml`)
+	assert.NotContains(t, notice, "\u202e")
 }
 
 // A script reads one terminal per line.

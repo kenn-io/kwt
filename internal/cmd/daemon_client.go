@@ -668,6 +668,6 @@ func writeConfigNotes(stderr io.Writer, notes []kwt.Note, interactive, declined 
 			_, _ = fmt.Fprintf(stderr, "kwt: local config %s not trusted, skipping\n", utils.Printable(note.Path))
 			continue
 		}
-		_, _ = fmt.Fprintf(stderr, "kwt: skipping untrusted local config %s (non-interactive session)\n", utils.Printable(note.Path))
+		_, _ = fmt.Fprintf(stderr, "kwt: %s\n", config.UntrustedConfigNotice(note.Path))
 	}
 }

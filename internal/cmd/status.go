@@ -71,6 +71,8 @@ func init() {
 	statusCmd.Flags().BoolVarP(&statusGlobal, "global", "g", false, "Show all worktrees from base directory")
 	statusCmd.Flags().Bool("no-fetch", false, "Has no effect; kept for existing scripts")
 	statusCmd.Flags().IntVar(&statusStaleDays, "stale-days", 14, "Days of inactivity before marking as stale")
+	statusCmd.MarkFlagsMutuallyExclusive("watch", "json")
+	statusCmd.MarkFlagsMutuallyExclusive("watch", "csv")
 }
 
 func runStatus(cmd *cobra.Command, args []string) error {
@@ -78,6 +80,9 @@ func runStatus(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if statusWatch {
+		if statusInterval <= 0 {
+			return errors.New("--interval must be at least 1 second")
+		}
 		return runStatusWatch(cmd, time.Duration(statusInterval)*time.Second)
 	}
 
@@ -176,7 +181,7 @@ func displayWatchHeader(statuses []*models.WorktreeStatus) error {
 
 	fmt.Printf("Worktrees Status (%s) - Updated: %s\n",
 		utils.Printable(currentRepo), time.Now().Format("15:04:05"))
-	fmt.Printf("Total: %d | Changed: %d | Staged: %d | Conflicted: %d | Up to date: %d | Inactive: %d\n\n",
+	fmt.Printf("Total: %d | Changed: %d | Staged: %d | Conflicted: %d | Clean: %d | Inactive: %d\n\n",
 		summary.Total, summary.Modified, summary.Staged, summary.Conflicted, summary.Clean, summary.Stale)
 
 	return nil
@@ -255,7 +260,7 @@ func collectWorktreeStatuses(ctx context.Context, cfg *models.Config, printer *u
 				continue
 			}
 			if errors.Is(diagnostic.Err, status.ErrWorktreeMissing) {
-				_, _ = fmt.Fprintf(os.Stderr, "warning: worktree folder %s is missing; reconnect its drive, or run kwt doctor if it was deleted\n", utils.Printable(diagnostic.Path))
+				_, _ = fmt.Fprintf(os.Stderr, "warning: worktree folder %s is missing or has no valid .git file; reconnect its drive, or run kwt doctor\n", utils.Printable(diagnostic.Path))
 				continue
 			}
 			diagnostics = append(diagnostics, fmt.Errorf("status unavailable for %s: %w", diagnostic.Path, diagnostic.Err))
@@ -305,7 +310,7 @@ func outputStatuses(statuses []*models.WorktreeStatus, printer *ui.Printer, cfg 
 	case statusCSV:
 		return outputCSV(statuses)
 	default:
-		return outputTable(statuses, printer, statusVerbose)
+		return outputTable(statuses, printer, cfg.UI.TildeHome)
 	}
 }
 
@@ -367,7 +372,7 @@ var statusFilters = map[string]func(*models.WorktreeStatus) bool{
 	"stale":      func(s *models.WorktreeStatus) bool { return s.Status == models.WorktreeStatusStale },
 }
 
-const statusFilterNames = "changed, staged, conflicted, up to date, inactive"
+const statusFilterNames = "changed, staged, conflicted, clean, inactive"
 
 func validateStatusFilter(filter string) error {
 	if _, ok := statusFilters[filter]; filter != "" && !ok {

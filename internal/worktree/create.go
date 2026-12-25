@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"slices"
@@ -24,6 +25,9 @@ type CreateOptions struct {
 	Takes                                   []string
 	baseRef                                 string
 	NewBranch, RequireGeneration, SkipSetup bool
+	// Notice receives progress and warnings about the default-branch fetch. Nil
+	// keeps it silent for callers that own the terminal, such as the dashboard.
+	Notice func(message string)
 }
 
 // Create keeps naming, registry provenance, and warning-only setup in kwt.
@@ -59,17 +63,15 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 
 func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts CreateOptions) (result shared.CreateResult, err error) {
 	isolated := opts.Source != "" || !opts.NewBranch
-	var protected []string
+	var fetched string
 	var config []gitcmd.Config
-	if isolated {
-		protected = credentials.ProtectedNames(cfg)
-	}
 	// This is command-scoped, matching the old explicit --track behavior even
 	// when the user's default disables automatic remote tracking.
 	if opts.Source != "" {
 		config = []gitcmd.Config{{Key: "branch.autoSetupMerge", Value: "true"}}
 	}
-	execution, err := g.WorktreeExecution(protected, config)
+	// Hooks and filters can run programs from the checkout in either mode.
+	execution, err := g.WorktreeExecution(credentials.ProtectedNames(cfg), config)
 	if err != nil {
 		return result, err
 	}
@@ -84,7 +86,19 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 	if !isolated {
 		req.Git.BaseRef = opts.baseRef
 		if req.Git.BaseRef == "" {
-			req.Git.BaseRef, err = defaultWorktreeBase(ctx, repo, execution)
+			// An occupied name fails here, before the fetch can wait on a remote.
+			available, err := repo.BranchNameAvailable(ctx, opts.Branch)
+			if err != nil {
+				return result, err
+			}
+			if !available {
+				return result, fmt.Errorf("%w or conflicts with an existing branch: %s", managed.ErrBranchAlreadyExists, opts.Branch)
+			}
+			notice := opts.Notice
+			if notice == nil {
+				notice = func(string) {}
+			}
+			req.Git.BaseRef, fetched, err = defaultWorktreeBase(ctx, repo, execution, notice)
 			if err != nil {
 				return result, err
 			}
@@ -92,7 +106,12 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 		req.Serialization = shared.CreateHookReentrant
 		result, err = repo.Create(ctx, req)
 		if errors.Is(err, shared.ErrIdentityUnavailable) && !opts.RequireGeneration && ctx.Err() == nil {
-			return result, nil
+			err = nil
+		}
+		if err == nil && fetched != "" {
+			// Removal can then delete an unused branch even when the local default
+			// branch is behind. Without the record, Git's merge check decides.
+			_, _ = execution.Runner.Output(ctx, execution.Path, "config", "--local", git.StartCommitKey(opts.Branch), fetched)
 		}
 		return result, err
 	}
@@ -138,48 +157,150 @@ func explainIsolatedCheckout(ctx context.Context, execution shared.RepositoryOpt
 	return err
 }
 
-func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions) (string, error) {
-	const remoteRef = "refs/kwt/origin/default"
-	_, remoteErr := execution.Runner.Output(ctx, execution.Path, "fetch", "origin", "+HEAD:"+remoteRef)
+// defaultFetchTimeout bounds the wait for an origin that accepts the
+// connection but never answers. It leaves time for a slow transfer or a
+// passphrase prompt.
+const defaultFetchTimeout = 2 * time.Minute
+
+type gitRun func(ctx context.Context, args ...string) ([]byte, error)
+
+// defaultWorktreeBase returns the base for a new branch. fetched is the same
+// commit when it came from origin, and empty for a local base, which can hold
+// commits that exist nowhere else.
+func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions, notice func(string)) (base, fetched string, err error) {
+	run := func(ctx context.Context, args ...string) ([]byte, error) {
+		return execution.Runner.Output(ctx, execution.Path, args...)
+	}
+	fetched, remoteErr := fetchDefaultBranch(ctx, run, notice)
+	if fetched != "" {
+		return fetched, fetched, nil
+	}
+	if ctx.Err() != nil {
+		return "", "", ctx.Err()
+	}
+	local, localErr := localDefaultBranch(ctx, repo, run)
+	if ctx.Err() != nil {
+		return "", "", ctx.Err()
+	}
+	if localErr != nil {
+		if commit, err := run(ctx, "rev-list", "--all", "--max-count=1"); err == nil && len(commit) == 0 {
+			return "", "", errors.New("this repository has no commits yet; make a first commit, then run kwt add again")
+		}
+		if remoteErr == nil {
+			remoteErr = errors.New("origin is not configured")
+		}
+		return "", "", fmt.Errorf("could not resolve default worktree base: remote default unavailable (%w); no local main, master, or primary worktree branch (%w)", remoteErr, localErr)
+	}
+	if remoteErr != nil {
+		notice(fmt.Sprintf("warning: could not fetch origin's default branch (%s); starting from local %s", fetchFailure(remoteErr), strings.TrimPrefix(local, "refs/heads/")))
+	}
+	return local, "", nil
+}
+
+// fetchDefaultBranch returns the commit that origin's default branch names, or
+// "" when no origin is configured. It leaves FETCH_HEAD and tags alone, and
+// fetches into a private ref so a concurrent call cannot replace the commit.
+func fetchDefaultBranch(ctx context.Context, run gitRun, notice func(string)) (string, error) {
+	// Without this check Git would read a directory named origin as a repository.
+	if _, err := run(ctx, "config", "--get", "remote.origin.url"); err != nil {
+		if gitcmd.IsExitCode(err, 1) {
+			return "", nil
+		}
+		return "", err
+	}
+	notice("fetching origin's default branch")
+	fetchCtx, cancel := context.WithTimeoutCause(ctx, defaultFetchTimeout, fmt.Errorf("no result after %s", defaultFetchTimeout))
+	defer cancel()
+	privateRef := "refs/kwt/origin/fetch-" + rand.Text()
+	defer func() {
+		// The private ref must go even if the caller canceled after the fetch.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, _ = run(cleanupCtx, "update-ref", "-d", privateRef)
+	}()
+	revision := privateRef
+	_, err := run(fetchCtx, "fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "origin", "+HEAD:"+privateRef)
+	if gitcmd.IsExitCode(err, 129) {
+		revision, err = fetchDefaultCommitBeforeGit229(fetchCtx, run)
+	}
+	if err != nil {
+		if fetchCtx.Err() != nil {
+			return "", context.Cause(fetchCtx)
+		}
+		return "", err
+	}
+	output, err := run(ctx, "rev-parse", "--verify", revision+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// fetchDefaultCommitBeforeGit229 serves Git versions without
+// --no-write-fetch-head. Their dry run downloads objects but writes neither
+// refs nor FETCH_HEAD, so the commit has to come from ls-remote.
+func fetchDefaultCommitBeforeGit229(ctx context.Context, run gitRun) (string, error) {
+	output, err := run(ctx, "ls-remote", "origin", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.Lines(string(output)) {
+		// The pattern also matches names such as refs/remotes/origin/HEAD.
+		if commit, name, _ := strings.Cut(strings.TrimSpace(line), "\t"); name == "HEAD" {
+			_, err = run(ctx, "fetch", "--dry-run", "--no-tags", "--no-recurse-submodules", "origin", "HEAD")
+			return commit, err
+		}
+	}
+	return "", errors.New("origin has no default branch")
+}
+
+// fetchFailure reduces a fetch error to the line of Git's output that names it.
+func fetchFailure(err error) string {
+	gitErr, ok := errors.AsType[*gitcmd.GitError](err)
+	if !ok {
+		return err.Error()
+	}
+	previous := ""
+	for line := range strings.Lines(gitErr.Stderr) {
+		line = strings.TrimSpace(line)
+		// Git says only this much after SSH has already printed the reason.
+		if previous != "" && line == "fatal: Could not read from remote repository." {
+			return previous
+		}
+		if strings.HasPrefix(line, "fatal: ") || strings.HasPrefix(line, "error: ") {
+			return line
+		}
+		previous = line
+	}
+	return gitErr.Err.Error()
+}
+
+func localDefaultBranch(ctx context.Context, repo *shared.Repository, run gitRun) (string, error) {
 	exists := func(ref string) bool {
-		_, err := execution.Runner.Output(ctx, execution.Path, "show-ref", "--verify", "--quiet", ref)
+		_, err := run(ctx, "show-ref", "--verify", "--quiet", ref)
 		return err == nil
 	}
-	if remoteErr == nil && exists(remoteRef) {
-		return remoteRef, nil
-	}
-	for _, branch := range []string{"main", "master"} {
-		ref := "refs/heads/" + branch
+	for _, ref := range []string{"refs/heads/main", "refs/heads/master"} {
 		if exists(ref) {
 			return ref, nil
 		}
 	}
 	// PrimaryPath and symbolic-ref stay within the Git 2.20 baseline, and a
 	// bare repository reports the branch its HEAD names.
-	primaryBranch, primaryErr := primaryWorktreeBranch(ctx, repo, execution)
-	if primaryErr == nil {
-		ref := "refs/heads/" + primaryBranch
-		if exists(ref) {
-			return ref, nil
-		}
-		primaryErr = fmt.Errorf("primary worktree branch %s does not exist", primaryBranch)
-	}
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-	return "", fmt.Errorf("could not resolve default worktree base: remote default unavailable (%v); no local main, master, or primary worktree branch (%v)", remoteErr, primaryErr)
-}
-
-func primaryWorktreeBranch(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions) (string, error) {
 	primary, err := repo.PrimaryPath(ctx)
 	if err != nil {
 		return "", err
 	}
-	branch, err := execution.Runner.Output(ctx, primary, "symbolic-ref", "--quiet", "--short", "HEAD")
+	output, err := run(ctx, "-C", primary, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("read primary worktree branch: %w", err)
 	}
-	return strings.TrimSpace(string(branch)), nil
+	// The full name keeps a tag with the same short name from being chosen.
+	ref := strings.TrimSpace(string(output))
+	if !exists(ref) {
+		return "", fmt.Errorf("primary worktree branch %s does not exist", strings.TrimPrefix(ref, "refs/heads/"))
+	}
+	return ref, nil
 }
 
 func reusableTrackingBranch(ctx context.Context, scope *shared.Scope, branch, source string) (bool, error) {

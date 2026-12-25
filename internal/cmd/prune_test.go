@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/git"
@@ -22,6 +23,7 @@ import (
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
+	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
 )
 
@@ -555,6 +557,53 @@ func TestPruneExpiredRefusesUnreachableConfiguredCore(t *testing.T) {
 	}
 }
 
+// Force and a confirmed prompt accept losing files, so they are the runs most
+// likely to skip the live-process check by mistake.
+func TestPruneKeepsWorktreeInUse(t *testing.T) {
+	inUse := func(context.Context, string) error {
+		return service.NewError(service.Conflict, "worktree is in use", true,
+			map[string]any{"reason": "process_working_directory_live"}, nil)
+	}
+	t.Run("expired with force", func(t *testing.T) {
+		resetFleetCommandDeps(t)
+		resetPruneCommandFlags(t)
+		repoPath := newTUITestRepo(t)
+		initCommandTestConfig(t, t.TempDir())
+		worktreePath := filepath.Join(t.TempDir(), "in-use")
+		runTUITestGit(t, repoPath, "worktree", "add", "-b", "in-use", worktreePath)
+		registerExpiredWorktree(t, worktreePath, tuiTestWorktreeGeneration(t, repoPath, worktreePath))
+		checkPruneProcesses = inUse
+		pruneExpired, pruneForce = true, true
+		cmd, stdout, _ := fleetTestCommand()
+
+		assertExitCode(t, runPrune(cmd, nil), 1)
+		assert.Contains(t, stdout.String(), string(prunepolicy.ProcessLive))
+		assert.DirExists(t, worktreePath)
+	})
+	t.Run("merged and in use since the prompt", func(t *testing.T) {
+		resetPruneMergedCommand(t)
+		oldTerminal := stdinIsTerminal
+		stdinIsTerminal = func() bool { return true }
+		t.Cleanup(func() { stdinIsTerminal = oldTerminal })
+		candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
+		setPruneMergedInventory(candidate)
+		setPruneMergedProvider(providerForCommandCandidates(candidate))
+		inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return true, nil }
+		confirmPruneMergedDirty = func(*cobra.Command, pruneMergedCandidate) (bool, error) {
+			checkPruneProcesses = inUse
+			return true, nil
+		}
+		removePruneMergedWorktree = fakePruneMergedRemoval(func(pruneMergedCandidate) error {
+			t.Error("removed a worktree in use")
+			return nil
+		})
+		cmd, stdout, _ := fleetTestCommand()
+
+		assertExitCode(t, runPrune(cmd, nil), 1)
+		assert.Contains(t, stdout.String(), string(prunepolicy.ProcessLive))
+	})
+}
+
 func TestPruneExpiredNoopDoesNotPublish(t *testing.T) {
 	resetFleetCommandDeps(t)
 	resetPruneCommandFlags(t)
@@ -568,6 +617,35 @@ func TestPruneExpiredNoopDoesNotPublish(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Zero(t, publications)
+}
+
+func TestPruneExpiredKeepsDetachedCommitNoRefContains(t *testing.T) {
+	resetFleetCommandDeps(t)
+	resetPruneCommandFlags(t)
+	repoPath := newTUITestRepo(t)
+	initCommandTestConfig(t, t.TempDir())
+	worktreePath := filepath.Join(t.TempDir(), "detached-expired")
+	runTUITestGit(t, repoPath, "worktree", "add", "--detach", worktreePath)
+	runTUITestGit(t, worktreePath, "commit", "--allow-empty", "-m", "draft")
+	// Removal deletes the first ref with the worktree, and kwt overwrites the second.
+	runTUITestGit(t, worktreePath, "update-ref", "refs/worktree/draft", "HEAD")
+	runTUITestGit(t, worktreePath, "update-ref", "refs/kwt/origin/default", "HEAD")
+	registerExpiredWorktree(t, worktreePath, tuiTestWorktreeGeneration(t, repoPath, worktreePath))
+	pruneExpired, pruneForce, pruneJSON = true, true, true
+	cmd, stdout, _ := fleetTestCommand()
+
+	assertExitCode(t, runPrune(cmd, nil), 1)
+
+	var report prunepolicy.Report
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
+	require.Len(t, report.Outcomes, 1)
+	assert.Equal(t, prunepolicy.UnreachableCommit, report.Outcomes[0].Reason)
+	require.DirExists(t, worktreePath)
+
+	runTUITestGit(t, worktreePath, "branch", "saved")
+	cmd, _, _ = fleetTestCommand()
+	require.NoError(t, runPrune(cmd, nil))
+	assert.NoDirExists(t, worktreePath)
 }
 
 func TestPruneExpiredReportsBoundedPhases(t *testing.T) {
@@ -677,6 +755,7 @@ func resetPruneCommandFlags(t *testing.T) {
 	oldSilenceUsage := rootCmd.SilenceUsage
 	oldSilenceErrors := rootCmd.SilenceErrors
 	oldOpenExpiredRegistry := openPruneExpiredRegistry
+	oldCheckProcesses := checkPruneProcesses
 	oldValidateExpired := validatePruneExpiredWorktree
 	oldRemoveExpired := removePruneExpiredWorktree
 	oldRequireMaintenanceGitVersion := requireMaintenanceGitVersion
@@ -689,6 +768,7 @@ func resetPruneCommandFlags(t *testing.T) {
 		rootCmd.SilenceUsage = oldSilenceUsage
 		rootCmd.SilenceErrors = oldSilenceErrors
 		openPruneExpiredRegistry = oldOpenExpiredRegistry
+		checkPruneProcesses = oldCheckProcesses
 		validatePruneExpiredWorktree = oldValidateExpired
 		removePruneExpiredWorktree = oldRemoveExpired
 		requireMaintenanceGitVersion = oldRequireMaintenanceGitVersion
@@ -699,6 +779,7 @@ func resetPruneCommandFlags(t *testing.T) {
 	pruneForce = false
 	pruneJSON = false
 	requireMaintenanceGitVersion = func() error { return nil }
+	checkPruneProcesses = allowTestRemovalProcesses
 }
 
 func registerExpiredWorktree(t *testing.T, path string, generation string) {
@@ -720,4 +801,27 @@ func TestPruneOutcomeReportsVanishedCandidateAsGenerationChange(t *testing.T) {
 	require.Equal(t, prunepolicy.GenerationChanged, outcome.Reason)
 	require.Equal(t, "/repo/feature", outcome.Path)
 	require.Equal(t, "feature", outcome.Branch)
+}
+
+func TestPruneExpiredHidesCredentialsFromCheckoutPrograms(t *testing.T) {
+	script, seen := tokenProbe(t)
+	resetFleetCommandDeps(t)
+	resetPruneCommandFlags(t)
+	repoPath := newTUITestRepo(t)
+	initCommandTestConfig(t, t.TempDir())
+	viper.Set("fleet.token_env", "CUSTOM_FLEET_TOKEN")
+	worktreePath := filepath.Join(t.TempDir(), "expired")
+	runTUITestGit(t, repoPath, "worktree", "add", "-b", "expired", worktreePath)
+	generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	registerExpiredWorktree(t, worktreePath, generation)
+	runTUITestGit(t, repoPath, "config", "core.fsmonitor", script)
+	pruneExpired = true
+	cmd, _, _ := fleetTestCommand()
+
+	require.NoError(t, runPrune(cmd, nil))
+
+	got, err := os.ReadFile(seen)
+	require.NoError(t, err, "the file system monitor did not run")
+	assert.NotContains(t, string(got), "secret")
 }

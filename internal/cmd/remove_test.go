@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/discovery"
+	"go.kenn.io/kwt/internal/finder"
 	"go.kenn.io/kwt/internal/registry"
+	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
@@ -642,6 +645,167 @@ func TestRemoveGlobalPublishesWhenWorktreeRemovedButBranchDeleteFails(t *testing
 	require.NoError(t, registryErr)
 	_, registered := refreshedRegistry.Get(worktreePath)
 	assert.False(t, registered)
+}
+
+// newRemovalTestRepo resets the remove command and enters a new repository.
+// baseDir is resolved because Windows runners use short temp names, while kwt
+// lists long paths.
+func newRemovalTestRepo(t *testing.T) (repoPath, baseDir string) {
+	t.Helper()
+	resetFleetCommandDeps(t)
+	resetRemoveCommandFlags(t)
+	baseDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repoPath = newTUITestRepo(t)
+	initCommandTestConfig(t, baseDir)
+	t.Chdir(repoPath)
+	return repoPath, baseDir
+}
+
+func addRemovalTestWorktree(t *testing.T, repoPath, baseDir, branch, dir string) string {
+	t.Helper()
+	path := filepath.Join(baseDir, dir)
+	runTUITestGit(t, repoPath, "worktree", "add", "-b", branch, path)
+	return path
+}
+
+func stubRemovalSelection(
+	t *testing.T,
+	terminal bool,
+	selectWorktrees func(candidates []models.Worktree) ([]models.Worktree, error),
+) {
+	t.Helper()
+	oldTerminal, oldSelect := stdinIsTerminal, selectRemovalWorktrees
+	t.Cleanup(func() {
+		stdinIsTerminal, selectRemovalWorktrees = oldTerminal, oldSelect
+	})
+	stdinIsTerminal = func() bool { return terminal }
+	selectRemovalWorktrees = func(
+		_ *finder.Finder,
+		candidates []models.Worktree,
+		_, _ string,
+	) ([]models.Worktree, error) {
+		return selectWorktrees(candidates)
+	}
+}
+
+func TestExactRemovalTarget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "topic-dir")
+	for _, tt := range []struct {
+		name, pattern, branch string
+		local, global         bool
+	}{
+		{name: "exact branch", pattern: "task/topic", branch: "task/topic", local: true, global: true},
+		{name: "branch in other letter case", pattern: "TASK/topic", branch: "task/topic"},
+		{name: "partial branch", pattern: "task/top", branch: "task/topic"},
+		{name: "detached HEAD", pattern: "HEAD", branch: "HEAD"},
+		{name: "repository and detached HEAD", pattern: "app:HEAD", branch: "HEAD"},
+		{name: "empty text", pattern: "", branch: ""},
+		{name: "exact path", pattern: path, branch: "task/topic", local: true, global: true},
+		{name: "exact path of detached worktree", pattern: path, branch: "HEAD", local: true, global: true},
+		{name: "part of path", pattern: "topic-dir", branch: "task/topic"},
+		{name: "repository and branch", pattern: "app:task/topic", branch: "task/topic", global: true},
+		{name: "repository and branch in other letter case", pattern: "App:task/topic", branch: "task/topic"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.local, isExactRemovalTarget(tt.pattern, path, tt.branch, ""), "local")
+			assert.Equal(t, tt.global, isExactGlobalRemovalTarget(tt.pattern, &discovery.GlobalWorktreeEntry{
+				Path: path, Branch: tt.branch,
+				RepositoryInfo: &url.RepositoryInfo{Repository: "app"},
+			}), "global")
+		})
+	}
+}
+
+func TestRemoveRefusesEmptyName(t *testing.T) {
+	resetRemoveCommandFlags(t)
+	t.Chdir(t.TempDir())
+	stubRemovalSelection(t, true, func([]models.Worktree) ([]models.Worktree, error) {
+		t.Error("an empty name must not offer worktrees for deletion")
+		return nil, errors.New("unexpected picker")
+	})
+	removeForce = true
+	cmd, _, _ := fleetTestCommand()
+
+	require.ErrorContains(t, runRemove(cmd, []string{""}), "name is empty")
+}
+
+func TestRemoveRepeatedCommandKeepsSimilarlyNamedWorktree(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		global bool
+	}{
+		{name: "local"},
+		{name: "global", global: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repoPath, baseDir := newRemovalTestRepo(t)
+			stubRemovalSelection(t, false, func([]models.Worktree) ([]models.Worktree, error) {
+				return nil, errors.New("unexpected picker")
+			})
+			removeGlobal, removeForce, deleteBranch = tt.global, true, true
+			first := addRemovalTestWorktree(t, repoPath, baseDir, "feature/new-ui", "first")
+			cmd, _, _ := fleetTestCommand()
+			require.NoError(t, runRemove(cmd, []string{"feature/new-ui"}))
+			require.NoDirExists(t, first)
+			sibling := addRemovalTestWorktree(t, repoPath, baseDir, "feature/new-ui-v2", "second")
+
+			err := runRemove(cmd, []string{"feature/new-ui"})
+
+			require.ErrorContains(t, err, "feature/new-ui-v2")
+			assert.DirExists(t, sibling)
+			runTUITestGit(t, repoPath, "rev-parse", "--verify", "refs/heads/feature/new-ui-v2")
+		})
+	}
+}
+
+func TestRemoveLocalEquivalentBranch(t *testing.T) {
+	repo, base := newRemovalTestRepo(t)
+	runTUITestGit(t, repo, "remote", "add", "origin", "https://github.com/acme/café.git")
+	addRemovalTestWorktree(t, repo, base, "crème", "checkout")
+	removeDryRun = true
+	for _, pattern := range []string{"cre\u0300me", "café:cre\u0300me", "café:crème"} {
+		cmd, _, _ := fleetTestCommand()
+		require.ErrorContains(t, runRemove(cmd, []string{pattern}), "no terminal")
+	}
+}
+
+func TestRemoveInexactPatternAsksInTerminal(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		global, accepted bool
+	}{
+		{name: "local cancelled"},
+		{name: "global accepted", global: true, accepted: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repoPath, baseDir := newRemovalTestRepo(t)
+			var offered []string
+			stubRemovalSelection(t, true, func(candidates []models.Worktree) ([]models.Worktree, error) {
+				for _, candidate := range candidates {
+					offered = append(offered, filepath.Base(candidate.Path))
+				}
+				if !tt.accepted {
+					return nil, errors.New("abort")
+				}
+				return candidates, nil
+			})
+			path := addRemovalTestWorktree(t, repoPath, baseDir, "feature/new-ui-v2", "sibling")
+			removeGlobal = tt.global
+
+			cmd, _, _ := fleetTestCommand()
+			err := runRemove(cmd, []string{"feature/new-ui"})
+
+			assert.Equal(t, []string{"sibling"}, offered)
+			if tt.accepted {
+				require.NoError(t, err)
+				assert.NoDirExists(t, path)
+			} else {
+				require.Error(t, err)
+				assert.DirExists(t, path)
+			}
+		})
+	}
 }
 
 func resetRemoveCommandFlags(t *testing.T) {
