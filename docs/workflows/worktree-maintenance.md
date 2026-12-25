@@ -33,12 +33,17 @@ workflow.
 
 ## Inspect current state
 
-Use `kwt status` for a cross-project summary of branch, dirty files, ahead and
-behind counts, recent activity, and optional multi-machine state:
+Use `kwt status` for a summary of the current repository's worktrees: branch,
+uncommitted changes, commits ahead or behind upstream, and recent activity. Add
+`--global` to cover the worktrees of every repository under `worktree.basedir`:
 
 ```sh
 kwt status
+kwt status --global
 ```
+
+`--global` leaves out checkouts elsewhere, such as a project's main checkout in
+another directory. Run `kwt status` inside that project to see them.
 
 Use `kwt changes` to list the exact changed files in one registered worktree:
 

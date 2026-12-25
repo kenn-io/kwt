@@ -196,7 +196,7 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
         <li class="guide-stop" id="inspect">
           <div class="guide-copy">
             <h2>Inspect changes</h2>
-            <p><code>kwt status</code> summarizes every worktree across your projects: branch, dirty files, ahead/behind counts, and recent activity. <code>kwt changes</code> lists changed files in one worktree, separating staged changes from working-tree edits, untracked files, renames, deletions, and conflicts.</p>
+            <p><code>kwt status</code> summarizes the current repository's worktrees: branch, uncommitted changes, ahead/behind counts, and recent activity. <code>kwt status --global</code> covers every repository's worktrees under <code>worktree.basedir</code>, but not checkouts elsewhere. <code>kwt changes</code> lists changed files in one worktree, separating staged changes from working-tree edits, untracked files, renames, deletions, and conflicts.</p>
             <p>Both commands are read-only. In JSON mode, every worktree carries a <code>generation</code> ID. Pass <code>--expected-generation</code> so kwt fails safely if the directory was replaced after you inspected it.</p>
             <p><a href="/docs/workflows/worktree-maintenance/#inspect-current-state">Inspect current state</a> · <a href="/docs/reference/cli/#kwt-changes">kwt changes</a> · <a href="/docs/reference/cli/#kwt-list">kwt list</a></p>
           </div>

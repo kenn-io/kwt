@@ -797,7 +797,8 @@ and report `tmux_attach_mode: "none"`. A workspace with a `.kwt.toml` carries
 ## `kwt list`
 
 `kwt list` and `kwt status` accept no path. Run them inside the repository you
-want, or pass `-g` for every repository.
+want, or pass `-g` to list the worktrees under `worktree.basedir` from every
+repository.
 
 The command obtains inventory from the same-machine daemon, including when a
 remote shell invokes kwt. Its human output and machine-readable schema are
@@ -965,6 +966,15 @@ Both exit 1 and discard the snapshot.
 
 ## `kwt status`
 
+`kwt status` shows the worktrees of the repository that contains the current
+directory, and fails outside a repository. `--global` works anywhere and shows
+the worktrees of every repository under `worktree.basedir`. It leaves out
+checkouts elsewhere, such as a project's main checkout in another directory.
+
+The table adds a `PATH` column with `--global`, or when a worktree has no branch,
+as in the middle of a rebase. It adds an `AHEAD/BEHIND` column when any count is
+not zero, or with `--verbose`.
+
 `--filter` selects worktrees by one of these names. Any other name is an error.
 
 | Filter                    | Worktrees                                                                 |
@@ -972,7 +982,7 @@ Both exit 1 and discard the snapshot.
 | `changed` (`modified`)    | Any uncommitted change, including staged, untracked, and conflicted files |
 | `staged`                  | At least one staged file                                                  |
 | `conflicted` (`conflict`) | At least one unresolved file                                              |
-| `up to date` (`clean`)    | No uncommitted changes, and recent activity                               |
+| `clean` (`up to date`)    | No uncommitted changes, and recent activity                               |
 | `inactive` (`stale`)      | No activity within `--stale-days`, with or without uncommitted changes    |
 
 The three change filters ignore age, so an inactive worktree with old edits
@@ -985,13 +995,17 @@ matches. The summary counts each worktree once, by its status; an `unknown`
 worktree counts only in `Total`. `is_current` marks only the innermost checkout
 that contains the current directory.
 
+`--csv` prints one row per worktree with its change counts, `repository`, and
+`path`. `--watch` redraws the table every `--interval` seconds, which must be at
+least 1. It cannot be combined with `--json` or `--csv`.
+
 Ahead and behind counts compare a branch with the last fetched state of its
-upstream; `kwt status` never contacts the network. `--no-fetch` is kept for
-existing scripts and changes nothing.
+upstream, and are zero for a branch without one; `kwt status` never contacts the
+network. `--no-fetch` is kept for existing scripts and changes nothing.
 
 If a worktree folder is missing, `kwt status` warns on stderr, reports that
-worktree as `unknown`, and still prints the others. The `--verbose` table also
-shows `unknown` for its ahead and behind counts. Reconnect the drive if the
+worktree as `unknown`, and still prints the others. The `AHEAD/BEHIND` column
+also shows `unknown` for it. Reconnect the drive if the
 folder is on one; otherwise run `kwt doctor`. `--global` finds worktrees by their
 folders, so it does not list a missing one.
 
