@@ -253,6 +253,8 @@ func GenerateUUID() string {
 // A path equal to the pattern always matches, because folder names can contain
 // these characters. If the pattern contains none of them, nothing else matches.
 func MatchPath(pattern, path string) bool {
+	// Git and filepath use different separators on Windows.
+	pattern, path = filepath.ToSlash(pattern), filepath.ToSlash(path)
 	if pattern == path {
 		return true
 	}
@@ -260,8 +262,7 @@ func MatchPath(pattern, path string) bool {
 		return false
 	}
 
-	// Git and filepath use different separators on Windows.
-	matched, err := doublestar.Match(filepath.ToSlash(pattern), filepath.ToSlash(path))
+	matched, err := doublestar.Match(pattern, path)
 	return err == nil && matched
 }
 

@@ -404,13 +404,15 @@ func classifyRemovalError(err error, result RemovalResult) error {
 	if isSubmoduleRefusal(err) {
 		return service.NewError(service.RemovalFailed, submoduleRemovalMessage(result), false, details, err)
 	}
-	if result.Branch != "" && strings.Contains(err.Error(), "is not fully merged") {
-		message := fmt.Sprintf("worktree removed but failed to delete branch %s: it has commits that are not merged; delete it with: git branch -D %s", result.Branch, shellWord(result.Branch))
-		return service.NewError(service.RemovalFailed, message, false, details, err)
-	}
 	var commandError *gitcmd.GitError
 	isRemovalCommand := false
 	if errors.As(err, &commandError) {
+		if result.Branch != "" && strings.Contains(err.Error(), "is not fully merged") {
+			// With -g the caller's own repository can have a branch of this name.
+			message := fmt.Sprintf("worktree removed but failed to delete branch %s: it has commits that are not merged; delete it with: git -C %s branch -D %s",
+				result.Branch, shellWord(commandError.Dir), shellWord(result.Branch))
+			return service.NewError(service.RemovalFailed, message, false, details, err)
+		}
 		args := commandError.Args
 		if len(args) > 2 && args[0] == "-c" {
 			args = args[2:]
