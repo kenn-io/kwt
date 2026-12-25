@@ -278,10 +278,11 @@ and upstream reads, status checks, lock-time revalidation, and removal—runs
 with kwt's GitHub and fleet credentials removed from its environment.
 
 The transaction also rejects a worktree with a rebase, merge, cherry-pick,
-revert, bisect, or `git am` in progress (`operation_in_progress`), which Git's own removal does not check. Only an explicit
-`--force` relaxes that: the merged-prune and dashboard prompts ask about files,
-so they do not. `kwt exec --temp` discards an unfinished operation with its
-checkout, because everything written there is disposable, unless HEAD moved.
+revert, bisect, or `git am` in progress (`operation_in_progress`), which Git's
+own removal does not check. Only an explicit `--force` relaxes that: the
+merged-prune and dashboard prompts ask about files, so they do not. `kwt exec
+--temp` discards an unfinished operation with its checkout, because everything
+written there is disposable, unless HEAD moved.
 
 Pruning also runs direct removal's live-process check immediately before each
 removal. Force and a confirmed prompt accept losing files, so they do not skip
