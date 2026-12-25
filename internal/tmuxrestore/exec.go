@@ -111,19 +111,21 @@ func AdoptRecord(ctx context.Context, tm Tmux, processes ProcessTable, pane stri
 // probeLimit bounds how long supportedArgs waits for Codex.
 const probeLimit = 10 * time.Second
 
-// supportedArgs returns the target's arguments without a Codex approval value
-// that its Codex refuses. Versions that refuse "untrusted" and "on-failure" take
-// the policy from the conversation. Older ones do not, so they need the flag.
-// The pane asks its own Codex, since the PATH can name another one elsewhere.
+// supportedArgs returns the target's arguments without "-a untrusted" when its
+// Codex refuses that. Codex up to 0.148 needs the flag, since it does not take
+// the policy from the conversation. Codex from 0.160 refuses the flag and does
+// take it from there. Codex 0.149 to 0.159 refuses the flag and forgets the
+// policy, so its own config decides. The pane asks its own Codex, since the PATH
+// can name another one elsewhere.
 func supportedArgs(ctx context.Context, target ExecTarget) []string {
 	i := slices.Index(target.Argv, "-a")
-	if i < 0 || i+1 >= len(target.Argv) || !slices.Contains([]string{"untrusted", "on-failure"}, target.Argv[i+1]) {
+	if i < 0 || i+1 >= len(target.Argv) || target.Argv[i+1] != "untrusted" {
 		return target.Argv
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeLimit)
 	defer cancel()
 	args := slices.Clone(target.Argv[1:agentArgsStart(target.Argv, "codex")])
-	probe := exec.CommandContext(ctx, target.Path, append(args, "-a", target.Argv[i+1], "--version")...)
+	probe := exec.CommandContext(ctx, target.Path, append(args, "-a", "untrusted", "--version")...)
 	probe.Dir = target.Dir
 	// Codex exits with 2 for a value it does not know. Any other failure says
 	// nothing about the value, so the limit stays.

@@ -380,7 +380,12 @@ func applyCodexTurn(groups []flagGroup, turn Turn) []flagGroup {
 	for i, group := range groups {
 		// supportedArgs looks for the flag in this form.
 		if value := group.values(); (group.name == "-a" || group.name == "--ask-for-approval") && len(value) == 1 {
-			groups[i] = flagGroup{name: group.name, tokens: []string{"-a", value[0]}}
+			ask := value[0]
+			if ask == "on-failure" {
+				// Codex no longer takes it. Every version takes this value.
+				ask = "on-request"
+			}
+			groups[i] = flagGroup{name: group.name, tokens: []string{"-a", ask}}
 		}
 	}
 	if turn.Model != "" {

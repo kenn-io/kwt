@@ -407,7 +407,8 @@ func TestBuildLaunchCodexUsesTheLatestPolicy(t *testing.T) {
 		{"automatic review turned off", "codex --approve-for-me", manual, "codex -s workspace-write -a on-request resume x"},
 		{"automatic review restricted later", "codex --approve-for-me", readOnly, "codex -s read-only -a on-request resume x"},
 		{"the config decides", "codex --search", readOnly, "codex --search resume x"},
-		{"a retired value in an unknown turn", "codex --ask-for-approval=on-failure", Turn{}, "codex -a on-failure resume x"},
+		{"a retired value in an unknown turn", "codex --ask-for-approval=on-failure", Turn{}, "codex -a on-request resume x"},
+		{"a value for one kind of failure", "codex -a on-failure", Turn{Sandbox: "read-only"}, "codex -a on-request resume x"},
 		{"unknown turn", "codex --yolo", Turn{}, "codex --yolo resume x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
