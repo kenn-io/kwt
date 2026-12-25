@@ -1663,6 +1663,40 @@ func TestPreparePathChecksRelativePath(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(repo, "folder"))
 }
 
+// Git still lists a worktree after a symlink to a missing folder, such as an
+// unmounted disk, replaces the worktree's folder.
+func TestPreparePathChecksDanglingLinkAtWorktreePath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need POSIX")
+	}
+	for name, committed := range map[string]bool{"own link": false, "committed link": true} {
+		t.Run(name, func(t *testing.T) {
+			repo := NewTestRepository(t).Path
+			parent := t.TempDir()
+			if committed {
+				parent = filepath.Join(repo, "folder")
+			}
+			disk := filepath.Join(parent, "disk")
+			gitOutput(t, repo, "worktree", "add", disk, "-b", "old")
+			require.NoError(t, os.RemoveAll(disk))
+			require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "unmounted"), disk))
+			if committed {
+				gitOutput(t, repo, "add", "folder/disk")
+			}
+			manager := New(git.New(repo), &models.Config{
+				Worktree: models.WorktreeConfig{BaseDir: disk, AutoMkdir: true},
+				Naming:   models.NamingConfig{Template: "{{.Branch}}"},
+			})
+
+			_, err := manager.PreparePath("", "topic")
+
+			require.ErrorContains(t, err, disk)
+			_, refused := errors.AsType[*RefusedPathError](err)
+			assert.Equal(t, committed, refused, "got %v", err)
+		})
+	}
+}
+
 func TestPreparePathStopsAtSymlinkLoop(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks need POSIX")

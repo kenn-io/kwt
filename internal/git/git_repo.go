@@ -76,14 +76,16 @@ func (g *Git) IsCommittedSymlink(link string) (bool, error) {
 		return false, fmt.Errorf("failed to list repository worktrees: %w", err)
 	}
 	// The innermost folder decides: a checkout can be inside a bare repository,
-	// and the Git directory itself has no committed files.
+	// and the Git directory itself has no committed files. A link that replaced a
+	// checkout belongs to the repository around it.
 	folders := []string{main}
 	for _, entry := range gitworktree.ParsePorcelain(output) {
 		folders = append(folders, utils.CanonicalPath(entry.Path))
 	}
 	owner := ""
 	for _, candidate := range append(folders, commonDir) {
-		if len(candidate) > len(owner) && utils.IsSameOrChildPathLexical(link, candidate) {
+		if candidate != link && len(candidate) > len(owner) &&
+			utils.IsSameOrChildPathLexical(link, candidate) {
 			owner = candidate
 		}
 	}
@@ -104,7 +106,7 @@ func (g *Git) IsCommittedSymlink(link string) (bool, error) {
 		if err == nil {
 			break
 		}
-		if root == owner || !errors.Is(err, os.ErrNotExist) {
+		if root == owner || root == filepath.Dir(root) || !errors.Is(err, os.ErrNotExist) {
 			return false, fmt.Errorf("failed to find the repository of %s: %w", link, err)
 		}
 	}
