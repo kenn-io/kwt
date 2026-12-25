@@ -218,6 +218,9 @@ tmux-server sessions are outside this authority and are neither probed as
 project endpoints nor killed.
 
 Public service descriptors never contain an unexpected error's private cause.
+They say only when that cause is a full disk or a used-up disk quota. The client
+that launches a daemon also receives its start-up error, redacted and capped like
+the log diagnostic described below.
 HTTP detail keys are selected by stable code and type-checked before
 serialization; arbitrary cause metadata is not forwarded. The owner-private
 daemon log records the route, stable code, and a diagnostic capped at 1024

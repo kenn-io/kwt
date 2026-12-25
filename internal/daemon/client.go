@@ -737,7 +737,7 @@ func decodeProblem(status int, body io.Reader) error {
 	if message == "" {
 		message = http.StatusText(status)
 	}
-	if code == service.Internal {
+	if code == service.Internal && message != diskFullMessage {
 		message = "internal failure"
 	}
 	details := problem.Details

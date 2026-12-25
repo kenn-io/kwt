@@ -18,6 +18,9 @@ unresponsive owner is preserved; kwt never starts a competing writer.
 serve` runs the same host in the foreground, disables idle exit, and refuses to
 replace an existing owner. Background logs are written to
 `<kwt-home>/daemon.log`, rotate at 10 MiB, and retain three owner-only backups.
+A background daemon that fails to start also sends the reason to the client that
+launched it, redacted like the log, over a pipe that is its standard input. This
+works when the disk that holds the log is full.
 
 Compatible clients share the newest running daemon. Build order uses an exact
 full source revision first, then differing semantic versions, then the source
@@ -123,7 +126,7 @@ The daemon and inventory paths currently emit these stable codes:
 | `ssh_connection_changed`                  | A generation-bound lease is no longer usable.                             |
 | `ssh_control_path_occupied`               | A verified private control path is occupied unexpectedly.                 |
 | `ssh_cleanup_failed`                      | Verified SSH connection cleanup did not complete.                         |
-| `internal`                                | An unexpected failure was withheld from the public response.              |
+| `internal`                                | An unexpected failure; its message names only a full disk as the cause.   |
 
 `operation_journal_unavailable` remains reserved until kwt has a durable
 operation journal. The current operation stream is deliberately in-memory and

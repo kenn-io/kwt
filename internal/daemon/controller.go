@@ -288,10 +288,15 @@ func (c *Controller) handleChildExit(
 			}
 		}
 	}
+	message := "kwt daemon exited before becoming ready"
+	if reason, ok := errors.AsType[startFailure](exitErr); ok {
+		message += ": " + string(reason)
+	} else {
+		message += "; see " + filepath.Join(c.options.Home, backgroundLogName)
+	}
 	return Observation{}, service.NewError(
 		service.DaemonStartFailed,
-		"kwt daemon exited before becoming ready; see "+
-			filepath.Join(c.options.Home, backgroundLogName),
+		message,
 		true,
 		nil,
 		exitErr,
@@ -438,13 +443,44 @@ func daemonBuildOrderUnknownError() error {
 	)
 }
 
+// startFailure is the reason a daemon child gave before it exited.
+type startFailure string
+
+func (f startFailure) Error() string { return string(f) }
+
+// ReportStartFailure tells the client that launched this daemon child why the
+// child is exiting. The log cannot carry the reason when the disk is full.
+//
+// The child's standard input is the write end of the client's pipe. Go ends a
+// process that writes to a broken standard output or error, but not one that
+// writes to a broken standard input, so a client that has gone does no harm.
+// The message fits in an empty pipe, so the write cannot block either.
+func ReportStartFailure(home string, err error) {
+	if err == nil {
+		return
+	}
+	message := privateDiagnostic(
+		err,
+		processDiagnosticSecrets("", configuredFleetTokenEnvironment(home)),
+	)
+	if isDiskFull(err) {
+		message += "; to free space without the daemon, run git worktree remove <path>"
+	}
+	_, _ = os.Stdin.WriteString(message)
+}
+
 func (c *Controller) launchDetached(ctx context.Context, exited chan<- error) error {
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = devNull.Close() }()
-	return kitdaemon.StartDetached(ctx, kitdaemon.StartDetachedOptions{
+	failure, childFailure, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = childFailure.Close() }()
+	err = kitdaemon.StartDetached(ctx, kitdaemon.StartDetachedOptions{
 		Executable: c.options.Executable,
 		Dir:        c.options.Home, // Do not keep the invoking worktree busy.
 		Args:       []string{"serve", "--daemon-child"},
@@ -452,13 +488,23 @@ func (c *Controller) launchDetached(ctx context.Context, exited chan<- error) er
 			c.options.Environment,
 			c.options.Home,
 		),
+		Stdin:           childFailure, // See ReportStartFailure.
 		Stdout:          devNull,
 		Stderr:          devNull,
 		RefuseEphemeral: !c.options.AllowEphemeral,
 		Exited: func(err error) {
+			reason := make([]byte, 2*maximumDiagnosticBytes)
+			if size, _ := failure.Read(reason); size > 0 {
+				err = startFailure(reason[:size])
+			}
+			_ = failure.Close()
 			exited <- err
 		},
 	})
+	if err != nil {
+		_ = failure.Close()
+	}
+	return err
 }
 
 func requestShutdown(
