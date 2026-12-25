@@ -389,6 +389,11 @@ func (s *currentSource) loadRepository(
 	listed, listErr := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	worktrees := models.WorktreeModels(listed)
 	if listErr != nil {
+		inside, err := g.RunWithContext(ctx, "rev-parse", "--is-inside-work-tree")
+		if err == nil && strings.TrimSpace(inside) == "false" {
+			return Result{}, service.NewError(service.InventoryFailed,
+				workingDirectory+" is inside a repository's Git folder; run the command in a worktree", false, nil, listErr)
+		}
 		return Result{}, listErr
 	}
 	info, infoErr := internalworktree.RepositoryInfoWithProjects(g, resolved.Config.Projects)

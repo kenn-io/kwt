@@ -514,11 +514,31 @@ func (m *Manager) preparePath(
 	if m.config.Worktree.AutoMkdir {
 		dir := filepath.Dir(path)
 		if err := os.MkdirAll(dir, 0755); err != nil {
+			if pathErr, ok := errors.AsType[*os.PathError](err); ok && errors.Is(err, os.ErrExist) {
+				if target, linkErr := os.Readlink(pathErr.Path); linkErr == nil {
+					return "", fmt.Errorf("%s is a link to %s, which does not exist", pathErr.Path, target)
+				}
+			}
 			return "", fmt.Errorf("failed to create directory: %w", err)
+		}
+	} else if !generated {
+		if err := requireFolder(filepath.Dir(filepath.Clean(path))); err != nil {
+			return "", err
 		}
 	}
 
 	return path, nil
+}
+
+// requireFolder refuses a missing folder that worktree.auto_mkdir = false keeps
+// kwt from creating. Git would create it.
+func requireFolder(folder string) error {
+	if _, err := os.Stat(folder); errors.Is(err, os.ErrNotExist) {
+		return &RefusedPathError{message: fmt.Sprintf(
+			"the folder %s does not exist, and worktree.auto_mkdir is false; create it, or set worktree.auto_mkdir to true", folder,
+		)}
+	}
+	return nil
 }
 
 // generateWorktreePath generates a path for a new worktree using template configuration.
@@ -590,6 +610,11 @@ func (m *Manager) generateWorktreePathForRepository(
 		return "", &RefusedPathError{message: fmt.Sprintf(
 			"worktree.basedir is %q, but the variable is empty or not set", unsetBaseDir,
 		)}
+	}
+	if !m.config.Worktree.AutoMkdir {
+		if err := requireFolder(baseDir); err != nil {
+			return "", err
+		}
 	}
 	namingTemplate := m.config.Naming.Template
 

@@ -175,6 +175,12 @@ func TestMatchPath(t *testing.T) {
 			want:    true,
 		},
 		{
+			name:    "exact path with brackets",
+			pattern: "/Users/test/[work]/app",
+			path:    "/Users/test/[work]/app",
+			want:    true,
+		},
+		{
 			name:    "character class - no match",
 			pattern: "/Users/test/src/project[123]",
 			path:    "/Users/test/src/project4",

@@ -108,6 +108,10 @@ paths in a trusted repository-local `.kwt.toml` are resolved from that
 repository's root. `worktree.basedir` cannot be empty in either file. When the
 global value is only a variable, such as `"$WORKTREES"`, and that variable is
 empty or not set, commands still work, but kwt refuses to create a worktree there.
+With `auto_mkdir = false`, kwt refuses to create a worktree when its base folder
+does not exist, or when the parent of a path you pass does not. Folders below an
+existing base folder are still created.
+
 For a detected bare-container repository (`.bare/` with a checked-out `main/`
 worktree), generated paths preserve the repository's flat sibling layout
 instead: the container is the base and the sanitized branch name is the
@@ -294,7 +298,8 @@ a committed symlink.
 
 Template variables include `Host`, `Owner`, `Repository`, `FullPath`, `Branch`,
 `Hash`, and `Path`. Quote variables in shell commands when values may contain
-spaces. `repository` may also be a glob such as `**/acme/widget` or `~/code/*`;
+spaces. `repository` matches that exact path first, so its folder names can contain
+brackets. It may also be a glob such as `**/acme/widget` or `~/code/*`;
 trusted repository-local glob selectors remain repository selectors rather than
 being resolved as paths beneath that repository. In the global config, a glob may
 also start with a variable, as in `$HOME/code/*`. When the variable is not set,

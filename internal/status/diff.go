@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/service"
 )
 
 // DiffResult keeps raw Git output separate so patch consumers get only patch bytes.
@@ -24,7 +26,11 @@ func (s *inspectionService) Diff(
 	if from == "" || strings.HasPrefix(from, "-") || strings.HasPrefix(from, "^") {
 		return DiffResult{}, inspectionInvalid("--from requires a local commit")
 	}
-	for _, path := range paths {
+	paths = slices.Clone(paths)
+	for i, path := range paths {
+		// Shell completion ends a directory with a slash.
+		path = strings.TrimSuffix(path, "/")
+		paths[i] = path
 		if !filepath.IsLocal(path) || filepath.ToSlash(path) != path || path == "." || filepath.ToSlash(filepath.Clean(path)) != path {
 			return DiffResult{}, inspectionInvalid("--path requires a clean repository-relative path")
 		}
@@ -39,12 +45,18 @@ func (s *inspectionService) Diff(
 		if errors.Is(err, errDiffBase) {
 			return DiffResult{}, inspectionInvalid("--from did not resolve to a local commit")
 		}
+		if errors.Is(err, errDiffTooLarge) {
+			return DiffResult{}, service.NewError(service.InspectionFailed, errDiffTooLarge.Error(), false, nil, err)
+		}
 		return DiffResult{}, err
 	}
 	return result, nil
 }
 
-var errDiffBase = errors.New("cannot resolve diff base")
+var (
+	errDiffBase     = errors.New("cannot resolve diff base")
+	errDiffTooLarge = errors.New("the diff is larger than the 1 MiB limit; select fewer files with --path")
+)
 
 func collectDiff(
 	ctx context.Context, root string, protected []string, from string, paths []string, patch bool,
@@ -110,6 +122,9 @@ func collectDiff(
 	}
 	args = append(args, result.Base, "--")
 	result.Output, err = run(append(args, paths...)...)
+	if errors.Is(err, git.ErrStdoutLimitExceeded) {
+		err = errors.Join(errDiffTooLarge, err)
+	}
 	if err != nil {
 		return DiffResult{}, err
 	}

@@ -30,7 +30,7 @@ var listCmd = &cobra.Command{
 When run inside a git repository, shows worktrees for the current repository.
 When run outside a git repository, shows all worktrees in the configured base directory.
 Use -g flag to always show all worktrees from the base directory.
-Use -v flag for detailed information including commit hashes and creation times.
+Use -v flag for detailed information including commit hashes and when each folder last changed.
 Use --json flag to output in JSON format for scripting.`,
 	Example: `  # Simple list
   kwt list
@@ -69,6 +69,12 @@ func init() {
 
 func runList(cmd *cobra.Command, args []string) error {
 	workingDirectory, err := os.Getwd()
+	if err != nil && listGlobal {
+		// A global list does not depend on the current folder, which can be deleted.
+		if err = os.Chdir(string(filepath.Separator)); err == nil {
+			workingDirectory, err = os.Getwd()
+		}
+	}
 	if err != nil {
 		return writeListFailure(cmd, err, err)
 	}
