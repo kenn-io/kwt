@@ -14,3 +14,18 @@ concurrency:
 jobs:
   run:
     uses: ./.github/workflows/ci.yml
+
+  frontmatter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: bash docs/scripts/test-frontmatter.sh
+      - run: make docs-frontmatter
+        env:
+          DOCS_BASE: ${{ github.event.pull_request.base.sha }}

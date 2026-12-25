@@ -17,6 +17,11 @@
 - Never locate files from a path returned by `runtime.Caller` or a stack trace; builds use `-trimpath`, so those paths are module-relative. Tests run from their package directory, so use paths relative to it.
 - Git prints forward-slash paths on Windows. Use `filepath.FromSlash` when tests compare Git path output with paths built by `filepath`; preserve assertions for empty paths.
 
+## Documentation
+
+Follow [Kit's OKF profile](https://github.com/kenn-io/kit/blob/main/docs/adopting-docs.md).
+Stage new Markdown files and run `make docs-frontmatter` before pushing.
+
 ## Commit messages
 
 Commit subjects must use the Conventional Commits format. Pull requests are squash-merged: the PR title becomes the commit subject and the PR description becomes the commit body, so PR titles use the same format.
