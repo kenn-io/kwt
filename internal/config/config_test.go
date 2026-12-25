@@ -2157,6 +2157,43 @@ func TestLoadForTargetMergesLiteralSanitizeRules(t *testing.T) {
 	}, cfg.Naming.SanitizeChars)
 }
 
+func TestDottedAgentNamesSurviveGlobalAndLocalConfig(t *testing.T) {
+	kwtHome, repo := t.TempDir(), t.TempDir()
+	t.Setenv("KWT_HOME", kwtHome)
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(`[agents]
+"GPT-4.1" = "codex -m gpt-4.1"
+plain = "global command"
+codex = ""
+`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".kwt.toml"), []byte(`[agents]
+"gpt-4.1.local" = "codex -m gpt-4.1"
+plain = "local command"
+`), 0o600))
+	_, err := TrustTargetConfig(DefaultTrustStorePath(), repo, nil)
+	require.NoError(t, err)
+	require.NoError(t, Init())
+
+	global, err := LoadGlobalSnapshot()
+	require.NoError(t, err)
+	assert.Equal(t, "codex -m gpt-4.1", global.Config.Agents["gpt-4.1"])
+	assert.Equal(t, "global command", global.Config.Agents["plain"])
+	assert.Equal(t, "codex", global.Config.Agents["codex"])
+
+	want := map[string]string{
+		"gpt-4.1": "codex -m gpt-4.1", "gpt-4.1.local": "codex -m gpt-4.1",
+		"plain": "local command", "codex": "codex", "claude": "claude", "roborev": "roborev tui",
+	}
+	cfg, err := LoadForTargetFrom(global.Config, repo, false)
+	require.NoError(t, err)
+	assert.Equal(t, want, cfg.Agents)
+
+	request, err := ResolveWorkingDirectory(ResolveRequest{Home: kwtHome, WorkingDirectory: repo})
+	require.NoError(t, err)
+	assert.Equal(t, want, request.Config.Agents)
+}
+
 func TestLoadForTargetMergesEquivalentGlobalAndLocalRepositoryPaths(t *testing.T) {
 	kwtHome := t.TempDir()
 	home := t.TempDir()

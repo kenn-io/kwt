@@ -142,7 +142,9 @@ reserves for format expansion. kwt rejects such paths before creating or
 registering a workspace.
 
 Pane entries are shell commands. `agent:<name>` expands through the `[agents]`
-table before tmux starts, so command flags live in one local config file.
+table before tmux starts, so command flags live in one local config file. Quote
+an agent name containing a dot in TOML, for example `"gpt-4.1"`, and use
+`agents.gpt-4.1` as its key in `kwt config set` and `kwt config get`.
 
 `layouts.default` is optional. When it is unset or set to the reserved name
 `none`, workspaces launch as a blank single-pane session in the worktree

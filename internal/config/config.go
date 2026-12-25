@@ -59,9 +59,7 @@ func applyGlobalDefaults(target *viper.Viper) {
 		"/": "-",
 		":": "-",
 	})
-	for name, command := range defaultAgents() {
-		target.SetDefault("agents."+name, command)
-	}
+	target.SetDefault(agentsKey, defaultAgents())
 	target.SetDefault("layouts.auto_launch_on_add", true)
 }
 
@@ -473,7 +471,7 @@ func loadForTarget(
 	interactive bool,
 ) (*models.Config, error) {
 	target := viper.New()
-	if err := target.MergeConfigMap(settings); err != nil {
+	if err := loadSettings(target, settings); err != nil {
 		return nil, fmt.Errorf("copy global config: %w", err)
 	}
 	repositoryLocalTemplate := false

@@ -21,7 +21,10 @@ import (
 	"go.kenn.io/kwt/pkg/models"
 )
 
-const sanitizeCharsKey = "naming.sanitize_chars"
+const (
+	agentsKey        = "agents"
+	sanitizeCharsKey = "naming.sanitize_chars"
+)
 
 // configDocument is a config file with the user's own keys. Viper lower-cases
 // keys and splits them at dots, so kwt reads settings through Viper but edits
@@ -318,9 +321,8 @@ func applySetting(document configDocument, key, text string, check func([]byte) 
 	return checkDocument(alone)
 }
 
-// loadSettings replaces target's config layer. It stores the replacement rules
-// as a map[string]string, which Viper treats as one opaque value: it would
-// lower-case the characters in a map[string]any and split a "." rule.
+// loadSettings replaces target's config layer. It keeps maps with literal keys
+// as map[string]string values so Viper doesn't split their keys at dots.
 func loadSettings(target *viper.Viper, settings configDocument) error {
 	naming := settings.section("naming")
 	name := spelling(naming, "sanitize_chars")
@@ -330,6 +332,19 @@ func loadSettings(target *viper.Viper, settings configDocument) error {
 			return fmt.Errorf("%s: %w", sanitizeCharsKey, err)
 		}
 		naming[name] = rules
+	}
+	name = spelling(settings, agentsKey)
+	if value, exists := settings[name]; exists {
+		var commands map[string]string
+		if err := mapstructure.WeakDecode(value, &commands); err != nil {
+			return fmt.Errorf("%s: %w", agentsKey, err)
+		}
+		// Agent names remain case-insensitive, unlike naming replacement rules.
+		normalized := make(map[string]string, len(commands))
+		for agent, command := range commands {
+			normalized[strings.ToLower(agent)] = command
+		}
+		settings[name] = normalized
 	}
 	target.SetConfigType(configType)
 	if err := target.ReadConfig(strings.NewReader("")); err != nil {
@@ -347,17 +362,20 @@ func newLocalViper(data []byte) (*viper.Viper, error) {
 	return local, loadSettings(local, settings)
 }
 
-// localSetting returns the value a repository-local key gives target. Local
-// replacement rules override the global ones character by character. Only
-// global rules may use environment variables, so those expand here.
+// localSetting returns the value a repository-local key gives target. Agent
+// commands and replacement rules override their global maps entry by entry.
+// Only global replacement rules may use environment variables, so those expand here.
 func localSetting(target, local *viper.Viper, key string) any {
 	rules, ok := local.Get(key).(map[string]string)
 	if !ok {
 		return local.Get(key)
 	}
 	merged := map[string]string{}
-	for name, replacement := range target.GetStringMapString(key) {
-		merged[name] = os.ExpandEnv(replacement)
+	for name, value := range target.GetStringMapString(key) {
+		if key == sanitizeCharsKey {
+			value = os.ExpandEnv(value)
+		}
+		merged[name] = value
 	}
 	maps.Copy(merged, rules)
 	return merged
@@ -378,11 +396,16 @@ func loadGlobalSettings(target *viper.Viper, data []byte) ([]string, error) {
 	if name := spelling(settings, "projects"); settings[name] == encodedEmptyList {
 		delete(settings, name)
 	}
-	agents := settings.section("agents")
-	for agent := range defaultAgents() {
-		name := spelling(agents, agent)
-		if command, ok := agents[name].(string); ok && strings.TrimSpace(command) == "" {
-			delete(agents, name)
+	if agents := settings.section(agentsKey); agents != nil {
+		// The literal map replaces the default map in Viper, so fill in its
+		// missing default entries before loading it.
+		for agent, fallback := range defaultAgents() {
+			name := spelling(agents, agent)
+			value, exists := agents[name]
+			command, isString := value.(string)
+			if !exists || (isString && strings.TrimSpace(command) == "") {
+				agents[name] = fallback
+			}
 		}
 	}
 	naming := settings.section("naming")
@@ -498,6 +521,13 @@ func GetValue(key string) any {
 // AllSettings returns all configuration settings.
 func AllSettings() map[string]any {
 	settings := viper.AllSettings()
+	if commands, ok := settings[agentsKey].(map[string]string); ok {
+		agents := make(map[string]any, len(commands))
+		for name, command := range commands {
+			agents[name] = command
+		}
+		settings[agentsKey] = agents
+	}
 	if naming := configDocument(settings).section("naming"); naming != nil {
 		rules := map[string]any{}
 		for name, replacement := range viper.GetStringMapString(sanitizeCharsKey) {
