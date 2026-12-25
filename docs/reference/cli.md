@@ -597,8 +597,9 @@ assume-unchanged or skip-worktree. In a sparse checkout, kwt omits staged
 changes outside the sparse area from the new worktree without a message.
 Submodule changes are not supported. You cannot combine `--take` with `--from`
 or `-i`. kwt refuses `--take` in an imported pull request, and in a branch
-checkout that you have not opened yet with `kwt open`, because setup commands and
-layouts would run code you have not reviewed. If kwt cannot establish checkout identity, it keeps the worktree
+checkout or a checkout kept with `kwt exec --temp --keep` until you open it with
+`kwt open`, because setup commands and layouts would run code you have not
+reviewed. If kwt cannot establish checkout identity, it keeps the worktree
 without applying the selection or running setup.
 
 Commands that create, open, or register worktrees take turns within one project,
@@ -621,6 +622,18 @@ Environment references in the source-derived branch name remain literal when
 kwt builds the destination path. Submodules are not recursively updated during
 creation; inspect the superproject first, then update submodules explicitly
 after acknowledgement.
+
+Hooks and filters stay off in the checkout until you open it with `kwt open`,
+`kwt open --pane`, or the dashboard. Opening turns them on and converts the
+unchanged files that skipped a filter, which can download Git LFS files. A file
+that you save during the conversion keeps your version. If kwt cannot convert a
+file, it names the file and leaves it as it was. Until
+then, Git refuses to store a changed or new file that needs a filter with a
+`clean` command, so an encrypted file cannot be committed as plain text.
+`git diff` and sometimes `git status` report the same error for such a file.
+Filters with a `process` command, such as Git LFS, do not get this protection:
+open the worktree before you commit their files. A worktree that an earlier kwt
+version created gets its hooks and filters back the next time you open it.
 
 These checkouts use worktree-scoped Git configuration, which Git cannot enable
 while the shared config sets `core.bare=true` or `core.worktree`.

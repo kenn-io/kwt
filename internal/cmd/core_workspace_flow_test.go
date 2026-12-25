@@ -251,7 +251,7 @@ func TestCoreCachedAttachRefusesReplacementAddress(t *testing.T) {
 	cached := workspaceRuntime.Endpoint{SessionName: "fixture", Runtime: models.WorkspaceBackendHerdrCore, Address: "t91", CreatedMS: 123}
 	replacement := workspaceRuntime.Endpoint{SessionName: "fixture", Runtime: models.WorkspaceBackendHerdrCore, Address: "t92", CreatedMS: 124}
 	row := dashboard.Row{Workspace: &dashboard.WorkspaceInfo{Name: "fixture", Path: t.TempDir()}, SessionName: "fixture", SessionLive: true, Endpoint: cached}
-	_, err := resolveExistingWorkspaceEndpoint(t.Context(), row, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
+	_, err := resolveExistingWorkspaceEndpoint(t.Context(), row, nil, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
 		return replacement, nil
 	})
 	if err == nil {

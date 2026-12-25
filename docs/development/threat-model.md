@@ -43,7 +43,7 @@ creation unsurprising:
 
 - ref and branch values are passed as arguments, never shell source;
 - automated checkout disables configured hooks, filters, and recursive
-  submodule updates;
+  submodule updates, and they stay off until the owner opens the worktree;
 - imported existing branches do not automatically run `copy_files`, layouts,
   or pane commands, and run `setup_commands` only when the repository's trusted
   configuration sets `setup_unreviewed_checkouts = true`; and

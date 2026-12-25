@@ -2185,8 +2185,9 @@ func (b *tuiBackend) OpenExistingResident(
 	b.mu.Lock()
 	resolveLive := b.resolveLive
 	prepare := b.prepareResidentAttach
+	protectedNames := b.protectedNames
 	b.mu.Unlock()
-	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, resolveLive)
+	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, protectedNames, resolveLive)
 	if err != nil {
 		return nil, err
 	}
@@ -2203,8 +2204,9 @@ func (b *tuiBackend) AttachExistingOutsideTmux(ctx context.Context, row dashboar
 	b.mu.Lock()
 	resolveLive := b.resolveLive
 	attach := b.attachSession
+	protectedNames := b.protectedNames
 	b.mu.Unlock()
-	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, resolveLive)
+	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, protectedNames, resolveLive)
 	if err != nil {
 		return err
 	}
@@ -2214,6 +2216,7 @@ func (b *tuiBackend) AttachExistingOutsideTmux(ctx context.Context, row dashboar
 func resolveExistingWorkspaceEndpoint(
 	ctx context.Context,
 	row dashboard.Row,
+	protectedNames []string,
 	resolveLive func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error),
 ) (workspaceRuntime.Endpoint, error) {
 	if row.Entry == nil && row.Workspace == nil {
@@ -2247,7 +2250,7 @@ func resolveExistingWorkspaceEndpoint(
 	if row.Entry != nil && generation != "" {
 		err := runGuardedWorktreeOperation(ctx, workspacePath, func(mainPath string, _ []models.Project) error {
 			return withCurrentWorktreeIdentity(ctx, mainPath, workspacePath, generation, func() error {
-				return recordOpenedWorktree(ctx, workspacePath, generation)
+				return openReviewedWorktree(ctx, workspacePath, generation, protectedNames, func() error { return nil })
 			})
 		})
 		if err != nil {
@@ -2357,14 +2360,12 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 		row.Entry.Generation,
 		b.protectedNames,
 		func(sessionName string) error {
-			var establishErr error
-			endpoint, establishErr = b.ensureWorktree(
-				ctx, sessionName, row.Entry.Path, row.Entry.Generation, layout,
-			)
-			if establishErr == nil {
-				establishErr = recordOpenedWorktree(ctx, row.Entry.Path, row.Entry.Generation)
-			}
-			return establishErr
+			return openReviewedWorktree(ctx, row.Entry.Path, row.Entry.Generation, b.protectedNames, func() (establishErr error) {
+				endpoint, establishErr = b.ensureWorktree(
+					ctx, sessionName, row.Entry.Path, row.Entry.Generation, layout,
+				)
+				return establishErr
+			})
 		},
 	)
 	if err != nil {
