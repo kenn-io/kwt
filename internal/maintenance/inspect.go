@@ -127,6 +127,9 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		exists, statErr := i.PathExists(project.Path)
 		if statErr != nil {
 			inventoryComplete = false
+			if unread == "" {
+				unread = project.Path
+			}
 			i.addUnreachableProject(reports, project, fmt.Sprintf("configured project path could not be inspected: %v", statErr))
 			continue
 		}
