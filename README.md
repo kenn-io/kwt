@@ -237,6 +237,7 @@ Start with:
 - [Agent workspaces](docs/workflows/agent-workspaces.md)
 - [CLI reference](docs/reference/cli.md)
 - [Configuration](docs/reference/configuration.md)
+- [Development guide](docs/development/contributing.md)
 - [Changelog](docs/changelog.md)
 
 To build and check the documentation locally:
@@ -258,8 +259,14 @@ Thanks to everyone who has contributed code, fixes, and docs to kwt, including
 [@salmonumbrella](https://github.com/salmonumbrella),
 [@sarcasticbird](https://github.com/sarcasticbird), and
 [@wesm](https://github.com/wesm). See the
-[changelog](docs/changelog.md) for per-release acknowledgments and the
-[contributing guide](docs/development/contributing.md) to get involved.
+[changelog](docs/changelog.md) for per-release acknowledgments.
+
+## Contributing
+
+We welcome bug reports and feature requests from everyone. To protect our users'
+security, we accept pull requests only from trusted collaborators, so please do
+not send unsolicited ones. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+report a problem, request a feature, or become a collaborator.
 
 ## License
 
