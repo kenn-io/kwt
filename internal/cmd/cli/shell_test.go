@@ -1,8 +1,6 @@
-package cmd
+package cli
 
-import (
-	"testing"
-)
+import "testing"
 
 func TestGetShellDepth(t *testing.T) {
 	tests := []struct {
@@ -84,7 +82,7 @@ func TestUpdateEnvVar(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := updateEnvVar(tt.env, tt.key, tt.value)
+			got := UpdateEnvVar(tt.env, tt.key, tt.value)
 			if len(got) != len(tt.expected) {
 				t.Errorf("updateEnvVar() returned %d elements, want %d", len(got), len(tt.expected))
 				return

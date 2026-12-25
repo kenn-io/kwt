@@ -16,7 +16,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
+	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/config"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
 	"go.kenn.io/kwt/internal/pullrequest"
@@ -63,9 +66,9 @@ func TestExecOnHostKeyPolicy(t *testing.T) {
 func TestExecOnRejectsConfigInitFailure(t *testing.T) {
 	fake := &fakeSSHLeaseControl{}
 	stubShortSSHLease(t, fake)
-	oldErr, oldClient := configInitErr, runSSHClientProcess
-	t.Cleanup(func() { configInitErr, runSSHClientProcess = oldErr, oldClient })
-	configInitErr = errors.New("synthetic config failure")
+	oldErr, oldClient := cli.ConfigInitErr, runSSHClientProcess
+	t.Cleanup(func() { cli.ConfigInitErr, runSSHClientProcess = oldErr, oldClient })
+	cli.ConfigInitErr = errors.New("synthetic config failure")
 	calls := 0
 	runSSHClientProcess = func(context.Context, string, []string, string, []string, io.Reader, io.Writer, io.Writer) (int, bool, error) {
 		calls++
@@ -74,7 +77,7 @@ func TestExecOnRejectsConfigInitFailure(t *testing.T) {
 	cmd, _, _ := sshResolveTestCommand()
 	cmd.SetContext(t.Context())
 	err := runExec(cmd, []string{"--on", "box", "p:b", "--", "true"})
-	require.ErrorIs(t, err, configInitErr)
+	require.ErrorIs(t, err, cli.ConfigInitErr)
 	require.Zero(t, calls)
 }
 
@@ -83,7 +86,7 @@ func TestExecOnLease(t *testing.T) {
 	stubShortSSHLease(t, fake)
 	acquire := acquireSSHLeaseThroughDaemon
 	var policy kwt.SSHHostKeyPolicy
-	acquireSSHLeaseThroughDaemon = func(ctx context.Context, request kwt.SSHLeaseRequest, callbacks kwtdaemon.OperationCallbacks) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+	acquireSSHLeaseThroughDaemon = func(ctx context.Context, request kwt.SSHLeaseRequest, callbacks kwtdaemon.OperationCallbacks) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		policy = request.HostKeyPolicy
 		return acquire(ctx, request, callbacks)
 	}
@@ -150,19 +153,19 @@ func TestExecOnInvalidRequest(t *testing.T) {
 }
 
 func TestExecOnTarget(t *testing.T) {
-	binary := cachedTestToolBinary(t, "./cmd/kwt", "kwt")
-	primary, checkout := newChangesSubprocessWorktrees(t)
-	generation := ensureTestGeneration(t, primary, checkout)
+	binary := cmdtest.ToolBinary(t, "./cmd/kwt", "kwt")
+	primary, checkout := cmdtest.NewWidgetWorktrees(t)
+	generation := cmdtest.EnsureGeneration(t, primary, checkout)
 	for _, tc := range []string{"reviewed", "normalized", "stale branch", "unrelated symlink", "fork origin", "fork ambiguous", "no project", "empty project path", "relative project path", "nested project path", "empty worktree path", "relative worktree path", "duplicate project", "missing", "unreviewed", "wrong generation", "no generation", "wrong branch", "nonbreaking branch", "detached", "provisional", "other clone", "expired", "wrong name", "prefix only", "missing repository", "missing repository foreign", "missing repository ambiguous", "local identity", "empty identity foreign", "broken unrelated", "case match", "case duplicate", "protected"} {
 		t.Run(tc, func(t *testing.T) {
-			home := newChangesSubprocessHome(t, primary)
+			home := cmdtest.NewWidgetHome(t, primary)
 			entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: generation}
 			reg, err := registry.NewAt(home)
 			require.NoError(t, err)
 			switch tc {
 			case "stale branch":
 				other := filepath.Join(filepath.Dir(checkout), "stale")
-				runTUITestGit(t, primary, "worktree", "add", "-b", "other", other)
+				cmdtest.Git(t, primary, "worktree", "add", "-b", "other", other)
 				stale := entry
 				stale.Path = other
 				require.NoError(t, reg.Register(&stale))
@@ -178,8 +181,8 @@ func TestExecOnTarget(t *testing.T) {
 			case "normalized":
 				entry.Path = filepath.Dir(checkout) + string(filepath.Separator) + "." + string(filepath.Separator) + filepath.Base(checkout)
 			case "fork origin", "fork ambiguous":
-				runTUITestGit(t, primary, "remote", "add", "origin", "https://github.com/fork/widget.git")
-				defer runTUITestGit(t, primary, "remote", "remove", "origin")
+				cmdtest.Git(t, primary, "remote", "add", "origin", "https://github.com/fork/widget.git")
+				defer cmdtest.Git(t, primary, "remote", "remove", "origin")
 				entry.Repository = "github.com/fork/widget"
 				if tc == "fork ambiguous" {
 					other := entry
@@ -196,7 +199,7 @@ func TestExecOnTarget(t *testing.T) {
 				if tc == "relative project path" {
 					path = "."
 				}
-				home = newChangesSubprocessHome(t, path)
+				home = cmdtest.NewWidgetHome(t, path)
 				reg, err = registry.NewAt(home)
 				require.NoError(t, err)
 			case "empty worktree path":
@@ -230,9 +233,9 @@ func TestExecOnTarget(t *testing.T) {
 					return nil
 				}))
 			case "no project":
-				require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(validDaemonConfig), 0600))
+				require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(cmdtest.DaemonConfig), 0600))
 			case "duplicate project":
-				home = newDaemonTestHome(t, validDaemonConfig+fmt.Sprintf(`
+				home = cmdtest.NewHome(t, cmdtest.DaemonConfig+fmt.Sprintf(`
 [[projects]]
 repository="github.com/acme/widget"
 name="widget"
@@ -251,14 +254,14 @@ path=%q
 			case "no generation":
 				entry.Generation = ""
 			case "wrong branch", "nonbreaking branch", "detached":
-				runTUITestGit(t, checkout, "switch", "--detach")
+				cmdtest.Git(t, checkout, "switch", "--detach")
 				if tc == "nonbreaking branch" {
-					runTUITestGit(t, checkout, "switch", "-c", "feature\u00a0")
+					cmdtest.Git(t, checkout, "switch", "-c", "feature\u00a0")
 				}
 				if tc == "wrong branch" {
-					runTUITestGit(t, checkout, "switch", "-c", "feature-2")
+					cmdtest.Git(t, checkout, "switch", "-c", "feature-2")
 				}
-				defer runTUITestGit(t, checkout, "switch", "feature")
+				defer cmdtest.Git(t, checkout, "switch", "feature")
 			case "expired":
 				past := time.Now().Add(-time.Hour)
 				entry.ExpiresAt = &past
@@ -267,7 +270,7 @@ path=%q
 			case "missing repository", "missing repository foreign", "missing repository ambiguous":
 				entry.Repository = ""
 				if tc == "missing repository foreign" {
-					_, entry.Path = newChangesSubprocessWorktrees(t)
+					_, entry.Path = cmdtest.NewWidgetWorktrees(t)
 				}
 				if tc == "missing repository ambiguous" {
 					other := entry
@@ -280,8 +283,8 @@ path=%q
 			case "provisional":
 				entry.CreationToken = "pending"
 			case "other clone":
-				_, entry.Path = newChangesSubprocessWorktrees(t)
-				entry.Generation = tuiTestPersistedGeneration(t, entry.Path, entry.Path)
+				_, entry.Path = cmdtest.NewWidgetWorktrees(t)
+				entry.Generation = cmdtest.PersistedGeneration(t, entry.Path, entry.Path)
 			}
 			if tc != "missing" {
 				require.NoError(t, reg.Register(&entry))
@@ -343,15 +346,15 @@ path=%q
 func TestExecOnStartRechecks(t *testing.T) {
 	for _, tc := range []string{"review", "duplicate", "expiry", "membership", "swapped checkout", "removed project", "duplicate project"} {
 		t.Run(tc, func(t *testing.T) {
-			primary, checkout := newChangesSubprocessWorktrees(t)
-			home := newChangesSubprocessHome(t, primary)
+			primary, checkout := cmdtest.NewWidgetWorktrees(t)
+			home := cmdtest.NewWidgetHome(t, primary)
 			t.Setenv("KWT_HOME", home)
 			snapshot, err := config.LoadGlobalSnapshot()
 			require.NoError(t, err)
 			reg, err := registry.NewAt(home)
 			require.NoError(t, err)
 			expiry := time.Now().Add(time.Hour)
-			entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: ensureTestGeneration(t, primary, checkout), ExpiresAt: &expiry}
+			entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: cmdtest.EnsureGeneration(t, primary, checkout), ExpiresAt: &expiry}
 			if tc == "membership" {
 				entry.Repository = ""
 			}
@@ -361,34 +364,34 @@ func TestExecOnStartRechecks(t *testing.T) {
 			want := ""
 			switch tc {
 			case "duplicate project":
-				other := newTUITestRepo(t)
+				other := cmdtest.NewRepo(t)
 				data, readErr := os.ReadFile(filepath.Join(home, "config.toml"))
 				require.NoError(t, readErr)
 				data = append(data, []byte(fmt.Sprintf("\n[[projects]]\nrepository = \"github.com/other/repo\"\nname = \"widget\"\npath = %q\n", filepath.ToSlash(other)))...)
 				require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), data, 0600))
 				want = "ambiguous"
 			case "removed project":
-				require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(validDaemonConfig), 0600))
+				require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(cmdtest.DaemonConfig), 0600))
 				want = "registration"
 			case "swapped checkout":
 				other := filepath.Join(filepath.Dir(checkout), "other-checkout")
-				runTUITestGit(t, primary, "worktree", "add", "-b", "other", other)
-				runTUITestGit(t, checkout, "switch", "--detach")
-				runTUITestGit(t, other, "switch", "feature")
+				cmdtest.Git(t, primary, "worktree", "add", "-b", "other", other)
+				cmdtest.Git(t, checkout, "switch", "--detach")
+				cmdtest.Git(t, other, "switch", "feature")
 				tmp := checkout + "-swap"
 				require.NoError(t, os.Rename(checkout, tmp))
 				require.NoError(t, os.Rename(other, checkout))
 				require.NoError(t, os.Rename(tmp, other))
 				want = "registration"
 			case "membership":
-				runTUITestGit(t, primary, "worktree", "remove", "--force", checkout)
+				cmdtest.Git(t, primary, "worktree", "remove", "--force", checkout)
 				want = "generation_changed"
 			case "review":
 				entry.UnreviewedRemoteSource = true
 				want = "registry entry changed"
 			case "duplicate":
 				entry.Path = filepath.Join(filepath.Dir(checkout), "duplicate")
-				runTUITestGit(t, primary, "worktree", "add", "--force", entry.Path, "feature")
+				cmdtest.Git(t, primary, "worktree", "add", "--force", entry.Path, "feature")
 				entry.Repository = "github.com/ACME/Widget"
 				want = "ambiguous"
 			case "expiry":
@@ -409,16 +412,16 @@ func TestExecOnStartRechecks(t *testing.T) {
 }
 
 func TestExecOnBareProject(t *testing.T) {
-	primary, _ := newChangesSubprocessWorktrees(t)
+	primary, _ := cmdtest.NewWidgetWorktrees(t)
 	bare := filepath.Join(t.TempDir(), "repo.git")
-	runTUITestGit(t, primary, "clone", "--bare", primary, bare)
+	cmdtest.Git(t, primary, "clone", "--bare", primary, bare)
 	checkout := filepath.Join(t.TempDir(), "checkout")
-	runTUITestGit(t, bare, "worktree", "add", checkout, "feature")
-	home := newChangesSubprocessHome(t, bare)
+	cmdtest.Git(t, bare, "worktree", "add", checkout, "feature")
+	home := cmdtest.NewWidgetHome(t, bare)
 	t.Setenv("KWT_HOME", home)
 	reg, err := registry.NewAt(home)
 	require.NoError(t, err)
-	require.NoError(t, reg.Register(&registry.WorktreeEntry{Branch: "feature", Path: checkout, Generation: ensureTestGeneration(t, bare, checkout)}))
+	require.NoError(t, reg.Register(&registry.WorktreeEntry{Branch: "feature", Path: checkout, Generation: cmdtest.EnsureGeneration(t, bare, checkout)}))
 	snapshot, err := config.LoadGlobalSnapshot()
 	require.NoError(t, err)
 	target, err := resolveExecOnTarget(t.Context(), snapshot, "widget", "feature")
@@ -429,19 +432,19 @@ func TestExecOnBareProject(t *testing.T) {
 }
 
 func TestExecOnBareContainerPrimary(t *testing.T) {
-	source, _ := newChangesSubprocessWorktrees(t)
+	source, _ := cmdtest.NewWidgetWorktrees(t)
 	container := t.TempDir()
 	bare := filepath.Join(container, ".bare")
-	runTUITestGit(t, source, "clone", "--bare", source, bare)
+	cmdtest.Git(t, source, "clone", "--bare", source, bare)
 	main := filepath.Join(container, "main")
-	runTUITestGit(t, bare, "worktree", "add", main, "main")
+	cmdtest.Git(t, bare, "worktree", "add", main, "main")
 	checkout := filepath.Join(container, "feature")
-	runTUITestGit(t, bare, "worktree", "add", checkout, "feature")
-	home := newChangesSubprocessHome(t, main)
+	cmdtest.Git(t, bare, "worktree", "add", checkout, "feature")
+	home := cmdtest.NewWidgetHome(t, main)
 	t.Setenv("KWT_HOME", home)
 	reg, err := registry.New()
 	require.NoError(t, err)
-	require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: checkout, Branch: "feature", Generation: ensureTestGeneration(t, bare, checkout)}))
+	require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: checkout, Branch: "feature", Generation: cmdtest.EnsureGeneration(t, bare, checkout)}))
 	snapshot, err := config.LoadGlobalSnapshot()
 	require.NoError(t, err)
 	target, err := resolveExecOnTarget(t.Context(), snapshot, "widget", "feature")

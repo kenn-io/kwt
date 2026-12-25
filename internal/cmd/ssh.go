@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
@@ -48,8 +50,8 @@ var (
 	sshCopyQuiet             bool
 	sshCopyJSON              bool
 
-	resolveSSHThroughDaemon      = resolveSSHViaDaemon
-	acquireSSHLeaseThroughDaemon = acquireSSHLeaseViaDaemon
+	resolveSSHThroughDaemon      = daemonctl.ResolveSSH
+	acquireSSHLeaseThroughDaemon = daemonctl.AcquireSSHLease
 	runSSHClientProcess          = internalssh.RunClientProcess
 	captureSSHClientProcess      = sshClientProcessContext
 )
@@ -62,7 +64,7 @@ var sshCmd = &cobra.Command{
 	Use:               "ssh",
 	Short:             "Inspect and manage SSH connectivity",
 	Args:              cobra.NoArgs,
-	PersistentPreRunE: globalOnlyPreRun,
+	PersistentPreRunE: cli.GlobalOnlyPreRun,
 }
 
 var sshResolveCmd = &cobra.Command{
@@ -80,7 +82,7 @@ var sshResolveCmd = &cobra.Command{
 			nil,
 		))
 	},
-	RunE: withGracefulSignals(runSSHResolve),
+	RunE: cli.WithGracefulSignals(runSSHResolve),
 }
 
 var sshLeaseCmd = &cobra.Command{
@@ -96,7 +98,7 @@ var sshLeaseCmd = &cobra.Command{
 			false, nil, nil,
 		))
 	},
-	RunE: withGracefulSignals(runSSHLease),
+	RunE: cli.WithGracefulSignals(runSSHLease),
 }
 
 var sshExecCmd = &cobra.Command{
@@ -112,7 +114,7 @@ var sshExecCmd = &cobra.Command{
 			false, nil, nil,
 		))
 	},
-	RunE: withGracefulSignals(runSSHExec),
+	RunE: cli.WithGracefulSignals(runSSHExec),
 }
 
 var sshCopyCmd = &cobra.Command{
@@ -128,7 +130,7 @@ var sshCopyCmd = &cobra.Command{
 			false, nil, nil,
 		))
 	},
-	RunE: withGracefulSignals(runSSHCopy),
+	RunE: cli.WithGracefulSignals(runSSHCopy),
 }
 
 func init() {
@@ -231,7 +233,7 @@ func runSSHExec(cmd *cobra.Command, args []string) error {
 }
 
 func runLeasedSSHCommand(cmd *cobra.Command, target kwt.SSHTarget, policy kwt.SSHHostKeyPolicy, routeIdentity string, quiet, jsonOutput bool, prefix string, remote []string) (returnErr error) {
-	ctx := commandContext(cmd)
+	ctx := cli.Context(cmd)
 	clientStarted := false
 	snapshot, result, control, err := acquireShortSSHLease(cmd, target, policy, routeIdentity, quiet)
 	if err != nil {
@@ -271,7 +273,7 @@ func runLeasedSSHCommand(cmd *cobra.Command, target kwt.SSHTarget, policy kwt.SS
 }
 
 func runSSHCopy(cmd *cobra.Command, args []string) (returnErr error) {
-	ctx := commandContext(cmd)
+	ctx := cli.Context(cmd)
 	clientStarted := false
 	target, err := newSSHTarget(args[0], sshCopyUser, sshCopyPort)
 	if err != nil {
@@ -329,8 +331,8 @@ func acquireShortSSHLease(
 	policy kwt.SSHHostKeyPolicy,
 	expectedRouteIdentity string,
 	quiet bool,
-) (kwt.SSHRouteSnapshot, kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
-	ctx := commandContext(cmd)
+) (kwt.SSHRouteSnapshot, kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
+	ctx := cli.Context(cmd)
 	compression, err := sshBooleanOverride("compression", sshCompression)
 	if err != nil {
 		return kwt.SSHRouteSnapshot{}, kwtdaemon.SSHLeaseResult{}, nil, err
@@ -395,13 +397,6 @@ func acquireShortSSHLease(
 		Snapshot: snapshot, HostKeyPolicy: policy,
 	}, callbacks)
 	return snapshot, result, control, err
-}
-
-func commandContext(cmd *cobra.Command) context.Context {
-	if ctx := cmd.Context(); ctx != nil {
-		return ctx
-	}
-	return context.Background()
 }
 
 func sshClientProcessContext() (string, []string, error) {
@@ -497,7 +492,7 @@ func sshConfigQuotedValue(value string) string {
 
 func runShortSSHClient(
 	ctx context.Context,
-	control sshLeaseControl,
+	control daemonctl.SSHLeaseControl,
 	leaseID string,
 	run func(context.Context) (int, bool, error),
 ) (int, bool, error) {
@@ -541,7 +536,7 @@ func runShortSSHClient(
 	return exitCode, started, processErr
 }
 
-func releaseShortSSHLease(ctx context.Context, control sshLeaseControl, leaseID string) error {
+func releaseShortSSHLease(ctx context.Context, control daemonctl.SSHLeaseControl, leaseID string) error {
 	if control == nil || leaseID == "" {
 		return nil
 	}
@@ -625,7 +620,7 @@ func writeSSHResolveFailure(cmd *cobra.Command, err error) error {
 	if typed.Code == service.InvalidRequest || typed.Code == service.SSHInvalidTarget {
 		exitCode = 2
 	}
-	return writeCommandFailure(
+	return cli.WriteFailure(
 		cmd,
 		typed.Descriptor,
 		exitCode,
@@ -830,7 +825,7 @@ func writeSSHFailureRecord(cmd *cobra.Command, prefix string, err error, emitJSO
 	cmd.Root().SilenceUsage = true
 	cmd.Root().SilenceErrors = true
 	if emitJSON {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(jsonErrorEnvelope{Error: typed.Descriptor})
+		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(cli.ErrorEnvelope{Error: typed.Descriptor})
 	}
 	_, _ = fmt.Fprintf(
 		cmd.ErrOrStderr(),
@@ -839,7 +834,7 @@ func writeSSHFailureRecord(cmd *cobra.Command, prefix string, err error, emitJSO
 		typed.Code,
 		sshDiagnosticForTerminal(typed.Message),
 	)
-	return errors.Join(&commandFailure{descriptor: typed.Descriptor, exitCode: exitCode}, err)
+	return errors.Join(&cli.Failure{Descriptor: typed.Descriptor, Code: exitCode}, err)
 }
 
 func sshDiagnosticForTerminal(message string) string {

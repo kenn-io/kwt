@@ -6,19 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
-	"runtime/debug"
-	"sync/atomic"
-	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/daemonctl"
+	"go.kenn.io/kwt/internal/cmd/hub"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/lifecycle"
 	internalssh "go.kenn.io/kwt/internal/ssh"
-	"golang.org/x/term"
 )
 
+// External builds set these through -ldflags -X, so they stay in this package.
 var (
 	version      = "dev"
 	commit       = "none"
@@ -27,20 +26,11 @@ var (
 )
 
 var (
-	mergeCwdLocal  = config.MergeCwdLocal
-	configInitErr  error
 	skipConfigInit bool
 	// quietConfigInit leaves out the warning about unknown settings.
 	quietConfigInit bool
 
-	stdinIsTerminal = func() bool {
-		return term.IsTerminal(int(os.Stdin.Fd()))
-	}
-	stdoutIsTerminal = func() bool {
-		return term.IsTerminal(int(os.Stdout.Fd()))
-	}
-	runRootTUI    = runTUI
-	readBuildInfo = debug.ReadBuildInfo
+	runRootTUI = runTUI
 )
 
 // rootCmd represents the base command when called without any subcommands.
@@ -53,17 +43,16 @@ It manages isolated Git worktrees, plain directory workspaces, tmux and Rex
 sessions, coding-agent status hooks and reboot-safe conversation recovery,
 pull-request checkouts, reviewed OpenSSH leases, and multi-machine sync behind
 one terminal dashboard, JSON CLI, and local daemon.`,
-	Version:      getVersionString(),
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		if err := requireConfigInitialization(); err != nil {
+		if err := cli.RequireConfig(); err != nil {
 			return err
 		}
 		if cmd == cmd.Root() {
 			return nil
 		}
-		return mergeCwdLocal()
+		return cli.MergeCwdLocal()
 	},
 	RunE: runRoot,
 }
@@ -145,71 +134,22 @@ func rejectUnknownSubcommands(root *cobra.Command) {
 	}
 }
 
-type signalExitError struct {
-	code  int
-	cause error
-}
-
-func (e *signalExitError) Error() string {
-	if e.cause != nil {
-		return e.cause.Error()
-	}
-	return "command interrupted"
-}
-
-func (e *signalExitError) Unwrap() error { return e.cause }
-func (e *signalExitError) ExitCode() int { return e.code }
-
-func withGracefulSignals(
-	run func(*cobra.Command, []string) error,
-) func(*cobra.Command, []string) error {
-	return func(cmd *cobra.Command, args []string) error {
-		parent := cmd.Context()
-		ctx, cancel := context.WithCancel(parent)
-		cmd.SetContext(ctx)
-
-		signals := make(chan os.Signal, 1)
-		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-		done := make(chan struct{})
-		handlerDone := make(chan struct{})
-		var signalExitCode atomic.Int32
-		go func() {
-			defer close(handlerDone)
-			select {
-			case received := <-signals:
-				switch received {
-				case os.Interrupt:
-					signalExitCode.Store(130)
-				case syscall.SIGTERM:
-					signalExitCode.Store(143)
-				}
-				signal.Stop(signals)
-				cancel()
-			case <-done:
-			}
-		}()
-
-		err := run(cmd, args)
-		signal.Stop(signals)
-		close(done)
-		<-handlerDone
-		cancel()
-		cmd.SetContext(parent)
-		if code := signalExitCode.Load(); code != 0 {
-			return &signalExitError{code: int(code), cause: err}
-		}
-		return err
-	}
-}
-
 func init() {
+	cli.Version, cli.Commit, cli.Date, cli.RevisionTime = version, commit, date, revisionTime
+	rootCmd.Version = cli.VersionString()
 	cobra.OnInitialize(initConfig)
 
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
+	for _, commands := range [][]*cobra.Command{
+		daemonctl.Commands(),
+		hub.Commands(),
+	} {
+		rootCmd.AddCommand(commands...)
+	}
 }
 
 func runRoot(cmd *cobra.Command, args []string) error {
-	if stdinIsTerminal() && stdoutIsTerminal() {
+	if cli.StdinIsTerminal() && cli.StdoutIsTerminal() {
 		return runRootTUI(cmd, args)
 	}
 	return cmd.Help()
@@ -223,88 +163,8 @@ func initConfig() {
 	if skipConfigInit || agentHookDryRun {
 		return
 	}
-	configInitErr = config.Init()
+	cli.ConfigInitErr = config.Init()
 	if !quietConfigInit {
 		config.WarnUnknownSettings()
 	}
 }
-
-func requireConfigInitialization() error {
-	if configInitErr != nil {
-		return fmt.Errorf("initialize configuration: %w", configInitErr)
-	}
-	return nil
-}
-
-func globalOnlyPreRun(*cobra.Command, []string) error {
-	return requireConfigInitialization()
-}
-
-type buildInfo struct {
-	Version      string
-	Revision     string
-	RevisionTime string
-	Date         string
-	Display      string
-}
-
-func currentBuildInfo() buildInfo {
-	buildVersion, buildRevision := version, commit
-	buildRevisionTime, buildDate := revisionTime, date
-	info, ok := readBuildInfo()
-	if ok {
-		var vcsRevision, vcsTime string
-		var vcsModified bool
-		if buildVersion == "dev" &&
-			info.Main.Version != "" && info.Main.Version != "(devel)" {
-			buildVersion = info.Main.Version
-		}
-		for _, setting := range info.Settings {
-			switch setting.Key {
-			case "vcs.revision":
-				vcsRevision = setting.Value
-			case "vcs.time":
-				vcsTime = setting.Value
-				if buildDate == "unknown" && setting.Value != "" {
-					buildDate = setting.Value
-				}
-			case "vcs.modified":
-				vcsModified = setting.Value == "true"
-			}
-		}
-		if buildRevision == "none" && vcsRevision != "" {
-			buildRevision = vcsRevision
-		}
-		if buildRevisionTime == "" && vcsTime != "" &&
-			vcsRevision != "" && buildRevision == vcsRevision {
-			buildRevisionTime = vcsTime
-		}
-		if vcsModified {
-			if buildRevision == "" || buildRevision == "none" {
-				buildRevision = "dirty"
-			} else {
-				buildRevision += "-dirty"
-			}
-			buildRevisionTime = ""
-		}
-	}
-	displayRevision := buildRevision
-	if len(displayRevision) > 7 {
-		displayRevision = displayRevision[:7]
-	}
-	return buildInfo{
-		Version:      buildVersion,
-		Revision:     buildRevision,
-		RevisionTime: buildRevisionTime,
-		Date:         buildDate,
-		Display: fmt.Sprintf(
-			"%s (commit: %s, built: %s)",
-			buildVersion,
-			displayRevision,
-			buildDate,
-		),
-	}
-}
-
-// getVersionString returns a formatted version string using build info.
-func getVersionString() string { return currentBuildInfo().Display }

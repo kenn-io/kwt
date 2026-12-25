@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/tmux"
@@ -23,7 +24,7 @@ type removedWorktree struct{ path, generation string }
 // the rest.
 func stopRemovedSessions(
 	ctx context.Context,
-	command *CommandContext,
+	command *cli.CommandContext,
 	removed []removedWorktree,
 	removalErr error,
 ) error {
@@ -52,7 +53,7 @@ func stopRemovedSessions(
 	return failures
 }
 
-func stopRemovedSession(ctx context.Context, command *CommandContext, worktree removedWorktree) error {
+func stopRemovedSession(ctx context.Context, command *cli.CommandContext, worktree removedWorktree) error {
 	protected, provenanceErr := protectedRemovalEndpoint(ctx, worktree)
 	// The generation marker identifies the session, so its name is not needed.
 	row := dashboard.Row{

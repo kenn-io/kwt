@@ -1,4 +1,4 @@
-package cmd
+package cli
 
 import (
 	"fmt"
@@ -25,8 +25,8 @@ func appendCompletion(completions []string, name, description string) []string {
 	return append(completions, name+"\t"+description)
 }
 
-// getWorktreeCompletions returns worktree names for shell completion
-func getWorktreeCompletions(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+// WorktreeCompletions returns worktree names for shell completion
+func WorktreeCompletions(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -56,8 +56,8 @@ func getWorktreeCompletions(_ *cobra.Command, args []string, toComplete string) 
 	return completions, cobra.ShellCompDirectiveNoFileComp
 }
 
-// getBranchCompletions returns branch names for shell completion
-func getBranchCompletions(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+// BranchCompletions returns branch names for shell completion
+func BranchCompletions(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -82,8 +82,8 @@ func getBranchCompletions(_ *cobra.Command, args []string, toComplete string) ([
 	return completions, cobra.ShellCompDirectiveNoFileComp
 }
 
-// getRemoteBranchCompletions returns remote sources accepted by --from.
-func getRemoteBranchCompletions(
+// RemoteBranchCompletions returns remote sources accepted by --from.
+func RemoteBranchCompletions(
 	_ *cobra.Command,
 	args []string,
 	toComplete string,
@@ -117,8 +117,8 @@ func getRemoteBranchCompletions(
 	return completions, cobra.ShellCompDirectiveNoFileComp
 }
 
-// getGlobalWorktreeCompletions returns global worktree names (repo:branch format)
-func getGlobalWorktreeCompletions(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+// GlobalWorktreeCompletions returns global worktree names (repo:branch format)
+func GlobalWorktreeCompletions(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -144,42 +144,8 @@ func getGlobalWorktreeCompletions(_ *cobra.Command, args []string, toComplete st
 	return completions, cobra.ShellCompDirectiveNoFileComp
 }
 
-// getConfigKeyCompletions returns config key names for shell completion
-func getConfigKeyCompletions(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	if len(args) > 0 {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
-
-	keys := []struct {
-		name string
-		desc string
-	}{
-		{"worktree.basedir", "Base directory for worktrees"},
-		{"worktree.auto_mkdir", "Automatically create directories"},
-		{"finder.preview", "Enable preview window"},
-		{"naming.template", "Directory name template"},
-		{"ui.icons", "Enable icon display"},
-		{"ui.tilde_home", "Display home directory as ~"},
-		{"cd.launch_shell", "Launch new shell on cd (default: true)"},
-		{"agents.codex", "Codex agent command used by layouts"},
-		{"agents.claude", "Claude agent command used by layouts"},
-		{"agents.roborev", "Roborev command used by layouts"},
-		{"layouts.default", "Default workspace layout preset; unset or 'none' means a blank session"},
-		{"layouts.auto_launch_on_add", "Launch a tmux workspace on 'kwt add' (default: true)"},
-	}
-
-	var completions []string
-	for _, key := range keys {
-		if strings.HasPrefix(key.name, toComplete) {
-			completions = append(completions, fmt.Sprintf("%s\t%s", key.name, key.desc))
-		}
-	}
-
-	return completions, cobra.ShellCompDirectiveNoFileComp
-}
-
-// getRemoveCompletions returns only removable (non-main) worktree names for removal
-func getRemoveCompletions(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+// RemoveCompletions returns only removable (non-main) worktree names for removal
+func RemoveCompletions(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}

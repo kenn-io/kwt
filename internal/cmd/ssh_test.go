@@ -19,7 +19,9 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
 	"go.kenn.io/kwt/service"
 )
@@ -60,7 +62,7 @@ func TestSSHCommandsPassCompressionOverride(t *testing.T) {
 					assert.Equal(t, expected, request.Compression)
 					return kwt.SSHRouteSnapshot{LogicalTarget: request.Target, Compression: request.Compression}, nil
 				}
-				acquireSSHLeaseThroughDaemon = func(_ context.Context, request kwt.SSHLeaseRequest, _ kwtdaemon.OperationCallbacks) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+				acquireSSHLeaseThroughDaemon = func(_ context.Context, request kwt.SSHLeaseRequest, _ kwtdaemon.OperationCallbacks) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 					assert.Equal(t, expected, request.Snapshot.Compression)
 					return kwtdaemon.SSHLeaseResult{LeaseID: "lease-one"}, &fakeSSHLeaseControl{}, nil
 				}
@@ -111,7 +113,7 @@ func TestSSHCommandsPassForwardAgentOverride(t *testing.T) {
 					assert.Equal(t, expected, request.ForwardAgent)
 					return kwt.SSHRouteSnapshot{LogicalTarget: request.Target, ForwardAgent: request.ForwardAgent}, nil
 				}
-				acquireSSHLeaseThroughDaemon = func(_ context.Context, request kwt.SSHLeaseRequest, _ kwtdaemon.OperationCallbacks) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+				acquireSSHLeaseThroughDaemon = func(_ context.Context, request kwt.SSHLeaseRequest, _ kwtdaemon.OperationCallbacks) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 					assert.Equal(t, expected, request.Snapshot.ForwardAgent)
 					return kwtdaemon.SSHLeaseResult{LeaseID: "lease-one"}, &fakeSSHLeaseControl{}, nil
 				}
@@ -196,7 +198,7 @@ func TestSSHResolveCommandPreservesStableJSONErrors(t *testing.T) {
 	require.ErrorAs(t, err, &coded)
 	assert.Equal(t, 2, coded.ExitCode())
 	assert.NotEqual(t, 255, coded.ExitCode())
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.SSHInvalidTarget, envelope.Error.Code)
 	assert.NotContains(t, stdout.String(), "private")
@@ -204,7 +206,7 @@ func TestSSHResolveCommandPreservesStableJSONErrors(t *testing.T) {
 }
 
 func TestRequireSSHResolveCapabilityFailsClosed(t *testing.T) {
-	err := requireSSHResolveCapability(kwtdaemon.Observation{})
+	err := daemonctl.RequireSSHResolveCapability(kwtdaemon.Observation{})
 	require.Error(t, err)
 	assert.True(t, service.IsCode(err, service.DaemonIncompatible))
 }
@@ -245,7 +247,7 @@ func (c *fakeSSHLeaseControl) Release(context.Context, string) error {
 	return c.releaseErr
 }
 
-func stubShortSSHLease(t *testing.T, control sshLeaseControl) {
+func stubShortSSHLease(t *testing.T, control daemonctl.SSHLeaseControl) {
 	t.Helper()
 	oldResolve := resolveSSHThroughDaemon
 	oldAcquire := acquireSSHLeaseThroughDaemon
@@ -272,7 +274,7 @@ func stubShortSSHLease(t *testing.T, control sshLeaseControl) {
 		context.Context,
 		kwt.SSHLeaseRequest,
 		kwtdaemon.OperationCallbacks,
-	) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+	) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		return kwtdaemon.SSHLeaseResult{
 			LeaseID: "lease-one", Arguments: []string{"-S", "/private/control"},
 		}, control, nil
@@ -293,7 +295,7 @@ func TestSSHLeaseCommandStreamsPromptsAndReleasesOnEOF(t *testing.T) {
 		ctx context.Context,
 		request kwt.SSHLeaseRequest,
 		callbacks kwtdaemon.OperationCallbacks,
-	) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+	) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		assert.Equal(t, "route-one", request.Snapshot.RouteIdentity)
 		prompt := service.OperationPrompt{
 			ID: "prompt-1", Kind: "password", Message: "Password:\x1b]52;c;ignored\x07",
@@ -367,7 +369,7 @@ func TestSSHLeaseResolvesRouteWhenIdentityIsOmitted(t *testing.T) {
 		_ context.Context,
 		request kwt.SSHLeaseRequest,
 		_ kwtdaemon.OperationCallbacks,
-	) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+	) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		assert.Equal(t, "resolved-route", request.Snapshot.RouteIdentity)
 		return kwtdaemon.SSHLeaseResult{LeaseID: "lease-1"}, control, nil
 	}
@@ -412,7 +414,7 @@ func TestSSHExecResolvesAcquiresAndRunsThroughLease(t *testing.T) {
 		_ context.Context,
 		request kwt.SSHLeaseRequest,
 		_ kwtdaemon.OperationCallbacks,
-	) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+	) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		assert.Equal(t, kwt.SSHHostKeyPolicyStrict, request.HostKeyPolicy)
 		assert.Equal(t, "route-one", request.Snapshot.RouteIdentity)
 		return kwtdaemon.SSHLeaseResult{
@@ -460,7 +462,7 @@ func TestSSHExecHoldsLeaseWhileClientRuns(t *testing.T) {
 	for _, tc := range []string{"cancel", "disconnect"} {
 		t.Run(tc, func(t *testing.T) {
 			fake := &fakeSSHLeaseControl{}
-			var lease sshLeaseControl = fake
+			var lease daemonctl.SSHLeaseControl = fake
 			if tc == "disconnect" {
 				lease = disconnectedExecLease{fake}
 			}
@@ -545,7 +547,7 @@ func TestSSHExecRejectsChangedReviewedRouteBeforeAcquisition(t *testing.T) {
 		context.Context,
 		kwt.SSHLeaseRequest,
 		kwtdaemon.OperationCallbacks,
-	) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+	) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		acquired = true
 		return kwtdaemon.SSHLeaseResult{}, nil, nil
 	}
@@ -624,7 +626,7 @@ func TestSSHCopyUsesStructuredSFTPBatch(t *testing.T) {
 		context.Context,
 		kwt.SSHLeaseRequest,
 		kwtdaemon.OperationCallbacks,
-	) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+	) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		return kwtdaemon.SSHLeaseResult{
 			LeaseID: "lease-one",
 			Arguments: []string{
@@ -772,7 +774,7 @@ func TestSSHExecJSONPreservesTypedPreExecutionFailure(t *testing.T) {
 
 	err := runSSHExec(command, []string{"build.example.test", "true"})
 	require.Error(t, err)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.SSHInteractionRequired, envelope.Error.Code)
 }
@@ -803,7 +805,7 @@ func TestSSHExecJSONReportsClientStartFailure(t *testing.T) {
 
 	err := runSSHExec(command, []string{"build.example.test", "true"})
 	require.Error(t, err)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.Internal, envelope.Error.Code)
 	assert.Equal(t, int32(1), control.releases.Load())
@@ -823,7 +825,7 @@ func TestSSHLeaseHumanPromptEscapesTerminalControls(t *testing.T) {
 		ctx context.Context,
 		_ kwt.SSHLeaseRequest,
 		callbacks kwtdaemon.OperationCallbacks,
-	) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+	) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		value, err := callbacks.Prompt(ctx, service.OperationPrompt{
 			ID: "prompt-1", Message: message, Sensitive: true,
 		})
@@ -863,7 +865,7 @@ func TestSSHLeasePromptReadStopsWhenContextIsCanceled(t *testing.T) {
 				ctx context.Context,
 				_ kwt.SSHLeaseRequest,
 				callbacks kwtdaemon.OperationCallbacks,
-			) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+			) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 				close(promptStarted)
 				_, err := callbacks.Prompt(ctx, service.OperationPrompt{
 					ID: "prompt-1", Message: "Password:", Sensitive: true,
@@ -912,7 +914,7 @@ func TestSSHLeaseJSONWritesOneCompactFailureRecord(t *testing.T) {
 				_ context.Context,
 				_ kwt.SSHLeaseRequest,
 				callbacks kwtdaemon.OperationCallbacks,
-			) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+			) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 				if terminalEvent {
 					require.NoError(t, callbacks.Event(service.OperationEvent{
 						OperationID: "operation-1", Sequence: 1,
@@ -932,7 +934,7 @@ func TestSSHLeaseJSONWritesOneCompactFailureRecord(t *testing.T) {
 				require.NoError(t, json.Unmarshal(stdout.Bytes(), &event))
 				assert.Equal(t, service.OperationEventComplete, event.Kind)
 			} else {
-				var envelope jsonErrorEnvelope
+				var envelope cli.ErrorEnvelope
 				require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 				assert.Equal(t, service.SSHConnectionFailed, envelope.Error.Code)
 			}
@@ -955,7 +957,7 @@ func TestSSHLeaseReleasesAcquiredLeaseWhenTerminalOutputFails(t *testing.T) {
 		_ context.Context,
 		_ kwt.SSHLeaseRequest,
 		callbacks kwtdaemon.OperationCallbacks,
-	) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+	) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		result := kwtdaemon.SSHLeaseResult{LeaseID: "lease-1"}
 		encoded, err := json.Marshal(result)
 		require.NoError(t, err)
@@ -993,7 +995,7 @@ func TestSSHLeaseJSONWritesHeartbeatFailure(t *testing.T) {
 		context.Context,
 		kwt.SSHLeaseRequest,
 		kwtdaemon.OperationCallbacks,
-	) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+	) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		return kwtdaemon.SSHLeaseResult{LeaseID: "lease-1"}, control, nil
 	}
 	reader, writer := io.Pipe()
@@ -1006,7 +1008,7 @@ func TestSSHLeaseJSONWritesHeartbeatFailure(t *testing.T) {
 
 	err := runSSHLease(command, []string{"build.example.test"})
 	require.Error(t, err)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.SSHConnectionChanged, envelope.Error.Code)
 	assert.Equal(t, int32(1), control.touches.Load())
@@ -1029,7 +1031,7 @@ func TestSSHLeaseJSONWritesReleaseFailure(t *testing.T) {
 		context.Context,
 		kwt.SSHLeaseRequest,
 		kwtdaemon.OperationCallbacks,
-	) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
+	) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		return kwtdaemon.SSHLeaseResult{LeaseID: "lease-1"}, control, nil
 	}
 	command, stdout, _ := sshResolveTestCommand()
@@ -1037,7 +1039,7 @@ func TestSSHLeaseJSONWritesReleaseFailure(t *testing.T) {
 
 	err := runSSHLease(command, []string{"build.example.test"})
 	require.Error(t, err)
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.SSHCleanupFailed, envelope.Error.Code)
 	assert.Equal(t, int32(0), control.touches.Load())

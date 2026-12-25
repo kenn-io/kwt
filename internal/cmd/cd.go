@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 )
@@ -32,13 +33,13 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 
   # Change to global worktree
   kwt cd -g project:feature`,
-	Args: maximumOneSelector,
+	Args: cli.MaximumOneSelector,
 	RunE: runCd,
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		if len(args) > 0 {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
-		return getWorktreeCompletions(cmd, args, toComplete)
+		return cli.WorktreeCompletions(cmd, args, toComplete)
 	},
 }
 
@@ -92,7 +93,7 @@ Or, to use the old behavior (launching a new shell), run:
 		pattern = args[0]
 	}
 
-	target, err := selectExecWorktree(commandContext(cmd), cfg, pattern, cdGlobal)
+	target, err := cli.SelectWorktree(cli.Context(cmd), cfg, pattern, cdGlobal)
 	if err != nil {
 		return err
 	}
@@ -104,5 +105,5 @@ Or, to use the old behavior (launching a new shell), run:
 	}
 
 	// Default behavior: launch a new shell
-	return LaunchShell(commandContext(cmd), target.Path, credentials.ProtectedNames(cfg))
+	return cli.LaunchShell(cli.Context(cmd), target.Path, credentials.ProtectedNames(cfg))
 }

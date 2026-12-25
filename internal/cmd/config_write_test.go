@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cli"
 )
 
 // configSet runs the real `kwt config set` on a file with these contents and
@@ -20,9 +21,9 @@ func configSet(t *testing.T, local bool, contents, key, value string) (string, e
 	t.Setenv("KWT_HOME", home)
 	t.Chdir(repo)
 	viper.Reset()
-	oldErr, oldSkip, oldLocal := configInitErr, skipConfigInit, configSetLocal
+	oldErr, oldSkip, oldLocal := cli.ConfigInitErr, skipConfigInit, configSetLocal
 	t.Cleanup(func() {
-		configInitErr, skipConfigInit, configSetLocal = oldErr, oldSkip, oldLocal
+		cli.ConfigInitErr, skipConfigInit, configSetLocal = oldErr, oldSkip, oldLocal
 		rootCmd.SetArgs(nil)
 		viper.Reset()
 	})

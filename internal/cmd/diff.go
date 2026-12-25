@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/status"
 )
 
@@ -18,8 +19,8 @@ func init() {
 		Short:             "Compare one worktree with a local commit",
 		Example:           "  kwt diff /path/to/worktree --from HEAD~2 --path internal/api --stat",
 		Args:              cobra.ExactArgs(1),
-		PersistentPreRunE: globalOnlyPreRun,
-		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+		PersistentPreRunE: cli.GlobalOnlyPreRun,
+		RunE: cli.WithGracefulSignals(func(cmd *cobra.Command, args []string) error {
 			if args[0] == "" {
 				return fmt.Errorf("worktree path must not be empty")
 			}
@@ -30,7 +31,7 @@ func init() {
 			reader := status.NewInspectionService(status.InspectionServiceOptions{
 				Inventory: changesCLIInventory{stderr: cmd.ErrOrStderr()},
 			})
-			result, err := reader.Diff(commandContext(cmd), root, from, paths, patch)
+			result, err := reader.Diff(cli.Context(cmd), root, from, paths, patch)
 			if err != nil {
 				return err
 			}

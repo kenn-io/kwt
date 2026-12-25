@@ -14,7 +14,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	gitadapter "go.kenn.io/kwt/internal/git"
@@ -97,7 +98,7 @@ var prCmd = &cobra.Command{
 	// Pull-request commands select an explicit globally registered project.
 	// A caller's cwd-local config must never alter a remote/SSH automation call.
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		if err := requireConfigInitialization(); err != nil {
+		if err := cli.RequireConfig(); err != nil {
 			return writePRError(cmd, pullrequest.NewError(
 				pullrequest.CodeWorkspaceCreation,
 				"failed to initialize configuration",
@@ -113,7 +114,7 @@ var prListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List importable pull requests as JSON",
 	Args:  prNoArgs,
-	RunE:  withGracefulSignals(runPRList),
+	RunE:  cli.WithGracefulSignals(runPRList),
 }
 
 var prImportCmd = &cobra.Command{
@@ -127,14 +128,14 @@ var prImportCmd = &cobra.Command{
 		"setup output goes to stderr, a failing command is only a warning, and a " +
 		"repeated import does not run setup again.",
 	Args: prExactArgs(1),
-	RunE: withGracefulSignals(runPRImport),
+	RunE: cli.WithGracefulSignals(runPRImport),
 }
 
 var prAttachCmd = &cobra.Command{
 	Use:   "attach <workspace-path>",
 	Short: "Attach to a protected imported workspace session",
 	Args:  prExactArgs(1),
-	RunE:  withGracefulSignals(runPRAttach),
+	RunE:  cli.WithGracefulSignals(runPRAttach),
 }
 
 func init() {
@@ -367,8 +368,8 @@ func runPRImport(cmd *cobra.Command, args []string) error {
 }
 
 func validateExpectedPRImportFlags(cmd *cobra.Command) (bool, error) {
-	repositoryChanged := commandFlagChanged(cmd, "expected-repository")
-	registrationChanged := commandFlagChanged(cmd, "expected-registration")
+	repositoryChanged := cli.FlagChanged(cmd, "expected-repository")
+	registrationChanged := cli.FlagChanged(cmd, "expected-registration")
 	if !repositoryChanged && !registrationChanged {
 		return false, nil
 	}
@@ -638,14 +639,14 @@ func guardedPRAttachError(err error, guarded bool) error {
 func expectedCoreAttachFlags(cmd *cobra.Command) (bool, error) {
 	set := 0
 	for _, name := range []string{"expected-runtime", "expected-address", "expected-created-ms"} {
-		if commandFlagChanged(cmd, name) {
+		if cli.FlagChanged(cmd, name) {
 			set++
 		}
 	}
 	switch {
 	case set == 0:
 		return false, nil
-	case set != 3 || commandFlagChanged(cmd, "expected-socket"):
+	case set != 3 || cli.FlagChanged(cmd, "expected-socket"):
 		return true, service.NewError(service.InvalidRequest, "expected Core runtime, address, and creation identity must be provided together, without --expected-socket", false, nil, nil)
 	case prAttachExpectedRuntime != models.WorkspaceBackendHerdrCore:
 		return true, service.NewError(service.InvalidRequest, "expected runtime must be herdr-core", false, nil, nil)
@@ -678,7 +679,7 @@ func validateExpectedPRAttachFlags(cmd *cobra.Command) (bool, error) {
 	}
 	changed := 0
 	for _, name := range names {
-		if commandFlagChanged(cmd, name) {
+		if cli.FlagChanged(cmd, name) {
 			changed++
 		}
 	}
@@ -1793,7 +1794,7 @@ func (e *prCommandError) ExitCode() int { return prExitCode(e.err.Code) }
 func writePRError(cmd *cobra.Command, err error) error {
 	var serviceErr *service.Error
 	if errors.As(err, &serviceErr) {
-		return writeCommandFailure(
+		return cli.WriteFailure(
 			cmd, serviceErr.Descriptor, 1, true, "pr",
 		)
 	}

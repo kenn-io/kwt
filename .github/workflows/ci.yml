@@ -133,7 +133,7 @@ jobs:
           - shard: cmd
             run_bootstrap: false
             build: false
-            packages: ./internal/cmd
+            packages: ./internal/cmd/...
           - shard: packages
             run_bootstrap: true
             build: true

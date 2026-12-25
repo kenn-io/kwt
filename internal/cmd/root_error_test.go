@@ -9,10 +9,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 )
 
 func TestCLIErrorOutputKeepsDiagnosticsWithoutUsage(t *testing.T) {
-	binary := buildDaemonTestBinary(t, daemonTestBuild{Name: "kwt"})
+	binary := buildDaemonTestBinary(t, cmdtest.Build{Name: "kwt"})
 	t.Chdir(t.TempDir())
 	// These assertions check output, not the daemon helper's startup deadline.
 	run := func(t *testing.T, home string, args ...string) ([]byte, []byte, error) {
@@ -49,7 +50,7 @@ func TestCLIErrorOutputKeepsDiagnosticsWithoutUsage(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			home := newDaemonTestHome(t, test.config)
+			home := cmdtest.NewHome(t, test.config)
 			stdout, stderr, err := run(t, home, test.args...)
 			var exitErr *exec.ExitError
 			require.ErrorAs(t, err, &exitErr)
@@ -62,7 +63,7 @@ func TestCLIErrorOutputKeepsDiagnosticsWithoutUsage(t *testing.T) {
 	}
 
 	stdout, stderr, err := run(
-		t, newDaemonTestHome(t, ""), "open", "--help",
+		t, cmdtest.NewHome(t, ""), "open", "--help",
 	)
 	require.NoError(t, err, string(stderr))
 	assert.Contains(t, string(stdout), "Usage:")

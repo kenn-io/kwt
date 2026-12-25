@@ -8,7 +8,8 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
@@ -91,10 +92,10 @@ Add --pane inside tmux to split the current pane and open a shell in the worktre
 	// root cwd merge keeps the global config pristine while still
 	// propagating global config initialization failures.
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		return openFailure(cmd, requireConfigInitialization())
+		return openFailure(cmd, cli.RequireConfig())
 	},
 	Args: func(cmd *cobra.Command, args []string) error {
-		return openInvalidRequest(cmd, maximumOneSelector(cmd, args))
+		return openInvalidRequest(cmd, cli.MaximumOneSelector(cmd, args))
 	},
 	// Cobra checks flag groups after this and prints no JSON.
 	PreRunE: func(cmd *cobra.Command, args []string) error {
@@ -130,15 +131,15 @@ func init() {
 // openFailure prints err in the shared JSON error form when --json was
 // requested. Every failure exits 1.
 func openFailure(cmd *cobra.Command, err error) error {
-	if err == nil || !inspectionJSONRequested(openJSON) {
+	if err == nil || !cli.JSONRequested(openJSON) {
 		return err
 	}
 	descriptor := service.Descriptor{Code: service.Internal, Message: err.Error()}
 	if typed, ok := errors.AsType[*service.Error](err); ok {
 		descriptor = typed.Descriptor
 	}
-	failure := writeCommandFailure(cmd, descriptor, 1, true, "open")
-	failure.cause = err
+	failure := cli.WriteFailure(cmd, descriptor, 1, true, "open")
+	failure.Cause = err
 	return failure
 }
 
@@ -154,7 +155,7 @@ func openInvalidRequest(cmd *cobra.Command, err error) error {
 var openPaneWorkspaceFlags = []string{"layout", "select-layout", "start-session", "json", "expected-repository", "expected-registration", "expected-generation", "expected-session"}
 
 func runOpen(cmd *cobra.Command, args []string) error {
-	return openFailure(cmd, ExecuteWithContext(false, func(ctx *CommandContext) error {
+	return openFailure(cmd, cli.ExecuteWithContext(false, func(ctx *cli.CommandContext) error {
 		return runOpenWithContext(cmd, args, ctx)
 	})(cmd, args))
 }
@@ -162,18 +163,18 @@ func runOpen(cmd *cobra.Command, args []string) error {
 func runOpenWithContext(
 	cmd *cobra.Command,
 	args []string,
-	ctx *CommandContext,
+	ctx *cli.CommandContext,
 ) error {
 	if openPaneMode {
 		for _, flag := range openPaneWorkspaceFlags {
-			if commandFlagChanged(cmd, flag) {
+			if cli.FlagChanged(cmd, flag) {
 				return service.NewError(service.InvalidRequest,
 					fmt.Sprintf("--pane cannot be used with --%s", flag), false, nil, nil)
 			}
 		}
-		return runOpenPane(commandContext(cmd), ctx, args, openAgent, commandFlagChanged(cmd, "agent"))
+		return runOpenPane(cli.Context(cmd), ctx, args, openAgent, cli.FlagChanged(cmd, "agent"))
 	}
-	if commandFlagChanged(cmd, "agent") {
+	if cli.FlagChanged(cmd, "agent") {
 		return service.NewError(service.InvalidRequest, "--agent requires --pane", false, nil, nil)
 	}
 	guardedOpen, err := validateExpectedOpenFlags(cmd, args)
@@ -222,7 +223,7 @@ func runOpenWithContext(
 			)
 		}
 	}
-	if !guardedOpen && commandFlagChanged(cmd, "expected-session") {
+	if !guardedOpen && cli.FlagChanged(cmd, "expected-session") {
 		if _, err := discoverOpenWorktree(args[0], ctx.Config.Projects); err == nil {
 			return service.NewError(service.InvalidRequest,
 				"expected repository, registration, generation, and session must be provided together",
@@ -308,7 +309,7 @@ func openResultCallback(cmd *cobra.Command) func(workspaceRuntime.Endpoint) erro
 }
 
 func resolveExpectedOpenWorktree(
-	ctx *CommandContext,
+	ctx *cli.CommandContext,
 	path string,
 ) (*discovery.GlobalWorktreeEntry, error) {
 	entry, err := discoverOpenWorktree(path, ctx.Config.Projects)
@@ -334,14 +335,14 @@ func validateExpectedOpenFlags(cmd *cobra.Command, args []string) (bool, error) 
 	}
 	set := 0
 	for _, name := range names {
-		if commandFlagChanged(cmd, name) {
+		if cli.FlagChanged(cmd, name) {
 			set++
 		}
 	}
 	if set == 0 {
 		return false, nil
 	}
-	if set == 1 && commandFlagChanged(cmd, "expected-session") {
+	if set == 1 && cli.FlagChanged(cmd, "expected-session") {
 		if len(args) != 1 || openExpectedSession == "" {
 			return false, service.NewError(service.InvalidRequest,
 				"directory open requires one exact path and a nonempty expected session",
@@ -397,7 +398,7 @@ func validateExpectedOpenFlags(cmd *cobra.Command, args []string) (bool, error) 
 }
 
 func resolveOpenWorktree(
-	ctx *CommandContext,
+	ctx *cli.CommandContext,
 	args []string,
 	startSession bool,
 ) (*discovery.GlobalWorktreeEntry, string, error) {
@@ -461,7 +462,7 @@ func resolveOpenWorktree(
 		case 1:
 			entry = matches[0]
 		default:
-			selected, selectErr := chooseWorktree(
+			selected, selectErr := cli.ChooseWorktree(
 				finder, requestedPath, discovery.ConvertToWorktreeModels(matches, true),
 			)
 			if selectErr != nil {
@@ -471,7 +472,7 @@ func resolveOpenWorktree(
 		}
 	} else {
 		worktrees := discovery.ConvertToWorktreeModels(entries, false)
-		selected, selectErr := chooseWorktree(finder, "", worktrees)
+		selected, selectErr := cli.ChooseWorktree(finder, "", worktrees)
 		if selectErr != nil {
 			return nil, requestedPath, selectErr
 		}
@@ -490,7 +491,7 @@ func resolveOpenWorktree(
 
 func openSelectedWorktree(
 	commandCtx context.Context,
-	ctx *CommandContext,
+	ctx *cli.CommandContext,
 	entry *discovery.GlobalWorktreeEntry,
 	selectLayout func([]models.Layout) (models.Layout, error),
 	startSession bool,
@@ -509,7 +510,7 @@ func openSelectedWorktree(
 
 func openSelectedWorktreeWithResult(
 	commandCtx context.Context,
-	ctx *CommandContext,
+	ctx *cli.CommandContext,
 	entry *discovery.GlobalWorktreeEntry,
 	selectLayout func([]models.Layout) (models.Layout, error),
 	startSession bool,
@@ -709,7 +710,7 @@ func registrationChangedOpenError(cause error) error {
 
 func openSelectedDirectoryWorkspace(
 	commandCtx context.Context,
-	ctx *CommandContext,
+	ctx *cli.CommandContext,
 	workspace models.Workspace,
 	selectLayout func([]models.Layout) (models.Layout, error),
 	startSession bool,
@@ -728,7 +729,7 @@ func openSelectedDirectoryWorkspace(
 
 func openSelectedDirectoryWorkspaceWithResult(
 	commandCtx context.Context,
-	ctx *CommandContext,
+	ctx *cli.CommandContext,
 	workspace models.Workspace,
 	selectLayout func([]models.Layout) (models.Layout, error),
 	startSession bool,

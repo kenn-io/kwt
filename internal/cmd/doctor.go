@@ -6,7 +6,8 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/lifecycle"
@@ -155,7 +156,7 @@ generation-less worktree with kwt list from its verified repository before
 requesting automated policy removal. Doctor requires Git 2.31 or newer.`,
 	Args: cobra.NoArgs,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		if err := requireConfigInitialization(); err != nil {
+		if err := cli.RequireConfig(); err != nil {
 			return writeMaintenanceError(
 				cmd, "doctor", "initialization_failed", err.Error(), 2, doctorJSON,
 			)

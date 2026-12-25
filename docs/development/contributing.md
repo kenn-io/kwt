@@ -12,7 +12,9 @@ verified with the repo's commands.
 | `worktree`             | Public Git worktree lifecycle package (`go.kenn.io/kwt/worktree`). |
 | `rex`                  | Rex terminal listing, attachment, and layout control bridge.       |
 | `service`              | Shared operation and typed-error contracts.                        |
-| `internal/cmd`         | Cobra command wiring and real backend integration.                 |
+| `internal/cmd`         | Root command, wiring, and tests of the whole program.              |
+| `internal/cmd/cli`     | Configuration, signal, selection, and error helpers for commands.  |
+| `internal/cmd/*`       | Commands by domain. They do not import `internal/cmd`.             |
 | `internal/agentstate`  | Coding-agent hook installation and pane status markers.            |
 | `internal/daemon`      | Same-machine service host and client.                              |
 | `internal/lifecycle`   | Inventory and guarded lifecycle services.                          |

@@ -12,7 +12,8 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
@@ -59,8 +60,8 @@ func TestWorktreeSessionEstablishmentCancelsWhileWaitingForMutationLock(t *testi
 	require := require.New(t)
 	home := t.TempDir()
 	t.Setenv("KWT_HOME", home)
-	repoPath := newTUITestRepo(t)
-	generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), repoPath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	repoPath := cmdtest.NewRepo(t)
+	generation, err := cmdtest.OpenWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), repoPath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(err)
 	lock := flock.New(filepath.Join(repoPath, ".git", "kwt-worktree.lock"))
 	require.NoError(lock.Lock())
@@ -140,7 +141,7 @@ func TestRequiredProjectGuardRejectsUnexpectedRepository(t *testing.T) {
 
 func TestRequiredProjectGuardRejectsMatchingUnregisteredRepository(t *testing.T) {
 	home := t.TempDir()
-	repositoryPath := newTUITestRepo(t)
+	repositoryPath := cmdtest.NewRepo(t)
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), nil, 0o600))
 	expansion, err := kwt.CaptureExpansionContext()
 	require.NoError(t, err)
@@ -192,7 +193,7 @@ func TestRequiredProjectGuardAcceptsEquivalentRepository(t *testing.T) {
 func TestRegisterProjectIdentityMatchesPublishedCanonicalIdentity(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("KWT_HOME", home)
-	projectPath := newTUITestRepo(t)
+	projectPath := cmdtest.NewRepo(t)
 
 	registered, err := registerProjectIdentityWithLifecycle(
 		t.Context(),
@@ -223,12 +224,12 @@ func TestRegisterProjectIdentityMatchesPublishedCanonicalIdentity(t *testing.T) 
 func TestProjectGuardRequiresLiveIdentityAfterRemoteIsAdded(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("KWT_HOME", home)
-	path := newTUITestRepo(t)
+	path := cmdtest.NewRepo(t)
 	project, err := resolveProjectForRegistration(path)
 	require.NoError(t, err)
 	_, err = registerProjectIdentityWithLifecycle(t.Context(), project)
 	require.NoError(t, err)
-	runTUITestGit(t, path, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	cmdtest.Git(t, path, "remote", "add", "origin", "https://github.com/acme/widget.git")
 	expansion, err := kwt.CaptureExpansionContext()
 	require.NoError(t, err)
 	inventory, err := kwt.NewSource(kwt.SourceOptions{Home: home}).Load(t.Context(), kwt.Request{
@@ -247,7 +248,7 @@ func TestProjectGuardRequiresLiveIdentityAfterRemoteIsAdded(t *testing.T) {
 
 func TestDirectorySessionEstablishmentHoldsCheckoutGuard(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
-	repoPath, checkout := directoryGuardLinkedCheckout(t)
+	repoPath, checkout := cmdtest.NewLinkedCheckout(t)
 	dir := filepath.Join(checkout, "subdir")
 	require.NoError(t, os.Mkdir(dir, 0755))
 	alias := filepath.Join(t.TempDir(), "alias")
@@ -267,32 +268,14 @@ func TestDirectorySessionEstablishmentHoldsCheckoutGuard(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// directoryGuardLinkedCheckout creates a linked checkout with the generation
-// kwt's inventory assigns to every worktree it lists.
-func directoryGuardLinkedCheckout(t *testing.T) (string, string) {
-	t.Helper()
-	repo := newTUITestRepo(t)
-	checkout := filepath.Join(t.TempDir(), "checkout")
-	runTUITestGit(t, repo, "worktree", "add", "-b", "directory-guard", checkout)
-	ensureTestGeneration(t, repo, checkout)
-	return repo, checkout
-}
-
-func ensureTestGeneration(t *testing.T, repo, checkout string) string {
-	t.Helper()
-	generation, err := openSharedWorktrees(t, git.New(repo)).EnsureIdentity(t.Context(), checkout, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	require.NoError(t, err)
-	return generation
-}
-
 // Opening a directory in a checkout without a kwt generation holds the
 // repository lock across the launch, so inventory cannot assign a generation
 // and removal cannot miss the new terminal. It writes no marker.
 func TestDirectorySessionEstablishmentWithoutGenerationHoldsLockWithoutMarker(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	checkout := filepath.Join(t.TempDir(), "checkout")
-	runTUITestGit(t, repo, "worktree", "add", "-b", "unmarked", checkout)
+	cmdtest.Git(t, repo, "worktree", "add", "-b", "unmarked", checkout)
 	dir := filepath.Join(checkout, "notes")
 	require.NoError(t, os.Mkdir(dir, 0755))
 	called := false
@@ -310,16 +293,16 @@ func TestDirectorySessionEstablishmentWithoutGenerationHoldsLockWithoutMarker(t 
 	})
 	require.NoError(t, err)
 	require.True(t, called)
-	_, err = openSharedWorktrees(t, git.New(repo)).ReadIdentity(t.Context(), checkout, "kwt-generation")
+	_, err = cmdtest.OpenWorktrees(t, git.New(repo)).ReadIdentity(t.Context(), checkout, "kwt-generation")
 	assert.ErrorIs(t, err, shared.ErrWorktreeGenerationNotFound)
 }
 
 func TestDirectorySessionEstablishmentRejectsNestedLinkedCheckouts(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
-	_, outer := directoryGuardLinkedCheckout(t)
-	innerRepo := newTUITestRepo(t)
+	_, outer := cmdtest.NewLinkedCheckout(t)
+	innerRepo := cmdtest.NewRepo(t)
 	inner := filepath.Join(outer, "inner")
-	runTUITestGit(t, innerRepo, "worktree", "add", "-b", "inner", inner)
+	cmdtest.Git(t, innerRepo, "worktree", "add", "-b", "inner", inner)
 	dir := filepath.Join(inner, "notes")
 	require.NoError(t, os.Mkdir(dir, 0755))
 	called := false
@@ -332,7 +315,7 @@ func TestDirectorySessionEstablishmentGuardsSelectedSeparateGitDir(t *testing.T)
 	t.Setenv("KWT_HOME", t.TempDir())
 	root := filepath.Join(t.TempDir(), "checkout")
 	admin := filepath.Join(t.TempDir(), "admin")
-	runTUITestGit(t, "", "init", "--separate-git-dir", admin, root)
+	cmdtest.Git(t, "", "init", "--separate-git-dir", admin, root)
 	lock := flock.New(filepath.Join(admin, "kwt-worktree.lock"))
 	require.NoError(t, lock.Lock())
 	t.Cleanup(func() { assert.NoError(t, lock.Unlock()) })
@@ -346,7 +329,7 @@ func TestDirectorySessionEstablishmentGuardsSelectedSeparateGitDir(t *testing.T)
 
 func TestDirectorySessionEstablishmentRejectsUnverifiedLinkedRegistration(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
-	_, checkout := directoryGuardLinkedCheckout(t)
+	_, checkout := cmdtest.NewLinkedCheckout(t)
 	admin, err := shared.ReadWorktreeBacklink(t.Context(), checkout)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(admin, "gitdir"), []byte(filepath.Join(t.TempDir(), ".git")+"\n"), 0600))
@@ -367,7 +350,7 @@ func TestDirectorySessionEstablishmentSkipsUnrelatedAncestors(t *testing.T) {
 			if broken {
 				require.NoError(t, os.WriteFile(filepath.Join(root, ".git"), []byte("broken"), 0600))
 			} else {
-				root = newTUITestRepo(t)
+				root = cmdtest.NewRepo(t)
 			}
 			dir := filepath.Join(root, "notes")
 			require.NoError(t, os.Mkdir(dir, 0755))
@@ -423,7 +406,7 @@ func TestDirectorySessionEstablishmentInaccessibleCommonDir(t *testing.T) {
 	}
 	for _, selected := range []bool{false, true} {
 		t.Run(map[bool]string{false: "ancestor", true: "selected"}[selected], func(t *testing.T) {
-			_, checkout := directoryGuardLinkedCheckout(t)
+			_, checkout := cmdtest.NewLinkedCheckout(t)
 			admin, err := shared.ReadWorktreeBacklink(t.Context(), checkout)
 			require.NoError(t, err)
 			dir := checkout
@@ -452,10 +435,10 @@ func TestDirectorySessionEstablishmentInaccessibleCommonDir(t *testing.T) {
 
 func TestDirectorySessionEstablishmentGuardsLinkedOuterAcrossNestedRepository(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	outer := filepath.Join(t.TempDir(), "outer")
-	runTUITestGit(t, repo, "worktree", "add", "-b", "outer", outer)
-	inner := newTUITestRepoAt(t, filepath.Join(outer, "inner"))
+	cmdtest.Git(t, repo, "worktree", "add", "-b", "outer", outer)
+	inner := cmdtest.NewRepoAt(t, filepath.Join(outer, "inner"))
 	dir := filepath.Join(inner, "notes")
 	require.NoError(t, os.Mkdir(dir, 0755))
 	lock := flock.New(filepath.Join(repo, ".git", "kwt-worktree.lock"))

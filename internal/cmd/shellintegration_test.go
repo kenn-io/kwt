@@ -7,10 +7,11 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 )
 
 func TestCompletionScripts(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 
 	tests := []struct {
 		name          string

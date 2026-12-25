@@ -12,7 +12,12 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
+	"go.kenn.io/kwt/internal/cmd/daemonctl"
+	"go.kenn.io/kwt/internal/cmd/hub"
+	"go.kenn.io/kwt/internal/cmd/hub/hubtest"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/finder"
 	"go.kenn.io/kwt/internal/registry"
@@ -32,15 +37,15 @@ func (refreshRequiredRemovalError) RefreshRequired() bool {
 }
 
 func TestRemoveLocalDelegatesMutationToDaemon(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
 	t.Chdir(repoPath)
 	worktreePath := filepath.Join(t.TempDir(), "daemon-remove")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "daemon-remove", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "daemon-remove", worktreePath)
 	var request kwt.RemovalRequest
-	removeDaemonWorktree = func(
+	daemonctl.RemoveWorktree = func(
 		_ context.Context,
 		input kwt.RemovalRequest,
 	) (kwt.RemovalResult, error) {
@@ -50,7 +55,7 @@ func TestRemoveLocalDelegatesMutationToDaemon(t *testing.T) {
 		}, nil
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	err := runRemove(cmd, []string{"daemon-remove"})
 
 	require.NoError(t, err)
@@ -61,23 +66,23 @@ func TestRemoveLocalDelegatesMutationToDaemon(t *testing.T) {
 }
 
 func TestRemoveLocalPublishesOnceAfterSuccessfulRemoval(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
 
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
 	t.Chdir(repoPath)
 
 	worktreePath := filepath.Join(t.TempDir(), "remove-local")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "task7/remove-local", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "task7/remove-local", worktreePath)
 
 	var calls int
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) {
 		calls++
 		assert.NoDirExists(t, worktreePath, "publish should run after removal")
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	err := runRemove(cmd, []string{"task7/remove-local"})
 
 	require.NoError(t, err)
@@ -85,25 +90,25 @@ func TestRemoveLocalPublishesOnceAfterSuccessfulRemoval(t *testing.T) {
 }
 
 func TestRemoveLocalPublishesForIndeterminateDaemonOutcome(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
 	t.Chdir(repoPath)
 	worktreePath := filepath.Join(t.TempDir(), "remove-local-indeterminate")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "remove-local-indeterminate", worktreePath)
-	removeDaemonWorktree = func(
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "remove-local-indeterminate", worktreePath)
+	daemonctl.RemoveWorktree = func(
 		context.Context,
 		kwt.RemovalRequest,
 	) (kwt.RemovalResult, error) {
 		return kwt.RemovalResult{}, refreshRequiredRemovalError{}
 	}
 	var calls int
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) {
 		calls++
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	err := runRemove(cmd, []string{"remove-local-indeterminate"})
 
 	require.ErrorContains(t, err, "worktree removal outcome is indeterminate")
@@ -112,14 +117,14 @@ func TestRemoveLocalPublishesForIndeterminateDaemonOutcome(t *testing.T) {
 }
 
 func TestRemoveLocalUnregistersLegacyEntry(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
 
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
 	t.Chdir(repoPath)
 	worktreePath := filepath.Join(t.TempDir(), "remove-local-legacy")
-	runTUITestGit(
+	cmdtest.Git(
 		t,
 		repoPath,
 		"worktree",
@@ -136,7 +141,7 @@ func TestRemoveLocalUnregistersLegacyEntry(t *testing.T) {
 		UnreviewedRemoteSource: true,
 	}))
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	err = runRemove(cmd, []string{"task7/remove-local-legacy"})
 
 	require.NoError(t, err)
@@ -152,14 +157,14 @@ func TestRemoveLocalCompletesBookkeepingAfterGitDeregistersWithResidualFiles(
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses a POSIX shell wrapper")
 	}
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
 
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
 	t.Chdir(repoPath)
 	worktreePath := filepath.Join(t.TempDir(), "remove-local-residual")
-	runTUITestGit(
+	cmdtest.Git(
 		t,
 		repoPath,
 		"worktree",
@@ -168,7 +173,7 @@ func TestRemoveLocalCompletesBookkeepingAfterGitDeregistersWithResidualFiles(
 		"task7/remove-local-residual",
 		worktreePath,
 	)
-	removeIfGeneration = tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	removeIfGeneration = cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	reg, err := registry.New()
 	require.NoError(t, err)
 	require.NoError(t, reg.Register(&registry.WorktreeEntry{
@@ -196,10 +201,10 @@ exec "$REAL_GIT" "$@"
 	t.Setenv("PATH", wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	publishCalls := 0
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) {
 		publishCalls++
 	}
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	setRemoveGenerationFlag(t, cmd, removeIfGeneration)
 
 	err = runRemove(cmd, []string{worktreePath})
@@ -218,15 +223,15 @@ exec "$REAL_GIT" "$@"
 }
 
 func TestRemoveLocalRejectsRecreatedWorktree(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
 
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
 	t.Chdir(repoPath)
 
 	worktreePath := filepath.Join(t.TempDir(), "remove-replacement")
-	runTUITestGit(
+	cmdtest.Git(
 		t,
 		repoPath,
 		"worktree",
@@ -235,10 +240,10 @@ func TestRemoveLocalRejectsRecreatedWorktree(t *testing.T) {
 		"task7/remove-replacement",
 		worktreePath,
 	)
-	removeIfGeneration = tuiTestWorktreeGeneration(t, repoPath, worktreePath)
-	runTUITestGit(t, repoPath, "worktree", "remove", worktreePath)
-	runTUITestGit(t, repoPath, "branch", "-D", "task7/remove-replacement")
-	runTUITestGit(
+	removeIfGeneration = cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "remove", worktreePath)
+	cmdtest.Git(t, repoPath, "branch", "-D", "task7/remove-replacement")
+	cmdtest.Git(
 		t,
 		repoPath,
 		"worktree",
@@ -248,7 +253,7 @@ func TestRemoveLocalRejectsRecreatedWorktree(t *testing.T) {
 		worktreePath,
 	)
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	setRemoveGenerationFlag(t, cmd, removeIfGeneration)
 	err := runRemove(cmd, []string{worktreePath})
 
@@ -267,14 +272,14 @@ func TestRemoveRejectsExplicitInvalidGeneration(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resetFleetCommandDeps(t)
+			hubtest.Reset(t)
 			resetRemoveCommandFlags(t)
 
-			repoPath := newTUITestRepo(t)
-			initCommandTestConfig(t, t.TempDir())
+			repoPath := cmdtest.NewRepo(t)
+			cmdtest.InitConfig(t, t.TempDir())
 			t.Chdir(repoPath)
 			worktreePath := filepath.Join(t.TempDir(), "remove-invalid")
-			runTUITestGit(
+			cmdtest.Git(
 				t,
 				repoPath,
 				"worktree",
@@ -284,7 +289,7 @@ func TestRemoveRejectsExplicitInvalidGeneration(t *testing.T) {
 				worktreePath,
 			)
 
-			cmd, _, _ := fleetTestCommand()
+			cmd, _, _ := cmdtest.NewCommand()
 			setRemoveGenerationFlag(t, cmd, tt.generation)
 
 			err := runRemove(cmd, []string{worktreePath})
@@ -328,23 +333,23 @@ func TestRequestedRemovalConditionsCapturesAbsentSessionGuard(t *testing.T) {
 }
 
 func TestRemoveLocalDoesNotPublishOnDryRun(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
 
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
 	t.Chdir(repoPath)
 
 	removeDryRun = true
 	worktreePath := filepath.Join(t.TempDir(), "remove-local-dry-run")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "task7/remove-local-dry-run", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "task7/remove-local-dry-run", worktreePath)
 
 	var calls int
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) {
 		calls++
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	err := runRemove(cmd, []string{"task7/remove-local-dry-run"})
 
 	require.NoError(t, err)
@@ -353,23 +358,23 @@ func TestRemoveLocalDoesNotPublishOnDryRun(t *testing.T) {
 }
 
 func TestRemoveLocalDoesNotPublishWhenEveryRemovalFails(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
 
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
 	t.Chdir(repoPath)
 
 	worktreePath := filepath.Join(t.TempDir(), "remove-local-dirty")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "task7/remove-local-dirty", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "task7/remove-local-dirty", worktreePath)
 	require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "dirty.txt"), []byte("dirty"), 0644))
 
 	var calls int
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) {
 		calls++
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	err := runRemove(cmd, []string{"task7/remove-local-dirty"})
 
 	require.ErrorContains(t, err, "contains modified or untracked files")
@@ -378,20 +383,20 @@ func TestRemoveLocalDoesNotPublishWhenEveryRemovalFails(t *testing.T) {
 }
 
 func TestRemoveLocalPublishesWhenWorktreeRemovedButBranchDeleteFails(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
 
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
 	t.Chdir(repoPath)
 
 	deleteBranch = true
 	worktreePath := filepath.Join(t.TempDir(), "remove-local-branch-delete-fails")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "task7/remove-local-branch-delete-fails", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "task7/remove-local-branch-delete-fails", worktreePath)
 	require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "change.txt"), []byte("change"), 0644))
-	runTUITestGit(t, worktreePath, "add", ".")
-	runTUITestGit(t, worktreePath, "commit", "-m", "unmerged worktree commit")
-	removeIfGeneration = tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	cmdtest.Git(t, worktreePath, "add", ".")
+	cmdtest.Git(t, worktreePath, "commit", "-m", "unmerged worktree commit")
+	removeIfGeneration = cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	reg, err := registry.New()
 	require.NoError(t, err)
 	require.NoError(t, reg.Register(&registry.WorktreeEntry{
@@ -401,12 +406,12 @@ func TestRemoveLocalPublishesWhenWorktreeRemovedButBranchDeleteFails(t *testing.
 	}))
 
 	var calls int
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) {
 		calls++
 		assert.NoDirExists(t, worktreePath, "publish should run when the worktree was removed")
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	setRemoveGenerationFlag(t, cmd, removeIfGeneration)
 	err = runRemove(cmd, []string{"task7/remove-local-branch-delete-fails"})
 
@@ -420,23 +425,23 @@ func TestRemoveLocalPublishesWhenWorktreeRemovedButBranchDeleteFails(t *testing.
 }
 
 func TestRemoveLocalFailsWhenBranchDeleteFailsWithoutGenerationGuard(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
 	t.Chdir(repoPath)
 	deleteBranch = true
 	worktreePath := filepath.Join(t.TempDir(), "remove-local-unguarded-branch")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "remove-local-unguarded-branch", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "remove-local-unguarded-branch", worktreePath)
 	require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "change.txt"), []byte("change"), 0644))
-	runTUITestGit(t, worktreePath, "add", ".")
-	runTUITestGit(t, worktreePath, "commit", "-m", "unmerged worktree commit")
+	cmdtest.Git(t, worktreePath, "add", ".")
+	cmdtest.Git(t, worktreePath, "commit", "-m", "unmerged worktree commit")
 	var calls int
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) {
 		calls++
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	err := runRemove(cmd, []string{"remove-local-unguarded-branch"})
 
 	require.ErrorContains(t, err, "worktree removed but failed to delete branch")
@@ -445,25 +450,25 @@ func TestRemoveLocalFailsWhenBranchDeleteFailsWithoutGenerationGuard(t *testing.
 }
 
 func TestRemoveGlobalPublishesOnceAfterSuccessfulRemoval(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
 
 	baseDir := t.TempDir()
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, baseDir)
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, baseDir)
 	t.Chdir(t.TempDir())
 
 	removeGlobal = true
 	worktreePath := filepath.Join(baseDir, "remove-global")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "task7/remove-global", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "task7/remove-global", worktreePath)
 
 	var calls int
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) {
 		calls++
 		assert.NoDirExists(t, worktreePath, "publish should run after global removal")
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	err := runRemove(cmd, []string{"task7/remove-global"})
 
 	require.NoError(t, err)
@@ -550,25 +555,25 @@ func TestMatchGlobalRemovalEntriesPreservesUnixLiteralBackslash(t *testing.T) {
 }
 
 func TestRemoveGlobalDoesNotPublishOnDryRun(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
 
 	baseDir := t.TempDir()
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, baseDir)
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, baseDir)
 	t.Chdir(t.TempDir())
 
 	removeGlobal = true
 	removeDryRun = true
 	worktreePath := filepath.Join(baseDir, "remove-global-dry-run")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "task7/remove-global-dry-run", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "task7/remove-global-dry-run", worktreePath)
 
 	var calls int
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) {
 		calls++
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	err := runRemove(cmd, []string{"task7/remove-global-dry-run"})
 
 	require.NoError(t, err)
@@ -577,25 +582,25 @@ func TestRemoveGlobalDoesNotPublishOnDryRun(t *testing.T) {
 }
 
 func TestRemoveGlobalDoesNotPublishWhenEveryRemovalFails(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
 
 	baseDir := t.TempDir()
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, baseDir)
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, baseDir)
 	t.Chdir(t.TempDir())
 
 	removeGlobal = true
 	worktreePath := filepath.Join(baseDir, "remove-global-dirty")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "task7/remove-global-dirty", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "task7/remove-global-dirty", worktreePath)
 	require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "dirty.txt"), []byte("dirty"), 0644))
 
 	var calls int
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) {
 		calls++
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	err := runRemove(cmd, []string{"task7/remove-global-dirty"})
 
 	require.ErrorContains(t, err, "contains modified or untracked files")
@@ -604,22 +609,22 @@ func TestRemoveGlobalDoesNotPublishWhenEveryRemovalFails(t *testing.T) {
 }
 
 func TestRemoveGlobalPublishesWhenWorktreeRemovedButBranchDeleteFails(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
 
 	baseDir := t.TempDir()
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, baseDir)
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, baseDir)
 	t.Chdir(t.TempDir())
 
 	removeGlobal = true
 	deleteBranch = true
 	worktreePath := filepath.Join(baseDir, "remove-global-branch-delete-fails")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "task7/remove-global-branch-delete-fails", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "task7/remove-global-branch-delete-fails", worktreePath)
 	require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "change.txt"), []byte("change"), 0644))
-	runTUITestGit(t, worktreePath, "add", ".")
-	runTUITestGit(t, worktreePath, "commit", "-m", "unmerged worktree commit")
-	removeIfGeneration = tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	cmdtest.Git(t, worktreePath, "add", ".")
+	cmdtest.Git(t, worktreePath, "commit", "-m", "unmerged worktree commit")
+	removeIfGeneration = cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	reg, err := registry.New()
 	require.NoError(t, err)
 	require.NoError(t, reg.Register(&registry.WorktreeEntry{
@@ -629,12 +634,12 @@ func TestRemoveGlobalPublishesWhenWorktreeRemovedButBranchDeleteFails(t *testing
 	}))
 
 	var calls int
-	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {
+	hub.PublishForCommand = func(*cobra.Command, *models.Config) {
 		calls++
 		assert.NoDirExists(t, worktreePath, "publish should run when the global worktree was removed")
 	}
 
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	setRemoveGenerationFlag(t, cmd, removeIfGeneration)
 	err = runRemove(cmd, []string{"task7/remove-global-branch-delete-fails"})
 
@@ -652,12 +657,12 @@ func TestRemoveGlobalPublishesWhenWorktreeRemovedButBranchDeleteFails(t *testing
 // lists long paths.
 func newRemovalTestRepo(t *testing.T) (repoPath, baseDir string) {
 	t.Helper()
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
 	baseDir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	repoPath = newTUITestRepo(t)
-	initCommandTestConfig(t, baseDir)
+	repoPath = cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, baseDir)
 	t.Chdir(repoPath)
 	return repoPath, baseDir
 }
@@ -665,7 +670,7 @@ func newRemovalTestRepo(t *testing.T) (repoPath, baseDir string) {
 func addRemovalTestWorktree(t *testing.T, repoPath, baseDir, branch, dir string) string {
 	t.Helper()
 	path := filepath.Join(baseDir, dir)
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", branch, path)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", branch, path)
 	return path
 }
 
@@ -675,11 +680,11 @@ func stubRemovalSelection(
 	selectWorktrees func(candidates []models.Worktree) ([]models.Worktree, error),
 ) {
 	t.Helper()
-	oldTerminal, oldSelect := stdinIsTerminal, selectRemovalWorktrees
+	oldTerminal, oldSelect := cli.StdinIsTerminal, selectRemovalWorktrees
 	t.Cleanup(func() {
-		stdinIsTerminal, selectRemovalWorktrees = oldTerminal, oldSelect
+		cli.StdinIsTerminal, selectRemovalWorktrees = oldTerminal, oldSelect
 	})
-	stdinIsTerminal = func() bool { return terminal }
+	cli.StdinIsTerminal = func() bool { return terminal }
 	selectRemovalWorktrees = func(
 		_ *finder.Finder,
 		candidates []models.Worktree,
@@ -725,7 +730,7 @@ func TestRemoveRefusesEmptyName(t *testing.T) {
 		return nil, errors.New("unexpected picker")
 	})
 	removeForce = true
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 
 	require.ErrorContains(t, runRemove(cmd, []string{""}), "name is empty")
 }
@@ -745,7 +750,7 @@ func TestRemoveRepeatedCommandKeepsSimilarlyNamedWorktree(t *testing.T) {
 			})
 			removeGlobal, removeForce, deleteBranch = tt.global, true, true
 			first := addRemovalTestWorktree(t, repoPath, baseDir, "feature/new-ui", "first")
-			cmd, _, _ := fleetTestCommand()
+			cmd, _, _ := cmdtest.NewCommand()
 			require.NoError(t, runRemove(cmd, []string{"feature/new-ui"}))
 			require.NoDirExists(t, first)
 			sibling := addRemovalTestWorktree(t, repoPath, baseDir, "feature/new-ui-v2", "second")
@@ -754,7 +759,7 @@ func TestRemoveRepeatedCommandKeepsSimilarlyNamedWorktree(t *testing.T) {
 
 			require.ErrorContains(t, err, "feature/new-ui-v2")
 			assert.DirExists(t, sibling)
-			runTUITestGit(t, repoPath, "rev-parse", "--verify", "refs/heads/feature/new-ui-v2")
+			cmdtest.Git(t, repoPath, "rev-parse", "--verify", "refs/heads/feature/new-ui-v2")
 		})
 	}
 }
@@ -793,7 +798,7 @@ func TestRemoveInexactPatternAsksInTerminal(t *testing.T) {
 			path := addRemovalTestWorktree(t, repoPath, baseDir, "feature/new-ui-v2", "sibling")
 			removeGlobal = tt.global
 
-			cmd, _, _ := fleetTestCommand()
+			cmd, _, _ := cmdtest.NewCommand()
 			err := runRemove(cmd, []string{"feature/new-ui"})
 
 			assert.Equal(t, []string{"sibling"}, offered)
@@ -824,7 +829,7 @@ func resetRemoveCommandFlags(t *testing.T) {
 	oldRemoveIfSessionSocketName := removeIfSessionSocketName
 	oldDeleteBranch := deleteBranch
 	oldForceDeleteBranch := forceDeleteBranch
-	oldRemoveDaemonWorktree := removeDaemonWorktree
+	oldRemoveDaemonWorktree := daemonctl.RemoveWorktree
 
 	t.Cleanup(func() {
 		removeForce = oldRemoveForce
@@ -840,7 +845,7 @@ func resetRemoveCommandFlags(t *testing.T) {
 		removeIfSessionSocketName = oldRemoveIfSessionSocketName
 		deleteBranch = oldDeleteBranch
 		forceDeleteBranch = oldForceDeleteBranch
-		removeDaemonWorktree = oldRemoveDaemonWorktree
+		daemonctl.RemoveWorktree = oldRemoveDaemonWorktree
 	})
 
 	removeForce = false
@@ -856,7 +861,7 @@ func resetRemoveCommandFlags(t *testing.T) {
 	removeIfSessionSocketName = ""
 	deleteBranch = false
 	forceDeleteBranch = false
-	removeDaemonWorktree = func(
+	daemonctl.RemoveWorktree = func(
 		ctx context.Context,
 		request kwt.RemovalRequest,
 	) (kwt.RemovalResult, error) {

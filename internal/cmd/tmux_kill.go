@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/pkg/models"
@@ -112,7 +113,7 @@ func runTmuxKill(cmd *cobra.Command, args []string) error {
 	}
 
 	// Kill selected sessions
-	return killSessions(commandContext(cmd), sessionManager, sessionsToKill)
+	return killSessions(cli.Context(cmd), sessionManager, sessionsToKill)
 }
 
 func selectSessionsToKillWithFinder(sessions []*tmux.Session, cfg *models.Config) ([]*tmux.Session, error) {

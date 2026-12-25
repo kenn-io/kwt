@@ -20,7 +20,11 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
+	"go.kenn.io/kwt/internal/cmd/hub"
+	"go.kenn.io/kwt/internal/cmd/hub/hubtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/fleet"
@@ -68,13 +72,13 @@ func TestTUICmdIsolatesFromCwdConfig(t *testing.T) {
 }
 
 func TestRunTUIRejectsNonInteractiveTerminal(t *testing.T) {
-	oldStdin, oldStdout := stdinIsTerminal, stdoutIsTerminal
+	oldStdin, oldStdout := cli.StdinIsTerminal, cli.StdoutIsTerminal
 	defer func() {
-		stdinIsTerminal = oldStdin
-		stdoutIsTerminal = oldStdout
+		cli.StdinIsTerminal = oldStdin
+		cli.StdoutIsTerminal = oldStdout
 	}()
-	stdinIsTerminal = func() bool { return false }
-	stdoutIsTerminal = func() bool { return true }
+	cli.StdinIsTerminal = func() bool { return false }
+	cli.StdoutIsTerminal = func() bool { return true }
 
 	err := runTUI(tuiCmd, nil)
 
@@ -83,10 +87,10 @@ func TestRunTUIRejectsNonInteractiveTerminal(t *testing.T) {
 }
 
 func TestRootPersistentPreRunSkipsCwdConfigForBareRoot(t *testing.T) {
-	oldMerge := mergeCwdLocal
-	defer func() { mergeCwdLocal = oldMerge }()
+	oldMerge := cli.MergeCwdLocal
+	defer func() { cli.MergeCwdLocal = oldMerge }()
 	called := false
-	mergeCwdLocal = func() error {
+	cli.MergeCwdLocal = func() error {
 		called = true
 		return nil
 	}
@@ -97,10 +101,10 @@ func TestRootPersistentPreRunSkipsCwdConfigForBareRoot(t *testing.T) {
 }
 
 func TestRootPersistentPreRunMergesCwdConfigForSubcommands(t *testing.T) {
-	oldMerge := mergeCwdLocal
-	defer func() { mergeCwdLocal = oldMerge }()
+	oldMerge := cli.MergeCwdLocal
+	defer func() { cli.MergeCwdLocal = oldMerge }()
 	called := false
-	mergeCwdLocal = func() error {
+	cli.MergeCwdLocal = func() error {
 		called = true
 		return nil
 	}
@@ -111,9 +115,9 @@ func TestRootPersistentPreRunMergesCwdConfigForSubcommands(t *testing.T) {
 }
 
 func TestRootPersistentPreRunReturnsMergeError(t *testing.T) {
-	oldMerge := mergeCwdLocal
-	defer func() { mergeCwdLocal = oldMerge }()
-	mergeCwdLocal = func() error { return errors.New("merge failed") }
+	oldMerge := cli.MergeCwdLocal
+	defer func() { cli.MergeCwdLocal = oldMerge }()
+	cli.MergeCwdLocal = func() error { return errors.New("merge failed") }
 
 	err := rootCmd.PersistentPreRunE(statusCmd, nil)
 
@@ -128,16 +132,16 @@ func TestRootArgsRejectsUnknownBareArgs(t *testing.T) {
 }
 
 func TestRootRunPrintsHelpWhenNotInteractive(t *testing.T) {
-	oldStdin, oldStdout, oldRun := stdinIsTerminal, stdoutIsTerminal, runRootTUI
+	oldStdin, oldStdout, oldRun := cli.StdinIsTerminal, cli.StdoutIsTerminal, runRootTUI
 	defer func() {
-		stdinIsTerminal = oldStdin
-		stdoutIsTerminal = oldStdout
+		cli.StdinIsTerminal = oldStdin
+		cli.StdoutIsTerminal = oldStdout
 		runRootTUI = oldRun
 		rootCmd.SetOut(nil)
 		rootCmd.SetErr(nil)
 	}()
-	stdinIsTerminal = func() bool { return false }
-	stdoutIsTerminal = func() bool { return false }
+	cli.StdinIsTerminal = func() bool { return false }
+	cli.StdoutIsTerminal = func() bool { return false }
 	launched := false
 	runRootTUI = func(cmd *cobra.Command, args []string) error {
 		launched = true
@@ -155,14 +159,14 @@ func TestRootRunPrintsHelpWhenNotInteractive(t *testing.T) {
 }
 
 func TestRootRunLaunchesTUIWhenInteractive(t *testing.T) {
-	oldStdin, oldStdout, oldRun := stdinIsTerminal, stdoutIsTerminal, runRootTUI
+	oldStdin, oldStdout, oldRun := cli.StdinIsTerminal, cli.StdoutIsTerminal, runRootTUI
 	defer func() {
-		stdinIsTerminal = oldStdin
-		stdoutIsTerminal = oldStdout
+		cli.StdinIsTerminal = oldStdin
+		cli.StdoutIsTerminal = oldStdout
 		runRootTUI = oldRun
 	}()
-	stdinIsTerminal = func() bool { return true }
-	stdoutIsTerminal = func() bool { return true }
+	cli.StdinIsTerminal = func() bool { return true }
+	cli.StdoutIsTerminal = func() bool { return true }
 	launched := false
 	runRootTUI = func(cmd *cobra.Command, args []string) error {
 		launched = true
@@ -239,28 +243,28 @@ func TestCollectTUIStatusesSurfacesPerRowDiagnostic(t *testing.T) {
 }
 
 func TestReadTUIFleetStateReadsHubWithoutPublishingGlobalStatus(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 
 	cfg := &models.Config{Fleet: models.FleetConfig{
 		Enabled: true,
 		HubURL:  "https://hub.example.test",
 	}}
 	sequence := []string{}
-	client := &stubFleetClient{}
-	publishFleetBestEffort = func(ctx context.Context, gotCfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
+	client := &cmdtest.StubHubClient{}
+	hub.PublishBestEffort = func(ctx context.Context, gotCfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
 		sequence = append(sequence, "publish")
 		assert.Equal(t, cfg, gotCfg)
 		assert.NotNil(t, builder)
 		return errors.New("hub unavailable")
 	}
-	newFleetManifestBuilder = func() fleet.ManifestBuildProvider {
+	hub.NewManifestBuilder = func() fleet.ManifestBuildProvider {
 		sequence = append(sequence, "builder")
-		return &stubFleetManifestBuilder{}
+		return &cmdtest.StubManifestBuilder{}
 	}
-	newFleetClientFromConfig = func(gotCfg *models.Config) (fleetHubClient, error) {
+	hub.NewClient = func(gotCfg *models.Config) (hub.Client, error) {
 		sequence = append(sequence, "client")
 		assert.Same(t, cfg, gotCfg)
-		client.sequence = &sequence
+		client.Sequence = &sequence
 		return client, nil
 	}
 
@@ -271,21 +275,21 @@ func TestReadTUIFleetStateReadsHubWithoutPublishingGlobalStatus(t *testing.T) {
 }
 
 func TestReadTUIFleetStateDoesNotBuildManifest(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 
 	cfg := &models.Config{Fleet: models.FleetConfig{
 		Enabled: true,
 		HubURL:  "https://hub.example.test",
 	}}
-	client := &stubFleetClient{}
-	newFleetManifestBuilder = func() fleet.ManifestBuildProvider {
+	client := &cmdtest.StubHubClient{}
+	hub.NewManifestBuilder = func() fleet.ManifestBuildProvider {
 		t.Fatal("TUI fleet reads must not build a global manifest")
 		return nil
 	}
-	publishFleetBestEffort = func(ctx context.Context, gotCfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
+	hub.PublishBestEffort = func(ctx context.Context, gotCfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
 		return fleet.PublishBestEffort(ctx, gotCfg, builder, warn)
 	}
-	newFleetClientFromConfig = func(gotCfg *models.Config) (fleetHubClient, error) {
+	hub.NewClient = func(gotCfg *models.Config) (hub.Client, error) {
 		assert.Same(t, cfg, gotCfg)
 		return client, nil
 	}
@@ -1120,7 +1124,7 @@ func TestTUIBackendMergeFleetMatchesLocalDetachedWorktreeToFleetRow(t *testing.T
 }
 
 func TestTUIBackendListIncludesRegisteredProjectWithoutOrigin(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "global")},
 		Projects: []models.Project{{
@@ -1361,7 +1365,7 @@ func TestTUIBackendListAddsLaunchRepositoryToInMemoryProjects(t *testing.T) {
 }
 
 func TestTUIBackendLaunchRegistrationReusesExistingProjectByPath(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "global")},
 		Projects: []models.Project{{
@@ -1415,7 +1419,7 @@ func TestTUIBackendLaunchRegistrationReusesExistingProjectByPath(t *testing.T) {
 }
 
 func TestTUIBackendLaunchRegistrationUpgradesPathFallbackToRemoteIdentity(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	pathFallback := repositoryInfoFromRootPath(repoPath).FullPath
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "global")},
@@ -1455,7 +1459,7 @@ func TestTUIBackendLaunchRegistrationUpgradesPathFallbackToRemoteIdentity(t *tes
 }
 
 func TestTUIBackendLaunchRegistrationKeepsConfiguredIdentityOverForkOrigin(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "global")},
 		Projects: []models.Project{{
@@ -1541,7 +1545,7 @@ func TestApplyProjectIdentityFallbackKeepsOriginForLocalPathLikeIdentity(t *test
 // WorkspaceSessionName values for the same worktree, so the TUI missed
 // CLI-created sessions and created duplicates.
 func TestRepositoryInfoFromProjectMatchesCanonicalResolverForLocalIdentity(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	canonical, err := worktree.RepositoryInfoFromLocalPath(repoPath)
 	require.NoError(t, err)
 
@@ -1561,7 +1565,7 @@ func TestRepositoryInfoFromProjectMatchesCanonicalResolverForLocalIdentity(t *te
 }
 
 func TestRepositoryInfoFromProjectMatchesCanonicalResolverForLegacyAbsoluteIdentity(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	canonical, err := worktree.RepositoryInfoFromLocalPath(repoPath)
 	require.NoError(t, err)
 
@@ -1606,7 +1610,7 @@ func TestRepositoryInfoFromProjectPreservesCanonicalNetworkAuthority(t *testing.
 }
 
 func TestTUIBackendLaunchRegistrationUpgradesLocalPathLikeIdentityToOrigin(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "global")},
 		Projects: []models.Project{{
@@ -1648,7 +1652,7 @@ func TestTUIBackendLaunchRegistrationUpgradesLocalPathLikeIdentityToOrigin(t *te
 // registry identities ride the relaxed configured bar on every later
 // manifest build. The local-path fallback is persisted instead.
 func TestTUIBackendLaunchRegistrationRejectsRelativeRemoteIdentity(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	relativeInfo, err := url.ParseRepositoryURL("cache/team/repo.git")
 	require.NoError(t, err)
 	cfg := &models.Config{
@@ -1685,8 +1689,8 @@ func TestTUIBackendLaunchRegistrationRejectsRelativeRemoteIdentity(t *testing.T)
 // fleet manifest from the resulting registry and require that the bogus
 // "cache/..." identity is never published.
 func TestTUIBackendAutoRegisteredRelativeRemoteNeverReachesManifest(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "cache/team/repo.git")
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repoPath, "remote", "add", "origin", "cache/team/repo.git")
 
 	launchEntries, err := discoverLaunchRepoWorktrees(repoPath)
 	require.NoError(t, err)
@@ -1773,10 +1777,10 @@ func TestTUIBackendRemoveWorktreeFallsBackToRegisteredProjectRoot(t *testing.T) 
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "stale-worktree")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "codex/stale", worktreePath)
-	generation := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "codex/stale", worktreePath)
+	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	require.NoError(t, os.RemoveAll(worktreePath))
 
 	cfg := &models.Config{
@@ -1805,17 +1809,17 @@ func TestTUIBackendRemoveWorktreeFallsBackToRegisteredProjectRoot(t *testing.T) 
 	err := backend.RemoveWorktree(t.Context(), row, false)
 
 	require.NoError(t, err)
-	output := runTUITestGitOutput(t, repoPath, "worktree", "list", "--porcelain")
+	output := cmdtest.GitOutput(t, repoPath, "worktree", "list", "--porcelain")
 	assert.NotContains(t, output, worktreePath)
 }
 
 func TestTUIBackendRemoveWorktreeDelegatesToDaemon(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "daemon-tui-remove")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "daemon-tui-remove", worktreePath)
-	generation := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
-	head := strings.TrimSpace(runTUITestGitOutput(t, worktreePath, "rev-parse", "HEAD"))
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "daemon-tui-remove", worktreePath)
+	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
+	head := strings.TrimSpace(cmdtest.GitOutput(t, worktreePath, "rev-parse", "HEAD"))
 	row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{
 		Path: worktreePath, Branch: "daemon-tui-remove", CommitHash: head, Generation: generation,
 	}, SessionName: "workspace"}
@@ -1850,10 +1854,10 @@ func TestTUIBackendRemoveWorktreeDelegatesToDaemon(t *testing.T) {
 
 func TestTUIBackendRemoveWorktreeDoesNotGateMutationOnCleanupInspection(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "cleanup-inspection-remove")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "cleanup-inspection-remove", worktreePath)
-	generation := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "cleanup-inspection-remove", worktreePath)
+	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	row := dashboard.Row{
 		Entry: &discovery.GlobalWorktreeEntry{
 			Path: worktreePath, Branch: "cleanup-inspection-remove", Generation: generation,
@@ -1920,10 +1924,10 @@ func TestTUIBackendDashboardKeepsRowsWhenOneSessionIsUnsafe(t *testing.T) {
 }
 
 func TestTUIBackendRemoveWorktreeKillsEveryMatchingEndpointAfterRemoval(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "duplicate-session-remove")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "duplicate-session-remove", worktreePath)
-	generation := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "duplicate-session-remove", worktreePath)
+	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	sessionName := "kwt-wt-widget-duplicate-01234567"
 	row := dashboard.Row{
 		Entry: &discovery.GlobalWorktreeEntry{
@@ -1977,10 +1981,10 @@ func TestTUIBackendRemoveWorktreeKillsEveryMatchingEndpointAfterRemoval(t *testi
 }
 
 func TestTUIBackendRemoveWorktreeSweepsSessionsCreatedDuringRemoval(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "racing-session-remove")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "racing-session-remove", worktreePath)
-	generation := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "racing-session-remove", worktreePath)
+	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	sessionName := "kwt-wt-widget-racing-01234567"
 	lateSessionName := "kwt-wt-widget-previous-89abcdef"
 	row := dashboard.Row{
@@ -2038,10 +2042,10 @@ func TestTUIBackendRemoveWorktreeSweepsSessionsCreatedDuringRemoval(t *testing.T
 }
 
 func TestTUIBackendRemoveWorktreeCleansProtectedEndpointWithoutSharedLiveness(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "protected-session-remove")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "protected-session-remove", worktreePath)
-	generation := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "protected-session-remove", worktreePath)
+	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	protectedEndpoint := workspaceRuntime.Endpoint{
 		SessionName: "kwt-wt-widget-protected-01234567",
 		SocketName:  "kwt-pr-protected-01234567",
@@ -2180,10 +2184,10 @@ func TestTUIBackendProtectedCleanupTerminatesCanonicalAndLegacySessions(t *testi
 }
 
 func TestTUIBackendRemoveWorktreeSkipsUnresolvedProtectedEndpoint(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "unresolved-protected-remove")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "unresolved-protected-remove", worktreePath)
-	generation := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "unresolved-protected-remove", worktreePath)
+	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	row := dashboard.Row{
 		Entry: &discovery.GlobalWorktreeEntry{
 			Path:       worktreePath,
@@ -2264,27 +2268,27 @@ func allowTUIProjectOperations(backend *tuiBackend) {
 }
 
 func TestTUIBackendCreateWorktreePublishesAfterSuccessfulMutation(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	t.Setenv("KWT_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	fixtureRoot := newShortTUITestRoot(t)
-	repoPath := newTUITestRepoAt(t, filepath.Join(fixtureRoot, "repo"))
+	fixtureRoot := cmdtest.NewShortRoot(t)
+	repoPath := cmdtest.NewRepoAt(t, filepath.Join(fixtureRoot, "repo"))
 	addLocalTUIOrigin(t, repoPath)
 	cfg := &models.Config{
 		Fleet:    models.FleetConfig{Enabled: true},
 		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(fixtureRoot, "worktrees"), AutoMkdir: true},
 	}
 	published := 0
-	newFleetManifestBuilder = func() fleet.ManifestBuildProvider {
-		return &stubFleetManifestBuilder{}
+	hub.NewManifestBuilder = func() fleet.ManifestBuildProvider {
+		return &cmdtest.StubManifestBuilder{}
 	}
 	// Git's own registration list locates the checkout without reusing kwt's
 	// naming, so publication can be checked against what already exists.
 	registeredPath := func() string {
 		var path string
-		for _, line := range strings.Split(runTUITestGitOutput(t, repoPath, "worktree", "list", "--porcelain"), "\n") {
+		for _, line := range strings.Split(cmdtest.GitOutput(t, repoPath, "worktree", "list", "--porcelain"), "\n") {
 			if value, ok := strings.CutPrefix(line, "worktree "); ok {
 				path = value
 			}
@@ -2295,7 +2299,7 @@ func TestTUIBackendCreateWorktreePublishesAfterSuccessfulMutation(t *testing.T) 
 		return ""
 	}
 	var publishedPath string
-	publishFleetBestEffort = func(ctx context.Context, gotCfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
+	hub.PublishBestEffort = func(ctx context.Context, gotCfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
 		published++
 		assert.Equal(t, cfg, gotCfg)
 		assert.NotNil(t, builder)
@@ -2303,7 +2307,7 @@ func TestTUIBackendCreateWorktreePublishesAfterSuccessfulMutation(t *testing.T) 
 		publishedPath = registeredPath()
 		if assert.NotEmpty(t, publishedPath, "publish must follow checkout creation") {
 			assert.DirExists(t, publishedPath)
-			assert.NotEmpty(t, tuiTestPersistedGeneration(t, repoPath, publishedPath), "publish must follow identity persistence")
+			assert.NotEmpty(t, cmdtest.PersistedGeneration(t, repoPath, publishedPath), "publish must follow identity persistence")
 		}
 		return errors.New("hub unavailable")
 	}
@@ -2324,12 +2328,12 @@ func TestTUIBackendCreateWorktreePublishesAfterSuccessfulMutation(t *testing.T) 
 }
 
 func TestTUIBackendCreateWorktreeLosesToProjectRemoval(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	home := t.TempDir()
 	t.Setenv("KWT_HOME", home)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	require.NoError(t, config.RegisterProject(models.Project{
 		Repository: "github.com/example/kwt", Name: "kwt", Path: repoPath,
 	}))
@@ -2358,13 +2362,13 @@ func TestTUIBackendCreateWorktreeLosesToProjectRemoval(t *testing.T) {
 }
 
 func TestTUIBackendExistingLocalBranchRemainsUnreviewed(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "checkout", "-b", "feature/local")
-	runTUITestGit(t, repoPath, "checkout", "main")
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repoPath, "checkout", "-b", "feature/local")
+	cmdtest.Git(t, repoPath, "checkout", "main")
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{
 			BaseDir:   filepath.Join(t.TempDir(), "worktrees"),
@@ -2401,8 +2405,8 @@ func TestTUIBackendExistingLocalBranchRemainsUnreviewed(t *testing.T) {
 }
 
 func TestTUIBackendWorktreeCreationUsesSelectedRepositoryConfig(t *testing.T) {
-	fixtureRoot := newShortTUITestRoot(t)
-	repoPath := newTUITestRepoAt(t, filepath.Join(fixtureRoot, "repo"))
+	fixtureRoot := cmdtest.NewShortRoot(t)
+	repoPath := cmdtest.NewRepoAt(t, filepath.Join(fixtureRoot, "repo"))
 	addLocalTUIOrigin(t, repoPath)
 	globalBase := filepath.Join(fixtureRoot, "global-worktrees")
 	selectedBase := filepath.Join(fixtureRoot, "selected-worktrees")
@@ -2445,7 +2449,7 @@ func TestTUIBackendCreateWorktreeDoesNotExpandRepositoryLocalTemplate(t *testing
 	const secret = "credential-must-not-appear-in-path"
 	t.Setenv("KWT_GITHUB_TOKEN", secret)
 
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	addLocalTUIOrigin(t, repoPath)
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "worktrees"), AutoMkdir: true},
@@ -2478,14 +2482,14 @@ func TestTUIBackendCreateWorktreeDoesNotExpandRepositoryLocalTemplate(t *testing
 }
 
 func TestTUIBackendRemoveWorktreePublishesAfterSuccessfulMutation(t *testing.T) {
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	t.Setenv("KWT_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "removable-worktree")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "codex/removable", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "codex/removable", worktreePath)
 	cfg := &models.Config{
 		Fleet:    models.FleetConfig{Enabled: true},
 		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "global")},
@@ -2496,10 +2500,10 @@ func TestTUIBackendRemoveWorktreePublishesAfterSuccessfulMutation(t *testing.T) 
 		}},
 	}
 	published := 0
-	newFleetManifestBuilder = func() fleet.ManifestBuildProvider {
-		return &stubFleetManifestBuilder{}
+	hub.NewManifestBuilder = func() fleet.ManifestBuildProvider {
+		return &cmdtest.StubManifestBuilder{}
 	}
-	publishFleetBestEffort = func(ctx context.Context, gotCfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
+	hub.PublishBestEffort = func(ctx context.Context, gotCfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
 		published++
 		assert.Equal(t, cfg, gotCfg)
 		assert.NotNil(t, builder)
@@ -2515,7 +2519,7 @@ func TestTUIBackendRemoveWorktreePublishesAfterSuccessfulMutation(t *testing.T) 
 		},
 		Branch: "codex/removable",
 		Path:   worktreePath,
-		Generation: tuiTestWorktreeGeneration(
+		Generation: cmdtest.WorktreeGeneration(
 			t,
 			repoPath,
 			worktreePath,
@@ -2536,14 +2540,14 @@ func TestTUIBackendCompletesBookkeepingAfterGitDeregistersWithResidualFiles(
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses a POSIX shell wrapper")
 	}
-	resetFleetCommandDeps(t)
+	hubtest.Reset(t)
 	t.Setenv("KWT_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "tui-remove-residual")
-	runTUITestGit(
+	cmdtest.Git(
 		t,
 		repoPath,
 		"worktree",
@@ -2552,7 +2556,7 @@ func TestTUIBackendCompletesBookkeepingAfterGitDeregistersWithResidualFiles(
 		"codex/tui-remove-residual",
 		worktreePath,
 	)
-	generation := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	reg, err := registry.New()
 	require.NoError(t, err)
 	require.NoError(t, reg.Register(&registry.WorktreeEntry{
@@ -2593,10 +2597,10 @@ exec "$REAL_GIT" "$@"
 		}},
 	}
 	published := 0
-	newFleetManifestBuilder = func() fleet.ManifestBuildProvider {
-		return &stubFleetManifestBuilder{}
+	hub.NewManifestBuilder = func() fleet.ManifestBuildProvider {
+		return &cmdtest.StubManifestBuilder{}
 	}
-	publishFleetBestEffort = func(
+	hub.PublishBestEffort = func(
 		context.Context,
 		*models.Config,
 		fleet.ManifestBuildProvider,
@@ -2640,9 +2644,9 @@ func TestTUIBackendRemoveWorktreeUnregistersLegacyEntry(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "legacy-registry-worktree")
-	runTUITestGit(
+	cmdtest.Git(
 		t,
 		repoPath,
 		"worktree",
@@ -2661,7 +2665,7 @@ func TestTUIBackendRemoveWorktreeUnregistersLegacyEntry(t *testing.T) {
 	row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{
 		Branch: "codex/legacy-registry",
 		Path:   worktreePath,
-		Generation: tuiTestWorktreeGeneration(
+		Generation: cmdtest.WorktreeGeneration(
 			t,
 			repoPath,
 			worktreePath,
@@ -2686,11 +2690,11 @@ func TestTUIBackendRemoveWorktreeRejectsReplacementGeneration(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "replacement-worktree")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "codex/original", worktreePath)
-	originalHead := strings.TrimSpace(runTUITestGitOutput(t, worktreePath, "rev-parse", "HEAD"))
-	worktrees, err := openSharedWorktrees(t, git.New(repoPath)).List(t.Context(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "codex/original", worktreePath)
+	originalHead := strings.TrimSpace(cmdtest.GitOutput(t, worktreePath, "rev-parse", "HEAD"))
+	worktrees, err := cmdtest.OpenWorktrees(t, git.New(repoPath)).List(t.Context(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	var originalGeneration string
 	for _, worktree := range worktrees {
@@ -2700,10 +2704,10 @@ func TestTUIBackendRemoveWorktreeRejectsReplacementGeneration(t *testing.T) {
 	}
 	require.NotEmpty(t, originalGeneration)
 
-	runTUITestGit(t, repoPath, "worktree", "remove", worktreePath)
-	runTUITestGit(t, repoPath, "branch", "-D", "codex/original")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "codex/replacement", worktreePath)
-	replacementGeneration := tuiTestWorktreeGeneration(
+	cmdtest.Git(t, repoPath, "worktree", "remove", worktreePath)
+	cmdtest.Git(t, repoPath, "branch", "-D", "codex/original")
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "codex/replacement", worktreePath)
+	replacementGeneration := cmdtest.WorktreeGeneration(
 		t,
 		repoPath,
 		worktreePath,
@@ -2734,18 +2738,18 @@ func TestTUIBackendRemoveWorktreeChangedHeadRequiresRefresh(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "changed-head-worktree")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "codex/changed-head", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "codex/changed-head", worktreePath)
 	row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{
 		Branch:     "codex/changed-head",
-		CommitHash: strings.TrimSpace(runTUITestGitOutput(t, worktreePath, "rev-parse", "HEAD")),
+		CommitHash: strings.TrimSpace(cmdtest.GitOutput(t, worktreePath, "rev-parse", "HEAD")),
 		Path:       worktreePath,
-		Generation: tuiTestWorktreeGeneration(t, repoPath, worktreePath),
+		Generation: cmdtest.WorktreeGeneration(t, repoPath, worktreePath),
 	}}
 	require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "new.txt"), []byte("new\n"), 0644))
-	runTUITestGit(t, worktreePath, "add", "new.txt")
-	runTUITestGit(t, worktreePath, "commit", "-m", "advance checkout")
+	cmdtest.Git(t, worktreePath, "add", "new.txt")
+	cmdtest.Git(t, worktreePath, "commit", "-m", "advance checkout")
 	backend := newTUIBackendWithLaunchDir(&models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: t.TempDir()},
 	}, "")
@@ -2761,9 +2765,9 @@ func TestTUIBackendRemoveWorktreeChangedHeadRequiresRefresh(t *testing.T) {
 }
 
 func TestTUIBackendRejectsRepositoryRootFromDifferentIdentity(t *testing.T) {
-	repoA := newTUITestRepo(t)
-	repoB := newTUITestRepo(t)
-	runTUITestGit(
+	repoA := cmdtest.NewRepo(t)
+	repoB := cmdtest.NewRepo(t)
+	cmdtest.Git(
 		t,
 		repoA,
 		"remote",
@@ -2771,7 +2775,7 @@ func TestTUIBackendRejectsRepositoryRootFromDifferentIdentity(t *testing.T) {
 		"origin",
 		"https://github.com/example/repo-a.git",
 	)
-	runTUITestGit(
+	cmdtest.Git(
 		t,
 		repoB,
 		"remote",
@@ -2809,7 +2813,7 @@ func TestTUIBackendAcceptsDiscoveryLocalRepositoryIdentity(t *testing.T) {
 		{
 			name: "filesystem origin",
 			origin: func(t *testing.T, repoPath string) {
-				runTUITestGit(
+				cmdtest.Git(
 					t,
 					repoPath,
 					"remote",
@@ -2823,7 +2827,7 @@ func TestTUIBackendAcceptsDiscoveryLocalRepositoryIdentity(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repoPath := newTUITestRepo(t)
+			repoPath := cmdtest.NewRepo(t)
 			if tt.origin != nil {
 				tt.origin(t, repoPath)
 			}
@@ -2848,9 +2852,9 @@ func TestTUIBackendRemoveWorktreeDirtyErrorDoesNotSuggestCLIForce(t *testing.T) 
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "dirty-worktree")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "codex/dirty", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "codex/dirty", worktreePath)
 	require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "dirty.txt"), []byte("dirty\n"), 0644))
 
 	cfg := &models.Config{
@@ -2870,7 +2874,7 @@ func TestTUIBackendRemoveWorktreeDirtyErrorDoesNotSuggestCLIForce(t *testing.T) 
 		},
 		Branch: "codex/dirty",
 		Path:   worktreePath,
-		Generation: tuiTestWorktreeGeneration(
+		Generation: cmdtest.WorktreeGeneration(
 			t,
 			repoPath,
 			worktreePath,
@@ -2904,9 +2908,9 @@ func TestTUIBackendForceRemoveDeletesDirtyWorktree(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "dirty-worktree")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "codex/dirty", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "codex/dirty", worktreePath)
 	require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "dirty.txt"), []byte("dirty\n"), 0644))
 
 	cfg := &models.Config{
@@ -2925,9 +2929,9 @@ func TestTUIBackendForceRemoveDeletesDirtyWorktree(t *testing.T) {
 			FullPath:   "github.com/example/service-api",
 		},
 		Branch:     "codex/dirty",
-		CommitHash: strings.TrimSpace(runTUITestGitOutput(t, worktreePath, "rev-parse", "HEAD")),
+		CommitHash: strings.TrimSpace(cmdtest.GitOutput(t, worktreePath, "rev-parse", "HEAD")),
 		Path:       worktreePath,
-		Generation: tuiTestWorktreeGeneration(
+		Generation: cmdtest.WorktreeGeneration(
 			t,
 			repoPath,
 			worktreePath,
@@ -2956,9 +2960,9 @@ func TestTUIBackendMaterializeWorktreeUsesRegisteredProjectRoot(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
-	runTUITestGit(t, repoPath, "branch", "feature/studio-only")
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
+	cmdtest.Git(t, repoPath, "branch", "feature/studio-only")
 	baseDir := filepath.Join(t.TempDir(), "worktrees")
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: baseDir, AutoMkdir: true},
@@ -2985,7 +2989,7 @@ func TestTUIBackendMaterializeWorktreeUsesRegisteredProjectRoot(t *testing.T) {
 	require.NoError(t, err)
 	assert.DirExists(t, path)
 	assert.True(t, strings.HasPrefix(path, baseDir), path)
-	branch := strings.TrimSpace(runTUITestGitOutput(t, path, "branch", "--show-current"))
+	branch := strings.TrimSpace(cmdtest.GitOutput(t, path, "branch", "--show-current"))
 	assert.Equal(t, "feature/studio-only", branch)
 }
 
@@ -2993,8 +2997,8 @@ func TestTUIBackendMaterializeWorktreeRequiresCurrentRegistration(t *testing.T) 
 	t.Setenv("KWT_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "branch", "feature/removed-project")
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repoPath, "branch", "feature/removed-project")
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{
 			BaseDir: filepath.Join(t.TempDir(), "worktrees"), AutoMkdir: true,
@@ -3021,12 +3025,12 @@ func TestTUIBackendMaterializeWorktreeRequiresCurrentRegistration(t *testing.T) 
 }
 
 func TestTUIBackendMaterializeWorktreeUsesSelectedProjectConfig(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "branch", "feature/selected-config")
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repoPath, "branch", "feature/selected-config")
 	globalBase := filepath.Join(t.TempDir(), "global-worktrees")
 	selectedBase := filepath.Join(t.TempDir(), "selected-worktrees")
 	globalCfg := &models.Config{
@@ -3079,12 +3083,12 @@ func TestTUIBackendMaterializeWorktreeUsesSelectedProjectConfig(t *testing.T) {
 }
 
 func TestTUIBackendMaterializeWorktreeTracksRemoteOnlyBranch(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(
 		t,
 		repoPath,
 		"remote",
@@ -3092,7 +3096,7 @@ func TestTUIBackendMaterializeWorktreeTracksRemoteOnlyBranch(t *testing.T) {
 		"origin",
 		"https://github.com/example/kwt.git",
 	)
-	runTUITestGit(
+	cmdtest.Git(
 		t,
 		repoPath,
 		"update-ref",
@@ -3127,7 +3131,7 @@ func TestTUIBackendMaterializeWorktreeTracksRemoteOnlyBranch(t *testing.T) {
 	assert.Equal(
 		t,
 		"feature/remote-only",
-		strings.TrimSpace(runTUITestGitOutput(
+		strings.TrimSpace(cmdtest.GitOutput(
 			t,
 			path,
 			"branch",
@@ -3137,7 +3141,7 @@ func TestTUIBackendMaterializeWorktreeTracksRemoteOnlyBranch(t *testing.T) {
 	assert.Equal(
 		t,
 		"origin/feature/remote-only",
-		strings.TrimSpace(runTUITestGitOutput(
+		strings.TrimSpace(cmdtest.GitOutput(
 			t,
 			path,
 			"rev-parse",
@@ -3148,13 +3152,13 @@ func TestTUIBackendMaterializeWorktreeTracksRemoteOnlyBranch(t *testing.T) {
 }
 
 func TestTUIBackendMaterializeWorktreeRejectsStaleLocalHead(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
-	runTUITestGit(t, repoPath, "branch", "feature/studio-only")
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
+	cmdtest.Git(t, repoPath, "branch", "feature/studio-only")
 	baseDir := filepath.Join(t.TempDir(), "worktrees")
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: baseDir, AutoMkdir: true},
@@ -3194,15 +3198,15 @@ func TestTUIBackendMaterializeWorktreeRejectsStaleLocalHead(t *testing.T) {
 }
 
 func TestTUIBackendMaterializeWorktreeDeletesAutoCreatedBranchOnStaleHead(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
 	// Simulate a fetched remote branch with no local counterpart, so
 	// `git worktree add` auto-creates the local branch.
-	runTUITestGit(t, repoPath, "update-ref", "refs/remotes/origin/feature/studio-only", "HEAD")
+	cmdtest.Git(t, repoPath, "update-ref", "refs/remotes/origin/feature/studio-only", "HEAD")
 	rollbackHookMarker := filepath.Join(t.TempDir(), "rollback-hook-ran")
 	hooksDir := t.TempDir()
 	require.NoError(t, os.WriteFile(
@@ -3214,7 +3218,7 @@ func TestTUIBackendMaterializeWorktreeDeletesAutoCreatedBranchOnStaleHead(t *tes
 		),
 		0755,
 	))
-	runTUITestGit(t, repoPath, "config", "core.hooksPath", hooksDir)
+	cmdtest.Git(t, repoPath, "config", "core.hooksPath", hooksDir)
 	baseDir := filepath.Join(t.TempDir(), "worktrees")
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: baseDir, AutoMkdir: true},
@@ -3255,12 +3259,12 @@ func TestTUIBackendMaterializeWorktreeDeletesAutoCreatedBranchOnStaleHead(t *tes
 func TestTUIBackendMaterializeWorktreeDeletesAutoCreatedBranchOnCheckoutFailure(
 	t *testing.T,
 ) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(
 		t,
 		repoPath,
 		"remote",
@@ -3268,35 +3272,35 @@ func TestTUIBackendMaterializeWorktreeDeletesAutoCreatedBranchOnCheckoutFailure(
 		"origin",
 		"https://github.com/example/kwt.git",
 	)
-	runTUITestGit(t, repoPath, "checkout", "-b", "feature/broken-remote")
+	cmdtest.Git(t, repoPath, "checkout", "-b", "feature/broken-remote")
 	require.NoError(t, os.WriteFile(
 		filepath.Join(repoPath, "missing.txt"),
 		[]byte("unique missing blob\n"),
 		0644,
 	))
-	runTUITestGit(t, repoPath, "add", "missing.txt")
-	runTUITestGit(t, repoPath, "commit", "-m", "Add missing blob")
-	commit := strings.TrimSpace(runTUITestGitOutput(
+	cmdtest.Git(t, repoPath, "add", "missing.txt")
+	cmdtest.Git(t, repoPath, "commit", "-m", "Add missing blob")
+	commit := strings.TrimSpace(cmdtest.GitOutput(
 		t,
 		repoPath,
 		"rev-parse",
 		"HEAD",
 	))
-	blob := strings.TrimSpace(runTUITestGitOutput(
+	blob := strings.TrimSpace(cmdtest.GitOutput(
 		t,
 		repoPath,
 		"rev-parse",
 		"HEAD:missing.txt",
 	))
-	runTUITestGit(t, repoPath, "checkout", "main")
-	runTUITestGit(
+	cmdtest.Git(t, repoPath, "checkout", "main")
+	cmdtest.Git(
 		t,
 		repoPath,
 		"update-ref",
 		"refs/remotes/origin/feature/broken-remote",
 		commit,
 	)
-	runTUITestGit(t, repoPath, "branch", "-D", "feature/broken-remote")
+	cmdtest.Git(t, repoPath, "branch", "-D", "feature/broken-remote")
 	require.NoError(t, os.Remove(filepath.Join(
 		repoPath,
 		".git",
@@ -3315,7 +3319,7 @@ func TestTUIBackendMaterializeWorktreeDeletesAutoCreatedBranchOnCheckoutFailure(
 		),
 		0755,
 	))
-	runTUITestGit(t, repoPath, "config", "core.hooksPath", hooksDir)
+	cmdtest.Git(t, repoPath, "config", "core.hooksPath", hooksDir)
 
 	baseDir := filepath.Join(t.TempDir(), "worktrees")
 	cfg := &models.Config{
@@ -3349,14 +3353,14 @@ func TestTUIBackendMaterializeWorktreeDeletesAutoCreatedBranchOnCheckoutFailure(
 }
 
 func TestTUIBackendMaterializeWorktreeReportsBranchRollbackFailure(t *testing.T) {
-	isolateCommandTestHome(t)
-	fixtureRoot := newShortTUITestRoot(t)
-	root := newTUITestRepoAt(t, filepath.Join(fixtureRoot, "repo"))
+	cmdtest.IsolateHome(t)
+	fixtureRoot := cmdtest.NewShortRoot(t)
+	root := cmdtest.NewRepoAt(t, filepath.Join(fixtureRoot, "repo"))
 	manager := worktree.New(git.New(root), &models.Config{Worktree: models.WorktreeConfig{BaseDir: filepath.Join(fixtureRoot, "worktrees"), AutoMkdir: true}})
 	created, err := manager.Create(t.Context(), worktree.CreateOptions{Branch: "topic", NewBranch: true, RequireGeneration: true, SkipSetup: true})
 	require.NoError(t, err)
 	// A concurrently advanced branch is no longer ours to delete.
-	runTUITestGit(t, created.Path, "commit", "--allow-empty", "-m", "advance")
+	cmdtest.Git(t, created.Path, "commit", "--allow-empty", "-m", "advance")
 	err = rollbackMaterialization(t.Context(), created, errors.New("materialization failed"))
 	require.ErrorContains(t, err, "materialization failed")
 	require.ErrorContains(t, err, "failed to remove rejected worktree or its auto-created branch")
@@ -3364,14 +3368,14 @@ func TestTUIBackendMaterializeWorktreeReportsBranchRollbackFailure(t *testing.T)
 }
 
 func TestTUIBackendMaterializeWorktreePreservesCheckoutWhenHeadCannotBeRead(t *testing.T) {
-	isolateCommandTestHome(t)
-	fixtureRoot := newShortTUITestRoot(t)
-	root := newTUITestRepoAt(t, filepath.Join(fixtureRoot, "repo"))
-	runTUITestGit(t, root, "branch", "topic")
+	cmdtest.IsolateHome(t)
+	fixtureRoot := cmdtest.NewShortRoot(t)
+	root := cmdtest.NewRepoAt(t, filepath.Join(fixtureRoot, "repo"))
+	cmdtest.Git(t, root, "branch", "topic")
 	manager := worktree.New(git.New(root), &models.Config{Worktree: models.WorktreeConfig{BaseDir: filepath.Join(fixtureRoot, "worktrees"), AutoMkdir: true}})
 	created, err := manager.Create(t.Context(), worktree.CreateOptions{Branch: "topic", RequireGeneration: true, SkipSetup: true})
 	require.NoError(t, err)
-	runTUITestGit(t, created.Path, "symbolic-ref", "HEAD", "refs/heads/missing")
+	cmdtest.Git(t, created.Path, "symbolic-ref", "HEAD", "refs/heads/missing")
 	err = verifyMaterializedHead(t.Context(), created.Path, &dashboard.FleetInfo{Branch: "topic", RemoteHead: strings.Repeat("b", 40)})
 	require.ErrorContains(t, err, "could not verify synced head")
 	err = rollbackMaterialization(t.Context(), created, err)
@@ -3383,22 +3387,22 @@ func TestTUIBackendMaterializeWorktreePreservesCheckoutWhenHeadCannotBeRead(t *t
 }
 
 func TestFleetMaterializationPreservesReplacementOnHeadMismatch(t *testing.T) {
-	isolateCommandTestHome(t)
-	fixtureRoot := newShortTUITestRoot(t)
-	root := newTUITestRepoAt(t, filepath.Join(fixtureRoot, "repo"))
-	runTUITestGit(t, root, "branch", "topic")
+	cmdtest.IsolateHome(t)
+	fixtureRoot := cmdtest.NewShortRoot(t)
+	root := cmdtest.NewRepoAt(t, filepath.Join(fixtureRoot, "repo"))
+	cmdtest.Git(t, root, "branch", "topic")
 	manager := worktree.New(git.New(root), &models.Config{Worktree: models.WorktreeConfig{BaseDir: filepath.Join(fixtureRoot, "worktrees"), AutoMkdir: true}})
 	created, err := manager.Create(t.Context(), worktree.CreateOptions{Branch: "topic", RequireGeneration: true, SkipSetup: true})
 	require.NoError(t, err)
-	runTUITestGit(t, root, "worktree", "remove", "--force", created.Path)
-	runTUITestGit(t, root, "branch", "replacement")
-	runTUITestGit(t, root, "worktree", "add", created.Path, "replacement")
-	replacementGeneration := tuiTestWorktreeGeneration(t, root, created.Path)
+	cmdtest.Git(t, root, "worktree", "remove", "--force", created.Path)
+	cmdtest.Git(t, root, "branch", "replacement")
+	cmdtest.Git(t, root, "worktree", "add", created.Path, "replacement")
+	replacementGeneration := cmdtest.WorktreeGeneration(t, root, created.Path)
 	require.NotEqual(t, created.IdentityValue, replacementGeneration)
 	err = rollbackMaterialization(t.Context(), created, errors.New("stale materialized head"))
 	require.ErrorContains(t, err, "stale materialized head")
 	require.DirExists(t, created.Path)
-	require.Equal(t, "replacement", strings.TrimSpace(runTUITestGitOutput(t, created.Path, "rev-parse", "--abbrev-ref", "HEAD")))
+	require.Equal(t, "replacement", strings.TrimSpace(cmdtest.GitOutput(t, created.Path, "rev-parse", "--abbrev-ref", "HEAD")))
 }
 
 func tuiTestBranchExists(t *testing.T, repoPath string, branch string) bool {
@@ -3418,14 +3422,14 @@ func TestTUIBackendMaterializeWorktreeSkipsRepositorySetupCommands(t *testing.T)
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("setup command execution requires sh")
 	}
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath, err := filepath.EvalSymlinks(newTUITestRepo(t))
+	repoPath, err := filepath.EvalSymlinks(cmdtest.NewRepo(t))
 	require.NoError(t, err)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
-	runTUITestGit(t, repoPath, "branch", "feature/studio-only")
+	cmdtest.Git(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
+	cmdtest.Git(t, repoPath, "branch", "feature/studio-only")
 	baseDir := filepath.Join(t.TempDir(), "worktrees")
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: baseDir, AutoMkdir: true},
@@ -3498,8 +3502,8 @@ func TestTUIBackendMaterializeWorktreeExplainsUnavailableBranch(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "worktrees"), AutoMkdir: true},
 		Projects: []models.Project{{
@@ -3533,10 +3537,10 @@ func TestTUIBackendRemoveWorktreeRejectsBrokenGitFile(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "broken-worktree")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "codex/broken", worktreePath)
-	generation := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "codex/broken", worktreePath)
+	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	require.NoError(t, os.WriteFile(
 		filepath.Join(worktreePath, ".git"),
 		[]byte("gitdir: /missing/repo/.git/worktrees/broken-worktree\n"),
@@ -3569,7 +3573,7 @@ func TestTUIBackendRemoveWorktreeRejectsBrokenGitFile(t *testing.T) {
 	err := backend.RemoveWorktree(t.Context(), row, false)
 
 	require.Error(t, err)
-	output := runTUITestGitOutput(t, repoPath, "worktree", "list", "--porcelain")
+	output := cmdtest.GitOutput(t, repoPath, "worktree", "list", "--porcelain")
 	assert.Contains(t, output, "branch refs/heads/codex/broken")
 	assert.DirExists(t, worktreePath)
 }
@@ -3578,9 +3582,9 @@ func TestTUIBackendResolveLayoutFallsBackToRegisteredProjectRoot(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "broken-worktree")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "codex/broken-layout", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "codex/broken-layout", worktreePath)
 	require.NoError(t, os.WriteFile(
 		filepath.Join(worktreePath, ".git"),
 		[]byte("gitdir: /missing/repo/.git/worktrees/broken-worktree\n"),
@@ -3648,7 +3652,7 @@ func TestProjectMatchesRowRejectsDuplicateBasenameIdentityMismatch(t *testing.T)
 }
 
 func TestDiscoverLaunchRepoWorktreesListsLocalOnlyRepository(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 
 	entries, err := discoverLaunchRepoWorktrees(repoPath)
 
@@ -3672,9 +3676,9 @@ func TestTUIBackendRemovesLaunchWorktreeOutsideGlobalBase(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "outside-global-base")
-	runTUITestGit(
+	cmdtest.Git(
 		t,
 		repoPath,
 		"worktree",
@@ -3723,8 +3727,8 @@ func TestTUIBackendRemovesLaunchWorktreeOutsideGlobalBase(t *testing.T) {
 // URL only as provenance for registry revalidation while carrying the same
 // local/... identity the shared resolver reports.
 func TestDiscoverLaunchRepoWorktreesRejectsRelativeDotlessRemote(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "cache/team/repo.git")
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repoPath, "remote", "add", "origin", "cache/team/repo.git")
 
 	entries, err := discoverLaunchRepoWorktrees(repoPath)
 
@@ -3738,82 +3742,13 @@ func TestDiscoverLaunchRepoWorktreesRejectsRelativeDotlessRemote(t *testing.T) {
 	assert.Equal(t, wantInfo.FullPath, entries[0].RepositoryInfo.FullPath)
 }
 
-func newTUITestRepo(t *testing.T) string {
-	t.Helper()
-
-	return newTUITestRepoAt(t, filepath.Join(t.TempDir(), "repo"))
-}
-
-func newShortTUITestRoot(t *testing.T) string {
-	t.Helper()
-
-	root, err := os.MkdirTemp("", "kwt-tui-")
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, os.RemoveAll(root))
-	})
-	return root
-}
-
-func newTUITestRepoAt(t *testing.T, repoPath string) string {
-	t.Helper()
-
-	copyTUITestRepoTemplate(t, repoPath)
-	return repoPath
-}
-
 func addLocalTUIOrigin(t *testing.T, repoPath string) {
 	t.Helper()
 
 	remotePath := filepath.Join(t.TempDir(), "origin.git")
-	runTUITestGit(t, "", "init", "--bare", "-b", "main", remotePath)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", remotePath)
-	runTUITestGit(t, repoPath, "push", "-u", "origin", "main")
-}
-
-func runTUITestGit(t *testing.T, dir string, args ...string) {
-	t.Helper()
-	_ = runTUITestGitOutput(t, dir, args...)
-}
-
-func runTUITestGitOutput(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-
-	cmd := exec.CommandContext(t.Context(), "git", args...)
-	if dir != "" {
-		cmd.Dir = dir
-	}
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, fmt.Sprintf("git %s failed:\n%s", strings.Join(args, " "), output))
-	return string(output)
-}
-
-// tuiTestPersistedGeneration reads the generation marker without creating one,
-// so it fails when creation did not persist the marker.
-func tuiTestPersistedGeneration(t *testing.T, repoPath, worktreePath string) string {
-	t.Helper()
-	generation, err := openSharedWorktrees(t, git.New(repoPath)).ReadIdentity(t.Context(), worktreePath, "kwt-generation")
-	require.NoError(t, err)
-	return generation
-}
-
-func tuiTestWorktreeGeneration(
-	t *testing.T,
-	repoPath string,
-	worktreePath string,
-) string {
-	t.Helper()
-	worktrees, err := openSharedWorktrees(t, git.New(repoPath)).List(t.Context(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	require.NoError(t, err)
-	for _, worktree := range worktrees {
-		if utils.CanonicalPath(worktree.Path) ==
-			utils.CanonicalPath(worktreePath) {
-			require.NotEmpty(t, worktree.Generation)
-			return worktree.Generation
-		}
-	}
-	t.Fatalf("worktree %s not found", worktreePath)
-	return ""
+	cmdtest.Git(t, "", "init", "--bare", "-b", "main", remotePath)
+	cmdtest.Git(t, repoPath, "remote", "add", "origin", remotePath)
+	cmdtest.Git(t, repoPath, "push", "-u", "origin", "main")
 }
 
 func stubTUIProjectRegistration(backend *tuiBackend) {
@@ -4233,13 +4168,13 @@ func TestDashboardInventoryRowRetainsAdoptedEndpoint(t *testing.T) {
 }
 
 func TestTUIWorktreeAttachCannotRaceGuardedRemoval(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "tui-open-race")
-	runTUITestGit(t, repoPath, "branch", "tui-open-race")
-	runTUITestGit(t, repoPath, "worktree", "add", worktreePath, "tui-open-race")
-	generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	cmdtest.Git(t, repoPath, "branch", "tui-open-race")
+	cmdtest.Git(t, repoPath, "worktree", "add", worktreePath, "tui-open-race")
+	generation, err := cmdtest.OpenWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	home := os.Getenv("KWT_HOME")
 	file, err := os.OpenFile(filepath.Join(home, "config.toml"), os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(t, err)
@@ -4324,14 +4259,14 @@ func TestTUIWorktreeAttachCannotRaceGuardedRemoval(t *testing.T) {
 }
 
 func TestTUIWorktreeAttachUsesBranchObservedInsideLifecycleGuard(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "branch-switch-tui")
-	runTUITestGit(t, repoPath, "branch", "feature/original")
-	runTUITestGit(t, repoPath, "worktree", "add", worktreePath, "feature/original")
-	generation := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	cmdtest.Git(t, repoPath, "branch", "feature/original")
+	cmdtest.Git(t, repoPath, "worktree", "add", worktreePath, "feature/original")
+	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	repositoryInfo, err := worktree.RepositoryInfoFromLocalPath(repoPath)
 	require.NoError(t, err)
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	var ensuredSession string
@@ -4354,7 +4289,7 @@ func TestTUIWorktreeAttachUsesBranchObservedInsideLifecycleGuard(t *testing.T) {
 			return
 		}
 		switched = true
-		runTUITestGit(t, worktreePath, "switch", "-c", "feature/current")
+		cmdtest.Git(t, worktreePath, "switch", "-c", "feature/current")
 	}
 
 	err = backend.attachWorkspace(
@@ -4374,7 +4309,7 @@ func TestTUIWorktreeAttachUsesBranchObservedInsideLifecycleGuard(t *testing.T) {
 }
 
 func TestTUIBackendDirectoryAttachDoesNotAcknowledgeWorktreeReview(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	workspacePath := t.TempDir()
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	reg, err := registry.New()
@@ -4459,7 +4394,7 @@ func TestTUIBackendRefusesProtectedPullRequestWorkspace(t *testing.T) {
 // detached session on the user's default tmux server merely because a unit
 // test needs to prove a workspace-only row clears the selection guard.
 func TestTUIBackendAttachWorkspacePassesWorkspaceRowToRunner(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	workspacePath := t.TempDir()
 	row := dashboard.Row{
 		Workspace: &dashboard.WorkspaceInfo{Name: "notes", Path: workspacePath},
@@ -4496,7 +4431,7 @@ func TestTUIBackendAttachWorkspacePassesWorkspaceRowToRunner(t *testing.T) {
 }
 
 func TestTUIBackendOpenResidentPreparesResidentAttach(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	row := dashboard.Row{
 		Workspace: &dashboard.WorkspaceInfo{Name: "notes", Path: t.TempDir()},
 	}
@@ -4533,11 +4468,11 @@ func TestTUIBackendOpenResidentPreparesResidentAttach(t *testing.T) {
 }
 
 func TestCachedLiveAttachNeverEstablishes(t *testing.T) {
-	isolateCommandTestHome(t)
-	repo := newTUITestRepo(t)
+	cmdtest.IsolateHome(t)
+	repo := cmdtest.NewRepo(t)
 	checkout := filepath.Join(t.TempDir(), "topic")
-	runTUITestGit(t, repo, "worktree", "add", "-b", "topic", checkout)
-	generation := tuiTestWorktreeGeneration(t, repo, checkout)
+	cmdtest.Git(t, repo, "worktree", "add", "-b", "topic", checkout)
+	generation := cmdtest.WorktreeGeneration(t, repo, checkout)
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	endpoint := workspaceRuntime.Endpoint{SessionName: "topic", SocketName: tmux.KWTServerSocketName}
 	backend.resolveLive = func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
@@ -4568,11 +4503,11 @@ func TestTUIBackendRemovalDoesNotBlockInventoryConfiguration(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	repository := newTUITestRepo(t)
+	repository := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "topic")
-	runTUITestGit(t, repository, "branch", "topic")
-	runTUITestGit(t, repository, "worktree", "add", worktreePath, "topic")
-	generation := tuiTestWorktreeGeneration(t, repository, worktreePath)
+	cmdtest.Git(t, repository, "branch", "topic")
+	cmdtest.Git(t, repository, "worktree", "add", worktreePath, "topic")
+	generation := cmdtest.WorktreeGeneration(t, repository, worktreePath)
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, repository)
 	backend.liveEndpoints = func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error) { return nil, nil }
 	entered := make(chan struct{})
@@ -4863,16 +4798,16 @@ func reportsWorktreeRemoved(err error) bool {
 }
 
 func TestCachedLiveAttachRejectsStaleGeneration(t *testing.T) {
-	isolateCommandTestHome(t)
-	repo := newTUITestRepo(t)
+	cmdtest.IsolateHome(t)
+	repo := cmdtest.NewRepo(t)
 	checkout := filepath.Join(t.TempDir(), "topic")
-	runTUITestGit(t, repo, "worktree", "add", "-b", "topic", checkout)
-	generation := tuiTestWorktreeGeneration(t, repo, checkout)
+	cmdtest.Git(t, repo, "worktree", "add", "-b", "topic", checkout)
+	generation := cmdtest.WorktreeGeneration(t, repo, checkout)
 	endpoint := workspaceRuntime.Endpoint{SessionName: "topic", SocketName: tmux.KWTServerSocketName}
 	row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{Path: checkout, Generation: generation}, SessionName: "topic", Endpoint: endpoint}
-	runTUITestGit(t, repo, "worktree", "remove", "--force", checkout)
-	runTUITestGit(t, repo, "worktree", "add", "-b", "replacement", checkout)
-	tuiTestWorktreeGeneration(t, repo, checkout)
+	cmdtest.Git(t, repo, "worktree", "remove", "--force", checkout)
+	cmdtest.Git(t, repo, "worktree", "add", "-b", "replacement", checkout)
+	cmdtest.WorktreeGeneration(t, repo, checkout)
 	_, err := resolveExistingWorkspaceEndpoint(t.Context(), row, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
 		return endpoint, nil
 	})
