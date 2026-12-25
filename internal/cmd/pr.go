@@ -213,9 +213,18 @@ func runPRList(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return writePRError(cmd, err)
 	}
-	prs, err := service.List(cmd.Context(), project, prState)
+	listed, err := service.List(cmd.Context(), project, prState)
 	if err != nil {
 		return writePRError(cmd, err)
+	}
+	prs := make([]pullrequest.PullRequest, 0, len(listed))
+	for _, pr := range listed {
+		if pr.Source.Repository.Identity != "" {
+			prs = append(prs, pr)
+		}
+	}
+	if omitted := len(listed) - len(prs); omitted > 0 {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "kwt pr list: left out %d pull request(s) with no accessible head repository, such as a deleted fork\n", omitted)
 	}
 	return writePRJSON(cmd, struct {
 		PullRequests []pullrequest.PullRequest `json:"pull_requests"`

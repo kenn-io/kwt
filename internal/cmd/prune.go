@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
+	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
 )
 
@@ -31,6 +32,7 @@ var (
 	openPruneExpiredRegistry = func() (pruneExpiredRegistry, error) {
 		return registry.New()
 	}
+	checkPruneProcesses          = lifecycle.CheckWorktreeProcesses
 	validatePruneExpiredWorktree = inspectPruneRemoval
 	removePruneExpiredWorktree   = func(ctx context.Context, g *git.Git, path string, force bool, conditions shared.RemovalConditions,
 		claim func(func() (shared.RemovalResult, error)) (bool, error)) (bool, error) {
@@ -253,7 +255,7 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 					cmd.Context(), candidate.git, entry.Path, pruneForce, candidate.conditions,
 					func(remove func() (shared.RemovalResult, error)) (bool, error) {
 						return reg.RemoveIfMatchAfter(entry.Path, entry, func() error {
-							cleanup, guardErr := lifecycle.PrepareCoreWorkspaceRemoval(cmd.Context(), cfg, entry.Path, entry.Generation)
+							cleanup, guardErr := preparePruneRemoval(cmd.Context(), cfg, entry.Path, entry.Generation)
 							if guardErr != nil {
 								return guardErr
 							}
@@ -415,6 +417,10 @@ func pruneOutcomeForError(path string, branch string, err error) prunepolicy.Out
 			outcome.Reason = prunepolicy.DirtyWorktree
 			outcome.Message = "worktree has uncommitted changes"
 			outcome.Remediation = "Commit or discard the changes, or use --force with --expired."
+		case shared.ReasonInitializedSubmodule:
+			outcome.Reason = prunepolicy.InitializedSubmodule
+			outcome.Message = "worktree has an initialized submodule"
+			outcome.Remediation = "Check the submodule for work to keep, then use --force with --expired or run kwt remove --force."
 		case shared.ReasonLocked:
 			outcome.Reason = prunepolicy.LockedWorktree
 			outcome.Message = "worktree is locked"
@@ -427,8 +433,27 @@ func pruneOutcomeForError(path string, branch string, err error) prunepolicy.Out
 			outcome.Reason = prunepolicy.MainWorktree
 			outcome.Message = "main worktrees are never eligible for policy removal"
 			outcome.Remediation = "Remove the expiration from the main-worktree registry entry."
+		default:
+			outcome.Reason = prunepolicy.Reason(conditionErr.Reason)
+			outcome.Message = conditionErr.Error()
 		}
 		return outcome
+	}
+	var refusal *service.Error
+	if errors.As(err, &refusal) {
+		reason, _ := refusal.Details["reason"].(string)
+		switch prunepolicy.Reason(reason) {
+		case prunepolicy.ProcessLive:
+			outcome.Reason = prunepolicy.ProcessLive
+			outcome.Message = refusal.Message
+			outcome.Remediation = "Stop the listed processes, then retry."
+			return outcome
+		case prunepolicy.ProcessIndeterminate:
+			outcome.Reason = prunepolicy.ProcessIndeterminate
+			outcome.Message = refusal.Message
+			outcome.Remediation = "Stop the listed processes and retry, or run kwt remove --force if they do not use the worktree."
+			return outcome
+		}
 	}
 	if errors.Is(err, shared.ErrWorktreeNotFound) {
 		outcome.Reason = prunepolicy.GenerationChanged
@@ -539,24 +564,35 @@ func renderPruneReport(
 	return err
 }
 
+// inspectPruneRemoval runs the checks of a real removal and then declines it, so
+// a dry run reports the same skips.
 func inspectPruneRemoval(ctx context.Context, g *git.Git, path string, conditions shared.RemovalConditions) error {
 	repo, err := g.WorktreeRepository(ctx, nil)
 	if err != nil {
 		return err
 	}
-	check, err := repo.InspectRemoval(ctx, shared.RemovalRequest{Path: path, Force: !conditions.RequireClean, Conditions: &conditions})
-	if err != nil {
-		return err
-	}
-	if check.Dirty {
-		return &shared.ConditionError{Reason: shared.ReasonDirty, Path: path}
-	}
-	return nil
+	_, err = repo.Remove(ctx, shared.RemovalRequest{Path: path, Force: !conditions.RequireClean, Conditions: &conditions,
+		Claim: func(context.Context, func() error, func() (shared.RemovalResult, error)) (bool, error) {
+			return false, nil
+		}})
+	return err
 }
 
-// checkCoreWorkspaceRemoval previews removal's Core check for a dry run. It
-// runs without the removal lock, so the locked check stays authoritative.
+// preparePruneRemoval refuses to prune a worktree that a Core workspace or a
+// live process uses. Neither --force nor a confirmed prompt skips it: both
+// accept losing files, not the checkout of a running agent.
+func preparePruneRemoval(ctx context.Context, cfg *models.Config, path, generation string) (func() error, error) {
+	cleanup, err := lifecycle.PrepareCoreWorkspaceRemoval(ctx, cfg, path, generation)
+	if err != nil {
+		return nil, err
+	}
+	return cleanup, checkPruneProcesses(ctx, path)
+}
+
+// checkCoreWorkspaceRemoval previews removal's Core and live-process checks for
+// a dry run. It runs without the removal lock, so the locked checks stay
+// authoritative.
 func checkCoreWorkspaceRemoval(ctx context.Context, cfg *models.Config, path, generation string) error {
-	_, err := lifecycle.PrepareCoreWorkspaceRemoval(ctx, cfg, path, generation)
+	_, err := preparePruneRemoval(ctx, cfg, path, generation)
 	return err
 }

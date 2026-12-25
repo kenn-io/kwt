@@ -39,6 +39,12 @@ const (
 	ProtectedSessionLive        Reason = "protected_session_live"
 	ProtectedEndpointIncomplete Reason = "protected_endpoint_inventory_incomplete"
 	RegistrationChanged         Reason = "registration_changed"
+	InitializedSubmodule        Reason = "initialized_submodule"
+	ImportBranchMismatch        Reason = "import_branch_mismatch"
+	NoRemote                    Reason = "no_remote"
+	// The process reasons match the conflict reasons of kwt remove.
+	ProcessLive          Reason = "process_working_directory_live"
+	ProcessIndeterminate Reason = "process_working_directory_indeterminate"
 )
 
 type Outcome struct {
@@ -88,7 +94,7 @@ func (r *Report) Finalize() {
 func (r Report) ExitCode() int {
 	for _, outcome := range r.Outcomes {
 		switch outcome.Reason {
-		case Removed, WouldRemove, WouldRequireConfirmation, ConfirmationDeclined, NoAssociatedPR, PRNotMerged:
+		case Removed, WouldRemove, WouldRequireConfirmation, ConfirmationDeclined, NoAssociatedPR, PRNotMerged, NoRemote:
 			continue
 		default:
 			return 1

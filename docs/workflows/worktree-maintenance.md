@@ -136,6 +136,9 @@ worktree that still contains local files. JSON and unattended runs report
 `confirmation_required` and skip removal. Merged pruning has no `--force`
 flag.
 
+Both policies skip a worktree that a running process, such as an agent, uses as
+its working directory. `--force` and confirming the prompt do not change that.
+
 Bare `kwt prune` exits with a usage error; use `kwt doctor --fix` for
 structural metadata cleanup.
 
