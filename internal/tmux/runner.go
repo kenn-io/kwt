@@ -23,6 +23,7 @@ type sessionEnvironmentReader interface {
 type workspaceTmux interface {
 	sessionEnvironmentReader
 	HasSessionContext(context.Context, string) (bool, error)
+	InspectSessionContext(context.Context, string) (SessionInstance, error)
 	RunCommandContext(ctx context.Context, args ...string) error
 	RunCommandOutputContext(ctx context.Context, args ...string) (string, error)
 	SwitchClient(target string) error
@@ -201,6 +202,21 @@ func (r *WorkspaceRunner) RepairExistingWithGeneration(
 	return r.repairExisting(ctx, session, worktreeDir, generation)
 }
 
+// RepairLive repairs the running session and returns its ID. The caller holds no
+// lock, so the session can end, or another can take its name, at any time. Every
+// check and write uses the ID, which tmux does not give to another session while
+// the server runs.
+func (r *WorkspaceRunner) RepairLive(
+	ctx context.Context,
+	session, worktreeDir, generation string,
+) (string, error) {
+	instance, err := r.tmux.InspectSessionContext(ctx, session)
+	if err != nil {
+		return "", err
+	}
+	return instance.SessionID, r.repairExisting(ctx, instance.SessionID, worktreeDir, generation)
+}
+
 func (r *WorkspaceRunner) repairExisting(
 	ctx context.Context,
 	session, worktreeDir, generation string,
@@ -313,7 +329,7 @@ func (r *WorkspaceRunner) validateExistingWorkspaceIdentity(
 			session,
 		)}
 	}
-	if workspaceIdentity != WorkspacePathIdentity(worktreeDir) {
+	if !matchesWorkspaceIdentity(workspaceIdentity, session, worktreeDir) {
 		return &SessionSafetyError{Reason: fmt.Sprintf(
 			"tmux session %q belongs to a different workspace identity",
 			session,

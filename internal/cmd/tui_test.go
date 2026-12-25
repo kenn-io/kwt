@@ -4862,7 +4862,7 @@ func reportsWorktreeRemoved(err error) bool {
 	return errors.As(err, &removed) && removed.WorktreeRemoved()
 }
 
-func TestCachedLiveAttachRejectsStaleGeneration(t *testing.T) {
+func TestCachedLiveAttachLocksOnlyToRecordOrReject(t *testing.T) {
 	isolateCommandTestHome(t)
 	repo := newTUITestRepo(t)
 	checkout := filepath.Join(t.TempDir(), "topic")
@@ -4870,11 +4870,44 @@ func TestCachedLiveAttachRejectsStaleGeneration(t *testing.T) {
 	generation := tuiTestWorktreeGeneration(t, repo, checkout)
 	endpoint := workspaceRuntime.Endpoint{SessionName: "topic", SocketName: tmux.KWTServerSocketName}
 	row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{Path: checkout, Generation: generation}, SessionName: "topic", Endpoint: endpoint}
+	originalBeforeAcquire := beforeProjectGuardAcquire
+	t.Cleanup(func() { beforeProjectGuardAcquire = originalBeforeAcquire })
+	locked := 0
+	beforeProjectGuardAcquire = func() { locked++ }
+	open := func() error {
+		_, err := resolveExistingWorkspaceEndpoint(t.Context(), row, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
+			return endpoint, nil
+		})
+		return err
+	}
+	require.NoError(t, open())
+	require.Equal(t, 1, locked, "the first open records the checkout")
+	require.NoError(t, open())
+	require.Equal(t, 1, locked, "a recorded checkout opens without the project lock")
+
+	reg, err := registry.New()
+	require.NoError(t, err)
+	entry, ok := reg.Get(checkout)
+	require.True(t, ok)
+	entry.UnreviewedRemoteSource = true
+	require.NoError(t, reg.Register(entry))
+	require.NoError(t, open())
+	require.Equal(t, 2, locked, "a review is recorded under the project lock")
+
+	release, acquired, err := reg.AcquireCreation(checkout)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	require.NoError(t, open())
+	require.Equal(t, 3, locked, "opening waits while this checkout is being removed")
+	require.NoError(t, release())
+	if runtime.GOOS != "windows" { // Windows keeps the lock file, so opening still waits.
+		require.NoError(t, open())
+		require.Equal(t, 3, locked)
+	}
+
+	// The registry still records the old checkout at this path.
 	runTUITestGit(t, repo, "worktree", "remove", "--force", checkout)
-	runTUITestGit(t, repo, "worktree", "add", "-b", "replacement", checkout)
+	runTUITestGit(t, repo, "worktree", "add", checkout, "topic")
 	tuiTestWorktreeGeneration(t, repo, checkout)
-	_, err := resolveExistingWorkspaceEndpoint(t.Context(), row, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
-		return endpoint, nil
-	})
-	require.Error(t, err)
+	require.Error(t, open())
 }

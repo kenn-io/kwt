@@ -61,6 +61,12 @@ type mockWorkspaceTmux struct {
 	sessionUpdateEnv    string
 	globalUpdateEnv     string
 	sessionOptionErr    error
+	sessionID           string
+	userOptionSessions  []string
+}
+
+func (m *mockWorkspaceTmux) InspectSessionContext(context.Context, string) (SessionInstance, error) {
+	return SessionInstance{SessionID: m.sessionID}, nil
 }
 
 func (m *mockWorkspaceTmux) commandPath() (string, error) {
@@ -118,9 +124,10 @@ func (m *mockWorkspaceTmux) sessionOptionContext(
 
 func (m *mockWorkspaceTmux) sessionUserOption(
 	ctx context.Context,
-	_ string,
+	session string,
 	option string,
 ) (string, error) {
+	m.userOptionSessions = append(m.userOptionSessions, session)
 	m.recordQueryContext("session_user_option", ctx)
 	switch option {
 	case workspaceIdentityOption:
@@ -745,6 +752,31 @@ func TestEnsureAndAttachRepairsExistingSessionBootstrapWithoutConstructing(t *te
 	assert.Equal(t, 0, m.outputCalls, "repair issues no pane-capturing commands")
 	assert.Equal(t, "s", m.attachedTo)
 	assert.Empty(t, m.switchedTo)
+}
+
+func TestRepairLiveWritesOnlyToTheValidatedSession(t *testing.T) {
+	m := &mockWorkspaceTmux{
+		hasSession:         true,
+		sessionID:          "$7",
+		sessionWorkspaceID: WorkspacePathIdentity(testWorkspaceDir),
+		sessionGeneration:  resolverTestGeneration,
+	}
+
+	id, err := NewWorkspaceRunner(m, nil).RepairLive(t.Context(), "s", testWorkspaceDir, resolverTestGeneration)
+
+	require.NoError(t, err)
+	assert.Equal(t, "$7", id)
+	for _, session := range m.userOptionSessions {
+		assert.Equal(t, "$7", session, "another session can take the name after the ID was read")
+	}
+	require.NotEmpty(t, m.calls)
+	for _, call := range m.calls {
+		for i, arg := range call {
+			if arg == "-t" {
+				assert.Equal(t, "$7", call[i+1])
+			}
+		}
+	}
 }
 
 func TestEnsureAndAttachStripsConfiguredCredentialCaseVariants(t *testing.T) {

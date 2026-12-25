@@ -491,13 +491,7 @@ func (r *Registry) AcquireCreation(
 			err,
 		)
 	}
-	// Creation makes the path exist while the lock is held, so the lock name
-	// must not depend on the spelling that the volume reports afterward.
-	pathHash := sha256.Sum256([]byte(utils.RecordedPathKey(resolveExistingAncestor(path))))
-	lockPath := filepath.Join(
-		filepath.Dir(r.path),
-		fmt.Sprintf("%s%x%s", creationLockPrefix, pathHash, creationLockSuffix),
-	)
+	lockPath := r.creationLockPath(path)
 	lock, acquired, err := acquireCreationLock(lockPath)
 	if err != nil {
 		return nil, false, fmt.Errorf("lock worktree creation: %w", err)
@@ -506,6 +500,25 @@ func (r *Registry) AcquireCreation(
 		return nil, false, nil
 	}
 	return func() error { return releaseCreationLock(lock, lockPath) }, true, nil
+}
+
+func (r *Registry) creationLockPath(path string) string {
+	// Creation makes the path exist while the lock is held, so the lock name
+	// must not depend on the spelling that the volume reports afterward.
+	pathHash := sha256.Sum256([]byte(utils.RecordedPathKey(resolveExistingAncestor(path))))
+	return filepath.Join(
+		filepath.Dir(r.path),
+		fmt.Sprintf("%s%x%s", creationLockPrefix, pathHash, creationLockSuffix),
+	)
+}
+
+// MayBeLocked reports whether a creation or removal may own path. Unlike
+// CreationActive it only looks for the lock file, because a removal tries the
+// lock once and would fail if this check held it. A file that a crash left
+// behind, or that Windows keeps, also counts.
+func (r *Registry) MayBeLocked(path string) bool {
+	_, err := os.Lstat(r.creationLockPath(path))
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 func acquireCreationLock(lockPath string) (*flock.Flock, bool, error) {

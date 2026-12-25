@@ -16,6 +16,7 @@ type workspaceSessionEnsurer interface {
 	EnsureWithGeneration(context.Context, string, string, string, models.Layout) error
 	RepairExisting(context.Context, string, string, models.Layout) error
 	RepairExistingWithGeneration(context.Context, string, string, string, models.Layout) error
+	RepairLive(context.Context, string, string, string) (string, error)
 }
 
 type workspaceAttachCommand interface {
@@ -267,6 +268,33 @@ func (s *WorkspaceSessions) establishExpected(
 		return resolved.Endpoint, nil
 	}
 	return SessionEndpoint{}, errWorkspaceSessionAbsent
+}
+
+// RepairLive repairs the workspace's verified live session without a lock.
+// Unlike Establish it never creates one. The returned endpoint names the session
+// by its ID, so attaching cannot reach a session that took the name meanwhile.
+func (s *WorkspaceSessions) RepairLive(
+	ctx context.Context,
+	request WorkspaceEndpointRequest,
+) (SessionEndpoint, error) {
+	resolved, err := s.resolveSession(ctx, request)
+	if err != nil {
+		return SessionEndpoint{}, err
+	}
+	if !resolved.Live {
+		return SessionEndpoint{}, errWorkspaceSessionAbsent
+	}
+	workspace, err := s.workspaceForEndpoint(resolved.Endpoint)
+	if err != nil {
+		return SessionEndpoint{}, err
+	}
+	id, err := workspace.RepairLive(
+		ctx, resolved.Endpoint.SessionName, request.WorkspacePath, request.WorkspaceGeneration,
+	)
+	if err != nil {
+		return SessionEndpoint{}, err
+	}
+	return SessionEndpoint{SessionName: id, SocketName: resolved.Endpoint.SocketName}, nil
 }
 
 func (s *WorkspaceSessions) Attach(
