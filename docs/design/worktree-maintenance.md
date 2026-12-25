@@ -125,6 +125,15 @@ worktree links to its own record. A record keeps its name when the repository
 moves, so doctor compares names to check a link into the old location. Neither
 `--fix` nor the advice relinks a folder whose link names a different record.
 
+A `.git` that exists but names nothing, or names a missing folder that matches no
+record, does not prove that the folder is still the worktree: the folder can be
+reused, or two repositories can record it. The user decides. Doctor names
+`git worktree repair` only when no other worktree of the repository would change.
+Otherwise it gives the `gitdir:` line for this one file, because two such findings
+that each waited for the other could never be resolved. Any finding that rules out
+Git's repair makes the repository's other broken links manual too. A path that
+is not printable is shown escaped, without a command to paste.
+
 A linked worktree whose administrative record is confirmed gone is reported as
 `project_unreachable`, with the repository location its `.git` file names. When
 doctor runs inside a repository that still records that worktree, the repository

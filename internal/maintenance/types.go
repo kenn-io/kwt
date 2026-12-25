@@ -63,6 +63,9 @@ const (
 )
 
 type Finding struct {
+	// Commands lists the parts of Remediation that the user copies, in order. A
+	// command whose only arguments are flags does not need to be listed.
+	Commands            []string                      `json:"-"`
 	Code                FindingCode                   `json:"code"`
 	Severity            Severity                      `json:"severity"`
 	Path                string                        `json:"path,omitempty"`
@@ -110,5 +113,7 @@ type RepositorySnapshot struct {
 	RepositoryIdentity       string
 	LiveRepositoryIdentities map[string]string
 	Worktrees                []shared.Entry
-	CreatingWorktree         string
+	// Incomplete means that a worktree has a .git that names nothing.
+	Incomplete       bool
+	CreatingWorktree string
 }

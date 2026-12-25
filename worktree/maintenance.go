@@ -31,7 +31,7 @@ func (s *Scope) Maintain(ctx context.Context, req MaintenanceRequest) (Inventory
 	if err := s.rejectCreation(); err != nil {
 		return Inventory{}, err
 	}
-	current, err := s.Inspect(ctx)
+	current, err := s.inspectForMaintenance(ctx)
 	if err != nil {
 		return current, err
 	}
@@ -54,7 +54,7 @@ func (s *Scope) Maintain(ctx context.Context, req MaintenanceRequest) (Inventory
 		if _, err := s.repo.run(ctx, s.repo.path, "worktree", "repair"); err != nil {
 			return current, fmt.Errorf("repair worktree backlinks: %w", err)
 		}
-		current, err = s.Inspect(ctx)
+		current, err = s.inspectForMaintenance(ctx)
 		if err != nil {
 			return current, err
 		}
@@ -74,7 +74,17 @@ func (s *Scope) Maintain(ctx context.Context, req MaintenanceRequest) (Inventory
 			}
 		}
 	}
-	return s.Inspect(ctx)
+	return s.inspectForMaintenance(ctx)
+}
+
+// inspectForMaintenance accepts a worktree with an unusable .git, so that it does
+// not stop the pruning of others. validateRepairScope refuses to repair it.
+func (s *Scope) inspectForMaintenance(ctx context.Context) (Inventory, error) {
+	inventory, err := s.Inspect(ctx)
+	if IsIncompleteInventory(err) {
+		err = nil
+	}
+	return inventory, err
 }
 
 func rejectUnreadableForMaintenance(current []Entry, op string) error {

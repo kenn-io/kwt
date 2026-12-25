@@ -1766,6 +1766,17 @@ record, when:
 - another folder still uses its Git record because you moved the worktree. Doctor
   names the `git worktree repair` command. Do not delete the moved folder.
 
+A worktree with an unusable `.git` gets a finding of its own, and doctor goes on
+with the others. `--fix` writes a missing `.git` file again when Git still
+records the worktree at that path. The finding is for review when `.git` is empty,
+malformed, a link to a file, or not a file, because the folder can have another
+use now. It is also for review when `.git` names a folder that does not exist and
+that matches no Git record of this repository. Doctor then names
+`git worktree repair`, or the line to put in the `.git` file when the command
+would also change another worktree. Until you decide, `--fix` repairs no links in
+that repository. A malformed `.git` in the worktree base directory itself still
+stops doctor.
+
 If you moved a repository that has linked worktrees, run `kwt doctor` in its new
 location. Doctor prints the `kwt projects recover <old> --to <new>` command to run
 before `kwt doctor --fix`. When the repository was deleted, doctor names the

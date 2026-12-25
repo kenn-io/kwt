@@ -174,7 +174,7 @@ func (s *Scope) PruneRegistration(ctx context.Context, path string) (bool, error
 // hold it. Under the lock only this path is probed again.
 func (r *Repository) PruneReplaced(ctx context.Context, reviewed Entry, guard func(prune func() error) error) error {
 	inventory, admin, err := r.inspect(ctx)
-	if err != nil {
+	if err != nil && !IsIncompleteInventory(err) {
 		return err
 	}
 	if !slices.ContainsFunc(inventory.Entries, func(entry Entry) bool {

@@ -3,8 +3,13 @@ package maintenance
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/utils"
@@ -22,7 +27,7 @@ func (i *Inspector) unavailableAdvice(path string) string {
 	}
 	return fmt.Sprintf(
 		"If the worktree is on a disconnected drive, reconnect the drive. If it is gone for good, create the folder %s, then run kwt doctor --fix.",
-		utils.QuoteShellPath(parent),
+		quotePath(parent),
 	)
 }
 
@@ -41,15 +46,18 @@ func (i *Inspector) missingWorktreeFinding(
 	switch {
 	case movedTo != "":
 		finding.Message = fmt.Sprintf("the worktree folder is now at %s, but Git still records the old path", movedTo)
-		finding.Remediation = fmt.Sprintf("Keep the folder. Run %s, then rerun kwt doctor.",
-			gitCommand(report.Root, "worktree repair", movedTo))
-		if other := relinkedByRepair(report.Worktrees); other != "" {
-			finding.Remediation = fmt.Sprintf("Keep the folder. Resolve the finding for %s first, then rerun kwt doctor.", filepath.FromSlash(other))
+		command, commands := gitCommand(report.Root, "worktree repair", movedTo)
+		finding.Commands = commands
+		finding.Remediation = fmt.Sprintf("Keep the folder. Run %s, then rerun kwt doctor.", command)
+		if other := relinkedByRepair(report.Worktrees, ""); other != "" {
+			finding.Commands = nil
+			finding.Remediation = fmt.Sprintf("Keep the folder. Resolve the finding for %s first, then rerun kwt doctor.", plainPath(filepath.FromSlash(other)))
 		}
 	case inspection.Locked:
 		finding.Message = strings.TrimSuffix("the worktree folder is missing, and Git has the worktree locked: "+inspection.LockedReason, ": ")
-		finding.Remediation = fmt.Sprintf("If the worktree is gone for good, run %s, then run kwt doctor --fix.",
-			gitCommand(report.Root, "worktree unlock", inspection.Path))
+		command, commands := gitCommand(report.Root, "worktree unlock", inspection.Path)
+		finding.Commands = commands
+		finding.Remediation = fmt.Sprintf("If the worktree is gone for good, run %s, then run kwt doctor --fix.", command)
 	case unavailable != "":
 		finding.Message = "the worktree is unavailable because its parent folder is missing too"
 		finding.Remediation = unavailable
@@ -60,11 +68,13 @@ func (i *Inspector) missingWorktreeFinding(
 		switch {
 		case err != nil:
 			finding.Message = fmt.Sprintf("the worktree folder is missing, and its Git record could not be checked for unsaved work: %v", err)
-			finding.Remediation = fmt.Sprintf("Check that %s is a usable checkout, then rerun kwt doctor.", utils.QuoteShellPath(filepath.FromSlash(report.Root)))
+			finding.Remediation = fmt.Sprintf("Check that %s is a usable checkout, then rerun kwt doctor.", quotePath(filepath.FromSlash(report.Root)))
 		case unsaved != "":
 			finding.Message = fmt.Sprintf("the worktree folder is missing, but its Git record holds %s that no branch has", unsaved)
+			command, commands := gitCommand(report.Root, "worktree remove", inspection.Path)
+			finding.Commands = commands
 			finding.Remediation = fmt.Sprintf("If you still have the folder, move it to %s, then rerun kwt doctor. If you do not need this work, run %s.",
-				utils.QuoteShellPath(filepath.FromSlash(inspection.Path)), gitCommand(report.Root, "worktree remove", inspection.Path))
+				quotePath(filepath.FromSlash(inspection.Path)), command)
 		default:
 			finding.Fixable = true
 		}
@@ -93,17 +103,69 @@ func isLinked(entry shared.Entry) bool {
 	return !entry.IsMain || (entry.GitDir != "" && pathKey(entry.GitDir) != pathKey(entry.CommonDir))
 }
 
-// relinkedByRepair names a live worktree whose .git file does not name its own
-// record. Git's repair rewrites every such link, even when given another path,
-// which detaches a misplaced folder from its branch and staged changes.
-func relinkedByRepair(entries []shared.Entry) string {
+// relinkedByRepair names a worktree other than the one at except whose .git does
+// not name its own record. Git's repair rewrites every such link, even when given
+// another path, which detaches a misplaced folder from its branch and staged
+// changes.
+func relinkedByRepair(entries []shared.Entry, except string) string {
 	for _, entry := range entries {
-		if isLinked(entry) && entry.Exists && entry.DotGitTarget != "" &&
-			pathKey(entry.DotGitTarget) != pathKey(entry.GitDir) {
+		if !isLinked(entry) || except != "" && pathKey(entry.Path) == pathKey(except) {
+			continue
+		}
+		if entry.Unreadable || entry.Exists &&
+			(entry.DotGitTarget == "" || pathKey(entry.DotGitTarget) != pathKey(entry.GitDir)) {
 			return entry.Path
 		}
 	}
 	return ""
+}
+
+// unusableLink reports whether a recorded worktree has a .git that names nothing,
+// such as an empty file. Unlike a .git that is absent, it can mean that the folder
+// now has another use.
+func (i *Inspector) unusableLink(entry shared.Entry) bool {
+	if !isLinked(entry) || !entry.Exists || entry.DotGitTarget != "" {
+		return false
+	}
+	exists, err := i.PathExists(filepath.Join(filepath.FromSlash(entry.Path), ".git"))
+	return err != nil || exists
+}
+
+// relinkAdvice returns the step that connects a folder to its record again when
+// only the user can tell whether it still belongs there, and the part to copy. It
+// names Git's repair only when no other worktree of the repository would change.
+func relinkAdvice(root string, entries []shared.Entry, entry shared.Entry) (string, []string) {
+	var step string
+	var commands []string
+	info, err := os.Lstat(filepath.Join(filepath.FromSlash(entry.Path), ".git"))
+	switch {
+	case err == nil && info.Mode().IsRegular() && relinkedByRepair(entries, entry.Path) == "":
+		// Naming the path too makes Git exit with an error after the repair.
+		step, commands = gitCommand(root, "worktree repair")
+		step = "run " + step
+	case printable(entry.GitDir):
+		line := "gitdir: " + entry.GitDir
+		step, commands = "replace .git with a file that contains "+line, []string{line}
+	default:
+		step = "replace .git with a file that names the record " + quotePath(entry.GitDir)
+	}
+	return fmt.Sprintf("If this folder holds the worktree's files, %s, then rerun kwt doctor. If it holds anything else, move it to an unused path.", step), commands
+}
+
+// linksNowhere reports whether the .git file at a recorded path names a folder
+// that does not exist, and no worktree of this repository has a record of that
+// name. A moved repository can still own the folder, so only the user can tell
+// whether relinking it is right.
+func (i *Inspector) linksNowhere(entries []shared.Entry, entry shared.Entry) bool {
+	if !belongsElsewhere(entry) {
+		return false
+	}
+	if exists, err := i.PathExists(entry.DotGitTarget); err != nil || exists {
+		return false
+	}
+	return !slices.ContainsFunc(entries, func(owner shared.Entry) bool {
+		return isLinked(owner) && filepath.Base(owner.GitDir) == filepath.Base(entry.DotGitTarget)
+	})
 }
 
 // belongsElsewhere reports whether the folder at a recorded path links to a
@@ -128,17 +190,33 @@ func (i *Inspector) moveBackAdvice(entries []shared.Entry) string {
 		if !isLinked(entry) || !entry.Exists || entry.DotGitTarget == "" || names(entry.GitDir) {
 			continue
 		}
-		folder := utils.QuoteShellPath(filepath.FromSlash(entry.Path))
+		folder := quotePath(filepath.FromSlash(entry.Path))
 		for _, owner := range entries {
 			if isLinked(owner) && names(owner.GitDir) {
 				return fmt.Sprintf("Keep the folder %s. It belongs to a different worktree. When nothing else is at %s, move it back there, then rerun kwt doctor.",
-					folder, utils.QuoteShellPath(filepath.FromSlash(owner.Path)))
+					folder, quotePath(filepath.FromSlash(owner.Path)))
 			}
 		}
 		return fmt.Sprintf("Keep the folder %s. Its .git file names %s, which is not this repository's record for that path. Check which repository it belongs to and move it to an unused path, then rerun kwt doctor.",
 			folder, entry.DotGitTarget)
 	}
 	return ""
+}
+
+// unusableLinkAdvice names a folder to check before Git's repair relinks a moved
+// repository, because the repair would also claim that folder.
+func (i *Inspector) unusableLinkAdvice(root string, entries []shared.Entry) (string, []string) {
+	for _, entry := range entries {
+		folder := quotePath(filepath.FromSlash(entry.Path))
+		if isLinked(entry) && entry.Unreadable {
+			return fmt.Sprintf("Restore filesystem access to %s, then rerun kwt doctor.", folder), nil
+		}
+		if i.unusableLink(entry) {
+			advice, commands := relinkAdvice(root, entries, entry)
+			return fmt.Sprintf("First check the folder %s. Its .git is not a file that names a repository. %s", folder, advice), commands
+		}
+	}
+	return "", nil
 }
 
 // linksToRecord reports whether target is the administrative directory of a
@@ -179,7 +257,7 @@ func (i *Inspector) orphanedWorktree(path, target string) (orphanedWorktree, boo
 }
 
 // classifyOrphanedWorktrees reports folders whose repository moved or was
-// deleted. It returns the advice for each missing project that still has such
+// deleted. It returns the finding for each missing project that still has such
 // worktrees, keyed by project path. Reported paths join resolved, so the
 // registry does not report the same folder again.
 func (i *Inspector) classifyOrphanedWorktrees(
@@ -188,8 +266,8 @@ func (i *Inspector) classifyOrphanedWorktrees(
 	orphans []orphanedWorktree,
 	missingProjects []config.ProjectRegistration,
 	resolved map[string]string,
-) (map[string]string, error) {
-	advice := make(map[string]string)
+) (map[string]Finding, error) {
+	advice := make(map[string]Finding)
 	var current RepositorySnapshot
 	if len(orphans) != 0 && i.CurrentPath != "" {
 		// Any other error means doctor was not started inside a usable repository.
@@ -216,7 +294,7 @@ func (i *Inspector) classifyOrphanedWorktrees(
 			message = fmt.Sprintf("the repository at %s has no record of this worktree", orphan.commonDir)
 		}
 		project := orphanProject(orphan, missingProjects)
-		recovery := recoverCommand(project, current.RepositoryIdentity, newRoot)
+		recovery, commands := recoverCommand(project, current.RepositoryIdentity, newRoot)
 		var remediation string
 		if newRoot == "" && recovery == "" {
 			// Only the moved repository can show that a repair is safe.
@@ -225,11 +303,14 @@ func (i *Inspector) classifyOrphanedWorktrees(
 		switch {
 		case newRoot != "":
 			message = fmt.Sprintf("the repository this worktree belongs to moved from %s to %s", orphan.commonDir, newRoot)
-			if recovery == "" {
-				recovery = gitCommand(newRoot, "worktree repair")
+			blocked, copied := i.moveBackAdvice(current.Worktrees), []string(nil)
+			if blocked == "" && recovery == "" {
+				recovery, commands = gitCommand(newRoot, "worktree repair")
+				blocked, copied = i.unusableLinkAdvice(newRoot, current.Worktrees)
 			}
-			remediation = i.moveBackAdvice(current.Worktrees)
-			if remediation == "" {
+			if blocked != "" {
+				remediation, commands = blocked, copied
+			} else {
 				remediation = fmt.Sprintf("Run %s, then run kwt doctor --fix.", recovery)
 			}
 		case orphan.repositoryExists:
@@ -239,14 +320,15 @@ func (i *Inspector) classifyOrphanedWorktrees(
 		}
 		report := reportForKey(reports, "unreachable:"+pathKey(orphan.path))
 		report.Root = orphan.path
-		addFinding(report, Finding{
+		finding := Finding{
 			Code: ProjectUnreachable, Severity: SeverityError, Path: orphan.path,
-			Message: message, Remediation: remediation,
+			Message: message, Remediation: remediation, Commands: commands,
 			Evidence: map[string]string{"repository_common_dir": orphan.commonDir},
-		})
+		}
+		addFinding(report, finding)
 		resolved[pathKey(orphan.path)] = message
 		if project != nil {
-			advice[pathKey(project.Effective.Path)] = remediation
+			advice[pathKey(project.Effective.Path)] = finding
 		}
 	}
 	return advice, nil
@@ -275,32 +357,76 @@ func orphanProject(
 	return nil
 }
 
-// recoverCommand returns the kwt projects recover step for a missing project, or
-// "" when that command would refuse it: recovery matches repositories by a
+// recoverCommand returns the kwt projects recover step for a missing project and
+// the part to copy, or "" when that command would refuse it: recovery matches repositories by a
 // network identity, which newRoot must share when it is known.
-func recoverCommand(project *config.ProjectRegistration, identity, newRoot string) string {
+func recoverCommand(project *config.ProjectRegistration, identity, newRoot string) (string, []string) {
 	if project == nil {
-		return ""
+		return "", nil
 	}
 	expected, ok := repairableProjectIdentity(project.Persisted.Repository)
 	if !ok {
-		return ""
-	}
-	destination := "<new path>"
-	if newRoot != "" {
-		if !repositoryIdentityMatchesAny(expected, identity) {
-			return ""
-		}
-		destination = utils.QuoteShellPath(filepath.FromSlash(newRoot))
+		return "", nil
 	}
 	// Recovery looks up the registered path exactly as it is stored.
-	return fmt.Sprintf("kwt projects recover %s --to %s", utils.QuoteShellPath(project.Persisted.Path), destination)
+	if newRoot == "" {
+		return pathCommand("kwt projects recover", " %s --to <new-path>", project.Persisted.Path)
+	}
+	if !repositoryIdentityMatchesAny(expected, identity) {
+		return "", nil
+	}
+	return pathCommand("kwt projects recover", " %s --to %s", project.Persisted.Path, filepath.FromSlash(newRoot))
 }
 
-func gitCommand(root, command string, paths ...string) string {
-	parts := []string{"git -C", utils.QuoteShellPath(filepath.FromSlash(root)), command}
+func gitCommand(root, command string, paths ...string) (string, []string) {
+	all := []string{filepath.FromSlash(root)}
 	for _, path := range paths {
-		parts = append(parts, utils.QuoteShellPath(filepath.FromSlash(path)))
+		all = append(all, filepath.FromSlash(path))
 	}
-	return strings.Join(parts, " ")
+	text, commands := pathCommand("git", " -C %s "+command+strings.Repeat(" %s", len(paths)), all...)
+	if commands == nil {
+		text = "git " + command + " in " + quotePath(all[0])
+		for _, path := range all[1:] {
+			text += " for " + quotePath(path)
+		}
+	}
+	return text, commands
+}
+
+// pathCommand returns the command that name and arguments form for paths, and the
+// same command as the part to copy. A path that a terminal does not show as it is
+// must not be pasted, so the text then only names the command and escapes the path.
+func pathCommand(name, arguments string, paths ...string) (string, []string) {
+	quoted := make([]any, len(paths))
+	var shown []string
+	safe := true
+	for index, path := range paths {
+		quoted[index] = quotePath(path)
+		shown = append(shown, quotePath(path))
+		safe = safe && printable(path)
+	}
+	if !safe {
+		return name + " with " + strings.Join(shown, " and "), nil
+	}
+	command := name + fmt.Sprintf(arguments, quoted...)
+	return command, []string{command}
+}
+
+// plainPath is quotePath for a path in a sentence, where it needs no quotes.
+func plainPath(path string) string {
+	if printable(path) {
+		return path
+	}
+	return strconv.Quote(path)
+}
+
+func quotePath(path string) string {
+	if printable(path) {
+		return utils.QuoteShellPath(path)
+	}
+	return strconv.Quote(path)
+}
+
+func printable(path string) bool {
+	return utf8.ValidString(path) && !strings.ContainsFunc(path, func(r rune) bool { return !unicode.IsPrint(r) })
 }
