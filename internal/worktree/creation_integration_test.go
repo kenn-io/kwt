@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1416,4 +1417,53 @@ func TestManagerListContextStopsWhenCanceled(t *testing.T) {
 	cancel()
 	_, err = manager.ListContext(canceled)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestFailedNewBranchCreationDeletesOnlyItsOwnUnchangedBranch(t *testing.T) {
+	interrupted := errors.New("interrupted")
+	tests := []struct {
+		name       string
+		gitFails   bool
+		before     func(t *testing.T, repo string)
+		after      func(t *testing.T, repo string)
+		wantBranch bool
+	}{
+		{name: "git add fails", gitFails: true},
+		{name: "interrupted after the checkout"},
+		{name: "branch existed", wantBranch: true, before: func(t *testing.T, repo string) {
+			gitOutput(t, repo, "branch", "topic")
+		}},
+		{name: "branch changed", gitFails: true, wantBranch: true, after: func(t *testing.T, repo string) {
+			commit := gitOutput(t, repo, "commit-tree", "-m", "new work", "-p", "HEAD", "HEAD^{tree}")
+			gitOutput(t, repo, "update-ref", "refs/heads/topic", commit)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := NewTestRepository(t)
+			path := filepath.Join(t.TempDir(), "topic")
+			if tt.gitFails {
+				// Git creates the branch before it finds that it cannot register a worktree.
+				require.NoError(t, os.WriteFile(filepath.Join(repo.Path, ".git", "worktrees"), nil, 0o600))
+			}
+			if tt.before != nil {
+				tt.before(t, repo.Path)
+			}
+
+			err := createForTest(t, git.New(repo.Path), CreateOptions{
+				Branch: "topic", Path: path, NewBranch: true,
+				GitStep: func(ctx context.Context, step func(context.Context) error) error {
+					err := step(ctx)
+					if tt.after != nil {
+						tt.after(t, repo.Path)
+					}
+					return errors.Join(interrupted, err)
+				},
+			})
+
+			require.ErrorIs(t, err, interrupted)
+			assert.NoDirExists(t, path)
+			assert.Equal(t, tt.wantBranch, gitOutput(t, repo.Path, "branch", "--list", "topic") != "")
+		})
+	}
 }

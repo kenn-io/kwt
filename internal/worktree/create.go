@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	managed "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -25,6 +27,9 @@ type CreateOptions struct {
 	Takes                                   []string
 	baseRef                                 string
 	NewBranch, RequireGeneration, SkipSetup bool
+	// GitStep, if set, runs the Git part of creating a new branch and may cancel
+	// its context. Setup and the cleanup after a failure run outside it.
+	GitStep func(ctx context.Context, step func(context.Context) error) error
 	// Notice receives progress and warnings about the default-branch fetch. Nil
 	// keeps it silent for callers that own the terminal, such as the dashboard.
 	Notice func(message string)
@@ -63,7 +68,6 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 
 func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts CreateOptions) (result shared.CreateResult, err error) {
 	isolated := opts.Source != "" || !opts.NewBranch
-	var fetched string
 	var config []gitcmd.Config
 	// This is command-scoped, matching the old explicit --track behavior even
 	// when the user's default disables automatic remote tracking.
@@ -77,6 +81,7 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 	}
 	if !isolated {
 		execution.Runner.Env = append(slices.Clip(execution.Runner.Env), git.CreatingWorktreeEnv+"=1")
+		execution.RunGit = git.StopCreationGently
 	}
 	repo, err := git.OpenWorktrees(ctx, execution)
 	if err != nil {
@@ -84,36 +89,19 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 	}
 	req := shared.CreateRequest{Git: managed.CreateWorktreeOptions{Path: opts.Path, Branch: opts.Branch, Mode: managed.CheckoutNewBranch}, Identity: shared.IdentityPolicy{FileName: "kwt-generation", Generate: true}}
 	if !isolated {
-		req.Git.BaseRef = opts.baseRef
-		if req.Git.BaseRef == "" {
-			// An occupied name fails here, before the fetch can wait on a remote.
-			available, err := repo.BranchNameAvailable(ctx, opts.Branch)
-			if err != nil {
-				return result, err
-			}
-			if !available {
-				return result, fmt.Errorf("%w or conflicts with an existing branch: %s", managed.ErrBranchAlreadyExists, opts.Branch)
-			}
-			notice := opts.Notice
-			if notice == nil {
-				notice = func(string) {}
-			}
-			req.Git.BaseRef, fetched, err = defaultWorktreeBase(ctx, repo, execution, notice)
-			if err != nil {
-				return result, err
-			}
+		create := func(ctx context.Context) error {
+			result, err = createNewBranch(ctx, repo, execution, opts, &req)
+			return err
 		}
-		req.Serialization = shared.CreateHookReentrant
-		result, err = repo.Create(ctx, req)
-		if errors.Is(err, shared.ErrIdentityUnavailable) && !opts.RequireGeneration && ctx.Err() == nil {
-			err = nil
+		if opts.GitStep == nil {
+			err = create(ctx)
+		} else {
+			err = opts.GitStep(ctx, create)
 		}
-		if err == nil && fetched != "" {
-			// Removal can then delete an unused branch even when the local default
-			// branch is behind. Without the record, Git's merge check decides.
-			_, _ = execution.Runner.Output(ctx, execution.Path, "config", "--local", git.StartCommitKey(opts.Branch), fetched)
+		if err != nil {
+			return undoNewBranch(ctx, repo, req.Git.BaseRef, result, err)
 		}
-		return result, err
+		return result, nil
 	}
 	req.Git.Checkout = managed.CheckoutIsolated
 	req.Git.Mode = managed.CheckoutExistingBranch
@@ -143,6 +131,76 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 		return createErr
 	})
 	return result, explainIsolatedCheckout(ctx, execution, "kwt add for an existing or remote branch", err)
+}
+
+// createNewBranch fills in req's base and creates the branch with its worktree.
+func createNewBranch(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions, opts CreateOptions, req *shared.CreateRequest) (result shared.CreateResult, err error) {
+	var fetched string
+	req.Git.BaseRef = opts.baseRef
+	if req.Git.BaseRef == "" {
+		// An occupied name fails here, before the fetch can wait on a remote.
+		available, err := repo.BranchNameAvailable(ctx, opts.Branch)
+		if err != nil {
+			return result, err
+		}
+		if !available {
+			return result, fmt.Errorf("%w or conflicts with an existing branch: %s", managed.ErrBranchAlreadyExists, opts.Branch)
+		}
+		notice := opts.Notice
+		if notice == nil {
+			notice = func(string) {}
+		}
+		req.Git.BaseRef, fetched, err = defaultWorktreeBase(ctx, repo, execution, notice)
+		if err != nil {
+			return result, err
+		}
+	}
+	req.Serialization = shared.CreateHookReentrant
+	result, err = repo.Create(ctx, *req)
+	if errors.Is(err, shared.ErrIdentityUnavailable) && !opts.RequireGeneration && ctx.Err() == nil {
+		err = nil
+	}
+	if err == nil && fetched != "" {
+		// Removal can then delete an unused branch even when the local default
+		// branch is behind. Without the record, Git's merge check decides.
+		_, _ = execution.Runner.Output(ctx, execution.Path, "config", "--local", git.StartCommitKey(opts.Branch), fetched)
+	}
+	return result, err
+}
+
+// undoNewBranch removes what a failed creation left, so that the same command
+// can run again. When "git worktree add" itself fails, Kit cannot prove a
+// rollback, but its result still says that the branch appeared during this
+// call. If Git left no folder, that branch is deleted while it is unchanged.
+func undoNewBranch(ctx context.Context, repo *shared.Repository, base string, result shared.CreateResult, createErr error) (shared.CreateResult, error) {
+	if result.OwnedBranch == "" || errors.Is(createErr, managed.ErrBranchAlreadyExists) {
+		return result, createErr
+	}
+	// The cleanup must also run after Ctrl-C.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, err := result.Rollback(cleanupCtx, managed.RollbackFreshOwned)
+	// Older Git versions report a branch that another process just created as an
+	// existing destination.
+	if result.Path == "" && !errors.Is(createErr, managed.ErrWorktreeDestinationExists) {
+		err = repo.WithLock(cleanupCtx, func(scope *shared.Scope) error {
+			_, err := scope.RemoveBranch(cleanupCtx, managed.BranchRemoval{Name: result.OwnedBranch, ExpectedOID: base, Force: true})
+			return err
+		})
+	}
+	if err == nil {
+		return shared.CreateResult{}, createErr
+	}
+	branch := utils.QuoteShellPath(result.OwnedBranch)
+	if _, statErr := os.Lstat(result.Path); result.Path == "" || errors.Is(statErr, os.ErrNotExist) {
+		return result, fmt.Errorf("%w\nBranch %s remains. To use it, run: kwt add %s", createErr, result.OwnedBranch, branch)
+	}
+	if worktree, err := repo.ObserveWorktree(cleanupCtx, result.Path); err == nil && worktree.Live {
+		return result, fmt.Errorf("%w\nBranch %s and its worktree %s remain. To delete the worktree, run: kwt remove %s",
+			createErr, result.OwnedBranch, result.Path, utils.QuoteShellPath(result.Path))
+	}
+	return result, fmt.Errorf("%w\nBranch %s and the folder %s remain. Check the folder and delete it, then run: kwt add %s",
+		createErr, result.OwnedBranch, result.Path, branch)
 }
 
 // explainIsolatedCheckout names the command that needs a newer Git and says

@@ -506,8 +506,11 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 		}
 		shell := shellCommand(ctx, dir, protectedNames)
 		shell.Env = updateEnvVar(shell.Env, "PWD", dir)
-		// Run the shell regardless of the original command's exit status
-		_ = shell.Run()
+		// Run the shell regardless of the original command's exit status. The
+		// shell's own exit status does not count, but failing to start does.
+		if shellErr := shell.Run(); shell.Process == nil {
+			return errors.Join(err, fmt.Errorf("cannot open a shell: %w", shellErr))
+		}
 	}
 	return err
 }

@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
@@ -133,12 +135,17 @@ func (ctx *CommandContext) GetWorktrees(forceGlobal bool) ([]*models.Worktree, e
 }
 
 // WithGlobalLocalSupport handles commands that support both global and local modes.
+// Outside a repository it uses the global mode.
 func (ctx *CommandContext) WithGlobalLocalSupport(
+	commandContext context.Context,
 	forceGlobal bool,
 	localFn func(*CommandContext) error,
 	globalFn func(*CommandContext) error,
 ) error {
 	if forceGlobal || !ctx.IsGitRepo {
+		return globalFn(ctx)
+	}
+	if cwd, err := os.Getwd(); err != nil || outsideRepository(commandContext, ctx.Git, cwd) {
 		return globalFn(ctx)
 	}
 	return localFn(ctx)

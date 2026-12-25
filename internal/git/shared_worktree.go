@@ -1,11 +1,16 @@
 package git
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	"go.kenn.io/kwt/internal/credentials"
@@ -69,6 +74,45 @@ func (g *Git) WorktreeExecution(protectedNames []string, config []gitcmd.Config)
 		DisableSafeDirectoryForward: true,
 	}
 	return shared.RepositoryOptions{Path: path, Runner: runner}, nil
+}
+
+// creationStopDelay bounds how long Git may take to delete a canceled checkout.
+const creationStopDelay = 5 * time.Second
+
+// StopCreationGently runs Git for a worktree creation. When the caller cancels
+// "git worktree add", Git gets SIGTERM and deletes its unfinished checkout;
+// killing it at once would leave the files and a locked registration behind.
+// Windows has no SIGTERM, but there Ctrl-C reaches Git through the console.
+func StopCreationGently(ctx context.Context, runner gitcmd.Runner, dir string, args ...string) ([]byte, error) {
+	if len(args) < 2 || args[0] != "worktree" || args[1] != "add" {
+		stdout, stderr, err := runner.Run(ctx, dir, nil, args...)
+		if err != nil {
+			return append(stdout, stderr...), err
+		}
+		return stdout, nil
+	}
+	killCtx, kill := context.WithCancel(context.WithoutCancel(ctx))
+	defer kill()
+	cmd := runner.Command(killCtx, dir, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Start()
+	if err == nil {
+		stop := context.AfterFunc(ctx, func() {
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			time.AfterFunc(creationStopDelay, kill)
+		})
+		err = cmd.Wait()
+		stop()
+		if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState.Success() {
+			// A program that a hook left running still holds the output pipe.
+			err = nil
+		}
+	}
+	if err != nil {
+		return append(stdout.Bytes(), stderr.Bytes()...), &gitcmd.GitError{Dir: dir, Args: args, Stderr: strings.TrimSpace(stderr.String()), Err: err}
+	}
+	return stdout.Bytes(), nil
 }
 
 // WorktreeRepository opens shared lifecycle operations with this application's
