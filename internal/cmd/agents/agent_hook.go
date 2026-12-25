@@ -1,4 +1,4 @@
-package cmd
+package agents
 
 import (
 	"context"
@@ -23,13 +23,13 @@ var (
 	agentHookAgents     []string
 	agentHookExecutable string
 	agentHookJSON       bool
-	agentHookDryRun     bool
+	AgentHookDryRun     bool
 	agentHookReplace    bool
 	agentHookRunAgent   string
 	agentHookRunSource  string
 )
 
-var agentHookCmd = &cobra.Command{
+var AgentHookCmd = &cobra.Command{
 	Use: "agent-hook",
 	Short: "Record coding-agent attention state on tmux, Rex, and Herdr Core " +
 		"terminals",
@@ -80,7 +80,7 @@ var agentHookStatusCmd = &cobra.Command{
 	RunE:  runAgentHookStatus,
 }
 
-var agentHookRunCmd = &cobra.Command{
+var AgentHookRunCmd = &cobra.Command{
 	Use:    "run",
 	Short:  "Handle one agent hook event (invoked by agents)",
 	Hidden: true,
@@ -89,16 +89,16 @@ var agentHookRunCmd = &cobra.Command{
 }
 
 func init() {
-	rootCmd.AddCommand(agentHookCmd)
-	agentHookCmd.AddCommand(
+
+	AgentHookCmd.AddCommand(
 		agentHookInstallCmd,
 		agentHookUninstallCmd,
 		agentHookStatusCmd,
-		agentHookRunCmd,
+		AgentHookRunCmd,
 	)
 	for _, command := range []*cobra.Command{agentHookInstallCmd, agentHookUninstallCmd} {
 		command.Flags().StringSliceVar(&agentHookAgents, "agent", nil, "Agent to update (repeatable)")
-		command.Flags().BoolVar(&agentHookDryRun, "dry-run", false, "Preview config changes without writing")
+		command.Flags().BoolVar(&AgentHookDryRun, "dry-run", false, "Preview config changes without writing")
 		command.Flags().BoolVar(&agentHookReplace, "replace", false, "Take over or remove hooks containing kwt's marker written by another manager")
 	}
 	for _, command := range []*cobra.Command{agentHookInstallCmd, agentHookStatusCmd} {
@@ -107,8 +107,8 @@ func init() {
 	for _, command := range []*cobra.Command{agentHookInstallCmd, agentHookUninstallCmd, agentHookStatusCmd} {
 		command.Flags().BoolVar(&agentHookJSON, "json", false, "Output as JSON")
 	}
-	agentHookRunCmd.Flags().StringVar(&agentHookRunAgent, "agent", "", "Agent that invoked the hook")
-	agentHookRunCmd.Flags().StringVar(&agentHookRunSource, "source", "", "Hook owner")
+	AgentHookRunCmd.Flags().StringVar(&agentHookRunAgent, "agent", "", "Agent that invoked the hook")
+	AgentHookRunCmd.Flags().StringVar(&agentHookRunSource, "source", "", "Hook owner")
 }
 
 func runAgentHookInstall(cmd *cobra.Command, _ []string) error {
@@ -124,7 +124,7 @@ func runAgentHookInstall(cmd *cobra.Command, _ []string) error {
 		Executable:     executable,
 		Exact:          exact,
 		Agents:         agents,
-		DryRun:         agentHookDryRun,
+		DryRun:         AgentHookDryRun,
 		ReplaceForeign: agentHookReplace,
 	})
 	var foreignErr error
@@ -135,7 +135,7 @@ func runAgentHookInstall(cmd *cobra.Command, _ []string) error {
 		foreignErr = err
 	}
 	if agentHookJSON {
-		if agentHookDryRun {
+		if AgentHookDryRun {
 			if err := writeAgentHookPlan(cmd, results); err != nil {
 				return err
 			}
@@ -152,7 +152,7 @@ func runAgentHookInstall(cmd *cobra.Command, _ []string) error {
 		profile, _ := agenthook.LookupProfile(result.Agent)
 		if len(result.Foreign) > 0 {
 			verb := "Skipped"
-			if agentHookDryRun {
+			if AgentHookDryRun {
 				verb = "Would skip"
 			}
 			owner := foreignOwnerSummary(agentstate.ToForeignHooks(result.Foreign))
@@ -169,7 +169,7 @@ func runAgentHookInstall(cmd *cobra.Command, _ []string) error {
 			continue
 		}
 		verb := "Installed"
-		if agentHookDryRun {
+		if AgentHookDryRun {
 			verb = "Would install"
 		}
 		if !result.Changed {
@@ -180,7 +180,7 @@ func runAgentHookInstall(cmd *cobra.Command, _ []string) error {
 		); err != nil {
 			return err
 		}
-		if result.Agent == agenthook.AgentCodex && result.Changed && !agentHookDryRun {
+		if result.Agent == agenthook.AgentCodex && result.Changed && !AgentHookDryRun {
 			if _, err := fmt.Fprintln(
 				cmd.OutOrStdout(), "Open /hooks in Codex once to review and trust the new hook commands.",
 			); err != nil {
@@ -204,7 +204,7 @@ func runAgentHookUninstall(cmd *cobra.Command, _ []string) error {
 		Executable:     executable,
 		Exact:          exact,
 		Agents:         agents,
-		DryRun:         agentHookDryRun,
+		DryRun:         AgentHookDryRun,
 		ReplaceForeign: agentHookReplace,
 	})
 	var foreignErr error
@@ -215,7 +215,7 @@ func runAgentHookUninstall(cmd *cobra.Command, _ []string) error {
 		foreignErr = err
 	}
 	if agentHookJSON {
-		if agentHookDryRun {
+		if AgentHookDryRun {
 			if err := writeAgentHookPlan(cmd, results); err != nil {
 				return err
 			}
@@ -228,7 +228,7 @@ func runAgentHookUninstall(cmd *cobra.Command, _ []string) error {
 		profile, _ := agenthook.LookupProfile(result.Agent)
 		if result.Changed {
 			verb := "Removed"
-			if agentHookDryRun {
+			if AgentHookDryRun {
 				verb = "Would remove"
 			}
 			if _, err := fmt.Fprintf(
@@ -239,7 +239,7 @@ func runAgentHookUninstall(cmd *cobra.Command, _ []string) error {
 		}
 		if len(result.Foreign) > 0 {
 			verb := "Kept"
-			if agentHookDryRun {
+			if AgentHookDryRun {
 				verb = "Would keep"
 			}
 			owner := foreignOwnerSummary(agentstate.ToForeignHooks(result.Foreign))
@@ -609,7 +609,7 @@ func parseHookAgents(names []string) ([]agenthook.Agent, error) {
 		if err != nil {
 			return nil, err
 		}
-		if agentHookDryRun && slices.Contains(agents, agent) {
+		if AgentHookDryRun && slices.Contains(agents, agent) {
 			continue
 		}
 		agents = append(agents, agent)
