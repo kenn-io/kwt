@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Agent workspaces
+description: Create isolated coding-agent workspaces, configure layouts, track status, and restore sessions.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-06T20:26:41Z" }
+---
+
 # Agent workspaces
 
 Give each coding agent its own branch, worktree, and persistent workspace so parallel

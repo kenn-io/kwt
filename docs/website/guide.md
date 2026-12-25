@@ -1,3 +1,10 @@
+---
+type: Guide
+title: The kwt guide
+description: Ten steps cover project registration, worktrees, agent sessions, pull requests, remote hosts, and embedding kwt.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-06T20:26:41Z" }
+---
+
 # The kwt guide
 
 Ten practical steps from your first repository to embedding kwt in your own

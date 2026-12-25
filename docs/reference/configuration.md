@@ -1,3 +1,10 @@
+---
+type: Reference
+title: Configuration
+description: Global and repository configuration covers worktree paths, layouts, agents, setup, and trust.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-06T20:26:41Z" }
+---
+
 # Configuration
 
 Use global configuration for machine-wide worktree paths, layouts, agents,

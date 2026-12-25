@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Local service daemon
+description: The local daemon owns worktree inventory, repository approvals, removals, and SSH leases.
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-06T16:28:59Z" }
+---
+
 # Local service daemon
 
 Kwt runs at most one writable local service daemon for each canonical kwt

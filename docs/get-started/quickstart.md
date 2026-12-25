@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Quickstart
+description: Create your first worktree interactively or through automation, with optional agent session recovery.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-06T20:26:41Z" }
+---
+
 # Quickstart
 
 ## Before you start

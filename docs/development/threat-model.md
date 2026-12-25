@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Threat model
+description: The threat model distinguishes trusted local state from untrusted inputs and repository automation.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-11-30T15:13:32Z" }
+---
+
 # Threat model
 
 `kwt` is a local developer tool, not a sandbox for Git repositories. Security

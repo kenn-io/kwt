@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Worktree Maintenance
+description: Worktree maintenance separates structural repair from policies for removing live worktrees.
+generated: { by: codex/gpt-5.6-sol, at: "2026-08-11T11:20:45Z" }
+---
+
 # Worktree Maintenance
 
 Worktree maintenance separates structural consistency repair from policies that

@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Contributing
+description: Contributor guidance covers repository layout, local checks, documentation, releases, and test discipline.
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-16T13:05:06Z" }
+---
+
 # Contributing
 
 `kwt` is a Go CLI/TUI project. Keep changes small, terminal-friendly, and
