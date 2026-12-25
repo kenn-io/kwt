@@ -265,6 +265,12 @@ removal:
 The transaction also rejects active creation reservations, main worktrees,
 worktrees that Git marks as locked, and worktrees that contain another
 registered worktree of the repository. Force does not relax any of these.
+The caller can also list worktrees of other repositories, which block removal in
+the same way. kwt lists its registry entries and the administrative records of
+registered projects. It reads those without Git, and only a listed path inside
+the target is inspected. The read has one short time limit for all projects, and
+a project that fails or does not answer is left out, because an unrelated
+repository must not stop a removal.
 Dry-runs use the same lock-scoped inventory and precondition validation as
 removals. A changed condition returns a typed reason such as
 `generation_changed`, `head_changed`,

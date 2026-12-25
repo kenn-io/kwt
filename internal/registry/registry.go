@@ -3,6 +3,7 @@ package registry
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,8 @@ import (
 	"github.com/gofrs/flock"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 // WorktreeEntry represents a registered worktree.
@@ -822,6 +825,34 @@ func (r *Registry) List() []*WorktreeEntry {
 	}
 
 	return entries
+}
+
+// KnownWorktrees returns a function that lists the linked worktree folders of
+// every repository kwt knows: those in this registry and those that Git records
+// for projects. Each call reads both again, without the registry lock, so that
+// removal can call it while holding that lock. What cannot be read is left out, and
+// a nil registry lists only what Git records.
+func (r *Registry) KnownWorktrees(ctx context.Context, projects []models.Project) func(context.Context) []string {
+	roots := make([]string, len(projects))
+	for i, project := range projects {
+		roots[i] = project.Path
+	}
+	// Wait for a project that does not answer here, before the caller holds any
+	// locks. Later calls skip it.
+	shared.RegisteredPaths(ctx, roots)
+	return func(ctx context.Context) []string {
+		paths := shared.RegisteredPaths(ctx, roots)
+		if r == nil {
+			return paths
+		}
+		entries, _ := loadEntries(r.path)
+		for _, entry := range entries {
+			if !entry.IsMain {
+				paths = append(paths, entry.Path)
+			}
+		}
+		return paths
+	}
 }
 
 // ListByRepository returns worktrees for a specific repository.

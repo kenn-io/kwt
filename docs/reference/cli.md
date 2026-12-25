@@ -1684,6 +1684,12 @@ nested worktree first, or move it with `git worktree move`. If another repositor
 owns the inner folder, or kwt cannot confirm its owner, the refusal points to
 `kwt doctor`. Do not remove that folder. A nested registration whose folder is
 already gone does not block removal.
+The same applies to a worktree of a different repository. kwt finds these in its
+worktree registry and in Git's records of every registered project, and the
+refusal names the repository. It does not search the folder, so it cannot detect
+a worktree of a repository it does not know, or of a project whose folder it
+cannot read or that does not answer within two seconds. Full clones do not block
+removal.
 The CLI and TUI retain selection, output, fleet publication, and tmux-session
 cleanup; stale inventory alone never authorizes deletion.
 `-b` deletes the branch when Git considers it merged. It also deletes a branch
@@ -2034,7 +2040,8 @@ Neither policy removes a worktree that contains another registered worktree of
 the same repository, even with `--force`. The candidate reports
 `nested_worktree` and names the inner path, without asking for confirmation.
 When both are eligible, the inner one is removed and the next run removes the
-outer one.
+outer one. Worktrees of [other repositories that kwt knows](#kwt-remove) count
+too.
 
 ## `kwt projects`
 

@@ -187,7 +187,7 @@ func (s *removalService) Remove(
 	if err != nil {
 		return result, classifyRemovalError(err, result)
 	}
-	conditions := &shared.RemovalConditions{Generation: request.ExpectedGeneration, Branch: request.ExpectedBranch, Head: request.ExpectedHead}
+	conditions := &shared.RemovalConditions{Generation: request.ExpectedGeneration, Branch: request.ExpectedBranch, Head: request.ExpectedHead, OtherWorktrees: reg.KnownWorktrees(ctx, configSnapshot.Config.Projects)}
 	forceBranch := request.ForceDeleteBranch
 	if request.DeleteBranch && !forceBranch {
 		// Git compares a branch with the local default branch, which is often

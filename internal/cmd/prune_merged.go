@@ -52,6 +52,7 @@ type pruneMergedCandidate struct {
 	InitialOutcome   *prunepolicy.Outcome
 	ProtectedNames   []string
 	Unreadable       bool
+	OtherWorktrees   func(context.Context) []string
 }
 
 type pruneMergedMutationResult struct {
@@ -323,6 +324,10 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 	sort.Slice(candidates, func(left, right int) bool {
 		return utils.PathKey(candidates[left].Policy.Path) < utils.PathKey(candidates[right].Policy.Path)
 	})
+	otherWorktrees := knownWorktrees(ctx)
+	for index := range candidates {
+		candidates[index].OtherWorktrees = otherWorktrees
+	}
 
 	policyCandidates := make([]prunepolicy.MergedCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
@@ -688,6 +693,7 @@ func pruneMergedRemovalConditions(candidate pruneMergedCandidate) shared.Removal
 			identity, ok := repositoryurl.CanonicalRepositoryIdentityFromRemote(remote)
 			return ok && repositoryurl.FoldRepositoryIdentity(identity) == repositoryurl.FoldRepositoryIdentity(expected)
 		},
+		OtherWorktrees: candidate.OtherWorktrees,
 	}
 }
 

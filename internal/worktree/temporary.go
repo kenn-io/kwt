@@ -35,6 +35,8 @@ type TemporaryCheckout struct {
 	result shared.CreateResult
 	oid    string
 	parent string
+	// OtherWorktrees is a condition of Discard; see shared.RemovalConditions.
+	OtherWorktrees func(context.Context) []string
 }
 
 // lockAttempt is how long one attempt waits for the repository lock before the
@@ -184,7 +186,7 @@ func (c *TemporaryCheckout) Discard(ctx context.Context, onWait func()) error {
 func (c *TemporaryCheckout) discard(ctx context.Context, s *shared.Scope) error {
 	check, err := s.InspectRemoval(ctx, shared.RemovalRequest{
 		Path: c.Path(), Force: true,
-		Conditions: &shared.RemovalConditions{Head: c.oid},
+		Conditions: &shared.RemovalConditions{Head: c.oid, OtherWorktrees: c.OtherWorktrees},
 	})
 	if err != nil {
 		return err

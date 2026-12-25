@@ -190,6 +190,11 @@ or move them with `git worktree move`, then retry. If the error says that anothe
 repository may own a folder, do not delete it. Run `kwt doctor` and follow its
 advice. `kwt prune` reports the same case as `nested_worktree`.
 
+This also protects a worktree of a different repository, if kwt knows it: its
+repository is a registered project, or kwt created the worktree. kwt cannot see
+worktrees of other repositories, or full clones, in an ignored folder. Check such
+folders yourself before you remove the outer worktree.
+
 Automation can bind removal to the `generation` and tmux endpoint from
 `kwt list --json`. See [`kwt remove`](../reference/cli.md#kwt-remove) for those
 flags.
