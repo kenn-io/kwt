@@ -653,9 +653,6 @@ func (r restorer) plan(ctx context.Context, ref WindowRef, w Window, built Built
 		case !hasProgram:
 		case r.protected.dir(ctx, pane.Dir):
 			l.Note = "pull-request directory"
-		case pane.Generation != "" && checkoutGeneration(ctx, pane.Dir) != pane.Generation:
-			l.Note = "another checkout is in this directory"
-			r.forgetAgent(ctx, bp.ID)
 		case pane.Resume != nil:
 			l.Agent = pane.Resume.Agent
 			if !Resumable(pane.Resume.Agent) {
@@ -668,18 +665,7 @@ func (r restorer) plan(ctx context.Context, ref WindowRef, w Window, built Built
 				break
 			}
 			args := BuildLaunch(*pane.Resume, r.deps.Agents[pane.Resume.Agent], turn)
-			l.Dropped = args.Dropped
-			if args.Unsafe {
-				l.Note = "runs without asking, and kwt does not know all of its launch flags; resume it yourself"
-				r.forgetAgent(ctx, bp.ID)
-				break
-			}
-			if slices.ContainsFunc(args.Paths, func(path string) bool { return r.protected.path(ctx, pane.Dir, path) }) {
-				l.Note = "launch flags name a pull-request directory"
-				r.forgetAgent(ctx, bp.ID)
-				break
-			}
-			l.Status, l.Argv = LaunchWaiting, args.Argv
+			l.Status, l.Argv, l.Dropped = LaunchWaiting, args.Argv, args.Dropped
 			if r.deps.Continue && cutShort(pane, turn) {
 				// Both agents take a prompt after the conversation to resume.
 				l.Argv = append(l.Argv, ContinuePrompt)
@@ -687,6 +673,9 @@ func (r restorer) plan(ctx context.Context, ref WindowRef, w Window, built Built
 			}
 			if args.Fallback {
 				l.Note = "launch settings not recorded; configured command used"
+			}
+			if args.Asks {
+				l.Note = "asks for permission again, because kwt does not know all of its launch flags"
 			}
 		default:
 			l.Agent = pane.PresetAgent
@@ -700,15 +689,6 @@ func (r restorer) plan(ctx context.Context, ref WindowRef, w Window, built Built
 		launches = append(launches, l)
 	}
 	return launches
-}
-
-// forgetAgent removes what a later save would record of an agent that restore
-// refused to start. That save would take the pane's current checkout for the
-// agent's own, and keep the preset's command without the launch's limits.
-func (r restorer) forgetAgent(ctx context.Context, paneID string) {
-	for _, option := range []string{kwttmux.PaneAgentOption, ResumeOption} {
-		_, _ = r.tm.Run(ctx, "set-option", "-p", "-u", "-t", paneID, option)
-	}
 }
 
 // typeLaunches types each waiting pane's line. A resumed conversation gets

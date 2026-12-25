@@ -17,17 +17,14 @@ import (
 // layout cells by pane index, so the index is what ties a saved pane to its
 // place in the layout.
 type Pane struct {
-	Index  int    `json:"index"`
-	ID     string `json:"id"`
-	Left   int    `json:"left"`
-	Top    int    `json:"top"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
-	Active bool   `json:"active,omitempty"`
-	Dir    string `json:"dir"`
-	// Generation names the kwt checkout that held Dir, for a pane with an
-	// agent. A restore uses it to notice another checkout at the same path.
-	Generation  string  `json:"generation,omitempty"`
+	Index       int     `json:"index"`
+	ID          string  `json:"id"`
+	Left        int     `json:"left"`
+	Top         int     `json:"top"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	Active      bool    `json:"active,omitempty"`
+	Dir         string  `json:"dir"`
 	Resume      *Record `json:"resume,omitempty"`
 	PresetAgent string  `json:"preset_agent,omitempty"`
 	// Activity is the state the pane's agent hook last recorded, so a

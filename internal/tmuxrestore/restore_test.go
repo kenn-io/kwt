@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -513,63 +512,20 @@ func TestRestoreKeepsNamesLiteral(t *testing.T) {
 	assert.Equal(t, name+"\n"+name, strings.TrimSpace(mustRun(t, f.tm, "list-windows", "-t", "work", "-F", "#{window_name}")))
 }
 
-func TestRestoreDoesNotStartAnAgentItCannotLimit(t *testing.T) {
+// kwt keeps the only record of which conversation ran in a pane, so an agent
+// that cannot come back as it was still has to come back.
+func TestRestoreResumesAnAgentWithAnUnknownFlagEachTime(t *testing.T) {
 	f := newRestoreFixture(t)
 	startServer(t, f.tm, "-s", "work", "-c", f.dir)
-	mustRun(t, f.tm, "split-window", "-t", "work", "-c", f.dir)
 	setResume(t, f.tm, "work.0", claudeRecord("c-1", "claude", "--only-read", "--dangerously-skip-permissions"))
-	mustRun(t, f.tm, "set-option", "-p", "-t", "work.0", kwttmux.PaneAgentOption, "roborev")
-	mustRun(t, f.tm, "split-window", "-t", "work", "-c", f.dir)
-	mustRun(t, f.tm, "split-window", "-t", "work", "-c", f.dir)
-	pullRequest := t.TempDir()
-	setResume(t, f.tm, "work.1", claudeRecord("c-1", "claude", "--add-dir", pullRequest))
-	inside, link := filepath.Join(pullRequest, "notes.md"), filepath.Join(f.dir, "settings.json")
-	require.NoError(t, os.WriteFile(inside, []byte("{}"), 0o600))
-	require.NoError(t, os.Symlink(inside, link))
-	setResume(t, f.tm, "work.2", claudeRecord("c-1", "claude", "--append-system-prompt-file", inside))
-	setResume(t, f.tm, "work.3", claudeRecord("c-1", "claude", "--settings", link))
-	f.lose(t)
-	deps := f.deps()
-	deps.Protection = func(context.Context) ([]ProtectedWorkspace, error) {
-		return []ProtectedWorkspace{{Path: pullRequest}}, nil
-	}
 
-	reports := f.restore(t, deps)
-
-	require.Len(t, reports[0].Panes, 4)
-	assert.Equal(t, LaunchNone, reports[0].Panes[0].Status)
-	assert.Equal(t, []string{"--only-read"}, reports[0].Panes[0].Dropped)
-	assert.Contains(t, reports[0].Panes[0].Note, "resume it yourself")
-	for _, pane := range reports[0].Panes[1:] {
-		assert.Equal(t, LaunchNone, pane.Status)
-		assert.Contains(t, pane.Note, "pull-request directory")
-	}
-	// The preset's plain command has none of the limits, so a later restore
-	// must not start that one instead.
-	assert.Empty(t, strings.TrimSpace(mustRun(t, f.tm, "list-panes", "-s", "-t", "work", "-F", "#{"+kwttmux.PaneAgentOption+"}#{"+ResumeOption+"}")))
-}
-
-func TestRestoreDoesNotStartAnAgentInAnotherCheckout(t *testing.T) {
-	f := newRestoreFixture(t)
-	command := exec.CommandContext(t.Context(), "git", "init", "-q", f.dir)
-	require.NoError(t, command.Run())
-	generation := filepath.Join(f.dir, ".git", "kwt-generation")
-	require.NoError(t, os.WriteFile(generation, []byte(worktreeGeneration+"\n"), 0o600))
-	startServer(t, f.tm, "-s", "work", "-c", f.dir)
-	mustRun(t, f.tm, "split-window", "-t", "work", "-c", f.dir)
-	setResume(t, f.tm, "work.0", claudeRecord("c-1", "claude"))
-	mustRun(t, f.tm, "set-option", "-p", "-t", "work.1", kwttmux.PaneAgentOption, "roborev")
-	f.lose(t)
-	require.NoError(t, os.WriteFile(generation, []byte(strings.Repeat("9", 32)+"\n"), 0o600))
-
-	// The next save must not take the new checkout for the agent's own.
 	for range 2 {
-		reports := f.restore(t, f.deps())
-		require.Len(t, reports[0].Panes, 2)
-		for _, pane := range reports[0].Panes {
-			assert.Equal(t, LaunchNone, pane.Status)
-		}
 		f.lose(t)
+		reports := f.restore(t, f.deps())
+		require.Len(t, reports[0].Panes, 1)
+		pane := reports[0].Panes[0]
+		assert.NotEqual(t, LaunchNone, pane.Status)
+		assert.Equal(t, []string{"--only-read", "--dangerously-skip-permissions"}, pane.Dropped)
+		assert.Contains(t, pane.Note, "asks for permission")
 	}
-	assert.NoFileExists(t, filepath.Join(f.dir, "roborev-started"))
 }

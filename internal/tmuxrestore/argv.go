@@ -9,15 +9,13 @@ import (
 // LaunchArgs is the command restore runs to resume a conversation.
 type LaunchArgs struct {
 	Argv []string
-	// Dropped names launch flags kwt did not recognize. It never holds
-	// their values, which can be secrets.
+	// Dropped names launch flags that are not replayed: those kwt did not
+	// recognize, and those that Asks took away. It never holds their values,
+	// which can be secrets.
 	Dropped []string
-	// Unsafe reports that Dropped is not empty and the rest of the command
-	// lets the agent act without asking. A dropped flag can be what limited
-	// it, so restore must not start the command.
-	Unsafe bool
-	// Paths holds the folders and files that the kept flags name.
-	Paths []string
+	// Asks reports that the agent acted without asking and now asks again,
+	// because an unrecognized flag can be what limited it.
+	Asks bool
 	// Fallback reports that the recorded arguments were missing, so the
 	// configured agent command was used.
 	Fallback bool
@@ -229,8 +227,6 @@ func BuildLaunch(rec Record, configured string, turn Turn) LaunchArgs {
 	prefix := agentArgsStart(argv, rec.Agent)
 	groups, dropped := parseFlags(argv[prefix:], agentFlags[rec.Agent])
 	result.Dropped = dropped
-	// The launch counts as well as the last turn, whose policy can differ.
-	result.Unsafe = len(dropped) > 0 && slices.ContainsFunc(groups, flagGroup.permissive)
 	head := slices.Clone(argv[:prefix])
 	if prefix == 1 && agentBinary(filepath.Base(head[0]), rec.Agent) {
 		// An installed agent records a versioned path, gone after an update,
@@ -272,22 +268,64 @@ func BuildLaunch(rec Record, configured string, turn Turn) LaunchArgs {
 		groups = applyClaudeTurn(groups, turn)
 	}
 
+	if len(dropped) > 0 && slices.ContainsFunc(groups, flagGroup.permissive) {
+		var removed []string
+		groups, removed = askAgain(rec.Agent, groups)
+		result.Dropped, result.Asks = append(result.Dropped, removed...), true
+	}
+
 	result.Argv = head
 	for _, group := range groups {
 		result.Argv = append(result.Argv, group.tokens...)
-		if slices.Contains(pathFlags, group.name) {
-			result.Paths = append(result.Paths, group.values()...)
-		}
 	}
-	result.Unsafe = result.Unsafe || len(dropped) > 0 && slices.ContainsFunc(groups, flagGroup.permissive)
 	result.Argv = append(result.Argv, resumeArgs[rec.Agent](rec.ConversationID)...)
 	return result
 }
 
-// pathFlags name a folder the agent works in or files it loads.
-var pathFlags = []string{
-	"-C", "--cd", "--add-dir", "--plugin-dir", "--settings", "--mcp-config",
-	"--agents", "--system-prompt-file", "--append-system-prompt-file",
+// askAgain removes the flags that let the agent act without asking, and returns
+// their names. The agent's own config can allow the same, so flags that ask take
+// their place where the agent has them. A Codex setting that no removed flag
+// set stays with the config, which can be stricter.
+func askAgain(agent string, groups []flagGroup) ([]flagGroup, []string) {
+	var kept []flagGroup
+	var removed []string
+	sandbox, approval := false, false
+	for _, group := range groups {
+		if !group.permissive() {
+			kept = append(kept, group)
+			continue
+		}
+		removed = append(removed, group.name)
+		switch group.name {
+		case "-s", "--sandbox":
+			sandbox = true
+		case "-a", "--ask-for-approval":
+			approval = true
+		case "--dangerously-bypass-hook-trust":
+		default:
+			sandbox, approval = true, true
+		}
+	}
+	has := func(names ...string) bool {
+		return slices.ContainsFunc(kept, func(g flagGroup) bool { return slices.Contains(names, g.name) })
+	}
+	add := func(name, value string) {
+		kept = append(kept, flagGroup{name: name, tokens: []string{name, value}})
+	}
+	switch agent {
+	case "claude":
+		if !has("--permission-mode") {
+			add("--permission-mode", "default")
+		}
+	case "codex":
+		if sandbox && !has("-s", "--sandbox") {
+			add("-s", "workspace-write")
+		}
+		if approval && !has("-a", "--ask-for-approval") {
+			add("-a", "on-request")
+		}
+	}
+	return kept, removed
 }
 
 // bypassFlags let an agent act without asking and without a sandbox.

@@ -1413,10 +1413,9 @@ for a kwt worktree session, and `state` (`pending`, `creating`, or
   break the resume.
   A pane whose conversation file is gone runs nothing and is reported as
   `conversation not found`.
-  An agent also stays stopped, with the reason in the report, when it would
-  run without asking and kwt does not know all of its launch flags, when a
-  flag such as `--add-dir` or `--cd` names a pull-request directory, or when
-  another kwt checkout is now at the pane's directory.
+  An agent that ran without asking comes back asking for permission when kwt
+  does not know all of its launch flags, since an unknown flag can be what
+  limited it. The report says so and names the flags it dropped.
 - **Continuing interrupted turns:** with `--continue`, a conversation that was
   in the middle of a turn when its server was lost resumes with a message
   telling the agent the machine restarted, that its processes and temporary

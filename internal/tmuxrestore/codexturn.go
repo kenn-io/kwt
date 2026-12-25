@@ -158,12 +158,12 @@ func parseTurnLine(line []byte) (string, Turn) {
 	case entry.Type == "turn_context" && entry.Payload.Model != "":
 		turn := Turn{Model: entry.Payload.Model, Effort: entry.Payload.Effort}
 		if len(entry.Payload.Approval) > 0 {
-			// Codex can also decide per kind of action, which no flag can
-			// express. The closest value that still asks takes its place.
+			// Codex can also decide per kind of action, and older versions had
+			// more values. The -a flag takes neither, so the value that still
+			// asks takes their place.
 			turn.Approval = "on-request"
 			var approval string
-			if json.Unmarshal(entry.Payload.Approval, &approval) == nil &&
-				slices.Contains([]string{"untrusted", "on-failure", "on-request", "never"}, approval) {
+			if json.Unmarshal(entry.Payload.Approval, &approval) == nil && approval == "never" {
 				turn.Approval = approval
 			}
 		}

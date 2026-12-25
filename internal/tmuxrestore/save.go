@@ -105,7 +105,6 @@ func Save(ctx context.Context, deps SaveDeps) (SaveResult, error) {
 		protected.apply(ctx, &snap)
 		reconcile(ctx, &snap, previous, deps.Processes, now())
 		snap.dropFinished()
-		recordGenerations(ctx, &snap, f.Live)
 		snap.SavedAt = now().UnixMilli()
 		f.Live = &snap
 		return nil
