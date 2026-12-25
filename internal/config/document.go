@@ -375,6 +375,11 @@ func loadGlobalSettings(target *viper.Viper, data []byte) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// An empty value would put worktrees in the folder kwt runs in.
+	worktree := settings.section("worktree")
+	if baseDir, ok := worktree[spelling(worktree, "basedir")].(string); ok && strings.TrimSpace(baseDir) == "" {
+		return nil, errors.New("worktree.basedir must not be empty")
+	}
 	if name := spelling(settings, "projects"); settings[name] == encodedEmptyList {
 		delete(settings, name)
 	}
@@ -414,7 +419,7 @@ func SetGlobal(key, value string) error {
 			if err := applySetting(document, key, value, func(data []byte) error {
 				global := viper.New()
 				if _, err := loadGlobalSettings(global, data); err != nil {
-					return err
+					return fmt.Errorf("%s: %w", configPath, err)
 				}
 				applyGlobalDefaults(global)
 				_, err := configFromViper(global, false, false, nil)
