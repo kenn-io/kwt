@@ -68,6 +68,14 @@ directly in `config.toml`. A hub URL must use HTTPS unless it names a loopback
 host. The hub itself accepts only a loopback listen address, so expose it
 through a private TLS endpoint that forwards to the listener.
 
+Before a client sends the token or its worktree list, it checks that the hub has
+the same token. Another program that listens on the hub's port, for example while
+the hub is stopped, receives neither. Update kwt on the hub machine first. An
+updated client does not sync with an older hub, and reports that the hub did not
+prove that it has your token. Older clients still work with an updated hub.
+
+Set `hub_url` to the final address of the hub. Clients do not follow redirects.
+
 Start the hub and publish from a client with:
 
 ```sh
