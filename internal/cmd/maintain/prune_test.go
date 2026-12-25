@@ -1,4 +1,4 @@
-package cmd
+package maintain
 
 import (
 	"context"
@@ -680,8 +680,8 @@ func resetPruneCommandFlags(t *testing.T) {
 	oldPruneDryRun := pruneDryRun
 	oldPruneForce := pruneForce
 	oldPruneJSON := pruneJSON
-	oldSilenceUsage := rootCmd.SilenceUsage
-	oldSilenceErrors := rootCmd.SilenceErrors
+	oldSilenceUsage := pruneCmd.SilenceUsage
+	oldSilenceErrors := pruneCmd.SilenceErrors
 	oldOpenExpiredRegistry := openPruneExpiredRegistry
 	oldValidateExpired := validatePruneExpiredWorktree
 	oldRemoveExpired := removePruneExpiredWorktree
@@ -692,8 +692,8 @@ func resetPruneCommandFlags(t *testing.T) {
 		pruneDryRun = oldPruneDryRun
 		pruneForce = oldPruneForce
 		pruneJSON = oldPruneJSON
-		rootCmd.SilenceUsage = oldSilenceUsage
-		rootCmd.SilenceErrors = oldSilenceErrors
+		pruneCmd.SilenceUsage = oldSilenceUsage
+		pruneCmd.SilenceErrors = oldSilenceErrors
 		openPruneExpiredRegistry = oldOpenExpiredRegistry
 		validatePruneExpiredWorktree = oldValidateExpired
 		removePruneExpiredWorktree = oldRemoveExpired

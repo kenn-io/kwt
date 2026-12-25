@@ -1,4 +1,4 @@
-package cmd
+package maintain
 
 import (
 	"context"
@@ -92,7 +92,7 @@ policies require Git 2.31 or newer.`,
 }
 
 func init() {
-	rootCmd.AddCommand(pruneCmd)
+
 	pruneCmd.Flags().BoolVar(&pruneExpired, "expired", false, "Remove expired live worktrees")
 	pruneCmd.Flags().BoolVar(&pruneMerged, "merged", false, "Remove clean worktrees for explicitly merged pull requests")
 	pruneCmd.Flags().BoolVar(&pruneDryRun, "dry-run", false, "Preview policy outcomes without removing")

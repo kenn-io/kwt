@@ -204,7 +204,7 @@ func saveSessions(cmd *cobra.Command, store tmuxrestore.Store, executable string
 		Processes:  tmuxrestore.SystemProcesses(),
 		Protection: tmuxrestore.ProvenanceProtection(pullrequest.DefaultStorePath()),
 		ClaudeDir:  claudeDir(),
-		Home:       userHomeDir(),
+		Home:       cli.HomeDir(),
 	}, sockets)
 	for _, err := range errs {
 		fmt.Fprintln(cmd.ErrOrStderr(), "warning:", err)

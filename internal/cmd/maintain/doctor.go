@@ -1,4 +1,4 @@
-package cmd
+package maintain
 
 import (
 	"context"
@@ -59,7 +59,7 @@ var (
 			Registry: reg, RegistryEntries: entries, Projects: doctorProjectMutator{},
 		}).Fix(ctx, report)
 	}
-	resolveDoctorProjectIdentity = func(
+	ResolveProjectIdentity = func(
 		ctx context.Context,
 		registration config.ProjectRegistration,
 	) (string, error) {
@@ -92,7 +92,7 @@ func (doctorProjectMutator) RemoveProject(
 	if err != nil {
 		return false, err
 	}
-	identity, err := resolveDoctorProjectIdentity(ctx, expected)
+	identity, err := ResolveProjectIdentity(ctx, expected)
 	if err != nil {
 		return false, err
 	}
@@ -167,7 +167,7 @@ requesting automated policy removal. Doctor requires Git 2.31 or newer.`,
 }
 
 func init() {
-	rootCmd.AddCommand(doctorCmd)
+
 	doctorCmd.Flags().BoolVar(&doctorFix, "fix", false, "Repair uniquely owned structural findings")
 	doctorCmd.Flags().BoolVar(&doctorJSON, "json", false, "Output a machine-readable report")
 	doctorCmd.Flags().BoolVar(&doctorQuiet, "quiet", false, "Suppress the report; exit status still indicates remaining findings")

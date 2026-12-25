@@ -1,4 +1,4 @@
-package cmd
+package maintain
 
 import (
 	"bytes"
@@ -36,13 +36,13 @@ func TestDoctorProjectRemovalUsesGuardedLifecycleService(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, snapshot.Projects, 1)
 	expected := snapshot.Projects[0]
-	oldResolver := resolveDoctorProjectIdentity
+	oldResolver := ResolveProjectIdentity
 	oldRemover := removeDoctorProjectRegistration
 	t.Cleanup(func() {
-		resolveDoctorProjectIdentity = oldResolver
+		ResolveProjectIdentity = oldResolver
 		removeDoctorProjectRegistration = oldRemover
 	})
-	resolveDoctorProjectIdentity = func(context.Context, config.ProjectRegistration) (string, error) {
+	ResolveProjectIdentity = func(context.Context, config.ProjectRegistration) (string, error) {
 		return "github.com/acme/widget", nil
 	}
 	var request kwt.ProjectRemovalRequest
@@ -639,8 +639,8 @@ func resetDoctorCommandDeps(t *testing.T) {
 	oldInspect := doctorInspect
 	oldFixes := doctorApplyFixes
 	oldRequireMaintenanceGitVersion := requireMaintenanceGitVersion
-	oldSilenceUsage := rootCmd.SilenceUsage
-	oldSilenceErrors := rootCmd.SilenceErrors
+	oldSilenceUsage := doctorCmd.SilenceUsage
+	oldSilenceErrors := doctorCmd.SilenceErrors
 	t.Cleanup(func() {
 		doctorFix = oldFix
 		doctorJSON = oldJSON
@@ -650,8 +650,8 @@ func resetDoctorCommandDeps(t *testing.T) {
 		doctorInspect = oldInspect
 		doctorApplyFixes = oldFixes
 		requireMaintenanceGitVersion = oldRequireMaintenanceGitVersion
-		rootCmd.SilenceUsage = oldSilenceUsage
-		rootCmd.SilenceErrors = oldSilenceErrors
+		doctorCmd.SilenceUsage = oldSilenceUsage
+		doctorCmd.SilenceErrors = oldSilenceErrors
 	})
 	doctorFix = false
 	doctorJSON = false
