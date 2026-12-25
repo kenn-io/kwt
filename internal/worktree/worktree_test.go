@@ -992,7 +992,7 @@ func TestGenerateWorktreePath(t *testing.T) {
 
 			config := &models.Config{
 				Worktree: models.WorktreeConfig{
-					BaseDir: defaultBaseDir,
+					BaseDir: defaultBaseDir, AutoMkdir: true,
 				},
 				RepositorySettings: tt.repositorySettings,
 			}
@@ -1438,7 +1438,7 @@ func TestPreparePathResolvesRepositoryBaseDir(t *testing.T) {
 	} {
 		t.Run(baseDir, func(t *testing.T) {
 			manager := newMockManager(&mockGit{repoPath: repo}, &models.Config{
-				Worktree:           models.WorktreeConfig{BaseDir: filepath.Join(root, "global"), UnsetBaseDir: "$KWT_TEST_EMPTY"},
+				Worktree:           models.WorktreeConfig{BaseDir: filepath.Join(root, "global"), AutoMkdir: true, UnsetBaseDir: "$KWT_TEST_EMPTY"},
 				Naming:             models.NamingConfig{Template: "{{.Branch}}"},
 				RepositorySettings: []models.RepositorySetting{{Repository: "**", BaseDir: baseDir}},
 			})
@@ -1526,7 +1526,7 @@ func TestPreparePathRejectsFolderGitPrunes(t *testing.T) {
 				t.Skipf("symlinks: %v", err)
 			}
 			manager := newMockManager(tc.git, &models.Config{
-				Worktree: models.WorktreeConfig{BaseDir: filepath.Join(link, tc.below)},
+				Worktree: models.WorktreeConfig{BaseDir: filepath.Join(link, tc.below), AutoMkdir: true},
 				Naming:   models.NamingConfig{Template: "{{.Branch}}"},
 			})
 			_, err := manager.PreparePath("", "topic")

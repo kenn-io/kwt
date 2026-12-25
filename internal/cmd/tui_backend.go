@@ -1440,6 +1440,12 @@ func (b *tuiBackend) CreateWorktree(
 		if source != "" && source != branch {
 			opts.Source = source
 		}
+		opts.Notice = func(message string) {
+			// The dashboard shows its own progress, so keep only warnings.
+			if strings.HasPrefix(message, "warning: ") {
+				_, _ = fmt.Fprintln(b.notices, message)
+			}
+		}
 		created, mutationErr := manager.Create(ctx, opts)
 		path = created.Path
 		return mutationErr

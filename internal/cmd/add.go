@@ -174,6 +174,9 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			)
 		}
 
+		if cwd, err := os.Getwd(); err == nil && outsideRepository(commandContext, ctx.Git, cwd) {
+			return fmt.Errorf("%s is not in a Git repository; run kwt add in the repository that should get the worktree", cwd)
+		}
 		if len(addTakes) != 0 && !addBranch {
 			return fmt.Errorf("--take requires -b")
 		}

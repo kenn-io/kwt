@@ -411,6 +411,9 @@ func resolveOpenWorktree(
 		if err != nil {
 			err = fmt.Errorf("could not resolve worktree %s: %w", requestedPath, err)
 			_, statErr := os.Stat(requestedPath)
+			if errors.Is(statErr, os.ErrNotExist) {
+				err = fmt.Errorf("could not resolve worktree %s: no such folder; --start-session needs the worktree's path, not its branch", requestedPath)
+			}
 			if errors.Is(statErr, os.ErrNotExist) || errors.Is(err, discovery.ErrNotWorktreeRoot) || shared.IsCheckoutAbsent(err) {
 				err = service.NewError(service.NotFound, err.Error(), false, nil, err)
 			}

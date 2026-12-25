@@ -568,7 +568,7 @@ no `origin` is configured, or the fetch fails or takes longer than two minutes,
 kwt starts from local `main`, then `master`, then the branch checked out in the
 primary worktree. Kwt does not fetch a remote with another name in place of
 `origin`. After a failed fetch, `kwt add` prints one line to stderr with
-the reason and the branch it used; the dashboard falls back without a message.
+the reason and the branch it used; the dashboard shows it as a warning.
 If the branch name already exists or conflicts with an existing branch, creation
 stops before fetching.
 
@@ -781,7 +781,8 @@ most 1,000 folders and inspects at most 10,000 entries, setting `truncated`
 when either limit stops it. Missing, unreadable, or non-directory paths fail,
 and browsing never creates or changes kwt settings.
 
-`workspace add [path]` registers a plain directory. The `workspace remove`
+`workspace add [path]` registers a plain directory under its folder name, or
+under `--name`, which a folder named only with spaces needs. The `workspace remove`
 command accepts its name and unregisters it without deleting the directory or
 stopping a live workspace. `workspace list` reports registered directories
 and session state.
@@ -899,6 +900,11 @@ and session guard together.
 and direct the user through `kwt pr attach`.
 `created_at` and `generation` are populated in both local and `-g` mode.
 
+`--verbose` adds the commit, the worktree type, and `FOLDER CHANGED`. That column
+is the worktree directory's modification time, not its creation time: adding or
+deleting a file at its top level resets it. A worktree without a branch shows
+`detached` in the table and `HEAD` in JSON.
+
 ## `kwt land`
 
 ```sh
@@ -982,7 +988,8 @@ the worktrees of every repository under `worktree.basedir`. It leaves out
 checkouts elsewhere, such as a project's main checkout in another directory.
 
 The table adds a `PATH` column with `--global`, or when a worktree has no branch,
-as in the middle of a rebase. It adds an `AHEAD/BEHIND` column when any count is
+as in the middle of a rebase; `BRANCH` then says `detached`, and JSON and CSV
+say `HEAD`. It adds an `AHEAD/BEHIND` column when any count is
 not zero, or with `--verbose`.
 
 `--filter` selects worktrees by one of these names. Any other name is an error.
@@ -1001,7 +1008,9 @@ change counts show what is uncommitted. An unresolved file counts only as a
 conflict, as in `kwt changes`.
 
 `--json` emits a `summary` and a `worktrees` array, which is empty when nothing
-matches. The summary counts each worktree once, by its status; an `unknown`
+matches. The `summary` keys start with a capital letter, unlike all others:
+`Total`, `Modified`, `Staged`, `Conflicted`, `Clean`, and `Stale`.
+The summary counts each worktree once, by its status; an `unknown`
 worktree counts only in `Total`. `is_current` marks only the innermost checkout
 that contains the current directory.
 
@@ -1137,7 +1146,7 @@ A committed edit undone on disk disappears from the comparison. Use `kwt changes
 for the separate index and working-tree states.
 
 Repeat `--path` for literal repository-relative files or directories, using
-forward slashes. Omit it to include everything. A selection of `internal/api`
+forward slashes. A trailing slash is ignored. Omit it to include everything. A selection of `internal/api`
 includes its descendants and excludes `internal/api2`. Moves count as a deletion
 and an addition, so a move across the boundary leaves one path outside it.
 

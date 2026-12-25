@@ -266,8 +266,8 @@ func formatWorkingDir(workdir string, printer *ui.Printer) string {
 	}
 
 	// Then apply truncation if needed
-	if len(workdir) > 30 {
-		return "..." + workdir[len(workdir)-27:]
+	if characters := []rune(workdir); len(characters) > 30 {
+		return "..." + string(characters[len(characters)-27:])
 	}
 	return workdir
 }
