@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"go.kenn.io/kwt/internal/utils"
@@ -282,11 +283,17 @@ func (t *TmuxCommand) ServerPIDContext(ctx context.Context) (string, error) {
 	return strings.TrimSpace(output), err
 }
 
+// ListSessionsDetailed lists panes rather than sessions, because list-sessions
+// describes only the active pane, which need not be the session's first one.
 func (t *TmuxCommand) ListSessionsDetailed() ([]*SessionInfo, error) {
-	// A pane whose command has ended has no current path, only a start path.
-	format := "#{session_name}:#{session_created}:#{session_activity}:#{session_attached}:#{pane_current_command}:" +
-		"#{?pane_current_path,#{pane_current_path},#{pane_start_path}}"
-	args := []string{"list-sessions", "-F", format}
+	const sep = "\x1f"
+	format := strings.Join([]string{
+		"#{session_name}", "#{session_created}", "#{session_activity}", "#{session_attached}",
+		"#{window_active}#{pane_active}", "#{pane_id}", "#{pane_dead}", "#{pane_dead_status}", "#{pane_current_command}",
+		// A pane whose command has ended has no current path, only a start path.
+		"#{?pane_current_path,#{pane_current_path},#{pane_start_path}}",
+	}, sep)
+	args := []string{"list-panes", "-a", "-F", format}
 	output, stderr, err := t.runCommandOutputContextWithStderr(
 		context.Background(),
 		args...,
@@ -298,38 +305,53 @@ func (t *TmuxCommand) ListSessionsDetailed() ([]*SessionInfo, error) {
 			return []*SessionInfo{}, nil
 		}
 		return nil, fmt.Errorf(
-			"tmux list-sessions failed: %w, stderr: %s",
+			"tmux list-panes failed: %w, stderr: %s",
 			err,
 			strings.TrimSpace(stderr),
 		)
 	}
 
-	lines := strings.Split(strings.TrimSpace(output), "\n")
 	var sessions []*SessionInfo
-	for _, line := range lines {
-		if line == "" {
+	byName := map[string]*SessionInfo{}
+	firstPanes := map[string]int{}
+	for line := range strings.SplitSeq(strings.TrimSpace(output), "\n") {
+		parts := strings.SplitN(line, sep, 10)
+		if len(parts) < 10 {
+			continue
+		}
+		paneID, err := strconv.Atoi(strings.TrimPrefix(parts[5], "%"))
+		if err != nil {
 			continue
 		}
 
-		parts := strings.Split(line, ":")
-		if len(parts) < 6 {
-			continue
+		name := parts[0]
+		info := byName[name]
+		if info == nil {
+			info = &SessionInfo{
+				Name:     name,
+				Created:  parts[1],
+				Activity: parts[2],
+				Attached: parts[3],
+			}
+			byName[name] = info
+			sessions = append(sessions, info)
 		}
-
-		sessionInfo := &SessionInfo{
-			Name:           parts[0],
-			Created:        parts[1],
-			Activity:       parts[2],
-			Attached:       parts[3],
-			CurrentCommand: parts[4],
-			WorkingDir:     parts[5],
+		// Pane IDs only grow, so the lowest one is the session's first pane.
+		if first, ok := firstPanes[name]; !ok || paneID < first {
+			firstPanes[name] = paneID
+			info.FirstPaneDead = parts[6] == "1"
+			info.FirstPaneExitStatus = parts[7]
 		}
-
-		sessions = append(sessions, sessionInfo)
+		if parts[4] == "11" {
+			info.CurrentCommand = parts[8]
+			info.WorkingDir = parts[9]
+		}
 	}
 	return sessions, nil
 }
 
+// SessionInfo describes one tmux session. CurrentCommand and WorkingDir come
+// from its active pane.
 type SessionInfo struct {
 	Name           string
 	Created        string
@@ -337,6 +359,10 @@ type SessionInfo struct {
 	Attached       string
 	CurrentCommand string
 	WorkingDir     string
+	FirstPaneDead  bool
+	// FirstPaneExitStatus is empty while the pane runs, and when a signal
+	// ended its command.
+	FirstPaneExitStatus string
 }
 
 func (t *TmuxCommand) KillSession(sessionName string) error {

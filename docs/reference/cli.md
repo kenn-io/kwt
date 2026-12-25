@@ -1171,12 +1171,19 @@ worktree and directory-workspace session names.
 An exact match wins over partial matches. If several sessions still match, a
 picker opens.
 
+When the command of a `kwt tmux run` session has ended, `kwt tmux list` shows
+`finished` and the exit status in the `STATUS` column. JSON has `finished` and
+`exit_status`, and CSV has the same two columns at the end. A command that a
+signal ended has no exit status: JSON omits the field and CSV leaves it empty.
+Every other session is `running`, and its `finished` is `false`.
+
 `kwt tmux list --watch` refreshes the table until you press Ctrl+C. It cannot be
 combined with `--json` or `--csv`.
 
 `kwt tmux kill` asks for confirmation before terminating selected sessions.
 Pass `--yes` to skip confirmation; `--force` remains supported as a compatible
-alias.
+alias. In a script, where standard input is not a terminal, it kills nothing and
+exits 1 without `--yes`. Answering no also kills nothing, and exits 0.
 
 ## `kwt rex`
 

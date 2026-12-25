@@ -61,7 +61,8 @@ func TestTmuxSessionRecordSerializesEndpointWithAttachMode(t *testing.T) {
 		"history_size":50000,
 		"metadata":{"created_by":"kwt tmux run"},
 		"tmux_socket_name":"kwt",
-		"tmux_attach_mode":"direct"
+		"tmux_attach_mode":"direct",
+		"finished":false
 	}]`, stdout)
 
 	var records []tmuxSessionRecord
