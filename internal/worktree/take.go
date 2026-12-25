@@ -8,12 +8,15 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	managed "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/internal/command"
 	"go.kenn.io/kwt/internal/credentials"
+	"go.kenn.io/kwt/internal/filesystem"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -232,6 +235,9 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, patch str
 	if err != nil {
 		return "", err
 	}
+	if err := os.WriteFile(filepath.Join(dir, capturedChanges), raw, 0600); err != nil {
+		return "", err
+	}
 	records := strings.Split(string(raw), "\x00")
 	for i := 0; i+1 < len(records); i += 2 {
 		fields := strings.Fields(records[i])
@@ -245,6 +251,67 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, patch str
 		"--output=" + patch, head, selectedTree, "--"}
 	_, err = run(append(args, paths...)...)
 	return head, err
+}
+
+// capturedChanges is the file where captureTakes leaves the raw diff.
+const capturedChanges = "changes.raw"
+
+type restrictedFile struct {
+	name string
+	mode os.FileMode
+}
+
+// restrictedFiles returns the captured files that Git would create with more
+// access than their source has, with the source's mode. A file that HEAD has
+// counts only when Git would let more users read it. Windows has no such modes.
+func restrictedFiles(root, dir string) ([]restrictedFile, error) {
+	if runtime.GOOS == "windows" {
+		return nil, nil
+	}
+	// A new folder shows which access the user's umask leaves.
+	probe := filepath.Join(dir, "umask")
+	if err := os.Mkdir(probe, 0777); err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(probe)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, capturedChanges))
+	if err != nil {
+		return nil, err
+	}
+	var files []restrictedFile
+	records := strings.Split(string(raw), "\x00")
+	for i := 0; i+1 < len(records); i += 2 {
+		fields, name := strings.Fields(records[i]), records[i+1]
+		if len(fields) < 2 || !strings.HasPrefix(fields[1], "100") {
+			continue
+		}
+		source, err := os.Lstat(filepath.Join(root, filepath.FromSlash(name)))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if err != nil || !source.Mode().IsRegular() {
+			// A staged version without a file on disk has no mode to keep.
+			continue
+		}
+		created, mode := info.Mode().Perm(), source.Mode().Perm()
+		if fields[1] == "100644" {
+			created &^= 0111
+			mode &^= 0111
+		}
+		// A folder can pass on access rules that replace the umask, so check who
+		// may read the file without relying on the umask.
+		wider := (created | 0444) &^ mode
+		if fields[0] != ":000000" {
+			wider &= 0444
+		}
+		if wider != 0 {
+			files = append(files, restrictedFile{name: name, mode: mode & created})
+		}
+	}
+	return files, nil
 }
 
 // createWithTakes copies copy_files before applying the selection. Git refuses
@@ -271,6 +338,10 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	if err != nil {
 		return result, fmt.Errorf("capture --take: %w", err)
 	}
+	restricted, err := restrictedFiles(root, dir)
+	if err != nil {
+		return result, fmt.Errorf("capture --take: %w", err)
+	}
 	opts.baseRef, opts.RequireGeneration = head, true
 	result, err = m.createGit(ctx, opts)
 	if err != nil {
@@ -281,7 +352,7 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 		setting = m.copySetupFiles(ctx, result.Path)
 	}
 	copied := setting != nil && len(setting.CopyFiles) > 0
-	if err := applyTakes(ctx, result.Path, patch, head, takes, copied, protectedNames); err != nil {
+	if err := applyTakes(ctx, result.Path, patch, head, takes, restricted, copied, protectedNames); err != nil {
 		err = fmt.Errorf("apply --take: %w", err)
 		// A canceled transfer must still clean up the acquired checkout.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -297,7 +368,7 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	return result, nil
 }
 
-func applyTakes(ctx context.Context, dst, patch, head string, takes []take, copied bool, protectedNames []string) error {
+func applyTakes(ctx context.Context, dst, patch, head string, takes []take, restricted []restrictedFile, copied bool, protectedNames []string) error {
 	info, err := os.Stat(patch)
 	if err != nil {
 		return err
@@ -330,6 +401,43 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, copi
 			return err
 		}
 	}
+	runRestricted := func(args ...string) error {
+		for files := range slices.Chunk(restricted, 100) {
+			call := append(slices.Clone(args), "--")
+			for _, file := range files {
+				call = append(call, file.name)
+			}
+			if _, err := run(call...); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	// Git would create these files readable by others, so it leaves them out and
+	// placeRestricted writes them afterwards. Git does create .gitattributes files,
+	// because it needs their rules to convert the other files.
+	var attributes []restrictedFile
+	restricted = slices.DeleteFunc(restricted, func(file restrictedFile) bool {
+		if path.Base(file.name) != ".gitattributes" {
+			return false
+		}
+		attributes = append(attributes, file)
+		return true
+	})
+	fullIndex := filepath.Join(filepath.Dir(patch), "full-index")
+	if len(restricted) > 0 {
+		// checkout-index writes every named file, so the index's time does not matter.
+		index, err := os.ReadFile(privateIndex)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(fullIndex, index, 0600); err != nil {
+			return err
+		}
+		if err := runRestricted("update-index", "--force-remove"); err != nil {
+			return err
+		}
+	}
 	tree, err := run("write-tree")
 	if err != nil {
 		return err
@@ -342,11 +450,14 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, copi
 	if _, err := run("update-index", "-q", "--refresh"); err != nil {
 		return err
 	}
-	if _, err := run("read-tree", "-m", "-u", head, strings.TrimSpace(string(tree))); err != nil {
+	clash := func(err error) error {
 		if copied && ctx.Err() == nil {
-			return fmt.Errorf("%w\nIf copy_files also writes a file Git names here, copy it or take it, not both", err)
+			return fmt.Errorf("%w\nIf copy_files also writes a file named here, copy it or take it, not both", err)
 		}
 		return err
+	}
+	if _, err := run("read-tree", "-m", "-u", head, strings.TrimSpace(string(tree))); err != nil {
+		return clash(err)
 	}
 	if copied {
 		// read-tree skips files whose selected version equals HEAD.
@@ -362,5 +473,70 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, copi
 			return fmt.Errorf("copy_files replaced selected files:\n%s", changed)
 		}
 	}
+	if len(attributes) > 0 {
+		// After the check above, which takes a changed mode for a replaced file. A
+		// root keeps the change inside the worktree if the file became a link.
+		root, err := os.OpenRoot(dst)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		for _, file := range attributes {
+			// A sparse checkout can leave the file out.
+			if err := root.Chmod(filepath.FromSlash(file.name), file.mode); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	if len(restricted) > 0 {
+		// The checkout now has the selected .gitattributes, so Git converts the
+		// contents correctly. The folder around staged is private.
+		staged := filepath.Join(filepath.Dir(patch), "restricted")
+		env["GIT_INDEX_FILE"] = fullIndex
+		if err := runRestricted("checkout-index", "--prefix="+staged+"/"); err != nil {
+			return err
+		}
+		if err := placeRestricted(staged, dst, restricted); err != nil {
+			return clash(err)
+		}
+	}
 	return ctx.Err()
+}
+
+// placeRestricted copies files from the private folder staged to dst.
+func placeRestricted(staged, dst string, files []restrictedFile) error {
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for _, file := range files {
+		rel := filepath.FromSlash(file.name)
+		if err := copyParents(filesystem.NewStandardFileSystem(), root, filepath.Dir(filepath.Join(staged, rel)), filepath.Dir(rel)); err != nil {
+			return err
+		}
+		if err := placeRestrictedFile(root, filepath.Join(staged, rel), rel, file.mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// placeRestrictedFile creates rel for the user alone and gives it mode only
+// through the open file, so nobody can put another file in its place.
+func placeRestrictedFile(root *os.Root, src, rel string, mode os.FileMode) error {
+	content, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer content.Close()
+	dst, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("untracked file would be overwritten: %s", filepath.ToSlash(rel))
+	}
+	if err != nil {
+		return err
+	}
+	_, err = dst.ReadFrom(content)
+	return errors.Join(err, dst.Chmod(mode), dst.Close())
 }

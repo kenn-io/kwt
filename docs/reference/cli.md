@@ -572,6 +572,17 @@ files except ignored ones; explicitly selecting an ignored, untracked path
 fails. Git clean/checkout filters and line-ending conversion apply, so lossy
 filters can change the resulting bytes.
 
+On Linux and macOS, a new file never gets more access than the file on disk in
+the source checkout has, so a private key that you add with `--take` stays
+private. A file that `HEAD` already has gets Git's usual permissions, unless
+that would let more users read it than the source does; then it keeps the
+source's permissions too. A private `.gitattributes` file can be readable for a
+moment, because Git must create it before the files that use its rules.
+
+kwt does not carry folder permissions, so restrict the file itself if only a
+private folder protects it. If the destination folder has a default access
+control list, its entries for other users and groups can still apply to new files.
+
 Use literal paths from the repository root with forward slashes. Omit the
 path (`:` or `.:`) to select the whole checkout. Paths cannot overlap or
 contain `.` or `..` components. kwt captures the selection before it creates the
