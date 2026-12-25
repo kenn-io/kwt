@@ -17,6 +17,8 @@ import (
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
+
+	"go.kenn.io/kwt/internal/utils"
 )
 
 // LockPolicy preserves the caller's on-disk coordination protocol.
@@ -96,6 +98,9 @@ func (c *Coordinator) Open(ctx context.Context, opts RepositoryOptions) (*Reposi
 		}
 		opts.Path = absolute
 	}
+	// Kit compares paths as text before it removes a checkout, and Git reports
+	// the spelling on disk.
+	opts.Path = utils.StoredPath(opts.Path)
 	r := &Repository{coordinator: c, path: opts.Path, runner: opts.Runner, runGit: opts.RunGit}
 	// One rev-parse answers both questions; Git prints them in option order.
 	// Callers classify its error with IsCheckoutAbsent.

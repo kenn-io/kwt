@@ -1021,8 +1021,10 @@ folders, so it does not list a missing one.
 
 A folder without a valid `.git` file counts as missing too, for example one that an
 editor recreated after you deleted the worktree. `kwt changes`, `kwt diff`,
-`kwt exec`, and opening a workspace refuse such a folder, because Git run there
-could act on a checkout in a parent folder. `kwt sync publish` leaves it out.
+`kwt exec`, `kwt cd`, `kwt get`, and opening a workspace refuse such a folder,
+because Git run there could act on a checkout in a parent folder.
+`kwt sync publish` leaves it out. If you moved the worktree's folder yourself,
+run `git worktree repair <new-path>` in the repository.
 
 ## `kwt changes`
 
