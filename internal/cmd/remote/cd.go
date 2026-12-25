@@ -1,4 +1,4 @@
-package cmd
+package remote
 
 import (
 	"fmt"
@@ -44,7 +44,7 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 }
 
 func init() {
-	rootCmd.AddCommand(cdCmd)
+
 	cdCmd.Flags().BoolVarP(&cdGlobal, "global", "g", false, "Change to global worktree")
 }
 

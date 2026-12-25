@@ -1,0 +1,17 @@
+package remote
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestExecTempArguments(t *testing.T) {
+	for _, flags := range []string{"--temp feature", "--temp -g", "--stay --temp", "--keep", "--rev HEAD", "--temp --rev=", "--temp --rev=-q"} {
+		t.Run(flags, func(t *testing.T) {
+			_, err := parseExecArgs(execCmd, append(strings.Fields(flags), "--", "echo"))
+			require.Error(t, err)
+		})
+	}
+}

@@ -1,4 +1,4 @@
-package cmd
+package remote
 
 import (
 	"fmt"
@@ -47,7 +47,6 @@ The path is printed to stdout, making it suitable for shell command substitution
 }
 
 func init() {
-	rootCmd.AddCommand(getCmd)
 
 	getCmd.Flags().BoolVarP(&getGlobal, "global", "g", false, "Get from all repositories")
 	getCmd.Flags().BoolVarP(&getNullTerminate, "null", "0", false, "Output null-terminated path")
