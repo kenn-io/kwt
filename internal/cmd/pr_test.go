@@ -94,6 +94,7 @@ func withPRCommandDeps(t *testing.T, cfg *models.Config, service prService) {
 	oldInspectProjectClone := inspectPRProjectClone
 	oldReadWorkspaceGeneration := readPRWorkspaceGeneration
 	oldWithWorkspaceGeneration := withPRWorkspaceGeneration
+	oldRecordReview := recordPRWorkspaceReview
 	t.Cleanup(func() {
 		loadPRConfig = oldLoad
 		loadPRTargetConfig = oldTargetLoad
@@ -117,7 +118,9 @@ func withPRCommandDeps(t *testing.T, cfg *models.Config, service prService) {
 		inspectPRProjectClone = oldInspectProjectClone
 		readPRWorkspaceGeneration = oldReadWorkspaceGeneration
 		withPRWorkspaceGeneration = oldWithWorkspaceGeneration
+		recordPRWorkspaceReview = oldRecordReview
 	})
+	recordPRWorkspaceReview = func(context.Context, string, string) error { return nil }
 	loadPRConfig = func() (*models.Config, error) { return cfg, nil }
 	loadPRTargetConfig = func(string, bool) (*models.Config, error) { return cfg, nil }
 	newPRService = func(
@@ -1201,19 +1204,33 @@ func TestRunPRAttachPreservesLegacyGenerationForUnguardedSession(t *testing.T) {
 		}
 		return tmux.ProtectedWorkspaceSocketName(got.SessionName, got.Path), nil
 	}
+	attaches := 0
 	attachExistingPRWorkspaceSession = func(
 		context.Context,
 		pullrequest.Workspace,
 		*models.Config,
 		string,
 	) error {
+		attaches++
 		return nil
+	}
+	// The review permits remote commands, so it must name the verified checkout.
+	var reviewErr error
+	recordPRWorkspaceReview = func(_ context.Context, path, generation string) error {
+		assert.Equal(t, live.Path, path)
+		assert.Equal(t, live.Generation, generation)
+		return reviewErr
 	}
 	cmd, _, _ := prTestCommand()
 
 	err := runPRAttach(cmd, []string{recorded.Path})
 
 	require.NoError(t, err)
+	require.Equal(t, 1, attaches)
+
+	reviewErr = errors.New("registry unavailable")
+	require.Error(t, runPRAttach(cmd, []string{recorded.Path}))
+	assert.Equal(t, 1, attaches, "an unrecorded review must stop the attach")
 }
 
 func TestRunPRAttachGuardUsesVerifiedLiveWorkspaceIdentity(t *testing.T) {

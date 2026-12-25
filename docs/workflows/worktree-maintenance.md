@@ -91,6 +91,21 @@ Use `--json` for a versioned report or
 `--quiet` when a script only checks the exit status. Doctor requires Git 2.31
 or newer.
 
+## Set an expiration
+
+Give a trial worktree an expiration when you create it, then change it if the
+trial turns into real work:
+
+```sh
+kwt add -b trial --expires 7d
+kwt expire trial 30d
+kwt expire trial never
+```
+
+`kwt expire` takes an exact branch or an absolute path. `kwt list --json` shows
+the date as `expires_at`. An expired worktree stays until you run
+`kwt prune --expired`.
+
 ## Remove merged or expired worktrees
 
 `kwt prune` requires an explicit policy and Git 2.31 or newer. Preview every
@@ -110,7 +125,9 @@ kwt prune --merged
 
 Expiration pruning targets live worktrees whose configured expiration time has
 passed. `--force` allows removing a dirty expired worktree while still
-enforcing kwt's generation checks.
+enforcing kwt's generation checks. A detached worktree whose commit is in no
+branch, tag, or stash is kept, even with `--force`; create a branch for the
+commit first.
 
 Merged pruning requires a confirmed merged GitHub pull request whose head SHA
 matches the worktree's `HEAD`, and it preserves the local branch. In an

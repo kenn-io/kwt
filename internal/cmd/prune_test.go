@@ -571,6 +571,35 @@ func TestPruneExpiredNoopDoesNotPublish(t *testing.T) {
 	assert.Zero(t, publications)
 }
 
+func TestPruneExpiredKeepsDetachedCommitNoRefContains(t *testing.T) {
+	resetFleetCommandDeps(t)
+	resetPruneCommandFlags(t)
+	repoPath := newTUITestRepo(t)
+	initCommandTestConfig(t, t.TempDir())
+	worktreePath := filepath.Join(t.TempDir(), "detached-expired")
+	runTUITestGit(t, repoPath, "worktree", "add", "--detach", worktreePath)
+	runTUITestGit(t, worktreePath, "commit", "--allow-empty", "-m", "draft")
+	// Removal deletes the first ref with the worktree, and kwt overwrites the second.
+	runTUITestGit(t, worktreePath, "update-ref", "refs/worktree/draft", "HEAD")
+	runTUITestGit(t, worktreePath, "update-ref", "refs/kwt/origin/default", "HEAD")
+	registerExpiredWorktree(t, worktreePath, tuiTestWorktreeGeneration(t, repoPath, worktreePath))
+	pruneExpired, pruneForce, pruneJSON = true, true, true
+	cmd, stdout, _ := fleetTestCommand()
+
+	assertExitCode(t, runPrune(cmd, nil), 1)
+
+	var report prunepolicy.Report
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
+	require.Len(t, report.Outcomes, 1)
+	assert.Equal(t, prunepolicy.UnreachableCommit, report.Outcomes[0].Reason)
+	require.DirExists(t, worktreePath)
+
+	runTUITestGit(t, worktreePath, "branch", "saved")
+	cmd, _, _ = fleetTestCommand()
+	require.NoError(t, runPrune(cmd, nil))
+	assert.NoDirExists(t, worktreePath)
+}
+
 func TestPruneExpiredReportsBoundedPhases(t *testing.T) {
 	resetFleetCommandDeps(t)
 	resetPruneCommandFlags(t)

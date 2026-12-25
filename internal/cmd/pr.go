@@ -81,6 +81,7 @@ var (
 		return repo.ReadIdentity(context.Background(), path, "kwt-generation")
 	}
 	withPRWorkspaceGeneration     = defaultWithPRWorkspaceGeneration
+	recordPRWorkspaceReview       = recordOpenedWorktree
 	errImportedPRWorkspaceChanged = errors.New(
 		"imported pull-request workspace changed",
 	)
@@ -460,6 +461,7 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 	}
 	var socketName string
 	var coreEndpoint workspaceRuntime.Endpoint
+	var reviewErr error
 	err = guard.run(cmd.Context(), func() error {
 		currentVerified, currentErr := importedWorkspaceProvenance(
 			cmd.Context(), args[0],
@@ -518,15 +520,18 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 			)
 			return currentErr
 		}
-		if !guarded && !cfg.Workspace.UsesCore() {
-			return establish()
-		}
 		currentErr = withPRWorkspaceGeneration(
 			cmd.Context(),
 			record.Project.Path,
 			record.Workspace.Path,
 			currentVerified.liveGeneration,
-			establish,
+			func() error {
+				if err := establish(); err != nil {
+					return err
+				}
+				reviewErr = recordPRWorkspaceReview(cmd.Context(), record.Workspace.Path, currentVerified.liveGeneration)
+				return reviewErr
+			},
 		)
 		var conditionErr *shared.ConditionError
 		if errors.As(currentErr, &conditionErr) &&
@@ -541,6 +546,9 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 	})
 	if service.IsCode(err, service.RegistrationChanged) {
 		return writePRError(cmd, err)
+	}
+	if reviewErr != nil {
+		return writePRError(cmd, pullrequest.NewError(pullrequest.CodeWorkspaceCreation, reviewErr.Error(), false, reviewErr))
 	}
 	if err == nil && cfg.Workspace.UsesCore() {
 		return runPRCoreAttach(cmd, cfg, coreEndpoint, guarded)

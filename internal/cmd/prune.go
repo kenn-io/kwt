@@ -164,13 +164,17 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 		conditions shared.RemovalConditions
 		outcome    prunepolicy.Outcome
 		eligible   bool
+		// The registry keeps the branch from registration, so report what is
+		// checked out now once Git has been inspected.
+		branch, detachedCommit string
 	}
 	prepared := make([]preparedExpiredCandidate, 0, len(expired))
 	progress.Phase("validate candidates", len(expired))
 	for index, entry := range expired {
 		candidate := preparedExpiredCandidate{
 			entry:   entry,
-			outcome: prunepolicy.Outcome{Path: entry.Path, Branch: entry.Branch},
+			outcome: prunepolicy.Outcome{Path: entry.Path},
+			branch:  entry.Branch,
 		}
 		switch {
 		case entry.IsMain:
@@ -193,15 +197,20 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 				break
 			}
 			candidate.git = git.NewForInventory(cmd.Context(), entry.Path, credentials.ProtectedNames(cfg))
-			expectedGitDir, gitDirErr := expiredWorktreeGitDir(cmd.Context(), candidate.git, entry.Path)
-			if gitDirErr != nil {
-				candidate.outcome = pruneOutcomeForError(entry.Path, entry.Branch, gitDirErr)
+			live, inspectErr := inspectExpiredWorktree(cmd.Context(), candidate.git, entry.Path)
+			if inspectErr != nil {
+				candidate.outcome = pruneOutcomeForError(entry.Path, entry.Branch, inspectErr)
 				break
 			}
+			candidate.branch = live.Branch
+			if live.Detached {
+				candidate.branch, candidate.detachedCommit = "", live.Head
+			}
 			candidate.conditions = shared.RemovalConditions{
-				ExpectedGitDir: expectedGitDir,
-				Generation:     entry.Generation,
-				RequireClean:   !pruneForce,
+				ExpectedGitDir:       live.GitDir,
+				Generation:           entry.Generation,
+				RequireClean:         !pruneForce,
+				RequireReachableHead: true,
 			}
 			if err := validatePruneExpiredWorktree(cmd.Context(), candidate.git, entry.Path, candidate.conditions); err != nil {
 				candidate.outcome = pruneOutcomeForError(entry.Path, entry.Branch, err)
@@ -288,6 +297,10 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 				return outcome
 			}()
 		}
+		// An unreachable commit was read under the lock and may be newer.
+		if outcome.Reason != prunepolicy.UnreachableCommit {
+			outcome.Branch, outcome.DetachedCommit = candidate.branch, candidate.detachedCommit
+		}
 		report.Outcomes = append(report.Outcomes, outcome)
 		progress.Set(index + 1)
 	}
@@ -321,18 +334,18 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func expiredWorktreeGitDir(ctx context.Context, g *git.Git, path string) (string, error) {
+func inspectExpiredWorktree(ctx context.Context, g *git.Git, path string) (shared.Entry, error) {
 	if _, backlinkErr := shared.ReadWorktreeBacklink(ctx, path); backlinkErr != nil {
-		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
+		return shared.Entry{}, &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
 	}
 	repo, err := g.WorktreeRepository(ctx, nil)
 	if err != nil {
-		return "", err
+		return shared.Entry{}, err
 	}
 	inventory, err := repo.Inspect(ctx)
 	inspections := inventory.Entries
 	if err != nil {
-		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
+		return shared.Entry{}, &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
 	}
 	matches := make([]shared.Entry, 0, 1)
 	for _, inspection := range inspections {
@@ -341,15 +354,15 @@ func expiredWorktreeGitDir(ctx context.Context, g *git.Git, path string) (string
 		}
 	}
 	if len(matches) != 1 {
-		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
+		return shared.Entry{}, &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
 	}
 	inspection := matches[0]
 	if inspection.Unreadable || inspection.GitDirError != "" || inspection.GitDir == "" ||
 		inspection.DotGitTarget == "" ||
 		utils.PathKey(inspection.DotGitTarget) != utils.PathKey(inspection.GitDir) {
-		return "", &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
+		return shared.Entry{}, &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
 	}
-	return inspection.GitDir, nil
+	return inspection, nil
 }
 
 func expirationPolicyChangedOutcome(entry *registry.WorktreeEntry) prunepolicy.Outcome {
@@ -393,6 +406,11 @@ func pruneOutcomeForError(path string, branch string, err error) prunepolicy.Out
 		case shared.ReasonUpstreamBranchChanged:
 			outcome.Reason = prunepolicy.SourceBranchMismatch
 			outcome.Message = "worktree upstream branch changed after candidate selection"
+		case shared.ReasonUnreachableCommit:
+			outcome.Reason = prunepolicy.UnreachableCommit
+			outcome.Branch, outcome.DetachedCommit = "", conditionErr.Commit
+			outcome.Message = "no branch, tag, or stash contains the detached commit"
+			outcome.Remediation = "Review the commit and create a branch to keep it, or discard the worktree with kwt remove."
 		case shared.ReasonDirty:
 			outcome.Reason = prunepolicy.DirtyWorktree
 			outcome.Message = "worktree has uncommitted changes"
@@ -453,7 +471,15 @@ func renderPruneReport(
 			groupsByKey[key] = group
 			groupKeys = append(groupKeys, key)
 		}
-		group.paths = append(group.paths, outcome.Path)
+		path := outcome.Path
+		if report.Policy == "expired" {
+			if outcome.DetachedCommit != "" {
+				path += " (detached at " + outcome.DetachedCommit + ")"
+			} else if outcome.Branch != "" {
+				path += " (" + outcome.Branch + ")"
+			}
+		}
+		group.paths = append(group.paths, path)
 	}
 	sort.Slice(groupKeys, func(i, j int) bool {
 		left := groupsByKey[groupKeys[i]]
