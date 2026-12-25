@@ -1332,6 +1332,10 @@ matches adopt automatically; hooks pointing at a moved `kwt` path need
 `kwt agent-hook install --replace` once. Codex asks you to trust new hooks once
 through `/hooks`.
 
+Codex lists each hook by a name such as `kwt session start`; a reinstall keeps
+names you changed and does not add names to hooks that are already current,
+because Codex would ask you to review them again.
+
 Use `--dry-run` with `install` or `uninstall` to preview config changes
 without writing files, running hooks, or granting trust. Preview JSON includes
 `dry_run: true`. With `--json`, install
