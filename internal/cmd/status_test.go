@@ -70,7 +70,8 @@ func TestCollectWorktreeStatusesReturnsPerWorktreeFailure(t *testing.T) {
 	require.NoError(t, cmdStatusTestGit(t, repoDir, "commit", "--allow-empty", "-m", "initial"))
 	linked := filepath.Join(t.TempDir(), "broken-linked-worktree")
 	require.NoError(t, cmdStatusTestGit(t, repoDir, "worktree", "add", "-b", "topic", linked))
-	require.NoError(t, os.Remove(filepath.Join(linked, ".git")))
+	index := filepath.Join(repoDir, ".git", "worktrees", filepath.Base(linked), "index")
+	require.NoError(t, os.WriteFile(index, []byte("damaged"), 0o600))
 	changeDir(t, repoDir)
 	resetStatusTestFlags(t)
 
