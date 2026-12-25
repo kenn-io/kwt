@@ -5,7 +5,8 @@
 - Always Commit: Do not leave accepted repository changes uncommitted at the end of a task. Commit the completed work, or explicitly say why no commit was made.
 - Never Squash or Amend: Do not squash commits, amend commits, or otherwise rewrite git history unless the user explicitly asks for that history rewrite.
 - Do not commit rejected experiments. Revert them or ask before preserving them.
-- Test First: Write a failing test before implementation, then make it pass, then refactor. Do not add production code without a failing test that requires it.
+- Tests Must Earn Their Place: Verify every change, but commit a test only when a realistic later change could break the behavior unnoticed and the break would hurt: lost user data, acting on the wrong worktree, branch, or session, a deadlock or race, a security boundary, or logic with several interacting cases. Most small fixes need no new test; a manual run or a throwaway test is enough.
+- Keep Tests Cheap: Extend an existing test or table before adding a function, test each behavior once at the cheapest level that catches the break, and avoid real daemons, tmux servers, and waiting unless the bug lives there. Do not test message wording, a refused flag, simple wiring, or anything the compiler or another test already covers.
 - No Unrequested GitHub Comments: Do not comment on GitHub issues or pull requests unless the user explicitly instructs you to post a comment.
 - User or Developer Benefit: Pull requests must have a user-facing benefit or improve the developer experience, and the body must say which one.
 - No CI Polling: Do not poll GitHub or the `gh` API to watch jobs or workflow status unless the user explicitly instructs you to do so.
