@@ -106,7 +106,7 @@ func buildFirstPaneCommandRespawnCommand(
 	paneID, worktreeDir, command string,
 ) []string {
 	return []string{
-		"respawn-pane", "-k", "-c", worktreeDir, "-t", paneID, command,
+		"respawn-pane", "-k", "-c", worktreeDir, "-t", paneID, LiteralArg(command),
 	}
 }
 
@@ -149,7 +149,7 @@ func BuildPaneCommandSequence(paneIDs, panes, agents []string) [][]string {
 			seq = append(seq, []string{"set-option", "-p", "-t", paneIDs[i], PaneAgentOption, LiteralArg(agents[i])})
 		}
 		seq = append(seq,
-			[]string{"send-keys", "-t", paneIDs[i], "-l", "--", cmd},
+			[]string{"send-keys", "-t", paneIDs[i], "-l", "--", LiteralArg(cmd)},
 			[]string{"send-keys", "-t", paneIDs[i], "Enter"},
 		)
 	}

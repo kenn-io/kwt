@@ -359,7 +359,7 @@ func buildWorkspaceSessionBootstrapCommand(
 	cmd := BuildSessionBootstrapCommand(session, stripNames)
 	cmd = append(
 		cmd,
-		";", "set-option", "-t", session, workspacePathOption, worktreeDir,
+		";", "set-option", "-t", session, workspacePathOption, LiteralArg(worktreeDir),
 		";", "set-option", "-t", session, workspaceIdentityOption,
 		workspaceIdentity,
 	)
