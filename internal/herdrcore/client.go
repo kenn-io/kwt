@@ -43,6 +43,11 @@ type RPCError = hc.RPCError
 func (t Terminal) Identifier() string { return t.Labels[labelIdentifier] }
 func (t Terminal) Context() string    { return t.Labels[labelContext] }
 
+// Named reports whether name is the terminal's identifier or Core name.
+func (t Terminal) Named(name string) bool {
+	return strings.EqualFold(t.Identifier(), name) || strings.EqualFold(t.Name, name)
+}
+
 // Finished reports a final exit. A spawn that timed out may still start, so it
 // counts as live.
 func (t Terminal) Finished() bool { return t.State == "finished" && t.Reason != "spawn_pending" }
@@ -306,6 +311,9 @@ func missingAddressError(address string) error {
 
 // Resolve never falls back from a stale Core address to a label match.
 // With patternOnly, even an address searches just identifiers, contexts and names.
+// An exact identifier or name wins over any other match, even a live one, and
+// the only live terminal wins among several exact ones. Contexts never count as
+// exact, because many terminals share the default ones.
 func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal, error) {
 	if pattern == "" {
 		return nil, fmt.Errorf("a terminal address or pattern is required")
@@ -320,22 +328,41 @@ func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal,
 			return nil, missingAddressError(pattern)
 		}
 	}
-	var matches []*Terminal
+	var matches, exact, live []*Terminal
 	pattern = strings.ToLower(pattern)
 	for i := range terminals {
 		terminal := &terminals[i]
+		if terminal.Named(pattern) {
+			exact = append(exact, terminal)
+			if !terminal.Finished() {
+				live = append(live, terminal)
+			}
+		}
 		if strings.Contains(strings.ToLower(terminal.Identifier()), pattern) || strings.Contains(strings.ToLower(terminal.Context()), pattern) || strings.Contains(strings.ToLower(terminal.Name), pattern) {
 			matches = append(matches, terminal)
 		}
+	}
+	if len(live) == 1 {
+		return live[0], nil
+	}
+	if len(exact) > 0 {
+		matches = exact
 	}
 	switch len(matches) {
 	case 0:
 		return nil, fmt.Errorf("no Core terminal matches %q", pattern)
 	case 1:
 		return matches[0], nil
-	default:
-		return nil, fmt.Errorf("multiple Core terminals match %q; narrow the pattern or use an exact address from 'kwt herdr list' without --pattern", pattern)
 	}
+	var list strings.Builder
+	for _, terminal := range matches {
+		state := terminal.State
+		if terminal.checkLaunch() != nil {
+			state = "launch pending"
+		}
+		fmt.Fprintf(&list, "\n  %s %q (%s)", terminal.Address, terminal.Identifier(), state)
+	}
+	return nil, fmt.Errorf("multiple Core terminals match %q:%s\nnarrow the pattern or use an exact address from 'kwt herdr list --all' without --pattern", pattern, list.String())
 }
 
 // CheckAttach rejects direct attachment to a protected workspace.

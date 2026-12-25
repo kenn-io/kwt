@@ -47,10 +47,16 @@ func (f *fakeHerdrClient) Run(ctx context.Context, opts herdrcore.RunOptions) (*
 	}
 	return &herdrcore.Terminal{Address: "t1", State: "live", Directory: opts.Directory, Labels: map[string]string{"kwt.identifier": opts.Identifier}}, f.err
 }
-func (f *fakeHerdrClient) List(_ context.Context, _, unmanaged bool) ([]herdrcore.Terminal, error) {
+func (f *fakeHerdrClient) List(_ context.Context, all, unmanaged bool) ([]herdrcore.Terminal, error) {
 	f.lists++
 	f.listUnmanaged = unmanaged
-	return f.sessions, f.err
+	var sessions []herdrcore.Terminal
+	for _, terminal := range f.sessions {
+		if all || terminal.State != "finished" {
+			sessions = append(sessions, terminal)
+		}
+	}
+	return sessions, f.err
 }
 
 func (f *fakeHerdrClient) Watch(ctx context.Context, all, unmanaged bool, changed func([]herdrcore.Terminal) error) error {
@@ -94,11 +100,12 @@ func TestHerdrTerminalSelectors(t *testing.T) {
 			{"stale", false, []string{"t7"}, ""},
 			{"exact", true, []string{"t7"}, "t7"},
 			{"pattern", true, []string{"--pattern", "t7"}, "t42"},
+			{"finished exact name", true, []string{"build"}, "t7"},
 		} {
 			t.Run(action+"/"+tc.name, func(t *testing.T) {
 				f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t42", Labels: map[string]string{"kwt.identifier": "build-t70"}}}}
 				if tc.exact {
-					f.sessions = append(f.sessions, herdrcore.Terminal{Address: "t7"})
+					f.sessions = append(f.sessions, herdrcore.Terminal{Address: "t7", State: "finished", Labels: map[string]string{"kwt.identifier": "build"}})
 				}
 				if action == "attach" && !tc.exact {
 					f.attachErr = errors.New("terminal not found")
@@ -403,7 +410,7 @@ func TestHerdrKillConfirmationAndAmbiguity(t *testing.T) {
 	}{
 		{"cancel", []string{"kill", "t1"}, "n\n", false, 0},
 		{"confirm", []string{"kill", "t1"}, "yes\n", false, 1},
-		{"ambiguous", []string{"kill", "auth", "--force"}, "", true, 0},
+		{"ambiguous", []string{"kill", "aut", "--force"}, "", true, 0},
 		{"all", []string{"kill", "--all", "--force"}, "", false, 2},
 		{"all with pattern", []string{"kill", "--all", "--pattern", "--force"}, "", true, 0},
 		{"missing", []string{"kill", "--force"}, "", true, 0},

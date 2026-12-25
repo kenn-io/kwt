@@ -51,7 +51,7 @@ func (e uncertainError) Is(target error) bool { return target == ErrOutcomeUncer
 // mutatesCore reports whether a lost reply can hide an applied change.
 func mutatesCore(method string) bool {
 	switch method {
-	case "terminal.run", "terminal.label", "terminal.kill", "terminal.rm":
+	case "terminal.run", "terminal.label", "terminal.send", "terminal.kill", "terminal.rm":
 		return true
 	}
 	return false

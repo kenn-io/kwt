@@ -634,7 +634,16 @@ func detailInt(details map[string]any, key string) int {
 }
 
 func writeConfigNotes(stderr io.Writer, notes []kwt.Note, interactive, declined bool) {
+	coreMessages := make(map[string]bool)
 	for _, note := range notes {
+		if note.Code == "core_endpoint_degraded" {
+			// An unreachable Core repeats the same message for every workspace.
+			if !coreMessages[note.Message] {
+				coreMessages[note.Message] = true
+				_, _ = fmt.Fprintf(stderr, "kwt: Herdr Core lookup degraded: %s\n", note.Message)
+			}
+			continue
+		}
 		if note.Code == "tmux_lookup_degraded" {
 			_, _ = fmt.Fprintf(stderr, "kwt: tmux lookup degraded: %s\n", note.Message)
 			continue

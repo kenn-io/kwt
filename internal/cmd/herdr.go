@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -265,15 +266,19 @@ func newHerdrAttachCommand(client herdrClient) *cobra.Command {
 	command := &cobra.Command{
 		Use: "attach <address-or-pattern>", Short: "Attach to one kwt-managed Core terminal (Ctrl+\\ detaches)", Args: cobra.ExactArgs(1),
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
-			// A pending launch may be absent from the live list. Attach
-			// checks ownership and protection on the current record.
+			// Attach checks ownership, state and protection on the current record.
 			if !patternOnly && herdrcore.ValidAddress(args[0]) {
 				return client.Attach(commandContext(cmd), args[0])
 			}
-			terminals, err := client.List(commandContext(cmd), false, false)
+			// A finished record counts only under its exact name, so that a
+			// partial match never stands in for the terminal that was named.
+			terminals, err := client.List(commandContext(cmd), true, false)
 			if err != nil {
 				return err
 			}
+			terminals = slices.DeleteFunc(terminals, func(t herdrcore.Terminal) bool {
+				return t.Finished() && !t.Named(args[0])
+			})
 			terminal, err := herdrcore.Resolve(terminals, args[0], patternOnly)
 			if err != nil {
 				return err
