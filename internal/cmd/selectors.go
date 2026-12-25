@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/finder"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -49,6 +50,33 @@ func chooseWorktree(f *finder.Finder, pattern string, candidates []models.Worktr
 		fmt.Fprintf(&help, "\n  %s (%s)", candidate.Branch, candidate.Path)
 	}
 	return nil, pickerError("worktree", err, help.String())
+}
+
+// layoutChooser returns the --select-layout picker.
+func layoutChooser(f *finder.Finder) func([]models.Layout) (models.Layout, error) {
+	return func(layouts []models.Layout) (models.Layout, error) {
+		selected, err := f.SelectLayout(layouts)
+		if err == nil {
+			return *selected, nil
+		}
+		names := make([]string, len(layouts))
+		for i, layout := range layouts {
+			names[i] = layout.Name
+		}
+		return models.Layout{}, pickerError("layout", err,
+			"Pass --layout instead of --select-layout, with one of: "+strings.Join(names, ", "))
+	}
+}
+
+// sessionPickerError lists full session names because sessions can share a
+// context/identifier label.
+func sessionPickerError(err error, sessions []*tmux.Session) error {
+	var help strings.Builder
+	help.WriteString("Pass the name of one of these sessions, without -i:")
+	for _, session := range sessions {
+		fmt.Fprintf(&help, "\n  %s (%s)", session.SessionName, formatTmuxSessionLabel(session))
+	}
+	return pickerError("session", err, help.String())
 }
 
 // pickerError separates a user's cancel from a picker that could not run, such

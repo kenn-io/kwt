@@ -77,7 +77,7 @@ func TestSelectMultipleWorktrees_EmptyList(t *testing.T) {
 	finder := &Finder{}
 	worktrees := []models.Worktree{}
 
-	result, err := finder.SelectMultipleWorktrees(worktrees)
+	result, err := finder.SelectMultipleWorktrees(worktrees, "", "")
 
 	if err == nil {
 		t.Error("Expected error for empty worktrees list")

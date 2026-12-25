@@ -1118,7 +1118,8 @@ worktree and directory-workspace session names.
 `kwt tmux attach` and `kwt tmux kill` accept a session name, the `--id` given to
 `kwt tmux run`, the `context/id` that `kwt tmux list` prints, or part of a name.
 An exact match wins over partial matches. If several sessions still match, a
-picker opens.
+picker opens. If the picker cannot open, the command fails and lists the full
+session names to pass.
 
 `kwt tmux list --watch` refreshes the table until you press Ctrl+C. It cannot be
 combined with `--json` or `--csv`.
@@ -1579,7 +1580,8 @@ Without a terminal on stdin the command deletes nothing, lists the candidates,
 and exits `1`, so repeating a removal cannot delete a similarly named worktree.
 `--dry-run` and `--force` follow the same rule. An empty pattern, such as an
 unset variable in `kwt remove "$branch"`, is refused; omit the argument to open
-the picker.
+the picker. Without a terminal, omitting it also deletes nothing and lists the
+candidates.
 
 With `-g`, `<repository>:<branch>` also counts as an exact name. An exact branch
 name still asks when it is part of another worktree's name or path; pass the
