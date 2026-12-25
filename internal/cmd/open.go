@@ -455,6 +455,7 @@ func resolveOpenWorktree(
 	var entry *discovery.GlobalWorktreeEntry
 	finder := ctx.GetGlobalFinder()
 	if len(args) == 1 {
+		warnUnchecked(entries, requestedPath)
 		matches := discovery.FilterGlobalWorktrees(entries, requestedPath)
 		switch len(matches) {
 		case 0:

@@ -759,6 +759,32 @@ func TestRemoveRepeatedCommandKeepsSimilarlyNamedWorktree(t *testing.T) {
 	}
 }
 
+func TestRemoveGlobalNameIsNotExactWhileRepositoryDoesNotRespond(t *testing.T) {
+	repoPath, baseDir := newRemovalTestRepo(t)
+	stubRemovalSelection(t, false, func([]models.Worktree) ([]models.Worktree, error) {
+		return nil, errors.New("unexpected picker")
+	})
+	discover := discoverRemovalWorktrees
+	t.Cleanup(func() { discoverRemovalWorktrees = discover })
+	discoverRemovalWorktrees = func(
+		ctx context.Context, baseDir string, projects []models.Project, protectedNames ...string,
+	) ([]*discovery.GlobalWorktreeEntry, error) {
+		entries, err := discover(ctx, baseDir, projects, protectedNames...)
+		return append(entries, &discovery.GlobalWorktreeEntry{
+			Path: filepath.Join(baseDir, "stalled"), Unreadable: true, UnresponsiveRepository: "stalled-repository",
+		}), err
+	}
+	removeGlobal = true
+	path := addRemovalTestWorktree(t, repoPath, baseDir, "feature/login", "login")
+	cmd, _, _ := fleetTestCommand()
+
+	require.ErrorContains(t, runRemove(cmd, []string{"feature/login"}), "Nothing was deleted")
+	require.DirExists(t, path)
+
+	require.NoError(t, runRemove(cmd, []string{path}))
+	assert.NoDirExists(t, path)
+}
+
 func TestRemoveLocalEquivalentBranch(t *testing.T) {
 	repo, base := newRemovalTestRepo(t)
 	runTUITestGit(t, repo, "remote", "add", "origin", "https://github.com/acme/café.git")

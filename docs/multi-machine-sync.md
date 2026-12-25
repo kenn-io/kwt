@@ -86,7 +86,9 @@ kwt sync publish
 Successful local worktree mutations also publish best-effort when sync is
 enabled. Reading the worktrees can take up to 5 seconds and sending the list up
 to 2 seconds. A publication failure produces a warning but does not turn a
-completed local mutation into a failure.
+completed local mutation into a failure. If a repository under
+`worktree.basedir` does not respond, kwt publishes nothing, so the hub keeps the
+rows from the last publication.
 
 ## Understand freshness and differences
 

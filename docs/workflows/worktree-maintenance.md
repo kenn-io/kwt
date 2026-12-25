@@ -212,7 +212,9 @@ When kwt declines or cannot finish a mutation, it reports a specific outcome:
 - An `unreadable` worktree means its `.git` file or its repository timed out or
   failed with a permission or I/O error. Read-only commands keep working for healthy siblings,
   and mutating commands (`remove`, `prune`, `doctor --fix`) refuse the
-  unreadable worktree by name.
+  unreadable worktree by name. If the reason is that the repository did not
+  respond, reconnect its drive or share. The dashboard and `kwt list -g` try it
+  again after one minute.
 - A worktree missing from `kwt list` can mean another clone's checkout now uses
   its path. Run `kwt doctor` to confirm it, then `kwt doctor --fix` to remove the
   stale record. The files at the path are kept. If doctor asks for review

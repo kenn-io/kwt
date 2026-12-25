@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"go.kenn.io/kwt/internal/config"
@@ -20,6 +21,7 @@ import (
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
+	"golang.org/x/sync/errgroup"
 )
 
 // Inspector gathers local facts and classifies consistency findings. Its
@@ -69,11 +71,21 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	creating := make(map[string]bool)
 	inventoryComplete := true
 
+	unread := "" // the first repository that could not be read
 	inspected := make(map[string]RepositorySnapshot)
 	inspectRepo := func(path string) (RepositorySnapshot, error) {
-		snapshot, err := i.inspectRepository(ctx, path, inspected)
+		var snapshot RepositorySnapshot
+		err := discovery.ReadRepository(ctx, path, func(ctx context.Context) error {
+			var err error
+			snapshot, err = i.inspectRepository(ctx, path, inspected)
+			return err
+		})
 		if snapshot.CreatingWorktree != "" {
 			creating[pathKey(snapshot.CreatingWorktree)] = true
+		}
+		if _, ok := errors.AsType[*shared.BacklinkUnreadableError](err); ok && unread == "" {
+			gitDir, _ := shared.ReadWorktreeBacklink(ctx, path)
+			unread = discovery.RepositoryFolder(path, gitDir)
 		}
 		return snapshot, err
 	}
@@ -115,6 +127,9 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 		exists, statErr := i.PathExists(project.Path)
 		if statErr != nil {
 			inventoryComplete = false
+			if unread == "" {
+				unread = project.Path
+			}
 			i.addUnreachableProject(reports, project, fmt.Sprintf("configured project path could not be inspected: %v", statErr))
 			continue
 		}
@@ -367,7 +382,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	if err := ctx.Err(); err != nil {
 		return Report{}, err
 	}
-	i.classifyRegistry(reports, liveRepositoryIdentities, knownUnreadable,
+	i.classifyRegistry(reports, liveRepositoryIdentities, knownUnreadable, unread,
 		uncheckedReplacementAdvice(reports, missingProjects, inventoryComplete))
 
 	result := Report{SchemaVersion: SchemaVersion, Command: "doctor"}
@@ -968,6 +983,7 @@ func (i *Inspector) classifyRegistry(
 	reports map[string]*RepositoryReport,
 	liveRepositoryIdentities map[string]string,
 	knownUnreadable map[string]string,
+	unreadRepository string,
 	uncheckedReplacement string,
 ) {
 	byPath := make(map[string]*RepositoryReport)
@@ -1102,7 +1118,7 @@ func (i *Inspector) classifyRegistry(
 		case !exists:
 			message = "multiple registry paths resolve to the same confirmed-absent worktree but their policy metadata differs"
 			remediation = "Review the conflicting stale registry records and remove only the policies that are no longer needed."
-			if kept := i.keptRegistryAdvice(byPath[key], retained.Path); kept != "" {
+			if kept := i.keptRegistryAdvice(byPath[key], retained.Path, unreadRepository); kept != "" {
 				message = "multiple registry paths resolve to the same absent worktree"
 				remediation = kept
 			} else if equivalent {
@@ -1184,7 +1200,7 @@ func (i *Inspector) classifyRegistry(
 		}
 		if !exists {
 			remediation := "Run kwt doctor --fix to remove the unchanged stale registry record."
-			kept := i.keptRegistryAdvice(byPath[key], entry.Path)
+			kept := i.keptRegistryAdvice(byPath[key], entry.Path, unreadRepository)
 			if kept != "" {
 				remediation = kept
 			}
@@ -1477,6 +1493,8 @@ func (i *Inspector) registryCreationActive(entry *registry.WorktreeEntry) (bool,
 	return i.CreationActive(entry.Path)
 }
 
+const maxOriginReads = 8
+
 func (i *Inspector) inspectRepositoryContext(
 	ctx context.Context, path string, inspected map[string]RepositorySnapshot,
 ) (RepositorySnapshot, error) {
@@ -1547,18 +1565,31 @@ func (i *Inspector) inspectRepositoryContext(
 		}
 	}
 	liveIdentities := make(map[string]string)
+	var liveMu sync.Mutex
+	// One after another, many worktrees could use up the repository's time limit.
+	var origins errgroup.Group
+	origins.SetLimit(maxOriginReads)
 	for _, inspection := range worktrees {
 		if inspection.Unreadable || !inspection.Exists || inspection.StaleGitDir != "" {
 			continue
 		}
-		remote, remoteErr := gitadapter.NewWithContext(ctx, inspection.Path).GetRepositoryURL()
-		if remoteErr != nil {
-			continue
-		}
-		liveIdentity, ok := repositoryurl.CanonicalRepositoryIdentityFromRemote(remote)
-		if ok {
-			liveIdentities[pathKey(inspection.Path)] = liveIdentity
-		}
+		origins.Go(func() error {
+			remote, remoteErr := gitadapter.NewWithContext(ctx, inspection.Path).GetRepositoryURL()
+			if remoteErr != nil {
+				return nil
+			}
+			if liveIdentity, ok := repositoryurl.CanonicalRepositoryIdentityFromRemote(remote); ok {
+				liveMu.Lock()
+				defer liveMu.Unlock()
+				liveIdentities[pathKey(inspection.Path)] = liveIdentity
+			}
+			return nil
+		})
+	}
+	_ = origins.Wait()
+	// Remote lookups hide a timeout. inspected must not keep such a snapshot.
+	if err := ctx.Err(); err != nil {
+		return RepositorySnapshot{}, err
 	}
 	snapshot := RepositorySnapshot{
 		Root: root, CommonDir: commonDir,
