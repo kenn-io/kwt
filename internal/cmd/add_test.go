@@ -21,12 +21,14 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/cmd/hub"
 	"go.kenn.io/kwt/internal/cmd/hub/hubtest"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/fleet"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/tmux"
+	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
@@ -50,9 +52,9 @@ func TestRegisteredAddLosesToProjectRemoval(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
 
-	oldBeforeAcquire := beforeProjectGuardAcquire
-	t.Cleanup(func() { beforeProjectGuardAcquire = oldBeforeAcquire })
-	beforeProjectGuardAcquire = func() {
+	oldBeforeAcquire := safeguard.BeforeAcquire
+	t.Cleanup(func() { safeguard.BeforeAcquire = oldBeforeAcquire })
+	safeguard.BeforeAcquire = func() {
 		snapshot, snapshotErr := config.LoadGlobalSnapshotAt(os.Getenv("KWT_HOME"))
 		require.NoError(t, snapshotErr)
 		changed, removeErr := config.CompareAndSwapProjectAt(
@@ -495,7 +497,7 @@ func TestAddExistingLocalBranchDefersWorkspaceLaunchUntilReview(t *testing.T) {
 	runner := &recordingOpenWorkspaceRunner{}
 	oldNewRunner := newAddWorkspaceRunner
 	t.Cleanup(func() { newAddWorkspaceRunner = oldNewRunner })
-	newAddWorkspaceRunner = func(*models.Config, []string) openWorkspaceRunner {
+	newAddWorkspaceRunner = func(*models.Config, []string) workspaceRuntime.Runner {
 		return runner
 	}
 	worktreePath := filepath.Join(t.TempDir(), "feature-local")
@@ -614,7 +616,7 @@ func TestAddLaunchPassesConfiguredCredentialName(t *testing.T) {
 	var protectedNames []string
 	oldNewRunner := newAddWorkspaceRunner
 	t.Cleanup(func() { newAddWorkspaceRunner = oldNewRunner })
-	newAddWorkspaceRunner = func(_ *models.Config, names []string) openWorkspaceRunner {
+	newAddWorkspaceRunner = func(_ *models.Config, names []string) workspaceRuntime.Runner {
 		protectedNames = append([]string(nil), names...)
 		return runner
 	}
@@ -653,7 +655,7 @@ func TestAddLaunchUsesBranchAfterRepositorySetup(t *testing.T) {
 	runner := &recordingOpenWorkspaceRunner{}
 	originalRunner := newAddWorkspaceRunner
 	t.Cleanup(func() { newAddWorkspaceRunner = originalRunner })
-	newAddWorkspaceRunner = func(*models.Config, []string) openWorkspaceRunner { return runner }
+	newAddWorkspaceRunner = func(*models.Config, []string) workspaceRuntime.Runner { return runner }
 	worktreePath := filepath.Join(t.TempDir(), "setup-branch-launch")
 	cmd, _, _ := cmdtest.NewCommand()
 
@@ -865,9 +867,9 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 		assert.Empty(t, cmdtest.GitOutput(t, source, "branch", "--list", "spike"))
 
 		// Opening the checkout records that it was reviewed.
-		generation, err := readPRWorkspaceGeneration(source, source)
+		generation, err := safeguard.ReadGeneration(source, source)
 		require.NoError(t, err)
-		require.NoError(t, recordOpenedWorktree(t.Context(), source, generation))
+		require.NoError(t, safeguard.RecordOpened(t.Context(), source, generation))
 		dst, err = take()
 		require.NoError(t, err)
 		assert.FileExists(t, filepath.Join(dst, "extra"))
@@ -879,21 +881,21 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 		// Windows cannot move the folder that Git runs in.
 		cmdtest.Git(t, ".", "worktree", "move", source, moved)
 		t.Chdir(moved)
-		require.ErrorContains(t, rejectUnreviewedTake(t.Context(), git.New(moved)), "kwt open")
+		require.ErrorContains(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(moved)), "kwt open")
 
-		generation, err := readPRWorkspaceGeneration(moved, moved)
+		generation, err := safeguard.ReadGeneration(moved, moved)
 		require.NoError(t, err)
-		require.NoError(t, recordOpenedWorktree(t.Context(), moved, generation))
-		require.NoError(t, rejectUnreviewedTake(t.Context(), git.New(moved)))
+		require.NoError(t, safeguard.RecordOpened(t.Context(), moved, generation))
+		require.NoError(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(moved)))
 	})
 
 	t.Run("pull request", func(t *testing.T) {
 		source, take := setup(t)
-		generation, err := readPRWorkspaceGeneration(source, source)
+		generation, err := safeguard.ReadGeneration(source, source)
 		require.NoError(t, err)
-		require.NoError(t, recordOpenedWorktree(t.Context(), source, generation))
+		require.NoError(t, safeguard.RecordOpened(t.Context(), source, generation))
 		// A moved import keeps its generation but not its recorded path.
-		require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
+		require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
 			records["pr"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{Path: filepath.Join(t.TempDir(), "before-move"), Generation: generation}}
 			return nil
 		}))

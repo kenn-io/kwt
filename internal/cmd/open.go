@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
@@ -39,10 +40,10 @@ var (
 
 	// With restore set, a missing worktree session with saved state comes
 	// back as it was saved rather than from the layout preset.
-	newOpenWorkspaceRunner = func(cfg *models.Config, names []string, restore bool) openWorkspaceRunner {
+	newOpenWorkspaceRunner = func(cfg *models.Config, names []string, restore bool) workspaceRuntime.Runner {
 		options := tmux.WorkspaceSessionsOptions{
 			StripNames:       names,
-			ReportDiagnostic: tmuxDiagnosticReporter(os.Stderr),
+			ReportDiagnostic: workspaceRuntime.DiagnosticReporter(os.Stderr),
 		}
 		if restore {
 			options.Restore = restoreSavedWorktreeSession
@@ -50,14 +51,6 @@ var (
 		return workspaceRuntime.New(cfg, options)
 	}
 )
-
-type openWorkspaceRunner interface {
-	Establish(context.Context, string, string, models.Layout) (workspaceRuntime.Endpoint, error)
-	EstablishWithGeneration(context.Context, string, string, string, models.Layout) (workspaceRuntime.Endpoint, error)
-	EstablishExpectedWithGeneration(context.Context, string, string, string, string, models.Layout) (workspaceRuntime.Endpoint, error)
-	EstablishDirectory(context.Context, string, string, string, string, models.Layout) (workspaceRuntime.Endpoint, error)
-	Attach(context.Context, workspaceRuntime.Endpoint) error
-}
 
 var openCmd = &cobra.Command{
 	Use:   "open [pattern]",
@@ -517,7 +510,7 @@ func openSelectedWorktreeWithResult(
 	stdinInteractive bool,
 	onEstablished func(workspaceRuntime.Endpoint) error,
 ) error {
-	if err := rejectProtectedWorkspaceOpen(
+	if err := safeguard.RejectProtectedOpen(
 		commandCtx,
 		entry.Path,
 		entry.Generation,
@@ -576,7 +569,7 @@ func openSelectedWorktreeWithResult(
 		)
 	}
 	var endpoint workspaceRuntime.Endpoint
-	_, err = runWorktreeSessionEstablishment(
+	_, err = safeguard.EstablishWorktreeSession(
 		commandCtx,
 		entry.Path,
 		entry.Generation,
@@ -587,7 +580,7 @@ func openSelectedWorktreeWithResult(
 				commandCtx, session, entry.Path, entry.Generation, layout,
 			)
 			if establishErr == nil {
-				establishErr = recordOpenedWorktree(commandCtx, entry.Path, entry.Generation)
+				establishErr = safeguard.RecordOpened(commandCtx, entry.Path, entry.Generation)
 			}
 			return establishErr
 		},
@@ -608,7 +601,7 @@ func openExpectedWorktree(
 	ctx context.Context,
 	entry *discovery.GlobalWorktreeEntry,
 	layout models.Layout,
-	runner openWorkspaceRunner,
+	runner workspaceRuntime.Runner,
 	startSession bool,
 	protectedNames []string,
 	onEstablished func(workspaceRuntime.Endpoint) error,
@@ -625,7 +618,7 @@ func openExpectedWorktree(
 	if err != nil {
 		return err
 	}
-	guard, err := observeExpectedGuardedProjectOperation(
+	guard, err := safeguard.ObserveExpectedProject(
 		ctx,
 		home,
 		mainPath,
@@ -638,10 +631,10 @@ func openExpectedWorktree(
 	}
 
 	var endpoint workspaceRuntime.Endpoint
-	err = guard.run(ctx, func() error {
+	err = guard.Run(ctx, func() error {
 		current, discoverErr := discoverOpenWorktree(
 			entry.Path,
-			[]models.Project{guard.claim.Registration.Effective},
+			[]models.Project{guard.Claim.Registration.Effective},
 		)
 		if discoverErr != nil || current == nil || current.RepositoryInfo == nil {
 			return registrationChangedOpenError(discoverErr)
@@ -651,12 +644,12 @@ func openExpectedWorktree(
 			current.Generation != openExpectedGeneration {
 			return registrationChangedOpenError(nil)
 		}
-		_, generationErr := withCurrentWorktreeSession(
+		_, generationErr := safeguard.WithCurrentSession(
 			ctx,
 			mainPath,
 			current.Path,
 			openExpectedGeneration,
-			[]models.Project{guard.claim.Registration.Effective},
+			[]models.Project{guard.Claim.Registration.Effective},
 			protectedNames,
 			func(lockedSession string) error {
 				// Inventory reports the resolved endpoint. A live session
@@ -678,7 +671,7 @@ func openExpectedWorktree(
 				if establishErr != nil {
 					return establishErr
 				}
-				return recordOpenedWorktree(ctx, current.Path, openExpectedGeneration)
+				return safeguard.RecordOpened(ctx, current.Path, openExpectedGeneration)
 			},
 		)
 		var conditionErr *shared.ConditionError
@@ -736,7 +729,7 @@ func openSelectedDirectoryWorkspaceWithResult(
 	stdinInteractive bool,
 	onEstablished func(workspaceRuntime.Endpoint) error,
 ) error {
-	if err := rejectProtectedWorkspaceOpen(
+	if err := safeguard.RejectProtectedOpen(
 		commandCtx,
 		workspace.Path,
 		"",
@@ -770,7 +763,7 @@ func openSelectedDirectoryWorkspaceWithResult(
 			true, nil, cause)
 	}
 	var endpoint workspaceRuntime.Endpoint
-	existing, err := openWithoutDirectory(workspace.Path, func() (*workspaceRuntime.Endpoint, error) {
+	existing, err := workspaceRuntime.OpenWithoutDirectory(workspace.Path, func() (*workspaceRuntime.Endpoint, error) {
 		if !sessions[0].Live {
 			return nil, nil
 		}
@@ -785,7 +778,7 @@ func openSelectedDirectoryWorkspaceWithResult(
 	if existing != nil {
 		endpoint = *existing
 	} else {
-		err = runDirectorySessionEstablishment(commandCtx, ctx.Config, workspace.Path, func(containingGeneration string) error {
+		err = safeguard.EstablishDirectorySession(commandCtx, ctx.Config, workspace.Path, func(containingGeneration string) error {
 			var establishErr error
 			endpoint, establishErr = runner.EstablishDirectory(
 				commandCtx, tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path),

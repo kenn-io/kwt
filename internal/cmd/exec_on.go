@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
@@ -181,7 +182,7 @@ type execOnTarget struct {
 	reg         *registry.Registry
 	entry       registry.WorktreeEntry
 	protected   []string
-	guard       *guardedProjectOperation
+	guard       *safeguard.ProjectOperation
 	common      string
 	projectPath string
 	projectName string
@@ -227,14 +228,14 @@ func resolveExecOnTarget(ctx context.Context, snapshot *config.GlobalSnapshot, p
 	if err != nil {
 		return nil, err
 	}
-	guard, err := observeGuardedProjectOperation(ctx, home, match.Path, expansion)
+	guard, err := safeguard.ObserveProject(ctx, home, match.Path, expansion)
 	if err != nil {
 		return nil, err
 	}
-	if guard.claim == nil || !guard.claim.Registered {
+	if guard.Claim == nil || !guard.Claim.Registered {
 		return nil, errors.New("project registration changed")
 	}
-	actual, err := guard.claim.Registration.Fingerprint()
+	actual, err := guard.Claim.Registration.Fingerprint()
 	if err != nil || actual != fingerprint {
 		return nil, errors.New("project registration changed")
 	}
@@ -333,7 +334,7 @@ func selectExecOnLive(ctx context.Context, reg *registry.Registry, repo *shared.
 		if entry.Branch != branch || !filepath.IsAbs(entry.Path) || !listed || !execOnRegistered(ctx, repo, scope, primary, common, entry.Path) {
 			continue
 		}
-		actualBranch, err := exactWorktreeBranch(ctx, entry.Path)
+		actualBranch, err := safeguard.ExactBranch(ctx, entry.Path)
 		if err != nil || actualBranch != branch {
 			continue
 		}
@@ -353,7 +354,7 @@ func (t *execOnTarget) start(ctx context.Context, start func(string) error) (res
 		return err
 	}
 	identity := shared.IdentityPolicy{FileName: "kwt-generation", Value: t.entry.Generation}
-	release, err := lifecycle.AcquireRequiredProjectClaimWithTransition(ctx, t.guard.home, t.guard.claim)
+	release, err := lifecycle.AcquireRequiredProjectClaimWithTransition(ctx, t.guard.Home, t.guard.Claim)
 	if err != nil {
 		return err
 	}

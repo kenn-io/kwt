@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/tmux"
 	dashboard "go.kenn.io/kwt/internal/tui"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
@@ -97,12 +98,12 @@ func TestCoreDirectoryEstablishmentRejectsMissingRemovedOrChangedCheckout(t *tes
 			cfg := &models.Config{}
 			cfg.Workspace.Backend = models.WorkspaceBackendHerdrCore
 			if beforeGuard != nil {
-				originalHook := beforeProjectGuardAcquire
-				t.Cleanup(func() { beforeProjectGuardAcquire = originalHook })
-				beforeProjectGuardAcquire = beforeGuard
+				originalHook := safeguard.BeforeAcquire
+				t.Cleanup(func() { safeguard.BeforeAcquire = originalHook })
+				safeguard.BeforeAcquire = beforeGuard
 			}
 			called := false
-			err := runDirectorySessionEstablishment(t.Context(), cfg, path, func(string) error { called = true; return nil })
+			err := safeguard.EstablishDirectorySession(t.Context(), cfg, path, func(string) error { called = true; return nil })
 			require.Error(t, err)
 			require.False(t, called)
 		})

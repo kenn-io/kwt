@@ -56,7 +56,7 @@ func newRestoreAcceptance(t *testing.T) restoreAcceptance {
 	return a
 }
 
-func (a restoreAcceptance) run(t *testing.T, stdin string, extraEnv []string, args ...string) string {
+func (a restoreAcceptance) Run(t *testing.T, stdin string, extraEnv []string, args ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -88,7 +88,7 @@ func (a restoreAcceptance) entries(t *testing.T) []tmuxrestore.Listed {
 	var listing struct {
 		Entries []tmuxrestore.Listed `json:"entries"`
 	}
-	output := a.run(t, "", nil, "session", "snapshot", "--json")
+	output := a.Run(t, "", nil, "session", "snapshot", "--json")
 	require.NoError(t, json.Unmarshal([]byte(output), &listing), output)
 	return listing.Entries
 }
@@ -151,7 +151,7 @@ func TestColdRestoreOfTwoSameNamedSessions(t *testing.T) {
 	var restored struct {
 		Entries []tmuxrestore.EntryReport `json:"entries"`
 	}
-	output := a.run(t, "", nil, "session", "restore", bySocket["default"].ID, "--json")
+	output := a.Run(t, "", nil, "session", "restore", bySocket["default"].ID, "--json")
 	require.NoError(t, json.Unmarshal([]byte(output), &restored), output)
 	require.Len(t, restored.Entries, 1)
 	report := restored.Entries[0]
@@ -194,7 +194,7 @@ func TestColdRestoreResumesCodexWithItsLatestModel(t *testing.T) {
 
 	entries := a.entries(t)
 	require.Len(t, entries, 1)
-	a.run(t, "", nil, "session", "restore", entries[0].ID, "--json")
+	a.Run(t, "", nil, "session", "restore", entries[0].ID, "--json")
 
 	restored := strings.TrimSpace(a.mustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", "#{pane_id}"))
 	started := a.agentLog(t, restored)
@@ -261,7 +261,7 @@ func TestColdRestoreContinuesInterruptedTurns(t *testing.T) {
 	var restored struct {
 		Entries []tmuxrestore.EntryReport `json:"entries"`
 	}
-	output := a.run(t, "", nil, "session", "restore", "--continue", entries[0].ID, "--json")
+	output := a.Run(t, "", nil, "session", "restore", "--continue", entries[0].ID, "--json")
 	require.NoError(t, json.Unmarshal([]byte(output), &restored), output)
 	require.Len(t, restored.Entries, 1)
 	continued := map[int]bool{}

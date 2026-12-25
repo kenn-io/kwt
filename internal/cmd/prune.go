@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/hub"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
@@ -18,7 +19,6 @@ import (
 	"go.kenn.io/kwt/internal/prunepolicy"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/utils"
-	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
 
@@ -33,7 +33,7 @@ var (
 	openPruneExpiredRegistry = func() (pruneExpiredRegistry, error) {
 		return registry.New()
 	}
-	validatePruneExpiredWorktree = inspectPruneRemoval
+	validatePruneExpiredWorktree = safeguard.InspectRemoval
 	removePruneExpiredWorktree   = func(ctx context.Context, g *git.Git, path string, force bool, conditions shared.RemovalConditions,
 		claim func(func() (shared.RemovalResult, error)) (bool, error)) (bool, error) {
 		repo, err := g.WorktreeRepository(ctx, nil)
@@ -221,7 +221,7 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 					candidate.outcome = expirationPolicyChangedOutcome(entry)
 					break
 				}
-				if err := checkCoreWorkspaceRemoval(cmd.Context(), cfg, entry.Path, entry.Generation); err != nil {
+				if err := safeguard.CheckCoreRemoval(cmd.Context(), cfg, entry.Path, entry.Generation); err != nil {
 					candidate.outcome = pruneOutcomeForError(entry.Path, entry.Branch, err)
 					break
 				}
@@ -512,27 +512,5 @@ func renderPruneReport(
 		report.Summary.WouldRemove,
 		report.Summary.Skipped,
 	)
-	return err
-}
-
-func inspectPruneRemoval(ctx context.Context, g *git.Git, path string, conditions shared.RemovalConditions) error {
-	repo, err := g.WorktreeRepository(ctx, nil)
-	if err != nil {
-		return err
-	}
-	check, err := repo.InspectRemoval(ctx, shared.RemovalRequest{Path: path, Force: !conditions.RequireClean, Conditions: &conditions})
-	if err != nil {
-		return err
-	}
-	if check.Dirty {
-		return &shared.ConditionError{Reason: shared.ReasonDirty, Path: path}
-	}
-	return nil
-}
-
-// checkCoreWorkspaceRemoval previews removal's Core check for a dry run. It
-// runs without the removal lock, so the locked check stays authoritative.
-func checkCoreWorkspaceRemoval(ctx context.Context, cfg *models.Config, path, generation string) error {
-	_, err := lifecycle.PrepareCoreWorkspaceRemoval(ctx, cfg, path, generation)
 	return err
 }

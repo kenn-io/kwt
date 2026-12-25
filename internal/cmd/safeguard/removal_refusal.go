@@ -1,4 +1,4 @@
-package cmd
+package safeguard
 
 import (
 	"context"
@@ -15,12 +15,12 @@ import (
 	"go.kenn.io/kwt/service"
 )
 
-// explainRemovalRefusal says when the calling command or the worktree's own
+// ExplainRefusal says when the calling command or the worktree's own
 // session keeps a worktree in use. The daemon reports process IDs only: it
 // knows neither the caller's directory nor its tmux servers. The kill command
 // names the exact session, because `kwt tmux kill` does not list sessions with
 // an older or changed name.
-func explainRemovalRefusal(
+func ExplainRefusal(
 	ctx context.Context,
 	err error,
 	request workspaceRuntime.Request,
@@ -48,13 +48,13 @@ func explainRemovalRefusal(
 	)
 }
 
-func explainCommandRefusal(ctx context.Context, cfg *models.Config, err error, path, generation string) error {
-	sessions := newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), os.Stderr)
+func ExplainCommandRefusal(ctx context.Context, cfg *models.Config, err error, path, generation string) error {
+	sessions := workspaceRuntime.NewConfigured(cfg, credentials.ProtectedNames(cfg), os.Stderr)
 	request := workspaceRuntime.Request{WorkspacePath: path, WorkspaceGeneration: generation}
-	return explainRemovalRefusal(ctx, err, request, sessions.LiveEndpoints)
+	return ExplainRefusal(ctx, err, request, sessions.LiveEndpoints)
 }
 
-func unreadableRemovalError(path, reason string) error {
+func UnreadableRemovalError(path, reason string) error {
 	if reason = strings.TrimSpace(reason); reason == "" {
 		reason = "worktree path is unreadable"
 	}

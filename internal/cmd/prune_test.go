@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/cmd/hub"
 	"go.kenn.io/kwt/internal/cmd/hub/hubtest"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/prunepolicy"
 	"go.kenn.io/kwt/internal/registry"
@@ -488,7 +489,7 @@ func TestPruneExpiredPreservesWorktreeWhenExpirationChangesAfterInspection(t *te
 		future := time.Now().Add(time.Hour)
 		entry.ExpiresAt = &future
 		require.NoError(t, reg.Register(entry))
-		return inspectPruneRemoval(ctx, g, path, conditions)
+		return safeguard.InspectRemoval(ctx, g, path, conditions)
 	}
 	cmd, stdout, _ := cmdtest.NewCommand()
 
