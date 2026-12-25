@@ -98,9 +98,9 @@ func (c *Coordinator) Open(ctx context.Context, opts RepositoryOptions) (*Reposi
 		}
 		opts.Path = absolute
 	}
-	// Kit compares paths as text before it removes a checkout, and Git reports
-	// the spelling on disk.
-	opts.Path = utils.StoredPath(opts.Path)
+	// Before it removes a checkout, Kit compares this path as text with the one
+	// that Git wrote into the checkout from its working directory.
+	opts.Path = utils.DiskPath(opts.Path)
 	r := &Repository{coordinator: c, path: opts.Path, runner: opts.Runner, runGit: opts.RunGit}
 	// One rev-parse answers both questions; Git prints them in option order.
 	// Callers classify its error with IsCheckoutAbsent.
