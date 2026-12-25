@@ -648,11 +648,7 @@ func pruneMergedProvenanceMatches(
 	expectedMatches := false
 	err := store.View(ctx, func(records map[string]pullrequest.Provenance) error {
 		for key, record := range records {
-			if !samePRPath(record.Workspace.Path, candidate.Policy.Path) ||
-				!provenanceGenerationMatches(
-					record.Workspace.Generation,
-					candidate.Policy.Generation,
-				) {
+			if !recordsCandidate(record.Workspace, candidate.Policy) {
 				continue
 			}
 			pathMatches++
@@ -1214,6 +1210,16 @@ func mergedRepositoryIdentityMatchesAny(identity string, candidates ...string) b
 	return false
 }
 
+// recordsCandidate reports whether an import record names the worktree. A moved
+// import keeps its generation; the policy then refuses to prune it, because its
+// recorded path is wrong. An older record has only the path.
+func recordsCandidate(workspace pullrequest.Workspace, candidate prunepolicy.MergedCandidate) bool {
+	if workspace.Generation == "" {
+		return samePRPath(workspace.Path, candidate.Path)
+	}
+	return workspace.Generation == candidate.Generation
+}
+
 func attachMergedProvenance(
 	candidate *pruneMergedCandidate, records map[string]pullrequest.Provenance,
 ) {
@@ -1226,13 +1232,7 @@ func attachMergedProvenance(
 	recordedBranch := ""
 	for _, key := range keys {
 		record := records[key]
-		if !samePRPath(record.Workspace.Path, candidate.Policy.Path) {
-			continue
-		}
-		if !provenanceGenerationMatches(
-			record.Workspace.Generation,
-			candidate.Policy.Generation,
-		) {
+		if !recordsCandidate(record.Workspace, candidate.Policy) {
 			continue
 		}
 		pathMatches++
