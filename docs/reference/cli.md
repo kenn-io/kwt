@@ -1606,7 +1606,14 @@ working-directory inspection for a live process whose effective user is the
 current user, removal also fails closed with that PID.
 Git then refuses a dirty worktree. Untracked files count as dirty even when
 `status.showUntrackedFiles` is `no`.
-`--force` bypasses both process checks and Git's dirty-worktree refusal.
+Removal also refuses when a file marked `skip-worktree` or `assume-unchanged`
+differs from the index, because Git reports that file as clean. The refusal names
+the files and prints a `git diff` command that shows a change. Marked files that
+are unchanged, or absent because of a sparse checkout, do not block removal.
+`kwt status` and `kwt changes` do not show these changes. Confirming "discard
+changes" in the dashboard does not delete them either.
+`--force` bypasses both process checks, Git's dirty-worktree refusal, and the
+refusal for these hidden changes.
 Removal also refuses, even with `--force`, when another registered worktree of
 the same repository lies inside the one being removed, and names it. Remove the
 nested worktree first, or move it with `git worktree move`. If another repository
@@ -1929,6 +1936,11 @@ the same repository, even with `--force`. The candidate reports
 `nested_worktree` and names the inner path, without asking for confirmation.
 When both are eligible, the inner one is removed and the next run removes the
 outer one.
+
+Edits in files marked `skip-worktree` or `assume-unchanged` report
+`hidden_changes` and name the files, because Git status does not show them.
+`--expired --force` removes the worktree. Merged pruning keeps it without asking
+for confirmation; save the edits, then use `kwt remove --force`.
 
 ## `kwt projects`
 

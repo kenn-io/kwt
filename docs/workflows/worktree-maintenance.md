@@ -145,6 +145,9 @@ directory of a live process, listing the blocking PIDs. `--force` overrides
 those two checks; inspect the files and stop running processes before using it.
 Untracked files count as dirty even when Git's `status.showUntrackedFiles` is
 `no`. Run `git status -u` in the worktree to list them.
+Edits also count when you hid the file from Git with `git update-index
+--skip-worktree` or `--assume-unchanged`. `kwt status` does not show them, so the
+error names the files. `kwt prune` reports the same case as `hidden_changes`.
 Deleting an unmerged branch is separate and requires `--force-delete-branch`
 alongside `-b`.
 

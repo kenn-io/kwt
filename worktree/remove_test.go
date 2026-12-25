@@ -244,6 +244,84 @@ func TestRemovalRefusesUntrackedFilesHiddenByGitConfig(t *testing.T) {
 	}
 }
 
+// Git reports a file marked skip-worktree or assume-unchanged as clean, so
+// neither its status nor "git worktree remove" protects the edit.
+func TestRemovalProtectsOnlyRealChangesInMarkedFiles(t *testing.T) {
+	t.Parallel()
+	const marked = "marked file"
+	mark := func(flag string) func(*testing.T, string) {
+		return func(t *testing.T, path string) { git(t, path, "update-index", flag, marked) }
+	}
+	write := func(content string) func(*testing.T, string) {
+		return func(t *testing.T, path string) {
+			require.NoError(t, os.WriteFile(filepath.Join(path, marked), []byte(content), 0o600))
+		}
+	}
+	edit := write("keep me\n")
+	for _, test := range []struct {
+		name           string
+		mark, change   func(*testing.T, string)
+		force, protect bool
+		refused        bool
+	}{
+		{name: "skip-worktree edit", mark: mark("--skip-worktree"), change: edit, refused: true},
+		{name: "assume-unchanged edit", mark: mark("--assume-unchanged"), change: edit, refused: true},
+		{name: "core.ignoreStat edit", mark: func(t *testing.T, path string) {
+			git(t, path, "config", "core.ignoreStat", "true")
+			mark("--assume-unchanged")(t, path)
+		}, change: edit, refused: true},
+		{name: "rewritten with the same content", mark: mark("--skip-worktree"), change: write("original\n")},
+		{name: "left out by sparse checkout", mark: func(t *testing.T, path string) {
+			git(t, path, "sparse-checkout", "set", "--no-cone", "/other")
+			require.NoFileExists(t, filepath.Join(path, marked))
+		}},
+		{name: "line endings with attributes left out by sparse checkout", mark: func(t *testing.T, path string) {
+			git(t, path, "sparse-checkout", "set", "--no-cone", "/*", "!/.gitattributes")
+			require.NoFileExists(t, filepath.Join(path, ".gitattributes"))
+			git(t, path, "config", "core.autocrlf", "true")
+			mark("--assume-unchanged")(t, path)
+		}, change: write("original\r\n"), refused: true},
+		{name: "force", mark: mark("--skip-worktree"), change: edit, force: true},
+		{name: "force for reported changes only", mark: mark("--skip-worktree"), change: edit, force: true, protect: true, refused: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			root, path := fixture(t)
+			for _, name := range []string{marked, "other"} {
+				require.NoError(t, os.WriteFile(filepath.Join(path, name), []byte("original\n"), 0o600))
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(path, ".gitattributes"), []byte("* -text\n"), 0o600))
+			git(t, path, "add", ".")
+			git(t, path, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "-m", "files")
+			test.mark(t, path)
+			repo := open(t, root, kwtPolicy())
+
+			_, err := repo.Remove(t.Context(), worktree.RemovalRequest{
+				Path: path, DeferNativePreflight: true, Force: test.force, ProtectHiddenChanges: test.protect,
+				Claim: func(_ context.Context, _ func() error, remove func() (worktree.RemovalResult, error)) (bool, error) {
+					// Change it late: the last check before Git deletes must see it.
+					if test.change != nil {
+						test.change(t, path)
+					}
+					_, err := remove()
+					return true, err
+				},
+			})
+
+			if !test.refused {
+				require.NoError(t, err)
+				require.NoDirExists(t, path)
+				return
+			}
+			var condition *worktree.ConditionError
+			require.ErrorAs(t, err, &condition)
+			require.Equal(t, worktree.ReasonHiddenChanges, condition.Reason)
+			require.ErrorContains(t, err, marked)
+			require.FileExists(t, filepath.Join(path, marked))
+		})
+	}
+}
+
 func TestRemovalReportsPartialEffectsWithoutDeletingBranches(t *testing.T) {
 	t.Parallel()
 	for _, variant := range []string{"checkout remnant", "branch failure"} {

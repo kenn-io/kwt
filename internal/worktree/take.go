@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kwt/internal/command"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -66,25 +67,6 @@ func quoteAlternate(p string) string {
 	return b.String()
 }
 
-// copyIndex keeps the index's modification time. Git compares it with each
-// entry's time to notice a file that was rewritten just after it was staged; a
-// newer copy would make Git treat that file as unchanged.
-func copyIndex(src, dst string) error {
-	// Read the time first: if Git replaces src meanwhile, an older time is safe.
-	info, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(dst, data, 0600); err != nil {
-		return err
-	}
-	return os.Chtimes(dst, info.ModTime(), info.ModTime())
-}
-
 // Capture through a private index. Updating only the disk selections there
 // lets one Git patch carry both sources, including binary and mode changes.
 // It returns the commit the patch applies to.
@@ -104,7 +86,7 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, patch str
 		src = filepath.Join(root, src)
 	}
 	tmp := filepath.Join(dir, "index")
-	if err := copyIndex(src, tmp); err != nil {
+	if err := utils.CopyIndex(src, tmp); err != nil {
 		return "", err
 	}
 	objects, err := g.RunWithContext(ctx, "rev-parse", "--git-path", "objects")
@@ -312,7 +294,7 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, copi
 		indexPath = filepath.Join(dst, indexPath)
 	}
 	privateIndex := filepath.Join(filepath.Dir(patch), "destination-index")
-	if err := copyIndex(indexPath, privateIndex); err != nil {
+	if err := utils.CopyIndex(indexPath, privateIndex); err != nil {
 		return err
 	}
 	objects, err := g.RunWithContext(ctx, "rev-parse", "--git-path", "objects")
@@ -335,7 +317,7 @@ func applyTakes(ctx context.Context, dst, patch, head string, takes []take, copi
 		return err
 	}
 	// Start from the real checkout index so read-tree refuses to overwrite dirty files.
-	if err := copyIndex(indexPath, privateIndex); err != nil {
+	if err := utils.CopyIndex(indexPath, privateIndex); err != nil {
 		return err
 	}
 	// A copy that left a file's content unchanged is not a clash.

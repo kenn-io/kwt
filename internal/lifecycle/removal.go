@@ -36,7 +36,7 @@ type RemovalRequest struct {
 	ExpectedHead       string                   `json:"expected_head,omitempty"`
 	Expansion          ExpansionContext         `json:"expansion,omitempty"`
 	Force              bool                     `json:"force,omitempty"`           // Skips the uncommitted-changes and live-process checks
-	DiscardChanges     bool                     `json:"discard_changes,omitempty"` // Skips only the uncommitted-changes check
+	DiscardChanges     bool                     `json:"discard_changes,omitempty"` // Skips only the uncommitted-changes check, and only for changes Git reports
 	DeleteBranch       bool                     `json:"delete_branch,omitempty"`
 	ForceDeleteBranch  bool                     `json:"force_delete_branch,omitempty"`
 	Session            *RemovalSessionCondition `json:"session,omitempty"`
@@ -200,7 +200,7 @@ func (s *removalService) Remove(
 		}
 	}
 	transaction, err := repo.Remove(ctx, shared.RemovalRequest{
-		Path: request.Path, Authority: shared.MatchingIdentity,
+		Path: request.Path, Authority: shared.MatchingIdentity, ProtectHiddenChanges: !request.Force,
 		Identity:             shared.IdentityPolicy{FileName: "kwt-generation", Value: request.ExpectedGeneration},
 		Conditions:           conditions,
 		DeferNativePreflight: request.Session == nil,
@@ -358,6 +358,9 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		if condition.Reason == shared.ReasonInitializedSubmodule {
 			message = submoduleRemovalMessage(result)
 		}
+		if condition.Reason == shared.ReasonHiddenChanges {
+			message += "; delete them with: kwt remove --force"
+		}
 		return service.NewError(service.Conflict, message, true, details, err)
 	}
 	var sessionCondition *RemovalSessionConditionError
@@ -414,7 +417,7 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		isRemovalCommand = len(args) >= 2 &&
 			(args[0] == "worktree" && args[1] == "remove" || args[0] == "branch" && (args[1] == "-d" || args[1] == "-D"))
 	}
-	if isRemovalCommand || errors.Is(err, managed.ErrWorktreeCleanupIncomplete) {
+	if isRemovalCommand || errors.Is(err, managed.ErrWorktreeCleanupIncomplete) || errors.Is(err, shared.ErrHiddenChangesUnknown) {
 		message := boundedDiagnostic(err)
 		// Plain "git status" can hide the files that made Git refuse.
 		if strings.Contains(err.Error(), "contains modified or untracked files") {

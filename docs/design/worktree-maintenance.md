@@ -265,8 +265,14 @@ registered worktree of the repository. Force does not relax any of these.
 Dry-runs use the same lock-scoped inventory and precondition validation as
 removals. A changed condition returns a typed reason such as
 `generation_changed`, `head_changed`,
-`repository_identity_changed`, `locked_worktree`, `nested_worktree`, or
-`dirty_worktree`; the worktree remains.
+`repository_identity_changed`, `locked_worktree`, `nested_worktree`,
+`hidden_changes`, or `dirty_worktree`; the worktree remains.
+
+Git status does not report edits to files marked `skip-worktree` or
+`assume-unchanged`, so the transaction compares the marked files that exist with
+the index itself. Confirming the merged-prune prompt or the dashboard's discard
+prompt does not relax this check, because neither prompt can show those edits.
+Only an explicit `--force` does.
 
 Merged-prune inventory carries the protected credential names derived from the
 loaded global configuration into the removal transaction. Every Git process
@@ -368,7 +374,7 @@ outcomes include `removed`, `would_remove`, `missing_generation`,
 `source_repository_mismatch`, `source_branch_mismatch`, `ambiguous_pr_match`,
 `authentication_failed`, `network_failure`, `generation_changed`,
 `expiration_policy_changed`, `head_changed`, `repository_identity_changed`, `main_worktree`,
-`locked_worktree`, `nested_worktree`, `protected_session_live`,
+`locked_worktree`, `nested_worktree`, `hidden_changes`, `protected_session_live`,
 `protected_endpoint_inventory_incomplete`, `registration_changed`, and
 `cleanup_incomplete`.
 `no_associated_pr` and `pr_not_merged` are normal non-candidates and do not by
