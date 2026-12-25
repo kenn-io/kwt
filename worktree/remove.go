@@ -470,7 +470,7 @@ func (s *Scope) removeWithProbes(ctx context.Context, req RemovalRequest, probes
 			if !result.CheckoutRemoved {
 				if len(result.BranchesRemaining) > 0 {
 					name := result.BranchesRemaining[0]
-					return fmt.Errorf("worktree removed, but files remain at %s and branch %s was not deleted; to delete it, run git branch -d %s: %w", req.Path, name, utils.QuoteShellPath(name), err)
+					return fmt.Errorf("worktree removed, but files remain at %s and branch %s was not deleted; to delete it, run git -C %s branch -d %s: %w", req.Path, name, utils.QuoteShellPath(root), utils.QuoteShellPath(name), err)
 				}
 				return fmt.Errorf("worktree removed, but files remain at %s: %w", req.Path, err)
 			}
