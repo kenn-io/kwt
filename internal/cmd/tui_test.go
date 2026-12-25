@@ -2252,7 +2252,7 @@ func useInProcessTUIRemoval(t *testing.T, backend *tuiBackend) {
 	}
 	backend.removeWorktree = kwt.NewRemovalService(
 		kwt.RemovalServiceOptions{
-			Home: home, ProcessGuard: allowTestRemovalProcesses,
+			Home: home, ProcessGuard: cmdtest.AllowRemovalProcesses,
 		},
 	).Remove
 }
@@ -4194,14 +4194,14 @@ func TestTUIWorktreeAttachCannotRaceGuardedRemoval(t *testing.T) {
 		t.Context(), worktreePath, nil, nil,
 	)
 	require.NoError(t, err)
-	removalGuard := &blockingOpenRemovalGuard{
-		entered: make(chan struct{}), release: make(chan struct{}),
+	removalGuard := &cmdtest.BlockingRemovalGuard{
+		Entered: make(chan struct{}), Release: make(chan struct{}),
 	}
 	removalDone := make(chan error, 1)
 	go func() {
 		_, removeErr := lifecycle.NewRemovalService(lifecycle.RemovalServiceOptions{
 			Home: home, SessionGuard: removalGuard,
-			ProcessGuard: allowTestRemovalProcesses,
+			ProcessGuard: cmdtest.AllowRemovalProcesses,
 		}).Remove(t.Context(), lifecycle.RemovalRequest{
 			RepositoryPath: repoPath,
 			Path:           worktreePath, ExpectedGeneration: generation,
@@ -4212,7 +4212,7 @@ func TestTUIWorktreeAttachCannotRaceGuardedRemoval(t *testing.T) {
 		})
 		removalDone <- removeErr
 	}()
-	<-removalGuard.entered
+	<-removalGuard.Entered
 
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
 	ensureCalled := make(chan struct{}, 1)
@@ -4245,7 +4245,7 @@ func TestTUIWorktreeAttachCannotRaceGuardedRemoval(t *testing.T) {
 		t.Fatal("TUI established a session during guarded removal")
 	case <-time.After(100 * time.Millisecond):
 	}
-	close(removalGuard.release)
+	close(removalGuard.Release)
 	require.NoError(t, <-removalDone)
 	require.Error(t, <-attachDone)
 	select {

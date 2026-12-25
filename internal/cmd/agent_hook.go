@@ -496,7 +496,7 @@ func newHookTracker(deadline time.Time) *tmuxrestore.HookTracker {
 		Store:      tmuxrestore.OpenStore(home),
 		Processes:  tmuxrestore.SystemProcesses(),
 		Protection: tmuxrestore.ProvenanceProtection(pullrequest.DefaultStorePath()),
-		ClaudeDir:  claudeDir(),
+		ClaudeDir:  tmuxrestore.DefaultClaudeDir(),
 		Deadline:   deadline,
 	}
 }

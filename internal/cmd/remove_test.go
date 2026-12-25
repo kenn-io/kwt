@@ -867,12 +867,10 @@ func resetRemoveCommandFlags(t *testing.T) {
 	) (kwt.RemovalResult, error) {
 		return kwt.NewRemovalService(kwt.RemovalServiceOptions{
 			Home:         os.Getenv("KWT_HOME"),
-			ProcessGuard: allowTestRemovalProcesses,
+			ProcessGuard: cmdtest.AllowRemovalProcesses,
 		}).Remove(ctx, request)
 	}
 }
-
-func allowTestRemovalProcesses(context.Context, string) error { return nil }
 
 func removalConditionTestCommand() *cobra.Command {
 	cmd := &cobra.Command{}

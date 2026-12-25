@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/status"
 	"go.kenn.io/kwt/internal/tmux"
+	"go.kenn.io/kwt/internal/tmuxrestore"
 	dashboard "go.kenn.io/kwt/internal/tui"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
@@ -2071,7 +2072,7 @@ func (b *tuiBackend) KillSession(row dashboard.Row) error {
 	inspect := func() (tmux.SessionInstance, error) {
 		return sessions.InspectTmuxSession(context.Background(), endpoint)
 	}
-	return killAndForgetSession(context.Background(), endpoint.SocketName, inspect, kill, b.reportTmuxDiagnostic)
+	return tmuxrestore.KillAndForget(context.Background(), endpoint.SocketName, inspect, kill, b.reportTmuxDiagnostic)
 }
 
 func killEndpointRequest(row dashboard.Row) (workspaceRuntime.Request, error) {
@@ -2314,7 +2315,7 @@ func rowPaneRoot(row dashboard.Row) string {
 
 func (b *tuiBackend) resolveLayout(row dashboard.Row, layoutName string, interactive bool) (models.Layout, error) {
 	if row.Workspace != nil {
-		return resolveDirectoryWorkspaceLayout(
+		return safeguard.ResolveDirectoryLayout(
 			b.cfg,
 			models.Workspace{
 				Name: row.Workspace.Name,

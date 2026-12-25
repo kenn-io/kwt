@@ -1,7 +1,6 @@
-package cmd
+package sessions
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -116,7 +115,7 @@ var (
 )
 
 func init() {
-	rootCmd.AddCommand(sessionCmd)
+
 	sessionCmd.AddCommand(sessionSnapshotCmd, sessionRestoreCmd, sessionDismissCmd, sessionForgetCmd, sessionExecCmd)
 	sessionSnapshotCmd.Flags().BoolVar(&sessionJSON, "json", false, "Print machine-readable JSON")
 	sessionRestoreCmd.Flags().BoolVar(&sessionJSON, "json", false, "Print machine-readable JSON")
@@ -138,9 +137,9 @@ func init() {
 	sessionForgetCmd.MarkFlagsMutuallyExclusive("socket", "socket-name")
 }
 
-// sessionSkipsConfig reports session subcommands that must not wait on kwt
+// SessionSkipsConfig reports session subcommands that must not wait on kwt
 // configuration.
-func sessionSkipsConfig(cmd *cobra.Command) bool {
+func SessionSkipsConfig(cmd *cobra.Command) bool {
 	switch cmd {
 	case sessionSnapshotCmd, sessionDismissCmd, sessionForgetCmd, sessionExecCmd, sessionPaneShellCmd:
 		return true
@@ -153,14 +152,6 @@ func sessionTargets(_ *cobra.Command, args []string) error {
 		return errors.New("give either --all or one or more IDs")
 	}
 	return nil
-}
-
-func sessionStore() (tmuxrestore.Store, error) {
-	home, err := config.EnsureHome()
-	if err != nil {
-		return tmuxrestore.Store{}, fmt.Errorf("resolve kwt home: %w", err)
-	}
-	return tmuxrestore.OpenStore(home), nil
 }
 
 // sessionSockets returns the default socket, kwt's socket, and every socket
@@ -182,16 +173,6 @@ func sessionSockets(store tmuxrestore.Store) ([]tmuxrestore.Socket, error) {
 	return append([]tmuxrestore.Socket{defaultSocket, kwtSocket}, saved...), nil
 }
 
-// claudeDir is Claude Code's directory, or empty when the home directory is
-// unknown.
-func claudeDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return tmuxrestore.ClaudeDir(home, os.Getenv)
-}
-
 // saveSessions saves every known socket and returns what can be restored.
 func saveSessions(cmd *cobra.Command, store tmuxrestore.Store, executable string) ([]tmuxrestore.Listed, error) {
 	sockets, err := sessionSockets(store)
@@ -203,7 +184,7 @@ func saveSessions(cmd *cobra.Command, store tmuxrestore.Store, executable string
 		Store:      store,
 		Processes:  tmuxrestore.SystemProcesses(),
 		Protection: tmuxrestore.ProvenanceProtection(pullrequest.DefaultStorePath()),
-		ClaudeDir:  claudeDir(),
+		ClaudeDir:  tmuxrestore.DefaultClaudeDir(),
 		Home:       cli.HomeDir(),
 	}, sockets)
 	for _, err := range errs {
@@ -213,7 +194,7 @@ func saveSessions(cmd *cobra.Command, store tmuxrestore.Store, executable string
 }
 
 func runSessionSnapshot(cmd *cobra.Command, _ []string) error {
-	store, err := sessionStore()
+	store, err := tmuxrestore.DefaultStore()
 	if err != nil {
 		return err
 	}
@@ -256,7 +237,7 @@ const sessionClaimWait = 3 * time.Second
 
 // sessionRestoreDeps returns the inputs every restore shares.
 func sessionRestoreDeps(cfg *models.Config) (tmuxrestore.RestoreDeps, error) {
-	store, err := sessionStore()
+	store, err := tmuxrestore.DefaultStore()
 	if err != nil {
 		return tmuxrestore.RestoreDeps{}, err
 	}
@@ -434,7 +415,7 @@ func printRestoreReports(cmd *cobra.Command, reports []tmuxrestore.EntryReport) 
 }
 
 func runSessionDismiss(cmd *cobra.Command, args []string) error {
-	store, err := sessionStore()
+	store, err := tmuxrestore.DefaultStore()
 	if err != nil {
 		return err
 	}
@@ -467,68 +448,19 @@ func runSessionDismiss(cmd *cobra.Command, args []string) error {
 }
 
 func runSessionForget(cmd *cobra.Command, _ []string) error {
-	store, err := sessionStore()
+	store, err := tmuxrestore.DefaultStore()
 	if err != nil {
 		return err
 	}
 	socket := tmuxrestore.Socket{Path: sessionForget.socket}
 	if name := sessionForget.socketName; name != "" {
-		if socket, err = namedSessionSocket(name); err != nil {
+		if socket, err = tmuxrestore.ServerSocket(name); err != nil {
 			return err
 		}
 	}
-	return forgetSession(cli.Context(cmd), store, socket, kwttmux.SessionInstance{
+	return tmuxrestore.Forget(cli.Context(cmd), store, socket, kwttmux.SessionInstance{
 		ServerPID: sessionForget.serverPID, SessionID: sessionForget.sessionID, Created: sessionForget.created,
 	})
-}
-
-// namedSessionSocket returns the socket kwt saves for tmux -L name. kwt's own
-// server lives under /tmp whatever TMUX_TMPDIR says.
-func namedSessionSocket(name string) (tmuxrestore.Socket, error) {
-	if name == kwttmux.KWTServerSocketName {
-		return tmuxrestore.SocketIn("", name)
-	}
-	return tmuxrestore.NamedSocket(name)
-}
-
-func forgetSession(ctx context.Context, store tmuxrestore.Store, socket tmuxrestore.Socket, session kwttmux.SessionInstance) error {
-	return store.WithLock(ctx, socket, func(f *tmuxrestore.Files) error {
-		f.Forget(tmuxrestore.ServerID{PID: session.ServerPID}, session.SessionID, session.Created)
-		return nil
-	})
-}
-
-// killAndForgetSession runs kill, which ends the session inspect identifies on
-// the server socketName, then drops the session from kwt's saved state. Killing a server's last session
-// stops the server, which a later save cannot tell from a reboot, so without
-// this the closed session would be offered for restore. The session is gone
-// once kill succeeds, so a failure to forget it is only reported to warn.
-func killAndForgetSession(
-	ctx context.Context,
-	socketName string,
-	inspect func() (kwttmux.SessionInstance, error),
-	kill func() error,
-	warn func(error),
-) error {
-	session, inspectErr := inspect()
-	if err := kill(); err != nil {
-		return err
-	}
-	if inspectErr != nil {
-		// tmux names no such session when it had already ended.
-		return nil
-	}
-	store, err := sessionStore()
-	if err == nil {
-		var socket tmuxrestore.Socket
-		if socket, err = namedSessionSocket(cmp.Or(socketName, "default")); err == nil {
-			err = forgetSession(ctx, store, socket, session)
-		}
-	}
-	if err != nil {
-		warn(fmt.Errorf("the session was closed but kwt may still offer to restore it: %w", err))
-	}
-	return nil
 }
 
 // sessionExecLockWait bounds how long a restored pane waits for the restore
@@ -545,7 +477,7 @@ func runSessionExec(cmd *cobra.Command, args []string) error {
 	if !ok {
 		return errors.New("kwt session exec runs only inside a restored tmux pane")
 	}
-	store, err := sessionStore()
+	store, err := tmuxrestore.DefaultStore()
 	if err != nil {
 		return err
 	}
