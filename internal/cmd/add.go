@@ -2,14 +2,17 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	managed "go.kenn.io/kit/git/managed"
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
@@ -103,7 +106,8 @@ func init() {
 
 	addCmd.Flags().BoolVarP(&addBranch, "branch", "b", false, "Create new branch")
 	addCmd.Flags().BoolVarP(&addInteractive, "interactive", "i", false, "Select branch using fuzzy finder")
-	addCmd.Flags().BoolVarP(&addForce, "force", "f", false, "Overwrite existing directory")
+	addCmd.Flags().BoolVarP(&addForce, "force", "f", false,
+		"Skip the early destination check; an existing folder is still refused")
 	addCmd.Flags().StringVar(&addExpires, "expires", "", "Set expiration (e.g., 1d, 7d, 1h)")
 	addCmd.Flags().StringVar(&addLayout, "layout", "", "Workspace layout preset to launch (\"none\" = blank session)")
 	addCmd.Flags().BoolVarP(&addSelectLayout, "select-layout", "L", false,
@@ -138,11 +142,12 @@ func init() {
 }
 
 func runAdd(cmd *cobra.Command, args []string) error {
-	commandContext := cmd.Context()
-	if commandContext == nil {
-		commandContext = context.Background()
+	if cmd.Context() == nil {
+		cmd.SetContext(context.Background())
 	}
-	return ExecuteWithArgs(true, func(ctx *CommandContext, cmd *cobra.Command, args []string) error {
+	var attach func(context.Context) error
+	run := ExecuteWithArgs(true, func(ctx *CommandContext, cmd *cobra.Command, args []string) error {
+		commandContext := cmd.Context()
 		hasExpectedRepository := commandFlagChanged(cmd, "expected-repository")
 		hasExpectedRegistration := commandFlagChanged(cmd, "expected-registration")
 		guardedAdd := hasExpectedRepository || hasExpectedRegistration
@@ -335,7 +340,13 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			})
 			worktreePath, worktreeGeneration = created.Path, created.IdentityValue
 			if mutationErr != nil {
+				if remoteSource == "" && errors.Is(mutationErr, managed.ErrBranchNotFound) {
+					return suggestRemoteBranch(ctx.Git, mutationErr, branch, path)
+				}
 				return mutationErr
+			}
+			if ctxErr := commandContext.Err(); ctxErr != nil {
+				return fmt.Errorf("interrupted during setup; the new worktree remains at %s: %w", worktreePath, ctxErr)
 			}
 
 			if addExpires != "" {
@@ -398,10 +409,23 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		}
 
 		if launch {
-			return launchRunner.Attach(commandContext, launchEndpoint)
+			if !stdinIsTerminal() || !stdoutIsTerminal() {
+				_, _ = fmt.Fprintf(os.Stdout, "Workspace started. To attach from a terminal: kwt open %s\n", shellArgument(worktreePath))
+				return nil
+			}
+			attach = func(ctx context.Context) error { return launchRunner.Attach(ctx, launchEndpoint) }
 		}
 		return nil
-	})(cmd, args)
+	})
+	if len(addTakes) != 0 {
+		// An interrupt must not leave the captured changes in the temporary directory.
+		run = withGracefulSignals(run)
+	}
+	if err := run(cmd, args); err != nil || attach == nil {
+		return err
+	}
+	// Attaching ignores cancellation, so it runs after signal handling ends.
+	return attach(cmd.Context())
 }
 
 func registerWorktreeExpiration(
@@ -479,6 +503,54 @@ func resolveRemoteBranchSource(
 		)
 	}
 	return match, nil
+}
+
+// suggestRemoteBranch adds the --from command for each fetched remote that has
+// the missing local branch.
+func suggestRemoteBranch(g *git.Git, notFound error, branch, path string) error {
+	branches, err := g.ListAvailableBranches()
+	if err != nil {
+		return notFound
+	}
+	var commands strings.Builder
+	for _, candidate := range branches {
+		if !candidate.IsRemote || candidate.Name != branch {
+			continue
+		}
+		source := strings.TrimPrefix(candidate.Source, "refs/remotes/")
+		fmt.Fprintf(&commands, "\n  kwt add --from %s", shellArgument(source))
+		if addExpires != "" {
+			fmt.Fprintf(&commands, " --expires %s", shellArgument(addExpires))
+		}
+		if strings.HasPrefix(path, "-") {
+			commands.WriteString(" --")
+		}
+		fmt.Fprintf(&commands, " %s", shellArgument(branch))
+		if path != "" {
+			fmt.Fprintf(&commands, " %s", shellArgument(path))
+		}
+	}
+	if commands.Len() == 0 {
+		return notFound
+	}
+	return fmt.Errorf("%w\nTo create it from a fetched remote branch, run:%s", notFound, commands.String())
+}
+
+// shellArgument quotes value for a command the user can paste into a shell
+// (PowerShell on Windows). Branch names from a remote may hold shell syntax.
+func shellArgument(value string) string {
+	plain := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-"
+	if runtime.GOOS == "windows" {
+		plain += `:\`
+	}
+	if value != "" && strings.Trim(value, plain) == "" {
+		return value
+	}
+	if runtime.GOOS == "windows" {
+		// PowerShell also reads typographic single quotes as delimiters.
+		return "'" + strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛").Replace(value) + "'"
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 // printAddResult reports a successful worktree creation.

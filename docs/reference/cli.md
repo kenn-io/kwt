@@ -547,6 +547,11 @@ distinction.
 
 ## `kwt add` and `kwt branches`
 
+kwt refuses a destination path that already exists, even an empty folder, and
+`--force` does not change that. Unless standard input and standard output are
+both terminals, `kwt add -b` starts the workspace, prints the `kwt open` command
+to attach later, and exits `0`. Pass `--no-launch` to create only the worktree.
+
 When `kwt add -b` creates a branch, it fetches `origin` and starts from its
 default branch. The fetch does not change your `FETCH_HEAD` or import tags. If
 no `origin` is configured, or the fetch fails or takes longer than two minutes,
@@ -580,7 +585,9 @@ before worktree creation. A conflicting `copy_files` match removes the new
 worktree and branch and runs no setup. Disk selections reject paths marked
 assume-unchanged or skip-worktree. In a sparse checkout, kwt omits staged
 changes outside the sparse area from the new worktree without a message.
-Submodule changes are not supported. You cannot combine `--take` with `--from`
+Submodule changes are not supported. Disk selections skip untracked nested
+repositories, such as an agent's worktree inside the checkout, and name each one
+on stderr. You cannot combine `--take` with `--from`
 or `-i`. kwt refuses `--take` in an imported pull request, and in a branch
 checkout that you have not opened yet with `kwt open`, because setup commands and
 layouts would run code you have not reviewed. If kwt cannot establish checkout identity, it keeps the worktree
@@ -595,7 +602,8 @@ up.
 `kwt add --from <remote-ref> <branch>` when a remote candidate must become a
 local tracking branch. Shorthand such as `origin/topic` is accepted, but kwt
 verifies it against fetched refs and passes the full `refs/remotes/...` identity
-to Git. Neither existing-branch path copies files or launches a workspace;
+to Git. If `kwt add <branch>` finds no local branch but a fetched remote has it,
+the error shows the `--from` command. Neither existing-branch path copies files or launches a workspace;
 `--layout` and `--select-layout` are rejected. They run repository
 `setup_commands` only when the repository sets
 `setup_unreviewed_checkouts = true`; see
