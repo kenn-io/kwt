@@ -1,4 +1,4 @@
-package cmd
+package dashboard
 
 import (
 	"go.kenn.io/kwt/internal/discovery"

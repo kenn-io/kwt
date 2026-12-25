@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
-	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -81,7 +80,7 @@ func TestCollectWorktreeStatusesRetainsHealthyAndUnknownOnUnreadableWorktree(t *
 	assert.Equal(t, models.WorktreeStatusUnknown, byPath[blocked].Status)
 }
 
-func TestUnreadableFieldsPropagateThroughListAndTUIBackend(t *testing.T) {
+func TestUnreadableFieldsPropagateThroughList(t *testing.T) {
 	entry := kwt.Entry{
 		Path:             "/work/blocked",
 		Branch:           "blocked",
@@ -93,14 +92,4 @@ func TestUnreadableFieldsPropagateThroughListAndTUIBackend(t *testing.T) {
 	assert.True(t, wt.Unreadable)
 	assert.Equal(t, "permission denied", wt.UnreadableReason)
 
-	dash := dashboardInventoryEntry(entry, "")
-	assert.True(t, dash.Unreadable)
-	assert.Equal(t, "permission denied", dash.UnreadableReason)
-
-	statuses, warnings, err := collectTUIStatuses(t.Context(), t.TempDir(), []*discovery.GlobalWorktreeEntry{dash}, nil)
-	require.NoError(t, err)
-	require.Contains(t, statuses, "/work/blocked")
-	assert.Equal(t, models.WorktreeStatusUnknown, statuses["/work/blocked"].Status)
-	require.NotEmpty(t, warnings)
-	assert.Contains(t, warnings[0], "permission denied")
 }

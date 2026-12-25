@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/pflag"
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/daemonctl"
+	"go.kenn.io/kwt/internal/cmd/dashboard"
 	"go.kenn.io/kwt/internal/cmd/hub"
 	"go.kenn.io/kwt/internal/cmd/maintain"
 	"go.kenn.io/kwt/internal/cmd/pr"
@@ -34,7 +35,7 @@ var (
 	// quietConfigInit leaves out the warning about unknown settings.
 	quietConfigInit bool
 
-	runRootTUI = runTUI
+	runRootTUI = dashboard.Run
 )
 
 // rootCmd represents the base command when called without any subcommands.
@@ -146,6 +147,7 @@ func init() {
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
 	for _, commands := range [][]*cobra.Command{
 		daemonctl.Commands(),
+		dashboard.Commands(),
 		hub.Commands(),
 		maintain.Commands(),
 		pr.Commands(),
