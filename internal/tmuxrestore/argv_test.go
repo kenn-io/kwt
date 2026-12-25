@@ -373,6 +373,14 @@ func TestBuildLaunchKeepsWhatLimitsTheAgent(t *testing.T) {
 	}
 }
 
+func TestCodexPickerFlagsLimitNothing(t *testing.T) {
+	got := BuildLaunch(Record{
+		Agent: "codex", ConversationID: "x", Argv: strings.Fields("codex --yolo resume --all --include-non-interactive"),
+	}, "", Turn{})
+	assert.Equal(t, "codex --yolo resume x", strings.Join(got.Argv, " "))
+	assert.Empty(t, got.Dropped)
+}
+
 func TestBuildLaunchCodexUsesTheLatestPolicy(t *testing.T) {
 	readOnly := Turn{Sandbox: "read-only", Approval: "on-request"}
 	untrusted := Turn{Sandbox: "workspace-write", Approval: "untrusted"}
@@ -394,11 +402,12 @@ func TestBuildLaunchCodexUsesTheLatestPolicy(t *testing.T) {
 		{"only approvals", "codex -a on-request", Turn{Sandbox: "workspace-write", Approval: "never"}, "codex -a never resume x"},
 		// In an untrusted folder Codex asks for each command. An added -a ends that.
 		{"only a sandbox", "codex -s read-only", untrusted, "codex -s workspace-write resume x"},
-		{"a retired approval value", "codex -a untrusted", untrusted, "codex -s read-only -a on-request resume x"},
+		{"a retired approval value", "codex -a untrusted", untrusted, "codex -a untrusted resume x"},
 		{"automatic review still on", "codex --approve-for-me", automatic, "codex --approve-for-me resume x"},
 		{"automatic review turned off", "codex --approve-for-me", manual, "codex -s workspace-write -a on-request resume x"},
 		{"automatic review restricted later", "codex --approve-for-me", readOnly, "codex -s read-only -a on-request resume x"},
 		{"the config decides", "codex --search", readOnly, "codex --search resume x"},
+		{"a retired value in an unknown turn", "codex --ask-for-approval=on-failure", Turn{}, "codex -a on-failure resume x"},
 		{"unknown turn", "codex --yolo", Turn{}, "codex --yolo resume x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

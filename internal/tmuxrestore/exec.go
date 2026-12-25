@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -107,6 +108,31 @@ func AdoptRecord(ctx context.Context, tm Tmux, processes ProcessTable, pane stri
 	return err
 }
 
+// probeLimit bounds how long supportedArgs waits for Codex.
+const probeLimit = 10 * time.Second
+
+// supportedArgs returns the target's arguments without a Codex approval value
+// that its Codex refuses. Versions that refuse "untrusted" and "on-failure" take
+// the policy from the conversation. Older ones do not, so they need the flag.
+// The pane asks its own Codex, since the PATH can name another one elsewhere.
+func supportedArgs(ctx context.Context, target ExecTarget) []string {
+	i := slices.Index(target.Argv, "-a")
+	if i < 0 || i+1 >= len(target.Argv) || !slices.Contains([]string{"untrusted", "on-failure"}, target.Argv[i+1]) {
+		return target.Argv
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeLimit)
+	defer cancel()
+	args := slices.Clone(target.Argv[1:agentArgsStart(target.Argv, "codex")])
+	probe := exec.CommandContext(ctx, target.Path, append(args, "-a", target.Argv[i+1], "--version")...)
+	probe.Dir = target.Dir
+	// Codex exits with 2 for a value it does not know. Any other failure says
+	// nothing about the value, so the limit stays.
+	if exit, ok := errors.AsType[*exec.ExitError](probe.Run()); ok && exit.ExitCode() == 2 {
+		return slices.Delete(slices.Clone(target.Argv), i, i+2)
+	}
+	return target.Argv
+}
+
 // Launch claims a launch and runs its program in place of this process. A
 // program that cannot start is recorded as failed, so the restore does not
 // report a conversation that never resumed. It returns only on failure.
@@ -115,6 +141,7 @@ func Launch(ctx context.Context, store Store, sock Socket, tm Tmux, processes Pr
 	if err != nil {
 		return err
 	}
+	target.Argv = supportedArgs(ctx, target)
 	// A missed update leaves the old process in the record; the agent's
 	// first hook then records the new one.
 	_ = AdoptRecord(ctx, tm, processes, tmuxPane, int32(os.Getpid()), time.Now())

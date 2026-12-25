@@ -136,6 +136,8 @@ var codexFlags = map[string]flagSpec{
 	"-i":                              {argOne, false},
 	"--image":                         {argOne, false},
 	"--last":                          {argNone, false},
+	"--all":                           {argNone, false},
+	"--include-non-interactive":       {argNone, false},
 }
 
 // agyFlags lists the Antigravity CLI (agy) launch flags kwt understands.
@@ -375,6 +377,12 @@ func attachedShortFlag(arg string, flags map[string]flagSpec) string {
 // ones the conversation last used.
 func applyCodexTurn(groups []flagGroup, turn Turn) []flagGroup {
 	groups = applyCodexPolicy(groups, turn)
+	for i, group := range groups {
+		// supportedArgs looks for the flag in this form.
+		if value := group.values(); (group.name == "-a" || group.name == "--ask-for-approval") && len(value) == 1 {
+			groups[i] = flagGroup{name: group.name, tokens: []string{"-a", value[0]}}
+		}
+	}
 	if turn.Model != "" {
 		groups = slices.DeleteFunc(groups, func(g flagGroup) bool {
 			return g.name == "-m" || g.name == "--model"
@@ -420,11 +428,6 @@ func applyCodexPolicy(groups []flagGroup, turn Turn) []flagGroup {
 	if ask == "" && both {
 		// An older Codex did not record the policy.
 		ask = "on-request"
-	}
-	if ask == "untrusted" && setsApproval {
-		// Codex no longer takes this value from a flag. In a read-only sandbox
-		// it asks before it changes anything.
-		mode, ask, setsSandbox = "read-only", "on-request", true
 	}
 	if setsSandbox {
 		groups = slices.DeleteFunc(groups, func(g flagGroup) bool { return preset(g) || sandbox(g) })
