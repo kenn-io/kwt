@@ -382,11 +382,20 @@ func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern s
 	return chooseWorktree(CreateGlobalFinder(cfg), pattern, discovery.ConvertToWorktreeModels(entries, true))
 }
 
+// requireWorktreeFolder refuses a worktree whose folder was moved away or
+// replaced by an ordinary one. Git still lists its old path.
+func requireWorktreeFolder(ctx context.Context, target *models.Worktree) error {
+	if err := status.CheckWorktreeRoot(ctx, target.Path); errors.Is(err, status.ErrWorktreeMissing) {
+		return fmt.Errorf("cannot use %s: %w; if you moved the folder, run git worktree repair <new-path> in the repository", target.Path, err)
+	}
+	return nil
+}
+
 // execDirectory returns where a command for target starts. With relative, that
 // is the caller's subdirectory mapped into target.
 func execDirectory(ctx context.Context, target *models.Worktree, relative bool) (string, error) {
-	if err := status.CheckWorktreeRoot(ctx, target.Path); errors.Is(err, status.ErrWorktreeMissing) {
-		return "", fmt.Errorf("cannot run in %s: %w", target.Path, err)
+	if err := requireWorktreeFolder(ctx, target); err != nil {
+		return "", err
 	}
 	if !relative {
 		// Git reports forward slashes on Windows, and this also becomes PWD.

@@ -66,6 +66,9 @@ func runGet(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := requireWorktreeFolder(commandContext(cmd), selected); err != nil {
+		return err
+	}
 
 	// Output the path
 	if getNullTerminate {

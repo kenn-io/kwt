@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	managed "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/worktree"
 )
 
@@ -28,4 +29,12 @@ func TestRepositoryAcceptsOtherSpellingsOfItsPath(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 2)
 	require.True(t, worktree.HasExactWorktreeRoot(entries, filepath.Join(typed, "topic")))
+
+	created, err := repo.Create(t.Context(), worktree.CreateRequest{Git: managed.CreateWorktreeOptions{
+		Path: filepath.Join(base, "temporary"), Mode: managed.CheckoutDetached, BaseRef: "HEAD",
+	}})
+	require.NoError(t, err)
+	_, err = created.Rollback(t.Context(), managed.RollbackFreshOwned)
+	require.NoError(t, err)
+	require.NoDirExists(t, created.Path)
 }

@@ -532,6 +532,32 @@ func TestBuildManifestSkipsConfiguredProjectWithFileURLRemote(t *testing.T) {
 	assert.Empty(t, manifest.Worktrees)
 }
 
+func TestBuildManifestReadsOnlyRepositoriesThatStartAtTheProjectPath(t *testing.T) {
+	outer := initFleetTestRepo(t, "https://github.com/kenn-io/outer.git")
+	left := filepath.Join(outer, "app")
+	require.NoError(t, os.Mkdir(left, 0o755))
+	// The inventory never lists a bare repository itself.
+	bare := filepath.Join(t.TempDir(), "bare.git")
+	runGit(t, outer, "clone", "--bare", outer, bare)
+	runGit(t, bare, "worktree", "add", "-b", "topic", filepath.Join(t.TempDir(), "topic"), "main")
+
+	manifest, err := NewManifestBuilder(ManifestBuilderOptions{
+		Now:      func() time.Time { return fixedTime },
+		Hostname: func() (string, error) { return "Host-A", nil },
+	}).Build(t.Context(), &models.Config{
+		Fleet: models.FleetConfig{HostID: "host-a"},
+		Projects: []models.Project{
+			{Repository: "github.com/kenn-io/app", Name: "app", Path: left},
+			{Repository: "github.com/kenn-io/bare", Name: "bare", Path: bare},
+		},
+	})
+
+	require.NoError(t, err)
+	require.Len(t, manifest.Projects, 1)
+	assert.Equal(t, "bare", manifest.Projects[0].Name)
+	assert.Equal(t, []string{"branch:topic"}, worktreeRefs(manifest))
+}
+
 func TestBuildManifestIncludesGlobalBaseDirWorktrees(t *testing.T) {
 	baseDir := t.TempDir()
 	repo := initFleetTestRepoAt(t, filepath.Join(baseDir, "github.com", "kenn-io", "kwt", "main"), "https://github.com/kenn-io/kwt.git")

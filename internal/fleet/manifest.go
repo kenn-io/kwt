@@ -79,10 +79,31 @@ func NewManifestBuilder(opts ManifestBuilderOptions) *ManifestBuilder {
 				return nil, err
 			}
 			listed, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			if err == nil && !startsRepository(ctx, project.Path, listed) {
+				return nil, shared.ErrWorktreeNotFound
+			}
 			return models.WorktreeModels(listed), err
 		}
 	}
 	return builder
+}
+
+// startsRepository reports whether the repository that Git found from path starts
+// there. Git also searches the parent folders, so an ordinary folder left at a
+// project's old path would publish the repository around it as that project.
+func startsRepository(ctx context.Context, path string, listed []shared.Entry) bool {
+	if shared.HasExactWorktreeRoot(listed, path) {
+		// Git also lists a deleted worktree until it is pruned.
+		_, err := os.Lstat(filepath.Join(path, ".git"))
+		return err == nil
+	}
+	// The inventory has no entry for a bare repository or the folder that holds it.
+	commonDir, err := git.NewWithContext(ctx, path).GetCommonDir()
+	if err != nil {
+		return false
+	}
+	key := utils.PathKey(path)
+	return utils.PathKey(commonDir) == key || utils.PathKey(filepath.Dir(commonDir)) == key
 }
 
 // Build observes configured projects and global worktrees into a fleet manifest.
