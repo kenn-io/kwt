@@ -154,7 +154,8 @@ dashboard start their shells the same way.
 The command's `PWD` names the directory it starts in. Ctrl+C goes to the
 command, and kwt waits until the command ends. kwt then exits with the
 command's status and prints no error of its own. If the command dies from a
-signal, the status is 128 plus the signal number.
+signal, the status is 128 plus the signal number. If the `--stay` shell cannot
+start, kwt reports that and fails. The shell's own exit status does not count.
 
 `kwt exec --on HOST project:branch -- command [args...]` runs at the root
 of one existing checkout on the SSH host. Both names must match exactly.
@@ -571,6 +572,13 @@ primary worktree. Kwt does not fetch a remote with another name in place of
 the reason and the branch it used; the dashboard falls back without a message.
 If the branch name already exists or conflicts with an existing branch, creation
 stops before fetching.
+
+If `kwt add -b` fails or you press Ctrl-C before the checkout is complete, kwt
+deletes the new branch, so you can run the same command again. It never deletes
+a branch that existed before, that has changed, or whose worktree Git kept, for
+example after a failing `post-checkout` hook. If the new branch stays, the error
+says so and gives the next command. Ctrl-C during repository setup keeps the
+finished worktree and its branch.
 
 To start at the current checkout's `HEAD` and bring selected changes along,
 pass `--take` with `-b` (repeatable):
@@ -1690,7 +1698,8 @@ cleanup; stale inventory alone never authorizes deletion.
 that is still at the fetched `origin` commit where `kwt add -b` started it, even
 if your local default branch is behind. kwt records that commit in
 `branch.<name>.kwtbase` in the repository's Git configuration.
-`--force-delete-branch` skips these checks.
+`--force-delete-branch` skips these checks. If files of the worktree cannot be
+deleted, the branch stays, and the error names both.
 When several worktrees are selected, kwt removes nested ones before the
 worktrees that contain them, attempts each one, and prints each failure as it
 happens. It exits `1` if any selected worktree was refused or not
@@ -1713,6 +1722,8 @@ with `--force`, such as one that Git has locked. It does not check for local
 changes or running processes. `--force-delete-branch` without `-b` is an error,
 and nothing is removed. A pattern that matches only the primary checkout is also
 an error, because kwt never removes that checkout.
+
+Outside a Git repository, `kwt remove` selects from all worktrees, as with `-g`.
 
 An absolute path selects exactly the checkout at that path, or fails and removes
 nothing. It never matches a similar path. With `-g`, the checkout can be outside
