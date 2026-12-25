@@ -548,9 +548,14 @@ distinction.
 ## `kwt add` and `kwt branches`
 
 When `kwt add -b` creates a branch, it fetches `origin` and starts from its
-default branch. If that remote base is unavailable, it falls back to local
-`main`, then `master`, then the branch checked out in the primary worktree. Kwt
-does not fetch a remote with another name in place of `origin`.
+default branch. The fetch does not change your `FETCH_HEAD` or import tags. If
+no `origin` is configured, or the fetch fails or takes longer than two minutes,
+kwt starts from local `main`, then `master`, then the branch checked out in the
+primary worktree. Kwt does not fetch a remote with another name in place of
+`origin`. After a failed fetch, `kwt add` prints one line to stderr with
+the reason and the branch it used; the dashboard falls back without a message.
+If the branch name already exists or conflicts with an existing branch, creation
+stops before fetching.
 
 To start at the current checkout's `HEAD` and bring selected changes along,
 pass `--take` with `-b` (repeatable):
@@ -1610,6 +1615,11 @@ owns the inner folder, or kwt cannot confirm its owner, the refusal points to
 already gone does not block removal.
 The CLI and TUI retain selection, output, fleet publication, and tmux-session
 cleanup; stale inventory alone never authorizes deletion.
+`-b` deletes the branch when Git considers it merged. It also deletes a branch
+that is still at the fetched `origin` commit where `kwt add -b` started it, even
+if your local default branch is behind. kwt records that commit in
+`branch.<name>.kwtbase` in the repository's Git configuration.
+`--force-delete-branch` skips these checks.
 When several worktrees are selected, kwt removes nested ones before the
 worktrees that contain them, attempts each one, and prints each failure as it
 happens. It exits `1` if any selected worktree was refused or not
