@@ -75,8 +75,10 @@ reserve the import before fetching and to record it afterwards, never while
 fetching or waiting for the repository lock. The reservation carries the
 workspace's path and generation, so readers treat the checkout as protected as
 soon as it exists. A failed import withdraws it and restores the record it
-replaced only when no checkout is left on disk; otherwise it stays and protects
-the leftover. A reservation has no source repository or branch until the import
+replaced only when no folder, Git registration, or new branch can be left;
+otherwise it stays and protects the leftover. Check that with
+`RegisteredPathsNamed`: `InspectRegistration` resolves paths, so it misses a
+registration on a disconnected drive. A reservation has no source repository or branch until the import
 is recorded, so every kwt version refuses to reuse it; attach refuses it too.
 Listing uses a short scope before import. Creation, identity
 finalization, and immediate rollback share the import scope; a failed

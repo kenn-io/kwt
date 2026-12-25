@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -238,13 +240,84 @@ func (b *GitBackend) ImportPullRequest(ctx context.Context, pr PullRequest, plan
 		defer cancel()
 		_, cleanupErr := scope.Rollback(cleanupCtx, created, managedworktree.RollbackFreshOwned)
 		if cleanupErr != nil {
-			workspace.preserveOnImportError = true
-			return errors.Join(mapSharedChangeRequestError(createErr), cleanupErr)
+			// After an interrupted git worktree add, Kit cannot prove what the
+			// import created, even when that is nothing.
+			checkCtx, cancelCheck := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancelCheck()
+			remaining, checkErr := remainingImport(checkCtx, scope, planned)
+			if remaining.Path != "" || remaining.Branch != "" {
+				workspace = remaining
+				workspace.preserveOnImportError = true
+				return errors.Join(mapSharedChangeRequestError(createErr), cleanupErr, checkErr)
+			}
 		}
 		workspace = Workspace{}
 		return mapSharedChangeRequestError(createErr)
 	})
 	return workspace, err
+}
+
+// RemainingImport reports what is left of an import that created or planned
+// workspace. See remainingImport.
+func (b *GitBackend) RemainingImport(ctx context.Context, workspace Workspace) (remaining Workspace, err error) {
+	remaining = workspace
+	remaining.leftoverUnchecked = true
+	repo, _, err := b.openWorktrees(ctx)
+	if err != nil {
+		return remaining, err
+	}
+	err = repo.WithLock(ctx, func(scope *shared.Scope) (err error) {
+		remaining, err = remainingImport(ctx, scope, workspace)
+		return err
+	})
+	return remaining, err
+}
+
+// remainingImport clears the path of workspace when neither its folder nor a Git
+// registration of a folder with that name exists, and the branch when that does
+// not exist. When only a registration is left, the path is the registered one and
+// the state is workspaceMissing. What cannot be checked stays set, because the
+// import's record protects contributor files.
+func remainingImport(ctx context.Context, scope *shared.Scope, workspace Workspace) (Workspace, error) {
+	unchecked := workspace
+	unchecked.leftoverUnchecked = true
+	// A disconnected drive can hide the folder and change how its path resolves,
+	// so registrations are compared by folder name only.
+	registered, err := scope.RegisteredPathsNamed(ctx, filepath.Base(workspace.Path))
+	if err != nil {
+		return unchecked, err
+	}
+	branchGone, err := scope.BranchNameAvailable(ctx, workspace.Branch)
+	if err != nil {
+		return unchecked, err
+	}
+	folderExists, err := folderEntryExists(ctx, workspace.Path)
+	if err != nil {
+		return unchecked, err
+	}
+	if !folderExists {
+		workspace.Path = ""
+		if len(registered) != 0 {
+			workspace.Path, workspace.State = registered[0], workspaceMissing
+		}
+	}
+	if branchGone {
+		workspace.Branch = ""
+	}
+	return workspace, nil
+}
+
+// folderEntryExists looks path up in its parent folder with a time limit, since
+// the drive may not answer. Letter case does not matter: some file systems
+// ignore it.
+func folderEntryExists(ctx context.Context, path string) (bool, error) {
+	entries, err := shared.ReadDirBounded(ctx, filepath.Dir(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+		return strings.EqualFold(entry.Name(), filepath.Base(path))
+	}), err
 }
 
 func ensurePullRequestPushSafety(

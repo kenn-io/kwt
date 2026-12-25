@@ -123,6 +123,9 @@ type Workspace struct {
 	// required identity could not be established.
 	// Other post-creation failures retain rollback metadata and are cleaned up.
 	preserveOnImportError bool
+	// leftoverUnchecked means kwt could not check whether the path and branch
+	// of a failed import exist.
+	leftoverUnchecked bool
 }
 
 // workspaceMissing is the state of a checkout that Git still registers but that

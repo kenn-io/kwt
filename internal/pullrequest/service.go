@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -32,6 +33,9 @@ type WorkspaceBackend interface {
 	PlanWorkspace(branch string) (Workspace, error)
 	ImportPullRequest(context.Context, PullRequest, Workspace) (Workspace, error)
 	Rollback(context.Context, Workspace) error
+	// RemainingImport returns the workspace of an import that did not finish,
+	// without the path and branch that certainly do not exist any more.
+	RemainingImport(context.Context, Workspace) (Workspace, error)
 }
 
 type WorkspaceCreationCoordinator interface {
@@ -317,10 +321,7 @@ func (s *Service) createReserved(
 		if workspace.preserveOnImportError {
 			return Workspace{}, true, NewError(
 				CodeWorkspaceCreation,
-				fmt.Sprintf(
-					"pull-request lifecycle preserved path %q and branch %q; manual cleanup is required",
-					workspace.Path, workspace.Branch,
-				),
+				"pull-request import failed; "+leftoverMessage(workspace),
 				false, err,
 			)
 		}
@@ -362,9 +363,14 @@ func (s *Service) rollBack(
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if rollbackErr := s.backend.Rollback(cleanupCtx, created); rollbackErr != nil {
-		return true, NewError(CodeWorkspaceCreation,
-			fmt.Sprintf("%s and rollback failed; manual cleanup is required at %s for branch %q", reason, created.Path, created.Branch),
-			false, errors.Join(cause, rollbackErr))
+		checkCtx, cancelCheck := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelCheck()
+		remaining, checkErr := s.backend.RemainingImport(checkCtx, created)
+		if remaining.Path != "" || remaining.Branch != "" {
+			return true, NewError(CodeWorkspaceCreation,
+				reason+" and rollback failed; "+leftoverMessage(remaining),
+				false, errors.Join(cause, rollbackErr, checkErr))
+		}
 	}
 	var typed *Error
 	if errors.As(cause, &typed) {
@@ -376,6 +382,26 @@ func (s *Service) rollBack(
 		)
 	}
 	return false, NewError(CodeWorkspaceCreation, reason+"; rolled it back", false, cause)
+}
+
+// leftoverMessage names what a failed import left behind.
+func leftoverMessage(remaining Workspace) string {
+	var parts []string
+	switch {
+	case remaining.Path == "":
+	case remaining.State == workspaceMissing:
+		parts = append(parts, fmt.Sprintf("the Git registration of %q", remaining.Path))
+	default:
+		parts = append(parts, fmt.Sprintf("path %q", remaining.Path))
+	}
+	if remaining.Branch != "" {
+		parts = append(parts, fmt.Sprintf("branch %q", remaining.Branch))
+	}
+	names := strings.Join(parts, " and ")
+	if remaining.leftoverUnchecked {
+		return "kwt could not check whether it left " + names + " behind; manual cleanup may be required"
+	}
+	return "it left " + names + " behind; manual cleanup is required"
 }
 
 // releaseReservation withdraws a failed import's reservation and restores the
@@ -442,7 +468,48 @@ func (s *Service) importBranch(
 	for _, workspace := range workspaces {
 		byPath[utils.CanonicalPath(workspace.Path)] = workspace
 	}
+	s.forgetVanishedImports(ctx, records, byPath, project, pr)
 	return s.importBranchFromState(records, byPath, project, pr), nil
+}
+
+// forgetVanishedImports withdraws the records of imports of pr that did not
+// finish and left nothing behind, so that the next import can use the ordinary
+// branch name. A record stays while that name is taken, because the next import
+// must then choose another one, and when anything cannot be checked. A record
+// without a generation also stays, because its checkout may have moved unnoticed.
+// The caller's project claim keeps out an import that is still running.
+func (s *Service) forgetVanishedImports(
+	ctx context.Context,
+	records map[string]Provenance,
+	byPath map[string]Workspace,
+	project Project,
+	pr PullRequest,
+) {
+	vanished := func(workspace Workspace) bool {
+		remaining, err := s.backend.RemainingImport(ctx, workspace)
+		return err == nil && remaining.Path == "" && remaining.Branch == ""
+	}
+	for _, key := range s.provenanceKeys(records, pr) {
+		record := records[key]
+		if ProvenanceComplete(record) || record.Workspace.Generation == "" || !s.sameProjectClone(record, project) ||
+			workspaceRegistered(byPath, record) || !vanished(record.Workspace) {
+			continue
+		}
+		ordinary, err := s.backend.PlanWorkspace(importBranchName(pr))
+		if err != nil || !vanished(ordinary) {
+			return
+		}
+		err = s.store.Update(ctx, func(current map[string]Provenance) error {
+			if !reflect.DeepEqual(current[key], record) {
+				return errors.New("pull-request import record changed")
+			}
+			delete(current, key)
+			return nil
+		})
+		if err == nil {
+			delete(records, key)
+		}
+	}
 }
 
 func (s *Service) importBranchFromState(
