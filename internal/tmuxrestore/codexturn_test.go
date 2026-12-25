@@ -109,7 +109,7 @@ func TestCodexTurnReadsThePolicy(t *testing.T) {
 		{`"approval_policy":"on-request","sandbox_policy":{"type":"read-only"}`, "read-only", "on-request"},
 		{`"approval_policy":{"granular":{"rules":false}},"sandbox_policy":{"type":"danger-full-access"}`, "danger-full-access", "on-request"},
 		{`"approval_policy":"--yolo","sandbox_policy":{"type":"future"}`, "", "on-request"},
-		{`"approval_policy":"untrusted","sandbox_policy":{"type":"workspace-write"}`, "workspace-write", "on-request"},
+		{`"approval_policy":"untrusted","sandbox_policy":{"type":"workspace-write"}`, "workspace-write", "untrusted"},
 		{`"approval_policy":"on-failure","sandbox_policy":{"type":"workspace-write"}`, "workspace-write", "on-request"},
 		{`"approval_policy":"never","sandbox_policy":{"type":"read-only"}`, "read-only", "never"},
 		{`"sandbox_policy":{"type":"danger-full-access"}`, "danger-full-access", ""},
@@ -118,4 +118,5 @@ func TestCodexTurnReadsThePolicy(t *testing.T) {
 		assert.Equal(t, tc.sandbox, turn.Sandbox)
 		assert.Equal(t, tc.approval, turn.Approval)
 	}
+	assert.Equal(t, "user", CodexTurn(writeRollout(t, line(`"approvals_reviewer":"user"`))).Reviewer)
 }

@@ -100,7 +100,7 @@ func (b Builder) CreateSession(ctx context.Context, s Session, first Window) (Cr
 	// workspace sessions do.
 	masked, _ := b.MaskedNames(ctx, "")
 	for _, name := range masked {
-		args = append(args, ";", "set-environment", "-t", "="+s.Name, "-r", name)
+		args = append(args, ";", "set-environment", "-t", kwttmux.LiteralArg("="+s.Name), "-r", name)
 	}
 	// A reboot empties /tmp, and tmux given a socket path does not create
 	// its directory the way it does for a socket name.

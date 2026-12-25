@@ -674,8 +674,8 @@ func (r restorer) plan(ctx context.Context, ref WindowRef, w Window, built Built
 			if args.Fallback {
 				l.Note = "launch settings not recorded; configured command used"
 			}
-			if args.Asks {
-				l.Note = "asks for permission again, because kwt does not know all of its launch flags"
+			if args.Limited {
+				l.Note = "runs without the flags that skip its permission prompts, because kwt does not know all of its launch flags"
 			}
 		default:
 			l.Agent = pane.PresetAgent

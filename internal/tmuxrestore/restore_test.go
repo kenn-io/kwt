@@ -512,6 +512,18 @@ func TestRestoreKeepsNamesLiteral(t *testing.T) {
 	assert.Equal(t, name+"\n"+name, strings.TrimSpace(mustRun(t, f.tm, "list-windows", "-t", "work", "-F", "#{window_name}")))
 }
 
+func TestRestoreASessionNameThatEndsInASemicolon(t *testing.T) {
+	f := newRestoreFixture(t)
+	startServer(t, f.tm, "-s", kwttmux.LiteralName("work;"), "-c", f.dir)
+	f.lose(t)
+
+	reports := f.restore(t, f.deps())
+
+	require.Len(t, reports, 1)
+	assert.Equal(t, OutcomeRestored, reports[0].Outcome, reports[0].Reason)
+	assert.Equal(t, "work;", strings.TrimSpace(mustRun(t, f.tm, "list-sessions", "-F", "#{session_name}")))
+}
+
 // kwt keeps the only record of which conversation ran in a pane, so an agent
 // that cannot come back as it was still has to come back.
 func TestRestoreResumesAnAgentWithAnUnknownFlagEachTime(t *testing.T) {
@@ -526,6 +538,6 @@ func TestRestoreResumesAnAgentWithAnUnknownFlagEachTime(t *testing.T) {
 		pane := reports[0].Panes[0]
 		assert.NotEqual(t, LaunchNone, pane.Status)
 		assert.Equal(t, []string{"--only-read", "--dangerously-skip-permissions"}, pane.Dropped)
-		assert.Contains(t, pane.Note, "asks for permission")
+		assert.Contains(t, pane.Note, "does not know all of its launch flags")
 	}
 }

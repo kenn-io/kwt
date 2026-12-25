@@ -10,12 +10,12 @@ import (
 type LaunchArgs struct {
 	Argv []string
 	// Dropped names launch flags that are not replayed: those kwt did not
-	// recognize, and those that Asks took away. It never holds their values,
-	// which can be secrets.
+	// recognize, and those that Limited took away. It never holds their
+	// values, which can be secrets.
 	Dropped []string
-	// Asks reports that the agent acted without asking and now asks again,
-	// because an unrecognized flag can be what limited it.
-	Asks bool
+	// Limited reports that the flags that let the agent act without asking are
+	// left out, because an unrecognized flag can be what limited it.
+	Limited bool
 	// Fallback reports that the recorded arguments were missing, so the
 	// configured agent command was used.
 	Fallback bool
@@ -97,7 +97,7 @@ var claudeFlags = map[string]flagSpec{
 	"--continue":                               {argNone, false},
 	"--session-id":                             {argOne, false},
 	"--fork-session":                           {argNone, false},
-	"--from-pr":                                {argOne, false},
+	"--from-pr":                                {argOptional, false},
 	"--output-format":                          {argOne, false},
 	"--input-format":                           {argOne, false},
 }
@@ -271,7 +271,7 @@ func BuildLaunch(rec Record, configured string, turn Turn) LaunchArgs {
 	if len(dropped) > 0 && slices.ContainsFunc(groups, flagGroup.permissive) {
 		var removed []string
 		groups, removed = askAgain(rec.Agent, groups)
-		result.Dropped, result.Asks = append(result.Dropped, removed...), true
+		result.Dropped, result.Limited = append(result.Dropped, removed...), true
 	}
 
 	result.Argv = head
@@ -345,7 +345,7 @@ func (g flagGroup) permissive() bool {
 		return true
 	case "--permission-mode", "--ask-for-approval", "-a", "--sandbox", "-s":
 		values := g.values()
-		return len(values) == 1 && slices.Contains([]string{"bypassPermissions", "never", "danger-full-access"}, values[0])
+		return len(values) == 1 && slices.Contains([]string{"bypassPermissions", "auto", "never", "danger-full-access"}, values[0])
 	}
 	return false
 }
@@ -393,28 +393,44 @@ func applyCodexTurn(groups []flagGroup, turn Turn) []flagGroup {
 }
 
 // applyCodexPolicy replaces the launch's sandbox and approval flags with the
-// policy of the latest turn, which the person can change with /permissions. A
-// launch without such flags follows the Codex config, so it stays as it was.
+// policy of the latest turn, which the person can change with /permissions. It
+// replaces only the kind of flag that the launch had. An added one would
+// override the Codex config, which can hold a stricter permission profile, and
+// the approvals that Codex uses in an untrusted folder.
 func applyCodexPolicy(groups []flagGroup, turn Turn) []flagGroup {
-	bypass := func(g flagGroup) bool { return slices.Contains(bypassFlags, g.name) || g.name == "--full-auto" }
-	sandbox := func(g flagGroup) bool { return g.name == "-s" || g.name == "--sandbox" }
-	approval := func(g flagGroup) bool { return g.name == "-a" || g.name == "--ask-for-approval" }
-	bypassed := slices.ContainsFunc(groups, bypass)
-	if turn.Sandbox == "" || !bypassed && !slices.ContainsFunc(groups, sandbox) && !slices.ContainsFunc(groups, approval) {
+	named := func(names ...string) func(flagGroup) bool {
+		return func(g flagGroup) bool { return slices.Contains(names, g.name) }
+	}
+	bypass, review := named(bypassFlags...), named("--approve-for-me")
+	sandbox, approval := named("-s", "--sandbox"), named("-a", "--ask-for-approval")
+	// These set the sandbox and the approvals at once.
+	preset := func(g flagGroup) bool { return bypass(g) || review(g) || g.name == "--full-auto" }
+	both := slices.ContainsFunc(groups, preset)
+	setsSandbox := both || slices.ContainsFunc(groups, sandbox)
+	setsApproval := both || slices.ContainsFunc(groups, approval)
+	mode, ask := turn.Sandbox, turn.Approval
+	switch {
+	case mode == "":
+		return groups
+	case slices.ContainsFunc(groups, bypass) && mode == "danger-full-access" && (ask == "" || ask == "never"):
+		return groups
+	case slices.ContainsFunc(groups, review) && mode == "workspace-write" && ask == "on-request" && turn.Reviewer != "user":
 		return groups
 	}
-	if slices.ContainsFunc(groups, func(g flagGroup) bool { return slices.Contains(bypassFlags, g.name) }) &&
-		turn.Sandbox == "danger-full-access" && (turn.Approval == "" || turn.Approval == "never") {
-		return groups
-	}
-	groups = slices.DeleteFunc(groups, func(g flagGroup) bool { return bypass(g) || sandbox(g) })
-	groups = append(groups, flagGroup{name: "-s", tokens: []string{"-s", turn.Sandbox}})
-	ask := turn.Approval
-	if ask == "" && bypassed {
+	if ask == "" && both {
 		// An older Codex did not record the policy.
 		ask = "on-request"
 	}
-	if ask != "" {
+	if ask == "untrusted" && setsApproval {
+		// Codex no longer takes this value from a flag. In a read-only sandbox
+		// it asks before it changes anything.
+		mode, ask, setsSandbox = "read-only", "on-request", true
+	}
+	if setsSandbox {
+		groups = slices.DeleteFunc(groups, func(g flagGroup) bool { return preset(g) || sandbox(g) })
+		groups = append(groups, flagGroup{name: "-s", tokens: []string{"-s", mode}})
+	}
+	if setsApproval && ask != "" {
 		groups = slices.DeleteFunc(groups, approval)
 		groups = append(groups, flagGroup{name: "-a", tokens: []string{"-a", ask}})
 	}

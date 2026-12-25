@@ -61,10 +61,36 @@ func discover(ctx context.Context, snap *Snapshot, table ProcessTable, claudeDir
 	}
 	for _, pane := range panes {
 		rec, ambiguous := runningConversation(ctx, table, children, pane, claudeDir, now)
+		if was := pane.Resume; rec != nil && was != nil && was.Agent == rec.Agent &&
+			was.ConversationID == rec.ConversationID && runsUnder(ctx, table, parents, rec.Process.PID, was.Process) {
+			// Restore started this agent, and can have left flags out. The next
+			// restore must know the flags that the person gave it.
+			rec.Argv = was.Argv
+		}
 		if rec != nil || ambiguous {
 			pane.Resume = rec
 		}
 	}
+}
+
+// runsUnder reports whether pid is the process ref or was started below it, as
+// Codex is below its launcher.
+func runsUnder(ctx context.Context, table ProcessTable, parents map[int32]int32, pid int32, ref *ProcessRef) bool {
+	if ref == nil {
+		return false
+	}
+	for range discoverLimit {
+		if pid == ref.PID {
+			info, err := table.Lookup(ctx, pid)
+			return err == nil && info.StartMillis == ref.StartMillis
+		}
+		parent, ok := parents[pid]
+		if !ok || parent <= 1 {
+			return false
+		}
+		pid = parent
+	}
+	return false
 }
 
 // runningConversation searches the processes under a pane for an agent that

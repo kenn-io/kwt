@@ -310,30 +310,35 @@ func TestBuildLaunchKeepsWhatLimitsTheAgent(t *testing.T) {
 		mode                    string
 		turn                    Turn
 		dropped                 string
-		asks                    bool
+		limited                 bool
 	}{
 		{name: "attached value", agent: "codex", argv: "codex -sread-only -mgpt-5 -ca=b", want: "codex -sread-only -mgpt-5 -ca=b resume x"},
 		{name: "tool limits", agent: "claude", argv: "claude --tools Read Grep --restricted hi", want: "claude --tools Read Grep --restricted --resume x"},
+		{name: "optional value left out", agent: "claude", argv: "claude --from-pr --tools Read", want: "claude --tools Read --resume x"},
+		{
+			name: "unknown flag beside automatic mode", agent: "claude", argv: "claude --only-read --permission-mode auto",
+			want: "claude --permission-mode default --resume x", dropped: "--only-read --permission-mode", limited: true,
+		},
 		{name: "unknown flag on an agent that asks", agent: "claude", argv: "claude --only-read", want: "claude --resume x", dropped: "--only-read"},
 		{
 			name: "unknown flag beside a bypass", agent: "claude", argv: "claude --only-read --dangerously-skip-permissions",
-			want: "claude --permission-mode default --resume x", dropped: "--only-read --dangerously-skip-permissions", asks: true,
+			want: "claude --permission-mode default --resume x", dropped: "--only-read --dangerously-skip-permissions", limited: true,
 		},
 		{
 			name: "unknown flag beside bypass mode", agent: "claude", argv: "claude --only-read --permission-mode=bypassPermissions",
-			want: "claude --permission-mode default --resume x", dropped: "--only-read --permission-mode", asks: true,
+			want: "claude --permission-mode default --resume x", dropped: "--only-read --permission-mode", limited: true,
 		},
 		{
 			name: "unknown flag and a bypass turned on later", agent: "claude", argv: "claude --only-read", mode: "bypassPermissions",
-			want: "claude --permission-mode default --resume x", dropped: "--only-read --permission-mode", asks: true,
+			want: "claude --permission-mode default --resume x", dropped: "--only-read --permission-mode", limited: true,
 		},
 		{
 			name: "unknown flag and a bypass turned off later", agent: "claude", argv: "claude --only-read --dangerously-skip-permissions", mode: "plan",
-			want: "claude --permission-mode plan --resume x", dropped: "--only-read --allow-dangerously-skip-permissions", asks: true,
+			want: "claude --permission-mode plan --resume x", dropped: "--only-read --allow-dangerously-skip-permissions", limited: true,
 		},
 		{
 			name: "unknown flag beside agy's bypass", agent: "agy", argv: "agy --only-read --dangerously-skip-permissions",
-			want: "agy --conversation x", dropped: "--only-read --dangerously-skip-permissions", asks: true,
+			want: "agy --conversation x", dropped: "--only-read --dangerously-skip-permissions", limited: true,
 		},
 		{
 			name: "unknown flag beside a sandbox that asks", agent: "codex", argv: "codex --only-read --full-auto",
@@ -342,34 +347,37 @@ func TestBuildLaunchKeepsWhatLimitsTheAgent(t *testing.T) {
 		},
 		{
 			name: "unknown flag beside no approvals", agent: "codex", argv: "codex --only-read -sread-only -anever",
-			want: "codex -sread-only -a on-request resume x", dropped: "--only-read -a", asks: true,
+			want: "codex -sread-only -a on-request resume x", dropped: "--only-read -a", limited: true,
 		},
 		{
 			name: "unknown flag beside no sandbox", agent: "codex", argv: "codex --only-read --yolo",
-			want: "codex -s workspace-write -a on-request resume x", dropped: "--only-read --yolo", asks: true,
+			want: "codex -s workspace-write -a on-request resume x", dropped: "--only-read --yolo", limited: true,
 		},
 		{
 			name: "unknown flag and a policy widened later", agent: "codex", argv: "codex --only-read -sread-only",
 			turn: Turn{Sandbox: "danger-full-access", Approval: "never"},
-			want: "codex -s workspace-write -a on-request resume x", dropped: "--only-read -s -a", asks: true,
+			want: "codex -s workspace-write resume x", dropped: "--only-read -s", limited: true,
 		},
 		{
 			// The Codex config still sets the sandbox and the approvals.
 			name: "unknown flag beside trusted hooks", agent: "codex", argv: "codex --only-read --dangerously-bypass-hook-trust",
-			want: "codex resume x", dropped: "--only-read --dangerously-bypass-hook-trust", asks: true,
+			want: "codex resume x", dropped: "--only-read --dangerously-bypass-hook-trust", limited: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := BuildLaunch(Record{Agent: tc.agent, ConversationID: "x", PermissionMode: tc.mode, Argv: strings.Fields(tc.argv)}, "", tc.turn)
 			assert.Equal(t, tc.want, strings.Join(got.Argv, " "))
 			assert.Equal(t, tc.dropped, strings.Join(got.Dropped, " "))
-			assert.Equal(t, tc.asks, got.Asks)
+			assert.Equal(t, tc.limited, got.Limited)
 		})
 	}
 }
 
 func TestBuildLaunchCodexUsesTheLatestPolicy(t *testing.T) {
 	readOnly := Turn{Sandbox: "read-only", Approval: "on-request"}
+	untrusted := Turn{Sandbox: "workspace-write", Approval: "untrusted"}
+	automatic := Turn{Sandbox: "workspace-write", Approval: "on-request", Reviewer: "auto_review"}
+	manual := Turn{Sandbox: "workspace-write", Approval: "on-request", Reviewer: "user"}
 	for _, tc := range []struct {
 		name, argv string
 		turn       Turn
@@ -382,6 +390,14 @@ func TestBuildLaunchCodexUsesTheLatestPolicy(t *testing.T) {
 		{"flags replaced in every form", "codex -sdanger-full-access --ask-for-approval=never", readOnly, "codex -s read-only -a on-request resume x"},
 		{"policy without a flag value", "codex --yolo", Turn{Sandbox: "workspace-write"}, "codex -s workspace-write -a on-request resume x"},
 		{"approval kept when unknown", "codex -s danger-full-access -a untrusted", Turn{Sandbox: "read-only"}, "codex -a untrusted -s read-only resume x"},
+		// An added -s would replace a permission profile from the Codex config.
+		{"only approvals", "codex -a on-request", Turn{Sandbox: "workspace-write", Approval: "never"}, "codex -a never resume x"},
+		// In an untrusted folder Codex asks for each command. An added -a ends that.
+		{"only a sandbox", "codex -s read-only", untrusted, "codex -s workspace-write resume x"},
+		{"a retired approval value", "codex -a untrusted", untrusted, "codex -s read-only -a on-request resume x"},
+		{"automatic review still on", "codex --approve-for-me", automatic, "codex --approve-for-me resume x"},
+		{"automatic review turned off", "codex --approve-for-me", manual, "codex -s workspace-write -a on-request resume x"},
+		{"automatic review restricted later", "codex --approve-for-me", readOnly, "codex -s read-only -a on-request resume x"},
 		{"the config decides", "codex --search", readOnly, "codex --search resume x"},
 		{"unknown turn", "codex --yolo", Turn{}, "codex --yolo resume x"},
 	} {

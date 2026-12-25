@@ -17,9 +17,13 @@ type Turn struct {
 	Model  string
 	Effort string
 	// Sandbox and Approval are a Codex turn's policy, as the values its -s
-	// and -a flags take. Each is empty when the log does not say.
+	// and -a flags take. Approval can also be "untrusted", which Codex uses in
+	// an untrusted folder. Each is empty when the log does not say.
 	Sandbox  string
 	Approval string
+	// Reviewer names who answers Codex's approval requests: "user", or Codex's
+	// automatic review. It is empty when the log does not say.
+	Reviewer string
 	// Unfinished means the turn started but never completed or was
 	// aborted, as when the machine restarts while Codex works.
 	Unfinished bool
@@ -149,6 +153,7 @@ func parseTurnLine(line []byte) (string, Turn) {
 			Effort   string          `json:"effort"`
 			Approval json.RawMessage `json:"approval_policy"`
 			Sandbox  json.RawMessage `json:"sandbox_policy"`
+			Reviewer string          `json:"approvals_reviewer"`
 		} `json:"payload"`
 	}
 	if json.Unmarshal(line, &entry) != nil {
@@ -156,14 +161,14 @@ func parseTurnLine(line []byte) (string, Turn) {
 	}
 	switch {
 	case entry.Type == "turn_context" && entry.Payload.Model != "":
-		turn := Turn{Model: entry.Payload.Model, Effort: entry.Payload.Effort}
+		turn := Turn{Model: entry.Payload.Model, Effort: entry.Payload.Effort, Reviewer: entry.Payload.Reviewer}
 		if len(entry.Payload.Approval) > 0 {
 			// Codex can also decide per kind of action, and older versions had
-			// more values. The -a flag takes neither, so the value that still
-			// asks takes their place.
+			// more values. No flag takes those, so the value that still asks
+			// takes their place.
 			turn.Approval = "on-request"
 			var approval string
-			if json.Unmarshal(entry.Payload.Approval, &approval) == nil && approval == "never" {
+			if json.Unmarshal(entry.Payload.Approval, &approval) == nil && (approval == "never" || approval == "untrusted") {
 				turn.Approval = approval
 			}
 		}
