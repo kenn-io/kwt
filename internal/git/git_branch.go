@@ -8,6 +8,7 @@ import (
 	"time"
 
 	gitworktree "go.kenn.io/kit/git/worktree"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -161,7 +162,7 @@ func (g *Git) ListBranches(includeRemote bool) ([]models.Branch, error) {
 				Hash:    hash,
 				Message: message,
 				Author:  author,
-				Date:    date,
+				Date:    utils.JSONTime(date),
 			},
 		})
 	}

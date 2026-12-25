@@ -353,7 +353,7 @@ func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdent
 		}
 		return WorktreeManifest{}, false, nil
 	}
-	headTime, err := gitTime(ctx, g, "show", "-s", "--format=%cI", "HEAD")
+	headTime, err := gitTime(ctx, g, "show", "-s", "--format=%ct", "HEAD")
 	if err != nil {
 		if isContextError(err) {
 			return WorktreeManifest{}, false, err
@@ -588,7 +588,11 @@ func gitTime(ctx context.Context, g *git.Git, args ...string) (time.Time, error)
 	if err != nil {
 		return time.Time{}, err
 	}
-	return time.Parse(time.RFC3339, output)
+	seconds, err := strconv.ParseInt(output, 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return utils.JSONTime(time.Unix(seconds, 0).UTC()), nil
 }
 
 func countRevList(ctx context.Context, g *git.Git, revRange string) (int, error) {
