@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
+	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/worktree"
 )
 
@@ -202,7 +203,8 @@ func getGlobalWorktreeCompletions(_ *cobra.Command, args []string, toComplete st
 
 	var completions []string
 	for _, entry := range entries {
-		if entry.Repository == "" || entry.Branch == "" {
+		// An entry from an older kwt version can hold a login in its address.
+		if entry.Repository == "" || entry.Branch == "" || url.WithoutLogin(entry.Repository) != entry.Repository {
 			continue
 		}
 		fullName := fmt.Sprintf("%s:%s", entry.Repository, entry.Branch)

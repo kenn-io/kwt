@@ -33,7 +33,9 @@ func ResolveGitHubToken(ctx context.Context, getenv func(string) string, run com
 			return exec.CommandContext(ctx, name, args...).Output()
 		}
 	}
-	output, err := run(ctx, "gh", "auth", "token")
+	// Without a host, gh returns the token of its default host, which can be a
+	// company's own GitHub server.
+	output, err := run(ctx, "gh", "auth", "token", "--hostname", "github.com")
 	if err != nil {
 		return "", NewError(CodeAuthentication,
 			"GitHub authentication is unavailable; set KWT_GITHUB_TOKEN or run gh auth login", false, err)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	gitworktree "go.kenn.io/kit/git/worktree"
+	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
@@ -172,13 +173,14 @@ func (g *Git) GetMainRepositoryPathWithoutCredentials(
 	return g.getMainRepoRootWithoutCredentials(protectedNames)
 }
 
-// GetRepositoryURL returns the remote origin URL of the repository.
+// GetRepositoryURL returns the remote origin URL without a login that it may
+// hold. Callers show, save, or parse it; none of them connects with it.
 func (g *Git) GetRepositoryURL() (string, error) {
 	output, err := g.run("remote", "get-url", "origin")
 	if err != nil {
 		return "", fmt.Errorf("failed to get repository URL: %w", err)
 	}
-	return strings.TrimSpace(output), nil
+	return url.WithoutLogin(strings.TrimSpace(output)), nil
 }
 
 // RemotesWithoutOrigin returns the repository's remotes when none of them is
