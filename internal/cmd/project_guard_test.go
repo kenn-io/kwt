@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +54,44 @@ func TestGuardedProjectOperationRejectsRemovedRegistration(t *testing.T) {
 
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 	assert.False(t, called)
+}
+
+func TestOpeningWorktreeInSetupWaitsWithoutBlockingOthers(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	repoPath := newTUITestRepo(t)
+	preparing := filepath.Join(t.TempDir(), "preparing")
+	runTUITestGit(t, repoPath, "worktree", "add", "-b", "preparing", preparing)
+	reg, err := newRemoteSourceRegistry()
+	require.NoError(t, err)
+	finishSetup, acquired, err := reg.AcquireCreation(preparing)
+	require.NoError(t, err)
+	require.True(t, acquired)
+
+	waiting := make(chan struct{})
+	ctx := lifecycle.WithWaitNotice(t.Context(), func(string) { close(waiting) })
+	opened := make(chan error, 1)
+	var setupFinished atomic.Bool
+	go func() {
+		opened <- runGuardedWorktreeOperation(ctx, preparing, func(string, []models.Project) error {
+			if !setupFinished.Load() {
+				return errors.New("opened during setup")
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-waiting:
+	case err := <-opened:
+		require.FailNow(t, "the open did not wait for setup", "%v", err)
+	}
+
+	require.NoError(t, runGuardedWorktreeOperation(t.Context(), repoPath, func(string, []models.Project) error { return nil }))
+	// Opening the dashboard does this for the project it starts in.
+	require.NoError(t, config.RegisterProject(models.Project{Repository: "github.com/acme/widget", Path: repoPath}))
+
+	setupFinished.Store(true)
+	require.NoError(t, finishSetup())
+	assert.NoError(t, <-opened)
 }
 
 func TestWorktreeSessionEstablishmentCancelsWhileWaitingForMutationLock(t *testing.T) {

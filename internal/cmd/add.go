@@ -327,7 +327,8 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			protectedNames = credentials.ProtectedNames(ctx.Config)
 			launchRunner = newAddWorkspaceRunner(ctx.Config, protectedNames)
 		}
-		err = guard.run(commandContext, func() error {
+		err = guard.runReleasable(commandContext, func(release func()) error {
+			ctx.WorktreeManager.ReleaseProjectDuringSetup(release)
 			created, mutationErr := ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{
 				Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
 				RequireGeneration: addExpires != "" || launch,
@@ -365,36 +366,42 @@ func runAdd(cmd *cobra.Command, args []string) error {
 				_, _ = fmt.Fprintln(os.Stdout, existingBranchReviewMessage())
 			}
 			publishFleetBestEffortForCommand(cmd, ctx.Config)
-			if launch {
-				projects := []models.Project(nil)
-				if guard.claim != nil {
-					projects = []models.Project{guard.claim.Registration.Effective}
-				}
-				_, mutationErr = withCurrentWorktreeSession(
-					commandContext,
-					mainPath,
-					worktreePath,
-					worktreeGeneration,
-					projects,
-					protectedNames,
-					func(sessionName string) error {
-						var establishErr error
-						launchEndpoint, establishErr = launchRunner.EstablishWithGeneration(
-							commandContext,
-							sessionName,
-							worktreePath,
-							worktreeGeneration,
-							layout,
-						)
-						return establishErr
-					},
-				)
-				return mutationErr
-			}
 			return nil
 		})
 		if err != nil {
 			return err
+		}
+		if launch {
+			establish := func(sessionName string) error {
+				var establishErr error
+				launchEndpoint, establishErr = launchRunner.EstablishWithGeneration(
+					commandContext,
+					sessionName,
+					worktreePath,
+					worktreeGeneration,
+					layout,
+				)
+				return establishErr
+			}
+			// Setup gave up the project claim, so the registration may have
+			// changed. That matters only to a caller that named the one it expects.
+			if guardedAdd {
+				err = guard.runOnWorktree(commandContext, worktreePath, func() error {
+					_, sessionErr := withCurrentWorktreeSession(
+						commandContext, mainPath, worktreePath, worktreeGeneration,
+						[]models.Project{guard.claim.Registration.Effective},
+						protectedNames, establish,
+					)
+					return sessionErr
+				})
+			} else {
+				_, err = runWorktreeSessionEstablishment(
+					commandContext, worktreePath, worktreeGeneration, protectedNames, establish,
+				)
+			}
+			if err != nil {
+				return err
+			}
 		}
 
 		if launch {

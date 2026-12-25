@@ -28,6 +28,39 @@ func (m *Manager) QuietSetup(problem func(message string)) {
 	m.setupProblem = problem
 }
 
+// ReleaseProjectDuringSetup makes setup commands run without the caller's
+// project claim, so other worktrees of the project can be created and opened
+// meanwhile. release gives up the claim; it runs at most once per creation, and
+// only when there are commands to run.
+func (m *Manager) ReleaseProjectDuringSetup(release func()) {
+	m.releaseProject = release
+}
+
+// leaveProjectForSetup releases the project claim once the creation lock of
+// path protects the checkout instead. Taking the lock under the claim leaves no
+// moment without protection. If the lock is not available, setup keeps the
+// claim. The caller runs done after setup and before it claims the project
+// again, because that claim comes first in the lock order.
+func (m *Manager) leaveProjectForSetup(path string) (done func()) {
+	if m.releaseProject == nil {
+		return func() {}
+	}
+	state, err := m.openRemoteSourceState()
+	if err != nil {
+		return func() {}
+	}
+	unlock, acquired, err := state.AcquireCreation(path)
+	if err != nil || !acquired {
+		return func() {}
+	}
+	m.releaseProject()
+	return func() {
+		if err := unlock(); err != nil {
+			m.reportSetupProblem("warning: %v", err)
+		}
+	}
+}
+
 // noteSetup prints setup progress and advice, unless setup is quiet.
 func (m *Manager) noteSetup(format string, args ...any) {
 	if m.setupProblem == nil {
@@ -278,6 +311,9 @@ func (m *Manager) runRenderedSetup(ctx context.Context, executor Executor, run s
 			continue
 		}
 		toRun = append(toRun, rc.Rendered)
+	}
+	if len(toRun) > 0 {
+		defer m.leaveProjectForSetup(run.dir)()
 	}
 
 	run.output = os.Stderr

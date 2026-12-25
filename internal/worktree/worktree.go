@@ -50,6 +50,7 @@ type Manager struct {
 	createGit             func(context.Context, CreateOptions) (shared.CreateResult, error)
 	openRemoteSourceState func() (remoteSourceState, error)
 	setupProblem          func(message string)
+	releaseProject        func()
 }
 
 type remoteSourceState interface {

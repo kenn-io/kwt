@@ -83,6 +83,12 @@ finalization, and immediate rollback share the import scope; a failed
 provenance save reacquires the repository lock for conservative cleanup and
 must respect an active plain-creation reservation.
 
+Setup commands of `kwt add` and the dashboard run without the project claim. The
+registry path lease, taken before the claim is released, protects the checkout
+instead. Release the lease before claiming the project again, and never wait for
+a lease while holding the claim: `runOnWorktree` lets go of the claim first.
+`kwt pr import` keeps the claim during setup.
+
 Inventory, generation guards, removal, and maintenance use the public
 `worktree` package. `internal/git.WorktreeRepository` supplies application
 execution policy and the shared coordinator; it owns no lifecycle mechanics.

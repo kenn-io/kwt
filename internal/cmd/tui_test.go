@@ -2382,7 +2382,6 @@ func TestTUIBackendExistingLocalBranchRemainsUnreviewed(t *testing.T) {
 		Path:   repoPath,
 	}}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
-	allowTUIProjectOperations(backend)
 	backend.loadTargetConfig = func(string, bool) (*models.Config, error) {
 		return cfg, nil
 	}
@@ -2401,6 +2400,7 @@ func TestTUIBackendExistingLocalBranchRemainsUnreviewed(t *testing.T) {
 }
 
 func TestTUIBackendWorktreeCreationUsesSelectedRepositoryConfig(t *testing.T) {
+	isolateCommandTestHome(t)
 	fixtureRoot := newShortTUITestRoot(t)
 	repoPath := newTUITestRepoAt(t, filepath.Join(fixtureRoot, "repo"))
 	addLocalTUIOrigin(t, repoPath)
@@ -2417,7 +2417,6 @@ func TestTUIBackendWorktreeCreationUsesSelectedRepositoryConfig(t *testing.T) {
 		Path:   repoPath,
 	}}
 	backend := newTUIBackendWithLaunchDir(globalCfg, "")
-	allowTUIProjectOperations(backend)
 	backend.loadTargetConfig = func(path string, interactive bool) (*models.Config, error) {
 		expectedRoot, err := filepath.EvalSymlinks(repoPath)
 		require.NoError(t, err)
@@ -2442,6 +2441,7 @@ func TestTUIBackendWorktreeCreationUsesSelectedRepositoryConfig(t *testing.T) {
 }
 
 func TestTUIBackendCreateWorktreeDoesNotExpandRepositoryLocalTemplate(t *testing.T) {
+	isolateCommandTestHome(t)
 	const secret = "credential-must-not-appear-in-path"
 	t.Setenv("KWT_GITHUB_TOKEN", secret)
 
@@ -2459,7 +2459,6 @@ func TestTUIBackendCreateWorktreeDoesNotExpandRepositoryLocalTemplate(t *testing
 		Path:   repoPath,
 	}}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
-	allowTUIProjectOperations(backend)
 	backend.loadTargetConfig = func(string, bool) (*models.Config, error) {
 		return cfg, nil
 	}

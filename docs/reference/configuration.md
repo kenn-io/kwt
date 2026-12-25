@@ -320,6 +320,11 @@ The dashboard hides setup output and shows only what failed or was skipped. When
 a command fails, the message names a private log in `$KWT_HOME/cache` with the
 output of that setup run. kwt keeps the log until you delete it.
 
+Setup commands of several new worktrees can run at the same time. A command that
+changes something the worktrees share, such as the primary checkout, the
+repository's Git configuration, or a database, must therefore allow that or take a
+lock of its own, for example with `flock`.
+
 `copy_files` takes paths and glob patterns from the root of the primary checkout.
 A matching folder is copied with everything in it, so `*` and `.*` also bring
 whole folders such as `node_modules` or `.venv`. New files and folders get no
