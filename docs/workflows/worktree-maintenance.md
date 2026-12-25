@@ -170,6 +170,10 @@ directory of a live process, listing the blocking PIDs. `--force` overrides
 those two checks; inspect the files and stop running processes before using it.
 Untracked files count as dirty even when Git's `status.showUntrackedFiles` is
 `no`. Run `git status -u` in the worktree to list them.
+Direct removal and `kwt prune` also keep a worktree with a rebase, merge,
+cherry-pick, revert, or bisect in progress, even if its files are clean. Finish or
+abort the operation, or use `kwt remove --force`. `kwt prune` reports
+`operation_in_progress`.
 Deleting an unmerged branch is separate and requires `--force-delete-branch`
 alongside `-b`.
 

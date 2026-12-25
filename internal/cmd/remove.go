@@ -423,11 +423,11 @@ func primaryCheckoutRemovalError(pattern, path string) error {
 	return fmt.Errorf("%q matches only the primary checkout at %s, which cannot be removed", pattern, path)
 }
 
-// printRemovalRefusal reports whether removal would refuse the worktree even
-// with --force, such as when Git has it locked, and prints the reason.
+// printRemovalRefusal reports whether removal would refuse the worktree and
+// prints the reason. It leaves out local changes and running processes.
 func printRemovalRefusal(ctx context.Context, g *git.Git, path string) bool {
 	var refusal *shared.ConditionError
-	if !errors.As(inspectPruneRemoval(ctx, g, path, shared.RemovalConditions{}), &refusal) {
+	if !errors.As(inspectPruneRemoval(ctx, g, path, shared.RemovalConditions{RequireNoOperation: !removeForce}), &refusal) {
 		return false
 	}
 	fmt.Printf("    - Would be refused: %v\n", refusal)

@@ -265,11 +265,16 @@ removal:
 The transaction also rejects active creation reservations, main worktrees,
 worktrees that Git marks as locked, and worktrees that contain another
 registered worktree of the repository. Force does not relax any of these.
+It also rejects a worktree with a rebase, merge, cherry-pick, revert, bisect, or
+`git am` in progress, which Git's own removal does not check. Only an explicit
+`--force` relaxes that: the merged-prune and dashboard prompts ask about files,
+so they do not. `kwt exec --temp` discards an unfinished operation with its
+checkout, because everything written there is disposable, unless HEAD moved.
 Dry-runs use the same lock-scoped inventory and precondition validation as
 removals. A changed condition returns a typed reason such as
 `generation_changed`, `head_changed`,
-`repository_identity_changed`, `locked_worktree`, `nested_worktree`, or
-`dirty_worktree`; the worktree remains.
+`repository_identity_changed`, `operation_in_progress`, `locked_worktree`,
+`nested_worktree`, or `dirty_worktree`; the worktree remains.
 
 Merged-prune inventory carries the protected credential names derived from the
 loaded global configuration into the removal transaction. Every Git process
@@ -378,8 +383,8 @@ outcomes include `removed`, `would_remove`, `missing_generation`,
 `locked_worktree`, `nested_worktree`, `protected_session_live`,
 `protected_endpoint_inventory_incomplete`, `registration_changed`, and
 `cleanup_incomplete`. They also include `process_working_directory_live`,
-`process_working_directory_indeterminate`, `initialized_submodule`,
-`import_branch_mismatch`, and `no_remote`.
+`process_working_directory_indeterminate`, `operation_in_progress`,
+`initialized_submodule`, `import_branch_mismatch`, and `no_remote`.
 `no_associated_pr`, `pr_not_merged`, and `no_remote` are normal non-candidates and do not by
 themselves make prune exit nonzero.
 An individually discovered path that cannot be inspected becomes a

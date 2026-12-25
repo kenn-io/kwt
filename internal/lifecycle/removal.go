@@ -189,6 +189,8 @@ func (s *removalService) Remove(
 	}
 	conditions := &shared.RemovalConditions{Generation: request.ExpectedGeneration, Branch: request.ExpectedBranch, Head: request.ExpectedHead}
 	forceBranch := request.ForceDeleteBranch
+	// The dashboard asks only about changed files.
+	conditions.RequireNoOperation = !request.Force
 	if request.DeleteBranch && !forceBranch {
 		// Git compares a branch with the local default branch, which is often
 		// behind the fetched commit where kwt started it. The conditions refuse

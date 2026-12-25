@@ -36,6 +36,9 @@ func (req WarmRequest) validate() error {
 // PrepareWarm takes the pool lock before the repository lock. Materialization
 // holds only the pool lock so foreground operations can continue during reset;
 // the spare's native Git lock keeps removal and replacement away until it is ready.
+// No claim takes a spare whose files changed, so one that still carries spare
+// evidence loses those changes and is prepared again. It keeps its HEAD, and
+// repositories inside it make preparation fail instead.
 func (r *Repository) PrepareWarm(ctx context.Context, req WarmRequest) error {
 	if err := req.validate(); err != nil {
 		return err
@@ -46,7 +49,7 @@ func (r *Repository) PrepareWarm(ctx context.Context, req WarmRequest) error {
 	}
 	return r.coordinator.withFileLock(ctx, pool, func() error {
 		var metadata string
-		fill, locked := false, false
+		fill, locked, reused := false, false, false
 		err := r.WithLock(ctx, func(s *Scope) error {
 			if err := s.rejectCreation(); err != nil {
 				return err
@@ -56,16 +59,25 @@ func (r *Repository) PrepareWarm(ctx context.Context, req WarmRequest) error {
 				if err != nil {
 					return err
 				}
-				if state != "preparing" {
+				switch state {
+				case "preparing":
+				case "ready":
+					if changed, err := r.spareChanged(ctx, req.Path); err != nil || !changed {
+						return err
+					}
+				default:
 					return nil
 				}
-				metadata = dir
+				metadata, reused = dir, true
 				// Another owner's lock means its work may still be using the index.
 				if locked, err = spareLocked(dir, req); err != nil {
 					return err
 				}
-				if err := os.Remove(filepath.Join(dir, "index.lock")); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return err
+				// Only an interrupted preparation is known to have left its own.
+				if state == "preparing" {
+					if err := os.Remove(filepath.Join(dir, "index.lock")); err != nil && !errors.Is(err, os.ErrNotExist) {
+						return err
+					}
 				}
 			} else if !errors.Is(err, os.ErrNotExist) {
 				return err
@@ -127,6 +139,17 @@ func (r *Repository) PrepareWarm(ctx context.Context, req WarmRequest) error {
 		if _, err = r.run(ctx, req.Path, "-c", "submodule.recurse=false", "reset", "--hard", "HEAD"); err != nil {
 			return err
 		}
+		if reused {
+			// A single -f leaves other repositories alone.
+			if _, err = r.run(ctx, req.Path, "clean", "-fdx"); err != nil {
+				return err
+			}
+			if changed, err := r.spareChanged(ctx, req.Path); err != nil {
+				return err
+			} else if changed {
+				return fmt.Errorf("warm checkout still has changed or untracked files after cleanup: %s", req.Path)
+			}
+		}
 		return r.WithLock(ctx, func(s *Scope) error {
 			state, current, err := s.warmState(ctx, req)
 			if err != nil {
@@ -146,6 +169,12 @@ func (r *Repository) PrepareWarm(ctx context.Context, req WarmRequest) error {
 			return atomicfile.WriteFile(filepath.Join(metadata, req.MarkerFile), []byte("ready\n"), atomicfile.WithPrivate())
 		})
 	})
+}
+
+// spareChanged reports files that make a spare unusable, ignored ones included.
+func (r *Repository) spareChanged(ctx context.Context, path string) (bool, error) {
+	out, err := r.run(ctx, path, "status", "--porcelain", "--untracked-files=all", "--ignored")
+	return strings.TrimSpace(string(out)) != "", err
 }
 
 func (s *Scope) warmState(ctx context.Context, req WarmRequest) (string, string, error) {
@@ -307,8 +336,7 @@ func (s *Scope) ClaimWarm(ctx context.Context, req WarmClaimRequest) (CreateResu
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return CreateResult{}, false, err
 	}
-	dirty, err := s.repo.run(ctx, req.Warm.Path, "status", "--porcelain", "--untracked-files=all", "--ignored")
-	if err != nil || strings.TrimSpace(string(dirty)) != "" {
+	if changed, err := s.repo.spareChanged(ctx, req.Warm.Path); err != nil || changed {
 		return CreateResult{}, false, err
 	}
 	if opts.Mode != managed.CheckoutNewBranch {

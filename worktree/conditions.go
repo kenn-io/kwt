@@ -16,6 +16,7 @@ const (
 	ReasonDirty                     ConditionReason = "dirty_worktree"
 	ReasonUnreachableCommit         ConditionReason = "unreachable_commit"
 	ReasonInitializedSubmodule      ConditionReason = "initialized_submodule"
+	ReasonOperationInProgress       ConditionReason = "operation_in_progress"
 	ReasonLocked                    ConditionReason = "locked_worktree"
 	ReasonMainWorktree              ConditionReason = "main_worktree"
 	ReasonNestedWorktree            ConditionReason = "nested_worktree"
@@ -45,9 +46,13 @@ func (e *ConditionError) Error() string {
 // RequireReachableHead refuses a detached worktree whose commit is not in any
 // branch, tag, remote-tracking branch, or the latest stash, because removal
 // could lose that work.
+// RequireNoOperation refuses, even with Force, a worktree with a rebase, merge,
+// cherry-pick, revert, or bisect in progress. Set it when the user agreed only to
+// lose changed files. Without Force, removal always refuses.
 type RemovalConditions struct {
 	ExpectedGitDir, Generation, Head, RepositoryIdentity string
 	Branch, UpstreamRepository, UpstreamBranch           string
+	RequireNoOperation                                   bool
 	RequireClean, IncludeIgnored, RequireReachableHead   bool
 	MatchRepositoryIdentity                              func(remoteURL, expected string) bool
 }

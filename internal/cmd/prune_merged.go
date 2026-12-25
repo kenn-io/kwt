@@ -682,6 +682,7 @@ func pruneMergedRemovalConditions(candidate pruneMergedCandidate) shared.Removal
 		Branch:             candidate.Policy.Branch,
 		UpstreamRepository: candidate.Policy.SourceRepository,
 		UpstreamBranch:     candidate.Policy.SourceBranch,
+		RequireNoOperation: true, // The confirmation asks only about files.
 		RequireClean:       true,
 		IncludeIgnored:     true,
 		MatchRepositoryIdentity: func(remote, expected string) bool {
