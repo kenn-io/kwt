@@ -63,7 +63,9 @@ environment-variable names. A client fails closed rather than running Git when
 that capability or configuration is absent. Guarded unregistration requires
 `project.removal.v1`, SSH route resolution requires `ssh.resolve.v1`, and
 daemon-owned connection leases require `ssh.lifecycle.v1`. Worktree removal
-uses `worktree.removal.v2` for session, branch, and HEAD guards. Clients that bind
+uses `worktree.removal.v2` for session, branch, and HEAD guards. The dashboard
+closes a worktree's session only with `worktree.removal.v3`, which can check
+processes last; without it, the client leaves that field out. Clients that bind
 short commands to a connection-owned hold additionally require
 `ssh.lease.hold.v1`; stale development daemons fail capability negotiation
 before acquiring a lease rather than falling back to periodic touches.

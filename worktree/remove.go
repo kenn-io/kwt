@@ -565,6 +565,10 @@ func (s *Scope) removalPreflight(ctx context.Context, req RemovalRequest, probes
 				return check, &ConditionError{Reason: ReasonInitializedSubmodule, Path: req.Path}
 			}
 		}
+		// Git also refuses while a deinitialized submodule's repository remains.
+		if info, err := os.Stat(filepath.Join(check.Entry.GitDir, "modules")); err == nil && info.IsDir() {
+			return check, &ConditionError{Reason: ReasonInitializedSubmodule, Path: req.Path}
+		}
 	}
 	return check, nil
 }

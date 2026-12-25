@@ -415,6 +415,7 @@ func TestVersionTwoUnguardedRemovalIncludesExpansionContext(t *testing.T) {
 		ExpectedGeneration: "0123456789abcdef0123456789abcdef",
 		ExpectedBranch:     "topic",
 		ExpectedHead:       "abc123",
+		ProcessCheckLast:   true,
 	})
 
 	require.NoError(t, err)
@@ -423,6 +424,7 @@ func TestVersionTwoUnguardedRemovalIncludesExpansionContext(t *testing.T) {
 	assert.Equal(t, "secret", received.Expansion.Environment["FLEET_TOKEN"])
 	assert.Equal(t, "topic", received.ExpectedBranch)
 	assert.Equal(t, "abc123", received.ExpectedHead)
+	assert.False(t, received.ProcessCheckLast, "this daemon refuses a request with a field that it does not know")
 }
 
 func TestGuardedRemovalRequiresExpansionCapture(t *testing.T) {

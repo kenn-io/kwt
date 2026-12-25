@@ -18,6 +18,7 @@ import (
 )
 
 type fakeBackend struct {
+	deletion          SessionDeletion
 	rows              []Row
 	fleetRows         []Row
 	fleetWarnings     []string
@@ -574,7 +575,9 @@ func (b *fakeBackend) PreviewWorktree(row Row, branch string) (Row, error) {
 	return Row{Entry: &entry}, nil
 }
 
-func (b *fakeBackend) RemoveWorktree(ctx context.Context, row Row, force bool) error {
+func (b *fakeBackend) DescribeDeletion(context.Context, Row) SessionDeletion { return b.deletion }
+
+func (b *fakeBackend) RemoveWorktree(ctx context.Context, row Row, force bool, _ SessionDeletion) error {
 	b.removeCalls = append(b.removeCalls, rowPath(row))
 	b.removeForces = append(b.removeForces, force)
 	if b.removeWorktree != nil {
@@ -2121,12 +2124,12 @@ func TestModelDeleteLiveWorktreeConfirmsAndCallsRemove(t *testing.T) {
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	row.SessionLive = true
 	row.SessionName = "kwt-workspace-kwt-feature"
-	backend := &fakeBackend{}
+	backend := &fakeBackend{deletion: SessionDeletion{Closes: true, WorkingAgents: []string{"claude"}}}
 	model := NewModel(backend, "/worktrees")
 	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
 
 	model, _ = updateModel(t, model, press("d"))
-	assert.Contains(t, viewContent(model), "delete kwt:feature and stop any matching workspace sessions? [y/N]")
+	assert.Contains(t, viewContent(model), "delete kwt:feature and close its running session, where claude is at work? [y/N]")
 
 	_, cmd := updateModel(t, model, press("y"))
 	require.NotNil(t, cmd)
@@ -2136,7 +2139,7 @@ func TestModelDeleteLiveWorktreeConfirmsAndCallsRemove(t *testing.T) {
 	assert.Equal(t, []bool{false}, backend.removeForces)
 }
 
-func TestModelDeleteOfflineWorktreeDisclosesMatchingSessionCleanup(t *testing.T) {
+func TestModelDeleteOfflineWorktreeDoesNotMentionASession(t *testing.T) {
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	row.SessionLive = false
 	model := NewModel(&fakeBackend{}, "/worktrees")
@@ -2144,7 +2147,7 @@ func TestModelDeleteOfflineWorktreeDisclosesMatchingSessionCleanup(t *testing.T)
 
 	model, _ = updateModel(t, model, press("d"))
 
-	assert.Contains(t, viewContent(model), "delete kwt:feature and stop any matching workspace sessions? [y/N]")
+	assert.Contains(t, viewContent(model), "delete kwt:feature? [y/N]")
 }
 
 func TestModelRefreshesAfterPartialRemovalWarning(t *testing.T) {
@@ -2203,7 +2206,7 @@ func TestModelDeleteDirtyWorktreeConfirmsDiscardAndForcesRemove(t *testing.T) {
 
 	model, _ = updateModel(t, model, press("d"))
 	content := stripANSI(viewContent(model))
-	assert.Contains(t, content, "discard changes, delete kwt:feature, and stop any matching workspace sessions? [y/N]")
+	assert.Contains(t, content, "discard changes and delete kwt:feature? [y/N]")
 	assert.NotContains(t, content, "kwt remove --force")
 
 	_, cmd := updateModel(t, model, press("y"))
@@ -2214,18 +2217,18 @@ func TestModelDeleteDirtyWorktreeConfirmsDiscardAndForcesRemove(t *testing.T) {
 	assert.Equal(t, []bool{true}, backend.removeForces)
 }
 
-func TestModelDeleteDirtyLiveWorktreeDisclosesMatchingSessionCleanup(t *testing.T) {
+func TestModelDeleteDirtyLiveWorktreeNamesTheSessionItCloses(t *testing.T) {
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	row.SessionLive = true
 	row.SessionName = "kwt-workspace-kwt-feature"
 	row.Status.Status = models.WorktreeStatusModified
 	row.Status.GitStatus.Untracked = 1
-	model := NewModel(&fakeBackend{}, "/worktrees")
+	model := NewModel(&fakeBackend{deletion: SessionDeletion{Closes: true}}, "/worktrees")
 	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
 
 	model, _ = updateModel(t, model, press("d"))
 
-	assert.Contains(t, stripANSI(viewContent(model)), "discard changes, delete kwt:feature, and stop any matching workspace sessions? [y/N]")
+	assert.Contains(t, stripANSI(viewContent(model)), "discard changes, delete kwt:feature, and close its running session? [y/N]")
 }
 
 func TestModelKillWorkspaceConfirm(t *testing.T) {

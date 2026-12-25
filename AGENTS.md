@@ -99,7 +99,9 @@ and branch listing stay within the Git 2.20 baseline, so do not route them throu
 Removal claims receive cleanup effects before committing registry changes.
 A removed registration permits registry cleanup even if checkout files remain;
 return the cleanup error afterward. Direct removal without a session guard
-leaves native dirty/submodule refusal to Git after the process check. Session
+leaves native dirty/submodule refusal to Git after the process check, unless
+the request sets `ProcessCheckLast`: the dashboard closes a session only after a
+refusal proves that nothing else is in the way. Session
 removal preflights before stopping a runtime and revalidates before cleanup.
 
 Warm claims retain Kit acquisition evidence for the consumed checkout and any

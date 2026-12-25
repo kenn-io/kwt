@@ -256,6 +256,7 @@ func runHost(
 				CapabilityInventory,
 				CapabilityRemoval,
 				CapabilityGuardedRemoval,
+				CapabilityProcessCheckLast,
 			},
 			StartedAt: startedAt,
 		},

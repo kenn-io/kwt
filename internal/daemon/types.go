@@ -25,6 +25,8 @@ const (
 	CapabilitySSHLeaseConnections = "ssh.lease.connections.v1"
 	CapabilitySSHLifecycle        = "ssh.lifecycle.v1"
 	CapabilitySSHResolve          = "ssh.resolve.v1"
+	// CapabilityProcessCheckLast accepts RemovalRequest.ProcessCheckLast.
+	CapabilityProcessCheckLast = "worktree.removal.v3"
 )
 
 type State string

@@ -113,6 +113,11 @@ and fleet I/O. A known or indeterminate removal outcome triggers a current
 refresh of the affected repository. Failure clears the row's removal state and
 does not stop later queued work.
 
+A deletion closes the worktree's own session only after the removal service has
+refused it and marked live processes as the only reason, and only if all of
+those processes belong to that session. The request then runs again with every
+check. If a check fails now, the error says that the session is already closed.
+
 The user may press `d` and confirm while the project reloads. Every deletion,
 when its turn comes, runs only if current inventory still shows the checkout,
 session, and uncommitted changes the user saw. Otherwise the TUI refuses it. A

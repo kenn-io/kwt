@@ -105,6 +105,7 @@ func NewRuntimeRecord(
 			CapabilityInventory,
 			CapabilityRemoval,
 			CapabilityGuardedRemoval,
+			CapabilityProcessCheckLast,
 		}, ","),
 		metadataToken: token,
 	}
