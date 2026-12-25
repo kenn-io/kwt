@@ -75,9 +75,9 @@ func (b Builder) CreateSession(ctx context.Context, s Session, first Window) (Cr
 		paneDir, paneOK = resolveDir(first.Panes[0].Dir, b.Home)
 	}
 	args := []string{"new-session", "-d", "-P", "-F",
-		"#{session_id}\t#{window_id}\t#{window_index}\t#{pane_id}", "-s", s.Name, "-c", kwttmux.LiteralDirectory(path)}
+		"#{session_id}\t#{window_id}\t#{window_index}\t#{pane_id}", "-s", kwttmux.LiteralName(s.Name), "-c", kwttmux.LiteralDirectory(path)}
 	if !first.AutoRename && first.Name != "" {
-		args = append(args, "-n", first.Name)
+		args = append(args, "-n", kwttmux.LiteralName(first.Name))
 	}
 	// The first pane holds an inert placeholder until it is respawned with
 	// a shell, as kwt's workspace create path does.
@@ -100,7 +100,7 @@ func (b Builder) CreateSession(ctx context.Context, s Session, first Window) (Cr
 	// workspace sessions do.
 	masked, _ := b.MaskedNames(ctx, "")
 	for _, name := range masked {
-		args = append(args, ";", "set-environment", "-t", "="+s.Name, "-r", name)
+		args = append(args, ";", "set-environment", "-t", kwttmux.LiteralArg("="+s.Name), "-r", name)
 	}
 	// A reboot empties /tmp, and tmux given a socket path does not create
 	// its directory the way it does for a socket name.
@@ -209,7 +209,8 @@ func (b Builder) Adopt(ctx context.Context, paneID string, first Window) (Create
 	if err != nil {
 		return CreatedSession{}, fmt.Errorf("read new session: %w", err)
 	}
-	f := strings.Split(strings.TrimSpace(out), "\t")
+	// The directory comes last, because its name can hold a tab.
+	f := strings.SplitN(strings.TrimSuffix(out, "\n"), "\t", 4)
 	if len(f) != 4 {
 		return CreatedSession{}, fmt.Errorf("read new session: unexpected tmux output %q", out)
 	}
@@ -219,7 +220,7 @@ func (b Builder) Adopt(ctx context.Context, paneID string, first Window) (Create
 	}
 	created := CreatedSession{ID: f[0], WindowID: f[1], WindowIndex: index[0], PaneID: paneID}
 	if !first.AutoRename && first.Name != "" {
-		if _, err := b.Tmux.Run(ctx, "rename-window", "-t", created.WindowID, first.Name); err != nil {
+		if _, err := b.Tmux.Run(ctx, "rename-window", "-t", created.WindowID, kwttmux.LiteralName(first.Name)); err != nil {
 			return created, fmt.Errorf("name window: %w", err)
 		}
 	}
@@ -260,7 +261,7 @@ func (b Builder) BuildWindow(ctx context.Context, sessionID string, index int, w
 	args := []string{"new-window", "-d", "-P", "-F", "#{window_id}\t#{pane_id}",
 		"-t", fmt.Sprintf("%s:%d", sessionID, index), "-c", kwttmux.LiteralDirectory(dir)}
 	if !w.AutoRename && w.Name != "" {
-		args = append(args, "-n", w.Name)
+		args = append(args, "-n", kwttmux.LiteralName(w.Name))
 	}
 	shell, err := b.Shell(ctx, sessionID)
 	if err != nil {

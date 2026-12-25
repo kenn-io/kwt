@@ -61,10 +61,38 @@ func discover(ctx context.Context, snap *Snapshot, table ProcessTable, claudeDir
 	}
 	for _, pane := range panes {
 		rec, ambiguous := runningConversation(ctx, table, children, pane, claudeDir, now)
+		if rec != nil {
+			rec.Argv = launchedArgs(ctx, table, pane.Resume, rec.Agent, rec.ConversationID, rec.Process, rec.Argv)
+		}
 		if rec != nil || ambiguous {
 			pane.Resume = rec
 		}
 	}
+}
+
+// launchedArgs returns the arguments that the person gave the agent in ref.
+// Restore can leave flags out, and the next restore must still know them. So
+// arguments saved for the same conversation stay while the agent is the recorded
+// process or runs below it, as Codex does below its launcher.
+func launchedArgs(ctx context.Context, table ProcessTable, saved *Record, agent, conversation string, ref *ProcessRef, argv []string) []string {
+	if ref == nil || saved == nil || saved.Process == nil || len(saved.Argv) == 0 ||
+		saved.Agent != agent || saved.ConversationID != conversation {
+		return argv
+	}
+	for pid, steps := ref.PID, 0; pid > 1 && steps < 64; steps++ {
+		info, err := table.Lookup(ctx, pid)
+		if err != nil {
+			return argv
+		}
+		if pid == saved.Process.PID {
+			if info.StartMillis == saved.Process.StartMillis {
+				return saved.Argv
+			}
+			return argv
+		}
+		pid = info.PPID
+	}
+	return argv
 }
 
 // runningConversation searches the processes under a pane for an agent that

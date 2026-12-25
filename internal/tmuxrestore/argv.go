@@ -9,9 +9,13 @@ import (
 // LaunchArgs is the command restore runs to resume a conversation.
 type LaunchArgs struct {
 	Argv []string
-	// Dropped names launch flags kwt did not recognize. It never holds
-	// their values, which can be secrets.
+	// Dropped names launch flags that are not replayed: those kwt did not
+	// recognize, and those that Limited took away. It never holds their
+	// values, which can be secrets.
 	Dropped []string
+	// Limited reports that the flags that let the agent act without asking are
+	// left out, because an unrecognized flag can be what limited it.
+	Limited bool
 	// Fallback reports that the recorded arguments were missing, so the
 	// configured agent command was used.
 	Fallback bool
@@ -56,20 +60,46 @@ var claudeFlags = map[string]flagSpec{
 	"--ide":                                {argNone, true},
 	"--verbose":                            {argNone, true},
 	"--debug":                              {argNone, true},
-	"-w":                                   {argOptional, false},
-	"--worktree":                           {argOptional, false},
-	"--tmux":                               {argNone, false},
-	"-p":                                   {argNone, false},
-	"--print":                              {argNone, false},
-	"-r":                                   {argOptional, false},
-	"--resume":                             {argOptional, false},
-	"-c":                                   {argNone, false},
-	"--continue":                           {argNone, false},
-	"--session-id":                         {argOne, false},
-	"--fork-session":                       {argNone, false},
-	"--from-pr":                            {argOne, false},
-	"--output-format":                      {argOne, false},
-	"--input-format":                       {argOne, false},
+	"-d":                                   {argOptional, true},
+	"--tools":                              {argVariadic, true},
+	"--restricted":                         {argNone, true},
+	"--safe-mode":                          {argNone, true},
+	"--bare":                               {argNone, true},
+	"--effort":                             {argOne, true},
+	"--betas":                              {argVariadic, true},
+	"--brief":                              {argNone, true},
+	"--chrome":                             {argNone, true},
+	"--no-chrome":                          {argNone, true},
+	"--autocompact":                        {argOne, true},
+	"--ax-screen-reader":                   {argNone, true},
+	"--allow-account-switch":               {argNone, true},
+	"--disable-slash-commands":             {argNone, true},
+	"--exclude-dynamic-system-prompt-sections": {argNone, true},
+	"--append-system-prompt-file":              {argOne, true},
+	"--system-prompt-file":                     {argOne, true},
+	"--system-prompt-snapshot":                 {argOne, true},
+	"--permission-prompts":                     {argOne, true},
+	"--permission-prompt-tool":                 {argOne, true},
+	"--plugin-url":                             {argOne, true},
+	"--debug-file":                             {argOne, false},
+	"--name":                                   {argOne, false},
+	"-n":                                       {argOne, false},
+	"--remote-control":                         {argOptional, false},
+	"--remote-control-session-name-prefix":     {argOne, false},
+	"-w":                                       {argOptional, false},
+	"--worktree":                               {argOptional, false},
+	"--tmux":                                   {argNone, false},
+	"-p":                                       {argNone, false},
+	"--print":                                  {argNone, false},
+	"-r":                                       {argOptional, false},
+	"--resume":                                 {argOptional, false},
+	"-c":                                       {argNone, false},
+	"--continue":                               {argNone, false},
+	"--session-id":                             {argOne, false},
+	"--fork-session":                           {argNone, false},
+	"--from-pr":                                {argOptional, false},
+	"--output-format":                          {argOne, false},
+	"--input-format":                           {argOne, false},
 }
 
 // codexFlags lists the Codex launch flags kwt understands.
@@ -98,10 +128,16 @@ var codexFlags = map[string]flagSpec{
 	"--no-alt-screen":  {argNone, true},
 	// Without it, a resumed session can join Codex's shared background
 	// server, where kwt's hooks cannot record it.
-	"--no-daemon": {argNone, true},
-	"-i":          {argOne, false},
-	"--image":     {argOne, false},
-	"--last":      {argNone, false},
+	"--no-daemon":                     {argNone, true},
+	"--strict-config":                 {argNone, true},
+	"--approve-for-me":                {argNone, true},
+	"--dangerously-bypass-hook-trust": {argNone, true},
+	"--worktree":                      {argNone, false},
+	"-i":                              {argOne, false},
+	"--image":                         {argOne, false},
+	"--last":                          {argNone, false},
+	"--all":                           {argNone, false},
+	"--include-non-interactive":       {argNone, false},
 }
 
 // agyFlags lists the Antigravity CLI (agy) launch flags kwt understands.
@@ -234,6 +270,12 @@ func BuildLaunch(rec Record, configured string, turn Turn) LaunchArgs {
 		groups = applyClaudeTurn(groups, turn)
 	}
 
+	if len(dropped) > 0 && slices.ContainsFunc(groups, flagGroup.permissive) {
+		var removed []string
+		groups, removed = askAgain(rec.Agent, groups)
+		result.Dropped, result.Limited = append(result.Dropped, removed...), true
+	}
+
 	result.Argv = head
 	for _, group := range groups {
 		result.Argv = append(result.Argv, group.tokens...)
@@ -242,9 +284,110 @@ func BuildLaunch(rec Record, configured string, turn Turn) LaunchArgs {
 	return result
 }
 
+// askAgain removes the flags that let the agent act without asking, and returns
+// their names. The agent's own config can allow the same, so flags that ask take
+// their place where the agent has them. A Codex setting that no removed flag
+// set stays with the config, which can be stricter.
+func askAgain(agent string, groups []flagGroup) ([]flagGroup, []string) {
+	var kept []flagGroup
+	var removed []string
+	sandbox, approval := false, false
+	for _, group := range groups {
+		if !group.permissive() {
+			kept = append(kept, group)
+			continue
+		}
+		removed = append(removed, group.name)
+		switch group.name {
+		case "-s", "--sandbox":
+			sandbox = true
+		case "-a", "--ask-for-approval":
+			approval = true
+		case "--dangerously-bypass-hook-trust":
+		default:
+			sandbox, approval = true, true
+		}
+	}
+	has := func(names ...string) bool {
+		return slices.ContainsFunc(kept, func(g flagGroup) bool { return slices.Contains(names, g.name) })
+	}
+	add := func(name, value string) {
+		kept = append(kept, flagGroup{name: name, tokens: []string{name, value}})
+	}
+	switch agent {
+	case "claude":
+		if !has("--permission-mode") {
+			add("--permission-mode", "default")
+		}
+	case "codex":
+		if sandbox && !has("-s", "--sandbox") {
+			add("-s", "workspace-write")
+		}
+		if approval && !has("-a", "--ask-for-approval") {
+			add("-a", "on-request")
+		}
+	}
+	return kept, removed
+}
+
+// bypassFlags let an agent act without asking and without a sandbox.
+var bypassFlags = []string{
+	"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions",
+	"--dangerously-bypass-approvals-and-sandbox", "--yolo",
+}
+
+// permissive reports whether the flag lets the agent act without asking.
+// --full-auto does not: it is a sandbox in which Codex asks to go further.
+func (g flagGroup) permissive() bool {
+	if slices.Contains(bypassFlags, g.name) {
+		return true
+	}
+	switch g.name {
+	case "--approve-for-me", "--dangerously-bypass-hook-trust":
+		return true
+	case "--permission-mode", "--ask-for-approval", "-a", "--sandbox", "-s":
+		values := g.values()
+		return len(values) == 1 && slices.Contains([]string{"bypassPermissions", "auto", "never", "danger-full-access"}, values[0])
+	}
+	return false
+}
+
+// values returns the flag's values from each form: "-s x", "-s=x", and "-sx".
+func (g flagGroup) values() []string {
+	if len(g.tokens) > 1 {
+		return g.tokens[1:]
+	}
+	value := strings.TrimPrefix(g.tokens[0], g.name)
+	if value == "" {
+		return nil
+	}
+	return []string{strings.TrimPrefix(value, "=")}
+}
+
+// attachedShortFlag returns the short flag whose value arg holds without a
+// space, as in -sread-only, or "" when arg is something else.
+func attachedShortFlag(arg string, flags map[string]flagSpec) string {
+	if len(arg) < 3 || arg[1] == '-' || flags[arg[:2]].arity != argOne {
+		return ""
+	}
+	return arg[:2]
+}
+
 // applyCodexTurn replaces the launch's model and reasoning effort with the
 // ones the conversation last used.
 func applyCodexTurn(groups []flagGroup, turn Turn) []flagGroup {
+	groups = applyCodexPolicy(groups, turn)
+	for i, group := range groups {
+		// supportedArgs looks for the flag in this form.
+		if value := group.values(); (group.name == "-a" || group.name == "--ask-for-approval") && len(value) == 1 {
+			ask := value[0]
+			if ask == "on-failure" {
+				// Codex no longer takes it. Every version takes this value.
+				ask = "on-request"
+			}
+			groups[i] = flagGroup{name: group.name, tokens: []string{"-a", ask}}
+		}
+	}
 	if turn.Model != "" {
 		groups = slices.DeleteFunc(groups, func(g flagGroup) bool {
 			return g.name == "-m" || g.name == "--model"
@@ -262,6 +405,46 @@ func applyCodexTurn(groups []flagGroup, turn Turn) []flagGroup {
 	return groups
 }
 
+// applyCodexPolicy replaces the launch's sandbox and approval flags with the
+// policy of the latest turn, which the person can change with /permissions. It
+// replaces only the kind of flag that the launch had. An added one would
+// override the Codex config, which can hold a stricter permission profile, and
+// the approvals that Codex uses in an untrusted folder.
+func applyCodexPolicy(groups []flagGroup, turn Turn) []flagGroup {
+	named := func(names ...string) func(flagGroup) bool {
+		return func(g flagGroup) bool { return slices.Contains(names, g.name) }
+	}
+	bypass, review := named(bypassFlags...), named("--approve-for-me")
+	sandbox, approval := named("-s", "--sandbox"), named("-a", "--ask-for-approval")
+	// These set the sandbox and the approvals at once.
+	preset := func(g flagGroup) bool { return bypass(g) || review(g) || g.name == "--full-auto" }
+	both := slices.ContainsFunc(groups, preset)
+	setsSandbox := both || slices.ContainsFunc(groups, sandbox)
+	setsApproval := both || slices.ContainsFunc(groups, approval)
+	mode, ask := turn.Sandbox, turn.Approval
+	switch {
+	case mode == "":
+		return groups
+	case slices.ContainsFunc(groups, bypass) && mode == "danger-full-access" && (ask == "" || ask == "never"):
+		return groups
+	case slices.ContainsFunc(groups, review) && mode == "workspace-write" && ask == "on-request" && turn.Reviewer != "user":
+		return groups
+	}
+	if ask == "" && both {
+		// An older Codex did not record the policy.
+		ask = "on-request"
+	}
+	if setsSandbox {
+		groups = slices.DeleteFunc(groups, func(g flagGroup) bool { return preset(g) || sandbox(g) })
+		groups = append(groups, flagGroup{name: "-s", tokens: []string{"-s", mode}})
+	}
+	if setsApproval && ask != "" {
+		groups = slices.DeleteFunc(groups, approval)
+		groups = append(groups, flagGroup{name: "-a", tokens: []string{"-a", ask}})
+	}
+	return groups
+}
+
 // applyClaudeTurn replaces the launch's model with the one the conversation
 // last used.
 func applyClaudeTurn(groups []flagGroup, turn Turn) []flagGroup {
@@ -273,11 +456,11 @@ func applyClaudeTurn(groups []flagGroup, turn Turn) []flagGroup {
 }
 
 // configKey returns the key a Codex -c override sets, given as
-// "-c key=value" or "-c=key=value".
+// "-c key=value", "-c=key=value", or "-ckey=value".
 func configKey(tokens []string) string {
 	value := tokens[len(tokens)-1]
 	if len(tokens) == 1 {
-		_, value, _ = strings.Cut(value, "=")
+		value = strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(value, "--config"), "-c"), "=")
 	}
 	key, _, _ := strings.Cut(value, "=")
 	return strings.TrimSpace(key)
@@ -298,6 +481,12 @@ func parseFlags(args []string, flags map[string]flagSpec) ([]flagGroup, []string
 		}
 		name, _, inline := strings.Cut(arg, "=")
 		spec, known := flags[name]
+		if short := attachedShortFlag(arg, flags); !known && short != "" {
+			if flags[short].keep {
+				groups = append(groups, flagGroup{name: short, tokens: []string{arg}})
+			}
+			continue
+		}
 		if !known {
 			if !strings.HasPrefix(name, "--") && len(name) > 2 {
 				name = name[:2]

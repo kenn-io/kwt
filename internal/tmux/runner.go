@@ -401,6 +401,12 @@ func LiteralDirectory(dir string) string {
 	return dir
 }
 
+// LiteralName protects a session or window name from tmux format and command
+// parsing.
+func LiteralName(name string) string {
+	return LiteralArg(strings.ReplaceAll(name, "#", "##"))
+}
+
 // ValidateStartDirectory rejects paths tmux would interpret as format syntax
 // when they are passed as pane and window start directories.
 func ValidateStartDirectory(worktreeDir string) error {

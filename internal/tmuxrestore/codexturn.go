@@ -16,6 +16,14 @@ import (
 type Turn struct {
 	Model  string
 	Effort string
+	// Sandbox and Approval are a Codex turn's policy, as the values its -s
+	// and -a flags take. Approval can also be "untrusted", which Codex uses in
+	// an untrusted folder. Each is empty when the log does not say.
+	Sandbox  string
+	Approval string
+	// Reviewer names who answers Codex's approval requests: "user", or Codex's
+	// automatic review. It is empty when the log does not say.
+	Reviewer string
 	// Unfinished means the turn started but never completed or was
 	// aborted, as when the machine restarts while Codex works.
 	Unfinished bool
@@ -50,13 +58,14 @@ func CodexTurn(path string) Turn {
 	decided := false
 	// read applies one line and reports whether the turn is known.
 	read := func(line []byte) bool {
-		kind, model, effort := parseTurnLine(line)
+		kind, settings := parseTurnLine(line)
 		switch kind {
 		case "turn_context":
 			if !decided {
 				turn.Unfinished, decided = true, true
 			}
-			turn.Model, turn.Effort = model, effort
+			settings.Unfinished = turn.Unfinished
+			turn = settings
 		case "task_started":
 			if !decided {
 				turn.Unfinished, decided = true, true
@@ -130,31 +139,52 @@ func readBackward(path string, visit func(line []byte) bool) bool {
 }
 
 // parseTurnLine returns which turn marker a rollout line is, if any, with a
-// turn context's model and effort. Output can quote a marker, so only the
-// entry's own type counts.
-func parseTurnLine(line []byte) (kind, model, effort string) {
+// turn context's settings. Output can quote a marker, so only the entry's own
+// type counts.
+func parseTurnLine(line []byte) (string, Turn) {
 	if !slices.ContainsFunc(turnMarkers, func(m []byte) bool { return bytes.Contains(line, m) }) {
-		return "", "", ""
+		return "", Turn{}
 	}
 	var entry struct {
 		Type    string `json:"type"`
 		Payload struct {
-			Type   string `json:"type"`
-			Model  string `json:"model"`
-			Effort string `json:"effort"`
+			Type     string          `json:"type"`
+			Model    string          `json:"model"`
+			Effort   string          `json:"effort"`
+			Approval json.RawMessage `json:"approval_policy"`
+			Sandbox  json.RawMessage `json:"sandbox_policy"`
+			Reviewer string          `json:"approvals_reviewer"`
 		} `json:"payload"`
 	}
 	if json.Unmarshal(line, &entry) != nil {
-		return "", "", ""
+		return "", Turn{}
 	}
 	switch {
 	case entry.Type == "turn_context" && entry.Payload.Model != "":
-		return "turn_context", entry.Payload.Model, entry.Payload.Effort
+		turn := Turn{Model: entry.Payload.Model, Effort: entry.Payload.Effort, Reviewer: entry.Payload.Reviewer}
+		if len(entry.Payload.Approval) > 0 {
+			// Codex can also decide per kind of action, and older versions had
+			// more values. No flag takes those, so the value that still asks
+			// takes their place.
+			turn.Approval = "on-request"
+			var approval string
+			if json.Unmarshal(entry.Payload.Approval, &approval) == nil && (approval == "never" || approval == "untrusted") {
+				turn.Approval = approval
+			}
+		}
+		var sandbox struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(entry.Payload.Sandbox, &sandbox) == nil &&
+			slices.Contains([]string{"read-only", "workspace-write", "danger-full-access"}, sandbox.Type) {
+			turn.Sandbox = sandbox.Type
+		}
+		return "turn_context", turn
 	case entry.Type == "event_msg":
 		switch entry.Payload.Type {
 		case "task_started", "task_complete", "turn_aborted":
-			return entry.Payload.Type, "", ""
+			return entry.Payload.Type, Turn{}
 		}
 	}
-	return "", "", ""
+	return "", Turn{}
 }

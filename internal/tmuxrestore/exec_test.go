@@ -3,6 +3,7 @@ package tmuxrestore
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -60,6 +61,32 @@ func TestLaunchRecordsAProgramThatCannotStart(t *testing.T) {
 	assert.Contains(t, l.Note, "did not start")
 	_, err = Claim(t.Context(), store, storeSocket, id, 0, "%4", "30")
 	assert.ErrorContains(t, err, "nothing to start", "a failed launch runs once too")
+}
+
+// Codex 0.164 and later refuse the value and take the policy from the
+// conversation. Codex 0.145 needs the flag.
+func TestLaunchLeavesOutAnApprovalValueThatCodexRefuses(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake Codex is a POSIX shell script")
+	}
+	dir := t.TempDir()
+	codex := func(name, script string) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o700)) //nolint:gosec // The fake must be executable.
+		return path
+	}
+	refuses := codex("new", `[ "$*" = "-a untrusted --version" ] && exit 2; exit 9`)
+	for _, tc := range []struct{ name, program, argv, want string }{
+		{"refused", refuses, "codex -s read-only -a untrusted resume x", "codex -s read-only resume x"},
+		{"accepted", codex("old", "exit 0"), "codex -a untrusted resume x", "codex -a untrusted resume x"},
+		{"another failure", codex("broken", "exit 1"), "codex -a untrusted resume x", "codex -a untrusted resume x"},
+		{"current value", codex("unused", "exit 2"), "codex -a never resume x", "codex -a never resume x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := supportedArgs(t.Context(), ExecTarget{Path: tc.program, Argv: strings.Fields(tc.argv), Dir: dir})
+			assert.Equal(t, tc.want, strings.Join(got, " "))
+		})
+	}
 }
 
 func TestClaimRejectsTheWrongPane(t *testing.T) {
