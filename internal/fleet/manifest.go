@@ -93,7 +93,9 @@ func NewManifestBuilder(opts ManifestBuilderOptions) *ManifestBuilder {
 // project's old path would publish the repository around it as that project.
 func startsRepository(ctx context.Context, path string, listed []shared.Entry) bool {
 	if shared.HasExactWorktreeRoot(listed, path) {
-		return true
+		// Git also lists a deleted worktree until it is pruned.
+		_, err := os.Lstat(filepath.Join(path, ".git"))
+		return err == nil
 	}
 	// The inventory has no entry for a bare repository or the folder that holds it.
 	commonDir, err := git.NewWithContext(ctx, path).GetCommonDir()
