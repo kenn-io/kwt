@@ -463,6 +463,10 @@ open the link explicitly. The original SSH attempt stays alive for up to two
 minutes from the prompt, including time after acknowledgement. Expiry reports
 `ssh_prompt_timed_out`; cancellation closes the attempt.
 
+Text prompts start with the host that sent them, as in
+`[me@relay.example.test] Password:`. The Tailscale link comes from that host and
+kwt cannot confirm it, so open it only if you expect a check from that host.
+
 Browser opening is controlled by the client-side `--open-browser` option on
 `kwt ssh lease`, `exec`, and `copy`. The default is false: text output shows the
 URL, while `kwt ssh lease --json` clients receive the prompt and handle the

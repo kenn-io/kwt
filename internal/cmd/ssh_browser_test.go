@@ -42,7 +42,7 @@ func TestSSHBrowserPrompt(t *testing.T) {
 				return nil
 			}
 			acquireSSHLeaseThroughDaemon = func(ctx context.Context, _ kwt.SSHLeaseRequest, callbacks kwtdaemon.OperationCallbacks) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
-				p := service.OperationPrompt{ID: "browser", Kind: "ssh_browser_authentication", Message: "To authenticate, visit: https://login.tailscale.com/a/example", Details: map[string]any{"authentication_url": "https://login.tailscale.com/a/example"}}
+				p := service.OperationPrompt{ID: "browser", Kind: "ssh_browser_authentication", Message: "To authenticate, visit: https://login.tailscale.com/a/example", Details: map[string]any{"authentication_url": "https://login.tailscale.com/a/example", "display_target": "relay.example.test"}}
 				require.NoError(t, callbacks.Event(service.OperationEvent{Kind: service.OperationEventPrompt, Prompt: &p}))
 				answer, err := callbacks.Prompt(ctx, p)
 				require.NoError(t, err)
@@ -66,6 +66,7 @@ func TestSSHBrowserPrompt(t *testing.T) {
 				assert.Contains(t, stdout.String(), "https://login.tailscale.com/a/example")
 			} else {
 				assert.Contains(t, stderr.String(), "https://login.tailscale.com/a/example")
+				assert.Contains(t, stderr.String(), "[relay.example.test] ", "the link comes from one host on the route")
 			}
 			if tc.fails {
 				assert.Contains(t, stderr.String(), "Open the URL manually")

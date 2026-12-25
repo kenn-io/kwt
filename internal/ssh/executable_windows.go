@@ -21,9 +21,8 @@ func resolveExecutable(name string, environment []string, workingDirectory strin
 		windowsEnvironmentValue(environment, "PATHEXT"),
 	)
 	for _, directory := range filepath.SplitList(path) {
-		if !filepath.IsAbs(directory) {
-			directory = filepath.Join(workingDirectory, directory)
-		}
+		// An empty or relative entry means the working directory, which can be a
+		// checkout that holds its own ssh.exe.
 		if !filepath.IsAbs(directory) {
 			continue
 		}

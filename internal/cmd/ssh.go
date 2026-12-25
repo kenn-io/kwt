@@ -377,7 +377,7 @@ func acquireShortSSHLease(
 			return "", kwtdaemon.ErrSSHPromptHandlerUnavailable
 		}
 		if _, err := fmt.Fprint(
-			cmd.ErrOrStderr(), terminalSafeSSHPrompt(prompt.Message)+" ",
+			cmd.ErrOrStderr(), sshPromptText(prompt)+" ",
 		); err != nil {
 			return "", err
 		}
@@ -716,7 +716,7 @@ func runSSHLease(cmd *cobra.Command, args []string) (returnErr error) {
 				}
 				return response.Value, nil
 			}
-			if _, err := fmt.Fprint(cmd.ErrOrStderr(), terminalSafeSSHPrompt(prompt.Message)+" "); err != nil {
+			if _, err := fmt.Fprint(cmd.ErrOrStderr(), sshPromptText(prompt)+" "); err != nil {
 				return "", err
 			}
 			if prompt.Sensitive {
@@ -781,6 +781,16 @@ func runSSHLease(cmd *cobra.Command, args []string) (returnErr error) {
 			}
 		}
 	}
+}
+
+// sshPromptText names the host that asks. A route can have several, and each
+// chooses the text of its own prompts.
+func sshPromptText(prompt service.OperationPrompt) string {
+	text := terminalSafeSSHPrompt(prompt.Message)
+	if target, _ := prompt.Details["display_target"].(string); target != "" {
+		text = "[" + terminalSafeSSHPrompt(target) + "] " + text
+	}
+	return text
 }
 
 func terminalSafeSSHPrompt(message string) string {

@@ -25,6 +25,9 @@ func TestBrowserAuthenticationStream(t *testing.T) {
 	for _, chunk := range []string{
 		"ordinary banner\n# To authenticate, visit: http://login.tailscale.com/a/example\n",
 		"# To authenticate, visit: https://example.test/a/example\n",
+		"# To authenticate, visit: https://login.tailscale.com/a/../admin\n",
+		"# To authenticate, visit: https://login.tailscale.com/a/%2e%2e/admin\n",
+		`# To authenticate, visit: https://login.tailscale.com/a/..\admin` + "\n",
 		"# To authenticate, vi", "sit: https://login.tailscale.com/a/example\r", "\n",
 		"# To authenticate, visit: https://login.tailscale.com/a/example\n",
 	} {
@@ -32,6 +35,7 @@ func TestBrowserAuthenticationStream(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.Len(t, prompts, 1)
+	assert.Contains(t, prompts[0].Message, "https://login.tailscale.com/a/example")
 	assert.Equal(t, 1, prompts[0].Details["hop_index"])
 	assert.Equal(t, 2, prompts[0].Details["hop_count"])
 	assert.Equal(t, "relay.example.test", prompts[0].Details["display_target"])
