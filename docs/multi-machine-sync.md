@@ -16,7 +16,8 @@ worktrees:
 - `WORKSPACE` shows `remote` when a row exists on another machine but not here.
 - Selected-row details name the source machine and path.
 - `HEADS` shows `local only`, `remote only`, or a differing source host. Local
-  rows can also show Git push and pull counts such as `↑2` or `↓1`.
+  rows can also show Git push and pull counts such as `↑2` or `↓1`. If the hub
+  cannot be read, a warning gives the reason and `unknown` replaces `local only`.
 - `CHANGES` shows local counts such as `~3 ?2`, or prefixes them with `remote`
   when only another machine reported changes.
 - Wide terminals can show a `MACHINES` column. Narrower views keep worktree
@@ -32,7 +33,9 @@ kwt sync status
 
 Select a remote-only branch row and press `s`. kwt uses the matching local
 project and its normal worktree naming rules. The branch must already be
-available in the local repository or on a fetched remote.
+available in the local repository or on a fetched remote. If you still have an
+old local copy of the branch that is only behind, kwt moves it forward to the
+reported commit. It never moves a local branch that has commits of its own.
 
 If the source machine has unpushed commits, push or fetch them first. When the
 hub supplied a head commit, kwt verifies that the new worktree matches it and

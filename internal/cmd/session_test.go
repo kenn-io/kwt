@@ -312,7 +312,13 @@ func TestKillingASessionForgetsItOnlyWhenTheKillSucceeds(t *testing.T) {
 				func() (kwttmux.SessionInstance, error) {
 					return kwttmux.SessionInstance{ServerPID: "7", SessionID: "$1", Created: "100"}, nil
 				},
-				func() error { return killErr },
+				func() error {
+					// The kill can end kwt too, so the session must be gone from disk by now.
+					saved, err := os.ReadFile(filepath.Join(store.Dir, socket.Key()+".json"))
+					require.NoError(t, err)
+					assert.NotContains(t, string(saved), `"$1"`)
+					return killErr
+				},
 				func(err error) { assert.NoError(t, err) },
 			)
 
@@ -331,6 +337,23 @@ func TestKillingASessionForgetsItOnlyWhenTheKillSucceeds(t *testing.T) {
 			assert.Equal(t, want, saved)
 		})
 	}
+}
+
+func TestCancelingAKillLeavesTheSessionRunning(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+
+	err := killAndForgetSession(ctx, "kwt",
+		func() (kwttmux.SessionInstance, error) {
+			// Ctrl+C while another kwt command holds the saved state.
+			cancel()
+			return kwttmux.SessionInstance{ServerPID: "7", SessionID: "$1", Created: "100"}, nil
+		},
+		func() error { t.Error("killed after the cancellation"); return nil },
+		func(err error) { assert.NoError(t, err) },
+	)
+
+	assert.ErrorIs(t, err, context.Canceled)
 }
 
 func TestSessionExecRunsTheClaimedLaunchOnce(t *testing.T) {
