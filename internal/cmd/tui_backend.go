@@ -1436,7 +1436,12 @@ func (b *tuiBackend) CreateWorktree(
 	manager.QuietSetup(func(message string) { setupProblems = append(setupProblems, message) })
 	var path string
 	err = b.runProjectOperation(ctx, row.Entry.Path, false, nil, func() error {
-		opts := worktree.CreateOptions{Branch: branch, NewBranch: source == ""}
+		opts := worktree.CreateOptions{Branch: branch, NewBranch: source == "", Notice: func(message string) {
+			// The dashboard shows its own progress.
+			if strings.HasPrefix(message, "warning: ") {
+				_, _ = fmt.Fprintln(b.notices, message)
+			}
+		}}
 		if source != "" && source != branch {
 			opts.Source = source
 		}

@@ -25,8 +25,8 @@ type CreateOptions struct {
 	Takes                                   []string
 	baseRef                                 string
 	NewBranch, RequireGeneration, SkipSetup bool
-	// Notice receives progress and warnings about the default-branch fetch. Nil
-	// keeps it silent for callers that own the terminal, such as the dashboard.
+	// Notice receives progress and warnings about the default-branch fetch. A
+	// warning starts with "warning: ". Nil keeps the fetch silent.
 	Notice func(message string)
 }
 

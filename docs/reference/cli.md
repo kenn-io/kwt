@@ -573,8 +573,9 @@ If the branch name already exists or conflicts with an existing branch, creation
 stops before fetching.
 
 The dashboard never lets Git or SSH ask for a login on its terminal. A program
-that you set up to ask in its own window, such as `GIT_ASKPASS`, still can.
-If `origin` needs one, the fetch fails and the dashboard uses the local base.
+that you set up to ask in its own window, with `GIT_ASKPASS` or with
+`SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE=force`, still can. Otherwise a fetch that
+needs a login fails, and the dashboard uses the local base and shows a warning.
 
 To start at the current checkout's `HEAD` and bring selected changes along,
 pass `--take` with `-b` (repeatable):

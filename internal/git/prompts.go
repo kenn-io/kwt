@@ -21,7 +21,8 @@ func NewWithoutPrompts(workDir string) *Git {
 }
 
 // sshCommandWithoutPrompts adds OpenSSH's batch mode to the command that Git
-// would run. It returns "" for another program, whose options are unknown.
+// would run. It returns "" to leave the command alone: for another program,
+// whose options are unknown, and when OpenSSH asks in the user's own window.
 func sshCommandWithoutPrompts(workDir string, environment []string) string {
 	value := func(name string) string {
 		for _, entry := range slices.Backward(environment) {
@@ -29,6 +30,11 @@ func sshCommandWithoutPrompts(workDir string, environment []string) string {
 				return value
 			}
 		}
+		return ""
+	}
+	// OpenSSH does not read the terminal then, also for a jump host.
+	require := strings.ToLower(value("SSH_ASKPASS_REQUIRE"))
+	if require == "force" || require == "prefer" && value("DISPLAY") != "" {
 		return ""
 	}
 	command := value("GIT_SSH_COMMAND")
