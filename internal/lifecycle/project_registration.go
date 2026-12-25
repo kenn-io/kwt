@@ -107,7 +107,7 @@ func projectRegistrationTransitionIdentities(
 	if err != nil {
 		return nil, err
 	}
-	effectivePath, err := expansion.expandPath(project.Path)
+	effectivePath, err := utils.ExpandExistingPath(project.Path, expansion.expandPath)
 	if err != nil {
 		return nil, err
 	}
