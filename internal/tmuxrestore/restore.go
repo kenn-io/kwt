@@ -713,7 +713,7 @@ func (r restorer) typeLaunches(ctx context.Context, entry *Entry) {
 			}
 			line = fmt.Sprintf("env KWT_HOME='%s' '%s' session exec %s %d", home, r.deps.Kwt, entry.ID, i)
 		}
-		if _, err := r.tm.Run(ctx, "send-keys", "-t", l.PaneID, "-l", line,
+		if _, err := r.tm.Run(ctx, "send-keys", "-t", l.PaneID, "-l", kwttmux.LiteralArg(line),
 			";", "send-keys", "-t", l.PaneID, "Enter"); err != nil {
 			l.Status, l.Note = LaunchFailed, "could not type the launch"
 			continue

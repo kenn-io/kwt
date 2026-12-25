@@ -182,6 +182,16 @@ verified matching session already running on the default server. Upgrade
 cooperating clients together so an older client does not start a duplicate
 session there.
 
+After `git worktree move`, `kwt open` on the new path returns to the worktree's
+running tmux session. The session keeps its old name, and new windows in it
+start in your home directory, because tmux still has the old folder as the
+session's directory. A copy of the folder gets its own session while the original
+is in place.
+
+If tmux stops after a move, `kwt session restore` skips that session. `kwt open`
+restores it, but only if you had opened the worktree at its new path before tmux
+stopped.
+
 The JSON result returns `session_name`, `tmux_socket_name`, and
 `tmux_attach_mode`. Always read all three fields together. Core endpoints add
 `workspace_runtime`, `workspace_address`, and `workspace_created_ms`; see

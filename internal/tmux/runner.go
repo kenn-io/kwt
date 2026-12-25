@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -215,13 +216,13 @@ func (r *WorkspaceRunner) repairExisting(
 	if !exists {
 		return errWorkspaceSessionAbsent
 	}
-	if err := r.validateExistingWorkspaceIdentity(ctx, session, worktreeDir); err != nil {
-		return err
+	if generation == "" {
+		err = r.validateExistingWorkspaceIdentity(ctx, session, worktreeDir)
+	} else {
+		err = r.validateExistingWorktreeIdentity(ctx, session, worktreeDir, generation)
 	}
-	if generation != "" {
-		if err := r.validateExistingWorktreeGeneration(ctx, session, generation); err != nil {
-			return err
-		}
+	if err != nil {
+		return err
 	}
 	return r.repairBootstrap(ctx, session, worktreeDir, generation)
 }
@@ -287,10 +288,25 @@ func (r *WorkspaceRunner) validateExistingWorktreeIdentity(
 	worktreeDir string,
 	generation string,
 ) error {
-	if err := r.validateExistingWorkspaceIdentity(ctx, session, worktreeDir); err != nil {
-		return err
+	identityErr := r.validateExistingWorkspaceIdentity(ctx, session, worktreeDir)
+	if _, unsafe := errors.AsType[*SessionSafetyError](identityErr); identityErr != nil && !unsafe {
+		return identityErr
 	}
-	return r.validateExistingWorktreeGeneration(ctx, session, generation)
+	if err := r.validateExistingWorktreeGeneration(ctx, session, generation); err != nil {
+		return cmp.Or(identityErr, err)
+	}
+	if identityErr == nil {
+		return nil
+	}
+	// The generation proves the worktree; its path differs after a move.
+	recorded, err := r.tmux.sessionUserOption(ctx, session, workspacePathOption)
+	if err != nil {
+		return fmt.Errorf("cannot inspect tmux workspace path: %w", err)
+	}
+	if !worktreeLeft(ctx, trimTmuxField(recorded), worktreeDir, generation) {
+		return identityErr
+	}
+	return nil
 }
 
 func (r *WorkspaceRunner) validateExistingWorkspaceIdentity(
@@ -623,7 +639,7 @@ func (r *WorkspaceRunner) create(
 		func(ctx context.Context, firstPane string) error {
 			paneIDs := make([]string, 0, len(layout.Panes))
 			paneIDs = append(paneIDs, firstPane)
-			for _, args := range BuildRemainingPaneSequence(session, worktreeDir, layout) {
+			for _, args := range BuildRemainingPaneSequence(session, LiteralDirectory(worktreeDir), layout) {
 				out, err := r.tmux.RunCommandOutputContext(ctx, args...)
 				if err != nil {
 					return wrapTmuxErr(args, err)
@@ -706,7 +722,7 @@ func (r *WorkspaceRunner) createWith(
 	}
 	// The token marks the session as this call's, so a failed batch removes
 	// only a session it created, even when cancellation hides that outcome.
-	createCmd := append(BuildSessionCreateCommand(session, worktreeDir),
+	createCmd := append(BuildSessionCreateCommand(session, LiteralDirectory(worktreeDir)),
 		";", "set-option", "-t", "="+session+":", CreationTokenOption, token)
 	createCmd = append(createCmd, holdWorkspaceLifetime(session, executable)...)
 	// tmux starts a session in the home directory when its folder is
@@ -769,7 +785,7 @@ func (r *WorkspaceRunner) createWith(
 	if defaultShell == "" {
 		return fail(wrapTmuxErr(defaultShellCmd, fmt.Errorf("tmux returned an empty default-shell")))
 	}
-	respawnCmd := BuildFirstPaneRespawnCommand(firstPane, worktreeDir, defaultShell)
+	respawnCmd := BuildFirstPaneRespawnCommand(firstPane, LiteralDirectory(worktreeDir), defaultShell)
 	if err := r.tmux.RunCommandContext(ctx, respawnCmd...); err != nil {
 		return fail(wrapTmuxErr(respawnCmd, err))
 	}
