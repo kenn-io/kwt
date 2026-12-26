@@ -1,8 +1,7 @@
-package cmd
+package daemonctl
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -11,41 +10,24 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	kitdaemon "go.kenn.io/kit/daemon"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
 )
 
-type fakeDaemonController struct {
-	observation kwtdaemon.Observation
-	stopErr     error
-}
-
-func (f *fakeDaemonController) Status(context.Context) (kwtdaemon.Observation, error) {
-	return f.observation, nil
-}
-
-func (f *fakeDaemonController) Start(context.Context) (kwtdaemon.Observation, error) {
-	return f.observation, nil
-}
-
-func (f *fakeDaemonController) Stop(context.Context) error { return f.stopErr }
-
-func (f *fakeDaemonController) Restart(context.Context) (kwtdaemon.Observation, error) {
-	return f.observation, nil
-}
-
 func TestDaemonCommandsNeverMergeCallerRepositoryConfig(t *testing.T) {
-	oldMerge := mergeCwdLocal
-	t.Cleanup(func() { mergeCwdLocal = oldMerge })
-	mergeCwdLocal = func() error { return errors.New("must not be called") }
+	oldMerge := cli.MergeCwdLocal
+	t.Cleanup(func() { cli.MergeCwdLocal = oldMerge })
+	cli.MergeCwdLocal = func() error { return errors.New("must not be called") }
 
 	require.NoError(t, daemonCmd.PersistentPreRunE(daemonStatusCmd, nil))
 }
 
 func TestDaemonStatusRendersMachineReadableState(t *testing.T) {
-	oldFactory := newDaemonController
+	oldFactory := NewController
 	oldJSON := daemonStatusJSON
 	t.Cleanup(func() {
-		newDaemonController = oldFactory
+		NewController = oldFactory
 		daemonStatusJSON = oldJSON
 	})
 	want := kwtdaemon.Status{
@@ -57,8 +39,8 @@ func TestDaemonStatusRendersMachineReadableState(t *testing.T) {
 		OldestActiveWorkSeconds: new(int64(45)),
 		ActiveLeases:            2,
 	}
-	newDaemonController = func() (daemonController, error) {
-		return &fakeDaemonController{observation: kwtdaemon.Observation{
+	NewController = func() (Controller, error) {
+		return &cmdtest.FakeController{Observation: kwtdaemon.Observation{
 			State:  kwtdaemon.RuntimeReady,
 			Status: want,
 		}}, nil
@@ -174,10 +156,10 @@ func TestDaemonStatusPreservesDiscoveryClassification(t *testing.T) {
 }
 
 func TestDaemonStopIsQuietlyIdempotentWhenAbsent(t *testing.T) {
-	oldFactory := newDaemonController
-	t.Cleanup(func() { newDaemonController = oldFactory })
-	newDaemonController = func() (daemonController, error) {
-		return &fakeDaemonController{}, nil
+	oldFactory := NewController
+	t.Cleanup(func() { NewController = oldFactory })
+	NewController = func() (Controller, error) {
+		return &cmdtest.FakeController{}, nil
 	}
 	require.NoError(t, runDaemonStop(&cobra.Command{}, nil))
 }

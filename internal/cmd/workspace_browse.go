@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/utils"
 )
@@ -39,7 +40,7 @@ func init() {
 		// Browsing does not load repository config or mutate the registry.
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 		RunE: func(cmd *cobra.Command, args []string) error {
-			listing, err := browseWorkspace(commandContext(cmd), args[0])
+			listing, err := browseWorkspace(cli.Context(cmd), args[0])
 			if err != nil {
 				return err
 			}

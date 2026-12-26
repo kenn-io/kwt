@@ -1,4 +1,4 @@
-package cmd
+package daemonctl
 
 import (
 	"context"
@@ -10,14 +10,14 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
-
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
 	"go.kenn.io/kwt/service"
 )
 
-var queryCLIInventory = queryInventoryForCLI
+var QueryInventory = queryInventoryForCLI
 
 // requireCoreWorkspaceCapability refuses a daemon that predates Core
 // workspace safety while a Core route is configured: it would remove or
@@ -42,7 +42,7 @@ func coreWorkspaceConfigured() (bool, error) {
 	return snapshot.Config.Workspace.CoreSocket != "", nil
 }
 
-var removeDaemonWorktree = removeWorktreeThroughDaemon
+var RemoveWorktree = removeWorktreeThroughDaemon
 var removeWorktreeWithDaemonClient = func(
 	ctx context.Context,
 	client *kwtdaemon.Client,
@@ -50,7 +50,7 @@ var removeWorktreeWithDaemonClient = func(
 ) (kwt.RemovalResult, error) {
 	return client.RemoveWorktree(ctx, request)
 }
-var acquireSSHFromDaemon = func(
+var AcquireSSH = func(
 	ctx context.Context,
 	client *kwtdaemon.Client,
 	request kwt.SSHLeaseRequest,
@@ -59,11 +59,11 @@ var acquireSSHFromDaemon = func(
 	return client.AcquireSSH(ctx, request, callbacks)
 }
 
-func resolveSSHViaDaemon(
+func ResolveSSH(
 	ctx context.Context,
 	request kwt.SSHResolveRequest,
 ) (kwt.SSHRouteSnapshot, error) {
-	controller, err := newDaemonController()
+	controller, err := NewController()
 	if err != nil {
 		return kwt.SSHRouteSnapshot{}, err
 	}
@@ -72,7 +72,7 @@ func resolveSSHViaDaemon(
 		if err != nil {
 			return kwt.SSHRouteSnapshot{}, backoff.Permanent(err)
 		}
-		if err := requireSSHResolveCapability(observation); err != nil {
+		if err := RequireSSHResolveCapability(observation); err != nil {
 			return kwt.SSHRouteSnapshot{}, backoff.Permanent(err)
 		}
 		result, err := observation.Client.ResolveSSH(ctx, request)
@@ -95,7 +95,7 @@ func resolveSSHViaDaemon(
 	return result, nil
 }
 
-func requireSSHResolveCapability(observation kwtdaemon.Observation) error {
+func RequireSSHResolveCapability(observation kwtdaemon.Observation) error {
 	if observation.Client == nil || !slices.Contains(
 		observation.Status.Capabilities,
 		kwtdaemon.CapabilitySSHResolve,
@@ -151,7 +151,7 @@ func requireSSHLeaseConnectionCapability(
 	)
 }
 
-type sshLeaseControl interface {
+type SSHLeaseControl interface {
 	Touch(context.Context, string) error
 	Hold(context.Context, string) (io.ReadCloser, error)
 	Release(context.Context, string) error
@@ -171,16 +171,16 @@ func (c daemonSSHLeaseControl) Release(ctx context.Context, leaseID string) erro
 	return c.client.ReleaseSSHLease(ctx, leaseID)
 }
 
-func acquireSSHLeaseViaDaemon(
+func AcquireSSHLease(
 	ctx context.Context,
 	request kwt.SSHLeaseRequest,
 	callbacks kwtdaemon.OperationCallbacks,
-) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
-	controller, err := newDaemonController()
+) (kwtdaemon.SSHLeaseResult, SSHLeaseControl, error) {
+	controller, err := NewController()
 	if err != nil {
 		return kwtdaemon.SSHLeaseResult{}, nil, err
 	}
-	var control sshLeaseControl
+	var control SSHLeaseControl
 	result, err := backoff.Retry(ctx, func() (kwtdaemon.SSHLeaseResult, error) {
 		observation, err := controller.Start(ctx)
 		if err != nil {
@@ -211,7 +211,7 @@ func acquireSSHLeaseViaDaemon(
 				return callbacks.Prompt(promptContext, prompt)
 			}
 		}
-		result, acquireErr := acquireSSHFromDaemon(
+		result, acquireErr := AcquireSSH(
 			ctx, observation.Client, request, trackedCallbacks,
 		)
 		deadline, draining := inventoryDrainDeadline(acquireErr)
@@ -245,11 +245,11 @@ func acquireSSHLeaseViaDaemon(
 	return result, control, nil
 }
 
-func removeProjectViaDaemon(
+func RemoveProject(
 	ctx context.Context,
 	request kwt.ProjectRemovalRequest,
 ) (kwt.ProjectRemovalResult, error) {
-	controller, err := newDaemonController()
+	controller, err := NewController()
 	if err != nil {
 		return kwt.ProjectRemovalResult{}, err
 	}
@@ -295,7 +295,7 @@ func removeProjectViaDaemon(
 	return result, nil
 }
 
-func daemonMutationRequiresRefresh(err error) bool {
+func MutationRequiresRefresh(err error) bool {
 	return kwtdaemon.RequiresRefresh(err)
 }
 
@@ -303,7 +303,7 @@ func removeWorktreeThroughDaemon(
 	ctx context.Context,
 	request kwt.RemovalRequest,
 ) (kwt.RemovalResult, error) {
-	controller, err := newDaemonController()
+	controller, err := NewController()
 	if err != nil {
 		return kwt.RemovalResult{}, err
 	}
@@ -368,7 +368,7 @@ func queryInventoryForCLI(
 	)
 }
 
-func queryInspectionInventoryForCLI(
+func QueryInspectionInventory(
 	ctx context.Context,
 	request kwt.Request,
 	interactive bool,
@@ -390,7 +390,7 @@ func queryInventoryForCLIWithRequirement(
 	stderr io.Writer,
 	requireCapability func(kwtdaemon.Observation) error,
 ) (kwt.Result, error) {
-	controller, err := newDaemonController()
+	controller, err := NewController()
 	if err != nil {
 		return kwt.Result{}, err
 	}
@@ -445,7 +445,7 @@ func queryInventoryForCLIWithRequirement(
 
 func queryDaemonInventory(
 	ctx context.Context,
-	controller daemonController,
+	controller Controller,
 	request kwt.Request,
 	requireCapability func(kwtdaemon.Observation) error,
 ) (kwt.Result, error) {
@@ -505,7 +505,7 @@ func inventoryDrainDeadline(err error) (*time.Time, bool) {
 
 func requireInventoryCapability(observation kwtdaemon.Observation) error {
 	if observation.Client == nil || !slices.Contains(observation.Status.Capabilities, kwtdaemon.CapabilityInventory) {
-		build := currentBuildInfo()
+		build := cli.CurrentBuildInfo()
 		invoking := kwtdaemon.Build{
 			Version: build.Version, Revision: build.Revision, RevisionTime: build.RevisionTime,
 		}

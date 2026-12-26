@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 )
 
 // A workspace shell must cross the credential boundary before login startup.
@@ -13,7 +15,7 @@ func TestHerdrWorkspaceHelperSanitizesLoginShell(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell fixture")
 	}
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	root := t.TempDir()
 	shell := filepath.Join(root, "fixture-shell")
 	result := filepath.Join(root, "shell-result")

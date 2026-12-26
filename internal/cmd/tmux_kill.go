@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/pkg/models"
@@ -120,7 +121,7 @@ func runTmuxKill(cmd *cobra.Command, args []string) error {
 	}
 
 	// Kill selected sessions
-	return killSessions(commandContext(cmd), sessionManager, sessionsToKill)
+	return killSessions(cli.Context(cmd), sessionManager, sessionsToKill)
 }
 
 func selectSessionsToKillWithFinder(sessions []*tmux.Session, cfg *models.Config) ([]*tmux.Session, error) {
@@ -139,7 +140,7 @@ func confirmKillSessions(input io.Reader, sessions []*tmux.Session) (bool, error
 		fmt.Printf("  ● %s\n", formatTmuxSessionLabel(session))
 	}
 
-	if !stdinIsTerminal() {
+	if !cli.StdinIsTerminal() {
 		return false, errKillNeedsYes
 	}
 	fmt.Print("\nAre you sure? (y/N): ")

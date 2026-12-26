@@ -17,7 +17,9 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
@@ -122,16 +124,6 @@ func TestOpenJSONRequiresStartSessionAndExactPath(t *testing.T) {
 	require.Error(t, validateOpenOutputMode([]string{"workspace"}, false, true))
 	require.Error(t, validateOpenOutputMode(nil, true, true))
 	require.NoError(t, validateOpenOutputMode([]string{"/work/widget"}, true, true))
-}
-
-func markCommandFlagsChanged(t *testing.T, cmd *cobra.Command, names ...string) {
-	t.Helper()
-	for _, name := range names {
-		if cmd.Flags().Lookup(name) == nil {
-			cmd.Flags().String(name, "", "")
-		}
-		cmd.Flags().Lookup(name).Changed = true
-	}
 }
 
 func (r *recordingOpenWorkspaceRunner) Establish(
@@ -260,7 +252,7 @@ func TestOpenStartSessionFlagGroups(t *testing.T) {
 }
 
 func TestOpenSelectedDirectoryWorkspaceEnsuresOrAttaches(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	tests := []struct {
 		name         string
 		startSession bool
@@ -292,7 +284,7 @@ func TestOpenSelectedDirectoryWorkspaceEnsuresOrAttaches(t *testing.T) {
 
 			err := openSelectedDirectoryWorkspace(
 				t.Context(),
-				&CommandContext{Config: &models.Config{}},
+				&cli.CommandContext{Config: &models.Config{}},
 				workspace,
 				func([]models.Layout) (models.Layout, error) {
 					return models.Layout{}, nil
@@ -315,7 +307,7 @@ func TestOpenSelectedDirectoryWorkspaceEnsuresOrAttaches(t *testing.T) {
 }
 
 func TestOpenSelectedDirectoryWorkspaceRequestsCanonicalSession(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	resetWorkspaceCommandDeps(t)
 	workspace := models.Workspace{Name: "renamed", Path: t.TempDir()}
 	liveName := tmux.DirWorkspaceSessionName("old-name", workspace.Path)
@@ -334,7 +326,7 @@ func TestOpenSelectedDirectoryWorkspaceRequestsCanonicalSession(t *testing.T) {
 
 	err := openSelectedDirectoryWorkspace(
 		t.Context(),
-		&CommandContext{Config: &models.Config{}},
+		&cli.CommandContext{Config: &models.Config{}},
 		workspace,
 		nil,
 		true,
@@ -362,7 +354,7 @@ func TestOpenRestoresASavedSessionOnlyWhenNoLayoutIsChosen(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateCommandTestHome(t)
+			cmdtest.IsolateHome(t)
 			resetWorkspaceCommandDeps(t)
 			workspace := models.Workspace{Name: "notes", Path: t.TempDir()}
 			resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
@@ -383,7 +375,7 @@ func TestOpenRestoresASavedSessionOnlyWhenNoLayoutIsChosen(t *testing.T) {
 
 			err := openSelectedDirectoryWorkspace(
 				t.Context(),
-				&CommandContext{Config: &models.Config{}},
+				&cli.CommandContext{Config: &models.Config{}},
 				workspace,
 				func([]models.Layout) (models.Layout, error) { return models.Layout{}, nil },
 				true,
@@ -398,7 +390,7 @@ func TestOpenRestoresASavedSessionOnlyWhenNoLayoutIsChosen(t *testing.T) {
 }
 
 func TestOpenAttachesToEndpointReturnedByEstablishment(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	resetWorkspaceCommandDeps(t)
 	workspace := models.Workspace{Name: "notes", Path: t.TempDir()}
 	resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
@@ -420,7 +412,7 @@ func TestOpenAttachesToEndpointReturnedByEstablishment(t *testing.T) {
 
 	err := openSelectedDirectoryWorkspace(
 		t.Context(),
-		&CommandContext{Config: &models.Config{}},
+		&cli.CommandContext{Config: &models.Config{}},
 		workspace,
 		nil,
 		false,
@@ -432,7 +424,7 @@ func TestOpenAttachesToEndpointReturnedByEstablishment(t *testing.T) {
 }
 
 func TestOpenStartSessionJSONWritesEstablishedEndpointOnly(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	resetWorkspaceCommandDeps(t)
 	workspace := models.Workspace{Name: "notes", Path: t.TempDir()}
 	resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
@@ -457,7 +449,7 @@ func TestOpenStartSessionJSONWritesEstablishedEndpointOnly(t *testing.T) {
 
 	err := openSelectedDirectoryWorkspaceWithResult(
 		t.Context(),
-		&CommandContext{Config: &models.Config{}},
+		&cli.CommandContext{Config: &models.Config{}},
 		workspace,
 		nil,
 		true,
@@ -509,7 +501,7 @@ func TestOpenSelectedDirectoryWorkspaceUsesDirectoryLayoutDefault(t *testing.T) 
 
 	err = openSelectedDirectoryWorkspace(
 		t.Context(),
-		&CommandContext{Config: &models.Config{
+		&cli.CommandContext{Config: &models.Config{
 			Layouts: models.LayoutsConfig{Presets: []models.Layout{{
 				Name: "focus", Panes: []string{""},
 			}}},
@@ -525,7 +517,7 @@ func TestOpenSelectedDirectoryWorkspaceUsesDirectoryLayoutDefault(t *testing.T) 
 }
 
 func TestRunOpenWithContextChoosesRegisteredDirectory(t *testing.T) {
-	isolateCommandTestHome(t)
+	cmdtest.IsolateHome(t)
 	for _, tc := range []struct {
 		name            string
 		startSession    bool
@@ -566,15 +558,15 @@ func TestRunOpenWithContextChoosesRegisteredDirectory(t *testing.T) {
 				openExpectedSession = originalExpectedSession
 			})
 
-			cmd, _, _ := fleetTestCommand()
+			cmd, _, _ := cmdtest.NewCommand()
 			cmd.SetContext(t.Context())
 			if tc.expectedSession != "" {
-				markCommandFlagsChanged(t, cmd, "expected-session")
+				cmdtest.MarkFlagsChanged(t, cmd, "expected-session")
 			}
 			err := runOpenWithContext(
 				cmd,
 				[]string{workspace.Path},
-				&CommandContext{Config: &models.Config{
+				&cli.CommandContext{Config: &models.Config{
 					Workspaces: []models.Workspace{workspace},
 				}},
 			)
@@ -596,7 +588,7 @@ func TestRunOpenWithContextChoosesRegisteredDirectory(t *testing.T) {
 }
 
 func TestRunOpenWithContextRejectsSessionOnlyGuardWithoutRegisteredDirectory(t *testing.T) {
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	worktree := filepath.Join(t.TempDir(), "feature")
 	require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", repo, "worktree", "add", "-b", "feature", worktree).Run())
 	for _, tc := range []struct {
@@ -610,7 +602,7 @@ func TestRunOpenWithContextRejectsSessionOnlyGuardWithoutRegisteredDirectory(t *
 		{name: "removed registration", paths: []string{t.TempDir()}, discoveryErr: errors.New("not a worktree"), code: service.RegistrationChanged, message: "directory workspace is no longer registered at the requested path"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			isolateCommandTestHome(t)
+			cmdtest.IsolateHome(t)
 			resetWorkspaceCommandDeps(t)
 			runner := &recordingOpenWorkspaceRunner{}
 			originalRunner, originalDiscover, originalSession := newOpenWorkspaceRunner, discoverOpenWorktree, openExpectedSession
@@ -631,13 +623,13 @@ func TestRunOpenWithContextRejectsSessionOnlyGuardWithoutRegisteredDirectory(t *
 				return originalDiscover(requestedPath, registered)
 			}
 			openExpectedSession = "retained-session"
-			cmd, _, _ := fleetTestCommand()
+			cmd, _, _ := cmdtest.NewCommand()
 			cmd.SetContext(t.Context())
-			markCommandFlagsChanged(t, cmd, "expected-session")
+			cmdtest.MarkFlagsChanged(t, cmd, "expected-session")
 			for _, path := range tc.paths {
 				expectedPath = path
 				discoveryCalls = 0
-				err := runOpenWithContext(cmd, []string{path}, &CommandContext{Config: &models.Config{Projects: projects}})
+				err := runOpenWithContext(cmd, []string{path}, &cli.CommandContext{Config: &models.Config{Projects: projects}})
 				require.Error(t, err)
 				assert.True(t, service.IsCode(err, tc.code), err)
 				assert.Contains(t, err.Error(), tc.message)
@@ -665,8 +657,8 @@ func TestRunOpenWithContextRejectsGuardedDirectoryWorkspace(t *testing.T) {
 		openExpectedGeneration = originalGeneration
 		openExpectedSession = originalSession
 	})
-	cmd, _, _ := fleetTestCommand()
-	markCommandFlagsChanged(
+	cmd, _, _ := cmdtest.NewCommand()
+	cmdtest.MarkFlagsChanged(
 		t,
 		cmd,
 		"expected-repository",
@@ -679,7 +671,7 @@ func TestRunOpenWithContextRejectsGuardedDirectoryWorkspace(t *testing.T) {
 	err := runOpenWithContext(
 		cmd,
 		[]string{workspace.Path},
-		&CommandContext{Config: &models.Config{
+		&cli.CommandContext{Config: &models.Config{
 			Workspaces: []models.Workspace{workspace},
 		}},
 	)
@@ -703,10 +695,10 @@ func TestRunOpenWithContextRejectsExplicitEmptyExpectedFlags(t *testing.T) {
 			t.Cleanup(func() { newOpenWorkspaceRunner, openExpectedSession = originalRunner, originalSession })
 			newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 			openExpectedSession = ""
-			cmd, _, _ := fleetTestCommand()
-			markCommandFlagsChanged(t, cmd, tc.flags...)
+			cmd, _, _ := cmdtest.NewCommand()
+			cmdtest.MarkFlagsChanged(t, cmd, tc.flags...)
 			cmd.SetContext(t.Context())
-			err := runOpenWithContext(cmd, []string{workspace.Path}, &CommandContext{Config: &models.Config{Workspaces: []models.Workspace{workspace}}})
+			err := runOpenWithContext(cmd, []string{workspace.Path}, &cli.CommandContext{Config: &models.Config{Workspaces: []models.Workspace{workspace}}})
 			assert.True(t, service.IsCode(err, service.InvalidRequest))
 			assert.False(t, runner.ensured)
 			assert.False(t, runner.attached)
@@ -732,13 +724,13 @@ func TestRunOpenWithContextWithoutArgumentsUsesPickerFlow(t *testing.T) {
 	openExpectedRegistration = ""
 	openExpectedGeneration = ""
 	openExpectedSession = ""
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	cmd.SetContext(t.Context())
 
 	err := runOpenWithContext(
 		cmd,
 		nil,
-		&CommandContext{Config: &models.Config{
+		&cli.CommandContext{Config: &models.Config{
 			Worktree: models.WorktreeConfig{BaseDir: t.TempDir()},
 		}},
 	)
@@ -775,8 +767,8 @@ func TestRunOpenWithContextReportsGuardedDisappearanceAsRegistrationChanged(
 			openExpectedRegistration = "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 			openExpectedGeneration = "0123456789abcdef0123456789abcdef"
 			openExpectedSession = "widget-topic"
-			cmd, _, _ := fleetTestCommand()
-			markCommandFlagsChanged(
+			cmd, _, _ := cmdtest.NewCommand()
+			cmdtest.MarkFlagsChanged(
 				t,
 				cmd,
 				"expected-repository",
@@ -789,7 +781,7 @@ func TestRunOpenWithContextReportsGuardedDisappearanceAsRegistrationChanged(
 			err := runOpenWithContext(
 				cmd,
 				[]string{worktreePath},
-				&CommandContext{Config: &models.Config{}},
+				&cli.CommandContext{Config: &models.Config{}},
 			)
 
 			assert.True(t, service.IsCode(err, service.RegistrationChanged))
@@ -802,13 +794,13 @@ func TestOpenStartSessionRequiresExactWorkspacePath(t *testing.T) {
 	originalStartSession := openStartSession
 	openStartSession = true
 	t.Cleanup(func() { openStartSession = originalStartSession })
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	cmd.SetContext(t.Context())
 
 	err := runOpenWithContext(
 		cmd,
 		nil,
-		&CommandContext{Config: &models.Config{}},
+		&cli.CommandContext{Config: &models.Config{}},
 	)
 
 	require.Error(t, err)
@@ -824,14 +816,14 @@ func TestRunOpenWithContextRejectsUnregisteredNonGitDirectory(t *testing.T) {
 		openLayout = originalLayout
 		openStartSession = originalStartSession
 	})
-	cmd, _, _ := fleetTestCommand()
+	cmd, _, _ := cmdtest.NewCommand()
 	cmd.SetContext(t.Context())
 	path := t.TempDir()
 
 	err := runOpenWithContext(
 		cmd,
 		[]string{path},
-		&CommandContext{Config: &models.Config{
+		&cli.CommandContext{Config: &models.Config{
 			Worktree: models.WorktreeConfig{BaseDir: t.TempDir()},
 		}},
 	)
@@ -865,7 +857,7 @@ func TestResolveOpenWorktreeAcceptsExactPrimaryPathOutsideGlobalBase(
 	gitCommand("commit", "-m", "initial")
 
 	entry, requestedPath, err := resolveOpenWorktree(
-		&CommandContext{Config: &models.Config{
+		&cli.CommandContext{Config: &models.Config{
 			Worktree: models.WorktreeConfig{
 				BaseDir: filepath.Join(t.TempDir(), "global-worktrees"),
 			},
@@ -906,7 +898,7 @@ func TestOpenSelectedWorktreeRefusesProtectedPullRequestWorkspace(
 
 	err := openSelectedWorktree(
 		t.Context(),
-		&CommandContext{Config: &models.Config{}},
+		&cli.CommandContext{Config: &models.Config{}},
 		&discovery.GlobalWorktreeEntry{
 			Path:       workspacePath,
 			Generation: "fedcba9876543210fedcba9876543210",
@@ -940,14 +932,14 @@ func TestOpenSelectedWorktreeStartsSessionWithoutAttaching(t *testing.T) {
 	}
 	openLayout = tmux.BlankLayoutName
 	openSelectLayout = false
-	initCommandTestConfig(t, t.TempDir())
-	worktreePath := newTUITestRepo(t)
-	generation, err := openSharedWorktrees(t, git.New(worktreePath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	cmdtest.InitConfig(t, t.TempDir())
+	worktreePath := cmdtest.NewRepo(t)
+	generation, err := cmdtest.OpenWorktrees(t, git.New(worktreePath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 
 	err = openSelectedWorktree(
 		t.Context(),
-		&CommandContext{Config: &models.Config{
+		&cli.CommandContext{Config: &models.Config{
 			Fleet: models.FleetConfig{TokenEnv: "CUSTOM_FLEET_TOKEN"},
 		}},
 		&discovery.GlobalWorktreeEntry{
@@ -974,14 +966,14 @@ func TestOpenSelectedWorktreeStartsSessionWithoutAttaching(t *testing.T) {
 }
 
 func TestOpenSelectedWorktreeUsesBranchObservedInsideLifecycleGuard(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "branch-switch-open")
-	runTUITestGit(t, repoPath, "branch", "feature/original")
-	runTUITestGit(t, repoPath, "worktree", "add", worktreePath, "feature/original")
-	generation := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	cmdtest.Git(t, repoPath, "branch", "feature/original")
+	cmdtest.Git(t, repoPath, "worktree", "add", worktreePath, "feature/original")
+	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	repositoryInfo, err := worktree.RepositoryInfoFromLocalPath(repoPath)
 	require.NoError(t, err)
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 
 	runner := &recordingOpenWorkspaceRunner{}
 	originalRunner := newOpenWorkspaceRunner
@@ -1003,12 +995,12 @@ func TestOpenSelectedWorktreeUsesBranchObservedInsideLifecycleGuard(t *testing.T
 			return
 		}
 		switched = true
-		runTUITestGit(t, worktreePath, "switch", "-c", "feature/current")
+		cmdtest.Git(t, worktreePath, "switch", "-c", "feature/current")
 	}
 
 	err = openSelectedWorktree(
 		t.Context(),
-		&CommandContext{Config: &models.Config{}},
+		&cli.CommandContext{Config: &models.Config{}},
 		&discovery.GlobalWorktreeEntry{
 			Path: worktreePath, Branch: "feature/original", Generation: generation,
 			RepositoryInfo: repositoryInfo,
@@ -1026,13 +1018,13 @@ func TestOpenSelectedWorktreeUsesBranchObservedInsideLifecycleGuard(t *testing.T
 }
 
 func TestDirectOpenCannotRaceGuardedRemoval(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "open-race")
-	runTUITestGit(t, repoPath, "branch", "open-race")
-	runTUITestGit(t, repoPath, "worktree", "add", worktreePath, "open-race")
-	generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	cmdtest.Git(t, repoPath, "branch", "open-race")
+	cmdtest.Git(t, repoPath, "worktree", "add", worktreePath, "open-race")
+	generation, err := cmdtest.OpenWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.InitConfig(t, t.TempDir())
 	home := os.Getenv("KWT_HOME")
 	expansion, err := kwt.CaptureExpansionContext()
 	require.NoError(t, err)
@@ -1076,7 +1068,7 @@ func TestDirectOpenCannotRaceGuardedRemoval(t *testing.T) {
 	go func() {
 		openDone <- openSelectedWorktree(
 			t.Context(),
-			&CommandContext{Config: &models.Config{}},
+			&cli.CommandContext{Config: &models.Config{}},
 			&discovery.GlobalWorktreeEntry{
 				Path: worktreePath, Branch: "open-race", Generation: generation,
 				RepositoryInfo: &url.RepositoryInfo{FullPath: repoPath},
@@ -1103,8 +1095,8 @@ func TestDirectOpenCannotRaceGuardedRemoval(t *testing.T) {
 }
 
 func TestExpectedOpenRejectsReplacementBeforeSessionEnsure(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
 	configPath := filepath.Join(os.Getenv("KWT_HOME"), "config.toml")
 	file, err := os.OpenFile(configPath, os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(t, err)
@@ -1186,7 +1178,7 @@ func TestExpectedOpenRejectsReplacementBeforeSessionEnsure(t *testing.T) {
 
 	err = openSelectedWorktree(
 		t.Context(),
-		&CommandContext{Config: &models.Config{}},
+		&cli.CommandContext{Config: &models.Config{}},
 		entry,
 		nil,
 		true,
@@ -1202,10 +1194,10 @@ func TestExpectedOpenRejectsReplacementBeforeSessionEnsure(t *testing.T) {
 }
 
 func TestExpectedOpenRejectsStaleDiscoveryAfterWorktreeReplacement(t *testing.T) {
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "guarded-worktree")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "feature/original", worktreePath)
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "feature/original", worktreePath)
+	cmdtest.InitConfig(t, t.TempDir())
 	configPath := filepath.Join(os.Getenv("KWT_HOME"), "config.toml")
 	file, err := os.OpenFile(configPath, os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(t, err)
@@ -1225,7 +1217,7 @@ func TestExpectedOpenRejectsStaleDiscoveryAfterWorktreeReplacement(t *testing.T)
 	entry := &discovery.GlobalWorktreeEntry{
 		Path:       worktreePath,
 		Branch:     "feature/original",
-		Generation: tuiTestWorktreeGeneration(t, repoPath, worktreePath),
+		Generation: cmdtest.WorktreeGeneration(t, repoPath, worktreePath),
 		RepositoryInfo: &url.RepositoryInfo{
 			FullPath: "github.com/acme/widget",
 		},
@@ -1262,14 +1254,14 @@ func TestExpectedOpenRejectsStaleDiscoveryAfterWorktreeReplacement(t *testing.T)
 	openExpectedGeneration = entry.Generation
 	openExpectedSession = expectedSession
 
-	runTUITestGit(t, repoPath, "worktree", "remove", "--force", worktreePath)
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "feature/replacement", worktreePath)
-	replacementGeneration := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "remove", "--force", worktreePath)
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "feature/replacement", worktreePath)
+	replacementGeneration := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	require.NotEqual(t, entry.Generation, replacementGeneration)
 
 	err = openSelectedWorktree(
 		t.Context(),
-		&CommandContext{Config: &models.Config{}},
+		&cli.CommandContext{Config: &models.Config{}},
 		entry,
 		nil,
 		true,
@@ -1281,11 +1273,11 @@ func TestExpectedOpenRejectsStaleDiscoveryAfterWorktreeReplacement(t *testing.T)
 }
 
 func TestOpenSelectedWorktreeRecordsExplicitReview(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	repoPath := newTUITestRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "feature-review")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "feature/review", worktreePath)
-	generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "feature/review", worktreePath)
+	generation, err := cmdtest.OpenWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	runner := &recordingOpenWorkspaceRunner{}
 	oldRunner, oldLayout, oldSelect := newOpenWorkspaceRunner, openLayout, openSelectLayout
@@ -1293,13 +1285,13 @@ func TestOpenSelectedWorktreeRecordsExplicitReview(t *testing.T) {
 	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout, openSelectLayout = tmux.BlankLayoutName, false
 	selected := &discovery.GlobalWorktreeEntry{Path: worktreePath, Branch: "feature/review", Generation: generation, RepositoryInfo: &url.RepositoryInfo{FullPath: "github.com/acme/widget"}}
-	err = openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, selected, nil, true, false)
+	err = openSelectedWorktree(t.Context(), &cli.CommandContext{Config: &models.Config{}}, selected, nil, true, false)
 	require.NoError(t, err)
 	reg, err := registry.New()
 	require.NoError(t, err)
 	_, ok := reg.Get(worktreePath)
 	require.True(t, ok, "explicit session start records review")
-	err = openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, selected, nil, false, false)
+	err = openSelectedWorktree(t.Context(), &cli.CommandContext{Config: &models.Config{}}, selected, nil, false, false)
 	require.NoError(t, err)
 	reg, err = registry.New()
 	require.NoError(t, err)
@@ -1310,7 +1302,7 @@ func TestOpenSelectedWorktreeRecordsExplicitReview(t *testing.T) {
 	require.Nil(t, entry.ExpiresAt)
 	entry.Hash = "preserved-metadata"
 	require.NoError(t, reg.Register(entry))
-	err = openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, selected, nil, false, false)
+	err = openSelectedWorktree(t.Context(), &cli.CommandContext{Config: &models.Config{}}, selected, nil, false, false)
 	require.NoError(t, err)
 	reg, err = registry.New()
 	require.NoError(t, err)
@@ -1320,12 +1312,12 @@ func TestOpenSelectedWorktreeRecordsExplicitReview(t *testing.T) {
 }
 
 func TestOpenSelectedWorktreeAcknowledgesPersistedRemoteSource(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	repoPath := newTUITestRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "feature-remote")
-	runTUITestGit(t, repoPath, "branch", "feature/remote")
-	runTUITestGit(t, repoPath, "worktree", "add", worktreePath, "feature/remote")
-	generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	cmdtest.Git(t, repoPath, "branch", "feature/remote")
+	cmdtest.Git(t, repoPath, "worktree", "add", worktreePath, "feature/remote")
+	generation, err := cmdtest.OpenWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	reg, err := registry.New()
 	require.NoError(t, err)
@@ -1351,7 +1343,7 @@ func TestOpenSelectedWorktreeAcknowledgesPersistedRemoteSource(t *testing.T) {
 
 	err = openSelectedWorktree(
 		t.Context(),
-		&CommandContext{Config: &models.Config{}},
+		&cli.CommandContext{Config: &models.Config{}},
 		&discovery.GlobalWorktreeEntry{
 			Path:       worktreePath,
 			Branch:     "feature/remote",
@@ -1382,7 +1374,7 @@ func TestOpenSelectedWorktreeStartSessionDoesNotPromptForTargetTrust(t *testing.
 		[]byte("[layouts]\ndefault = \"focus\"\n"),
 		0o644,
 	))
-	generation, err := openSharedWorktrees(t, git.New(repo)).EnsureIdentity(t.Context(), repo, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	generation, err := cmdtest.OpenWorktrees(t, git.New(repo)).EnsureIdentity(t.Context(), repo, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 
 	runner := &recordingOpenWorkspaceRunner{}
@@ -1404,7 +1396,7 @@ func TestOpenSelectedWorktreeStartSessionDoesNotPromptForTargetTrust(t *testing.
 	os.Stderr = stderr
 	err = openSelectedWorktree(
 		t.Context(),
-		&CommandContext{Config: &models.Config{}},
+		&cli.CommandContext{Config: &models.Config{}},
 		&discovery.GlobalWorktreeEntry{
 			Path:       repo,
 			Branch:     "feature",
@@ -1447,7 +1439,7 @@ func TestOpenSelectedWorktreeGuardedOpenDoesNotPromptForTargetTrust(t *testing.T
 		[]byte("[layouts]\ndefault = \"focus\"\n"),
 		0o644,
 	))
-	generation, err := openSharedWorktrees(t, git.New(repo)).EnsureIdentity(
+	generation, err := cmdtest.OpenWorktrees(t, git.New(repo)).EnsureIdentity(
 		t.Context(),
 		repo,
 		shared.IdentityPolicy{FileName: "kwt-generation", Generate: true},
@@ -1506,7 +1498,7 @@ func TestOpenSelectedWorktreeGuardedOpenDoesNotPromptForTargetTrust(t *testing.T
 	os.Stderr = stderr
 	err = openSelectedWorktree(
 		t.Context(),
-		&CommandContext{Config: &models.Config{
+		&cli.CommandContext{Config: &models.Config{
 			Layouts: models.LayoutsConfig{Presets: []models.Layout{{
 				Name: "focus", Panes: []string{""},
 			}}},
@@ -1586,7 +1578,7 @@ func TestOpenSelectedDirectoryWorkspaceGuardedOpenDoesNotPromptForTargetTrust(t 
 	os.Stderr = stderr
 	err = openSelectedDirectoryWorkspace(
 		t.Context(),
-		&CommandContext{Config: &models.Config{
+		&cli.CommandContext{Config: &models.Config{
 			Layouts: models.LayoutsConfig{Presets: []models.Layout{{
 				Name: "focus", Panes: []string{""},
 			}}},
@@ -1635,10 +1627,10 @@ type guardedBranchChangeOpen struct {
 // name derived from the original branch, which inventory reports.
 func setupGuardedBranchChangeOpen(t *testing.T) guardedBranchChangeOpen {
 	t.Helper()
-	repoPath := newTUITestRepo(t)
+	repoPath := cmdtest.NewRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "guarded-worktree")
-	runTUITestGit(t, repoPath, "worktree", "add", "-b", "feat-58", worktreePath)
-	initCommandTestConfig(t, t.TempDir())
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "feat-58", worktreePath)
+	cmdtest.InitConfig(t, t.TempDir())
 	configPath := filepath.Join(os.Getenv("KWT_HOME"), "config.toml")
 	file, err := os.OpenFile(configPath, os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(t, err)
@@ -1658,13 +1650,13 @@ func setupGuardedBranchChangeOpen(t *testing.T) guardedBranchChangeOpen {
 	info, ok := url.CanonicalRepositoryInfo("github.com/acme/widget")
 	require.True(t, ok)
 	retainedSession := tmux.WorkspaceSessionName(info, "feat-58", worktreePath)
-	runTUITestGit(t, worktreePath, "switch", "-c", "main-follow-up")
+	cmdtest.Git(t, worktreePath, "switch", "-c", "main-follow-up")
 	require.NotEqual(
 		t,
 		retainedSession,
 		tmux.WorkspaceSessionName(info, "main-follow-up", worktreePath),
 	)
-	generation := tuiTestWorktreeGeneration(t, repoPath, worktreePath)
+	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
 	reg, err := registry.New()
 	require.NoError(t, err)
 	require.NoError(t, reg.Register(&registry.WorktreeEntry{
@@ -1726,7 +1718,7 @@ func (g guardedBranchChangeOpen) open(t *testing.T, startSession bool) error {
 	require.NotNil(t, entry)
 	return openSelectedWorktree(
 		t.Context(),
-		&CommandContext{Config: &models.Config{}},
+		&cli.CommandContext{Config: &models.Config{}},
 		entry,
 		nil,
 		startSession,
@@ -1797,11 +1789,11 @@ func TestExpectedOpenRejectsStaleGenerationAfterBranchChange(t *testing.T) {
 }
 
 func TestOpenStartSessionRecordsReviewAndReportsFailure(t *testing.T) {
-	primary, checkout := newChangesSubprocessWorktrees(t)
-	home := newChangesSubprocessHome(t, primary)
+	primary, checkout := cmdtest.NewWidgetWorktrees(t)
+	home := cmdtest.NewWidgetHome(t, primary)
 	t.Setenv("KWT_HOME", home)
-	runTUITestGit(t, primary, "remote", "add", "origin", "https://github.com/acme/widget.git")
-	generation := ensureTestGeneration(t, primary, checkout)
+	cmdtest.Git(t, primary, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	generation := cmdtest.EnsureGeneration(t, primary, checkout)
 	runner := &recordingOpenWorkspaceRunner{}
 	previousRunner, previousLayout := newOpenWorkspaceRunner, openLayout
 	t.Cleanup(func() { newOpenWorkspaceRunner, openLayout = previousRunner, previousLayout })
@@ -1810,24 +1802,24 @@ func TestOpenStartSessionRecordsReviewAndReportsFailure(t *testing.T) {
 	entry := &discovery.GlobalWorktreeEntry{Path: checkout, Branch: "feature", Generation: generation, RepositoryInfo: &url.RepositoryInfo{FullPath: "github.com/acme/widget"}}
 	registryPath := filepath.Join(home, "registry.json")
 	require.NoError(t, os.Mkdir(registryPath, 0700))
-	err := openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, entry, nil, true, false)
+	err := openSelectedWorktree(t.Context(), &cli.CommandContext{Config: &models.Config{}}, entry, nil, true, false)
 	require.ErrorContains(t, err, "workspace opened, but review could not be recorded")
 	require.True(t, runner.ensured)
 	require.NoError(t, os.Remove(registryPath))
-	require.NoError(t, openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, entry, nil, true, false))
+	require.NoError(t, openSelectedWorktree(t.Context(), &cli.CommandContext{Config: &models.Config{}}, entry, nil, true, false))
 	snapshot, err := config.LoadGlobalSnapshot()
 	require.NoError(t, err)
 	_, err = resolveExecOnTarget(t.Context(), snapshot, "widget", "feature")
 	require.NoError(t, err)
-	completions, _ := getGlobalWorktreeCompletions(nil, nil, "")
+	completions, _ := cli.GlobalWorktreeCompletions(nil, nil, "")
 	require.Contains(t, completions, "github.com/acme/widget:feature\tPath: "+checkout)
 }
 
 func TestFailedOpenDoesNotAuthorizeRemoteExec(t *testing.T) {
-	primary, checkout := newChangesSubprocessWorktrees(t)
-	home := newChangesSubprocessHome(t, primary)
+	primary, checkout := cmdtest.NewWidgetWorktrees(t)
+	home := cmdtest.NewWidgetHome(t, primary)
 	t.Setenv("KWT_HOME", home)
-	generation := ensureTestGeneration(t, primary, checkout)
+	generation := cmdtest.EnsureGeneration(t, primary, checkout)
 	reg, err := registry.New()
 	require.NoError(t, err)
 	require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: checkout, Branch: "feature", Generation: generation, UnreviewedRemoteSource: true}))
@@ -1835,7 +1827,7 @@ func TestFailedOpenDoesNotAuthorizeRemoteExec(t *testing.T) {
 	t.Cleanup(func() { openLayout = oldLayout })
 	openLayout = "no-such-layout"
 	entry := &discovery.GlobalWorktreeEntry{Path: checkout, Branch: "feature", Generation: generation, RepositoryInfo: &url.RepositoryInfo{FullPath: "github.com/acme/widget"}}
-	require.Error(t, openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, entry, nil, true, false))
+	require.Error(t, openSelectedWorktree(t.Context(), &cli.CommandContext{Config: &models.Config{}}, entry, nil, true, false))
 	snapshot, err := config.LoadGlobalSnapshot()
 	require.NoError(t, err)
 	_, err = resolveExecOnTarget(t.Context(), snapshot, "widget", "feature")
@@ -1843,10 +1835,10 @@ func TestFailedOpenDoesNotAuthorizeRemoteExec(t *testing.T) {
 }
 
 func TestOpenLegacyRegistryEntryStillAttaches(t *testing.T) {
-	primary, checkout := newChangesSubprocessWorktrees(t)
-	home := newChangesSubprocessHome(t, primary)
+	primary, checkout := cmdtest.NewWidgetWorktrees(t)
+	home := cmdtest.NewWidgetHome(t, primary)
 	t.Setenv("KWT_HOME", home)
-	generation := ensureTestGeneration(t, primary, checkout)
+	generation := cmdtest.EnsureGeneration(t, primary, checkout)
 	reg, err := registry.New()
 	require.NoError(t, err)
 	require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: checkout, Branch: "feature", UnreviewedRemoteSource: true}))
@@ -1856,7 +1848,7 @@ func TestOpenLegacyRegistryEntryStillAttaches(t *testing.T) {
 	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout = tmux.BlankLayoutName
 	entry := &discovery.GlobalWorktreeEntry{Path: checkout, Branch: "feature", Generation: generation, RepositoryInfo: &url.RepositoryInfo{FullPath: "github.com/acme/widget"}}
-	require.NoError(t, openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, entry, nil, false, false))
+	require.NoError(t, openSelectedWorktree(t.Context(), &cli.CommandContext{Config: &models.Config{}}, entry, nil, false, false))
 	require.True(t, runner.ensured)
 	require.True(t, runner.attached)
 	snapshot, err := config.LoadGlobalSnapshot()
@@ -1869,10 +1861,10 @@ func TestOpenLegacyRegistryEntryStillAttaches(t *testing.T) {
 }
 
 func TestOpenReviewPreservesFutureRegistryFields(t *testing.T) {
-	primary, checkout := newChangesSubprocessWorktrees(t)
-	home := newChangesSubprocessHome(t, primary)
+	primary, checkout := cmdtest.NewWidgetWorktrees(t)
+	home := cmdtest.NewWidgetHome(t, primary)
 	t.Setenv("KWT_HOME", home)
-	generation := ensureTestGeneration(t, primary, checkout)
+	generation := cmdtest.EnsureGeneration(t, primary, checkout)
 	records := []map[string]any{
 		{"path": checkout, "branch": "feature", "generation": generation, "unreviewed_remote_source": true, "future_field": map[string]any{"x": 1}},
 		{"path": filepath.Join(t.TempDir(), "other"), "future_field": []string{"retain"}},
@@ -1887,7 +1879,7 @@ func TestOpenReviewPreservesFutureRegistryFields(t *testing.T) {
 	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
 	openLayout = tmux.BlankLayoutName
 	entry := &discovery.GlobalWorktreeEntry{Path: checkout, Branch: "feature", Generation: generation, RepositoryInfo: &url.RepositoryInfo{FullPath: "github.com/acme/widget"}}
-	require.NoError(t, openSelectedWorktree(t.Context(), &CommandContext{Config: &models.Config{}}, entry, nil, false, false))
+	require.NoError(t, openSelectedWorktree(t.Context(), &cli.CommandContext{Config: &models.Config{}}, entry, nil, false, false))
 	require.True(t, runner.attached)
 	data, err := os.ReadFile(filename)
 	require.NoError(t, err)

@@ -1,4 +1,4 @@
-package cmd
+package daemonctl
 
 import (
 	"bytes"
@@ -9,7 +9,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/service"
@@ -29,14 +31,14 @@ func TestAcquireSSHLeaseDoesNotRetryDrainAfterExposingOperation(t *testing.T) {
 		service.OperationEventPrompt,
 	} {
 		t.Run(string(kind), func(t *testing.T) {
-			oldFactory := newDaemonController
-			oldAcquire := acquireSSHFromDaemon
+			oldFactory := NewController
+			oldAcquire := AcquireSSH
 			t.Cleanup(func() {
-				newDaemonController = oldFactory
-				acquireSSHFromDaemon = oldAcquire
+				NewController = oldFactory
+				AcquireSSH = oldAcquire
 			})
-			newDaemonController = func() (daemonController, error) {
-				return &fakeDaemonController{observation: kwtdaemon.Observation{
+			NewController = func() (Controller, error) {
+				return &cmdtest.FakeController{Observation: kwtdaemon.Observation{
 					State:  kwtdaemon.RuntimeReady,
 					Client: &kwtdaemon.Client{},
 					Status: kwtdaemon.Status{Capabilities: []string{
@@ -46,7 +48,7 @@ func TestAcquireSSHLeaseDoesNotRetryDrainAfterExposingOperation(t *testing.T) {
 				}}, nil
 			}
 			attempts := 0
-			acquireSSHFromDaemon = func(
+			AcquireSSH = func(
 				ctx context.Context,
 				_ *kwtdaemon.Client,
 				_ kwt.SSHLeaseRequest,
@@ -75,7 +77,7 @@ func TestAcquireSSHLeaseDoesNotRetryDrainAfterExposingOperation(t *testing.T) {
 			}
 			events := 0
 			prompts := 0
-			_, _, err := acquireSSHLeaseViaDaemon(
+			_, _, err := AcquireSSHLease(
 				t.Context(),
 				kwt.SSHLeaseRequest{},
 				kwtdaemon.OperationCallbacks{
@@ -222,15 +224,15 @@ func TestTrustRequirementDecodesHTTPDetailTypes(t *testing.T) {
 }
 
 func TestConditionalRemovalRejectsVersionOneDaemonBeforeMutation(t *testing.T) {
-	oldFactory := newDaemonController
+	oldFactory := NewController
 	oldRemove := removeWorktreeWithDaemonClient
 	t.Cleanup(func() {
-		newDaemonController = oldFactory
+		NewController = oldFactory
 		removeWorktreeWithDaemonClient = oldRemove
 	})
 
-	newDaemonController = func() (daemonController, error) {
-		return &fakeDaemonController{observation: kwtdaemon.Observation{
+	NewController = func() (Controller, error) {
+		return &cmdtest.FakeController{Observation: kwtdaemon.Observation{
 			State: kwtdaemon.RuntimeReady,
 			Status: kwtdaemon.Status{
 				Capabilities: []string{kwtdaemon.CapabilityRemoval},
@@ -294,12 +296,12 @@ func TestInventoryRejectsVersionOneDaemonBeforeRequest(t *testing.T) {
 }
 
 func TestInventoryCapabilityMismatchReportsBuildOrder(t *testing.T) {
-	oldVersion, oldCommit, oldTime, oldRead := version, commit, revisionTime, readBuildInfo
+	oldVersion, oldCommit, oldTime, oldRead := cli.Version, cli.Commit, cli.RevisionTime, cli.ReadBuildInfo
 	t.Cleanup(func() {
-		version, commit, revisionTime, readBuildInfo = oldVersion, oldCommit, oldTime, oldRead
+		cli.Version, cli.Commit, cli.RevisionTime, cli.ReadBuildInfo = oldVersion, oldCommit, oldTime, oldRead
 	})
-	version, commit, revisionTime = "sha-client", "client-revision", "2026-08-01T12:00:00Z"
-	readBuildInfo = func() (*debug.BuildInfo, bool) { return nil, false }
+	cli.Version, cli.Commit, cli.RevisionTime = "sha-client", "client-revision", "2026-08-01T12:00:00Z"
+	cli.ReadBuildInfo = func() (*debug.BuildInfo, bool) { return nil, false }
 
 	for _, test := range []struct {
 		name         string
@@ -324,7 +326,7 @@ func TestInventoryCapabilityMismatchReportsBuildOrder(t *testing.T) {
 			message: "does not provide the worktree inventory contract required by this CLI",
 		},
 		{
-			name: "equal time", daemonTime: revisionTime,
+			name: "equal time", daemonTime: cli.RevisionTime,
 			code:    service.DaemonIncompatible,
 			message: "does not provide the worktree inventory contract required by this CLI",
 		},
@@ -352,8 +354,8 @@ func TestInventoryCapabilityMismatchReportsBuildOrder(t *testing.T) {
 			assert.Contains(t, err.Error(), test.message)
 			assert.False(t, service.AsError(err).Retryable)
 			if test.code == service.ClientOutdated {
-				assert.Contains(t, err.Error(), version)
-				assert.Contains(t, err.Error(), revisionTime)
+				assert.Contains(t, err.Error(), cli.Version)
+				assert.Contains(t, err.Error(), cli.RevisionTime)
 				assert.Contains(t, err.Error(), "sha-daemon")
 				assert.Contains(t, err.Error(), test.daemonTime)
 			}

@@ -11,11 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
@@ -24,7 +26,6 @@ import (
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
-	"strconv"
 )
 
 // Leave room for the SSH route and options on Windows command lines.
@@ -127,7 +128,7 @@ func runExecOn(cmd *cobra.Command, args *execArgs) error {
 func init() {
 	rootCmd.AddCommand(&cobra.Command{
 		Use: "_exec-on TOKEN", Hidden: true, DisableFlagParsing: true, Args: cobra.ExactArgs(1),
-		PersistentPreRunE: globalOnlyPreRun, RunE: withGracefulSignals(runExecOnPeer),
+		PersistentPreRunE: cli.GlobalOnlyPreRun, RunE: cli.WithGracefulSignals(runExecOnPeer),
 	})
 }
 
@@ -140,7 +141,7 @@ func runExecOnPeer(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx := commandContext(cmd)
+	ctx := cli.Context(cmd)
 	target, err := resolveExecOnTarget(ctx, snapshot, r.Project, r.Branch)
 	if err != nil {
 		return err

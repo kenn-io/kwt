@@ -10,7 +10,8 @@ import (
 	"slices"
 
 	"github.com/spf13/cobra"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/maintenance"
@@ -39,7 +40,7 @@ func newProjectsRecoverCommand() *cobra.Command {
 			"Use --to to choose its new checkout. Unmatched and ambiguous projects remain registered. " +
 			"JSON callers must supply the observed repository identity and registration fingerprint.",
 		Args: projectsExactArgs(1),
-		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+		RunE: cli.WithGracefulSignals(func(cmd *cobra.Command, args []string) error {
 			result, err := recoverProject(cmd.Context(), args[0], destination, repository, fingerprint, jsonOutput)
 			if err != nil {
 				return writeProjectServiceError(cmd, service.AsError(err), jsonOutput)

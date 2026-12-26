@@ -8,14 +8,15 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/pkg/models"
 )
 
 func TestBranchesJSONListsAvailableCandidates(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
 	t.Chdir(repoPath)
-	runTUITestGit(t, repoPath, "branch", "feature/ready")
+	cmdtest.Git(t, repoPath, "branch", "feature/ready")
 
 	oldJSON := branchesJSON
 	t.Cleanup(func() { branchesJSON = oldJSON })

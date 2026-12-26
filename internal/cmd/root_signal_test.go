@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 )
 
@@ -138,7 +139,7 @@ func TestExecuteRestoresDefaultSignalHandlingAfterCancel(t *testing.T) {
 		canceledPath := os.Getenv("KWT_TEST_SIGNAL_CANCELED")
 		waitCmd := &cobra.Command{
 			Use: "wait-for-second-test-signal",
-			RunE: withGracefulSignals(func(cmd *cobra.Command, _ []string) error {
+			RunE: cli.WithGracefulSignals(func(cmd *cobra.Command, _ []string) error {
 				if err := os.WriteFile(readyPath, []byte("ready"), 0o600); err != nil {
 					return err
 				}

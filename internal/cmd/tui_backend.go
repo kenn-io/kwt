@@ -19,7 +19,9 @@ import (
 	"time"
 
 	managed "go.kenn.io/kit/git/managed"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/daemonctl"
+	"go.kenn.io/kwt/internal/cmd/hub"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
@@ -167,7 +169,7 @@ func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBacken
 		registerWorkspace:     config.RegisterWorkspace,
 		unregisterWorkspace:   config.UnregisterWorkspace,
 		readFleetState:        readTUIFleetState,
-		removeWorktree:        removeDaemonWorktree,
+		removeWorktree:        daemonctl.RemoveWorktree,
 		resolveRemovalRoot:    repositoryRootForRowWithConfig,
 		runProjectOperation:   runTUIProjectOperation,
 		now:                   time.Now,
@@ -705,7 +707,7 @@ func (b *tuiBackend) mergeFleetRows(ctx context.Context, rows []dashboard.Row) (
 	state, err := b.readFleetState(ctx, b.cfg)
 	currentHost := ""
 	if err == nil {
-		currentHost, err = currentFleetHostID(b.cfg)
+		currentHost, err = hub.CurrentHostID(b.cfg)
 	}
 	for i := range rows {
 		rows[i].HubUnavailable = err != nil
@@ -1321,7 +1323,7 @@ func readTUIFleetState(ctx context.Context, cfg *models.Config) (fleet.FleetStat
 	// Create the client first: when the hub is unusable (bad URL, missing
 	// token) this returns immediately instead of paying for a manifest build
 	// whose publish would fail anyway.
-	client, err := newFleetClientFromConfig(cfg)
+	client, err := hub.NewClient(cfg)
 	if err != nil {
 		return fleet.FleetState{}, err
 	}
@@ -1744,7 +1746,7 @@ func publishTUIFleetBestEffort(ctx context.Context, cfg *models.Config) {
 		return
 	}
 	var publishWarning bytes.Buffer
-	_ = publishFleetBestEffort(ctx, cfg, newFleetManifestBuilder(), &publishWarning)
+	_ = hub.PublishBestEffort(ctx, cfg, hub.NewManifestBuilder(), &publishWarning)
 }
 
 func (b *tuiBackend) projectForFleetInfo(info *dashboard.FleetInfo) (models.Project, bool) {
@@ -1883,7 +1885,7 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 			removalErr.Error(), "contains modified or untracked files",
 		) || strings.Contains(removalErr.Error(), "has local changes") ||
 			removalRefusalReason(removalErr) == string(shared.ReasonDirty)
-		refreshRequired := sessionClosed || daemonMutationRequiresRefresh(removalErr) ||
+		refreshRequired := sessionClosed || daemonctl.MutationRequiresRefresh(removalErr) ||
 			service.IsCode(removalErr, service.Conflict) || dirtyConflict
 		if refreshRequired {
 			publishTUIFleetBestEffort(ctx, operation.config)

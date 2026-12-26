@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 )
 
@@ -35,13 +36,13 @@ The path is printed to stdout, making it suitable for shell command substitution
   
   # Get global worktree path
   kwt get -g project:feature`,
-	Args: maximumOneSelector,
+	Args: cli.MaximumOneSelector,
 	RunE: runGet,
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		if len(args) > 0 {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
-		return getWorktreeCompletions(cmd, args, toComplete)
+		return cli.WorktreeCompletions(cmd, args, toComplete)
 	},
 }
 
@@ -62,7 +63,7 @@ func runGet(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
 		pattern = args[0]
 	}
-	selected, err := selectExecWorktree(commandContext(cmd), cfg, pattern, getGlobal)
+	selected, err := cli.SelectWorktree(cli.Context(cmd), cfg, pattern, getGlobal)
 	if err != nil {
 		return err
 	}
