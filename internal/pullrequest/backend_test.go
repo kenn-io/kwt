@@ -455,7 +455,7 @@ func TestSafeGitEnvironmentRemovesKWTSecrets(t *testing.T) {
 	assert.Equal(t, []string{"PATH=/bin", "VISIBLE=yes"}, got)
 }
 
-func TestGitBackendListWorkspacesOmitsMissingRegistrations(t *testing.T) {
+func TestGitBackendListWorkspacesMarksMissingRegistrations(t *testing.T) {
 	repo, backend := newBackendRepo(t)
 	path := filepath.Join(t.TempDir(), "missing")
 	runGit(t, repo, "worktree", "add", "-b", "missing-worktree", path)
@@ -464,9 +464,11 @@ func TestGitBackendListWorkspacesOmitsMissingRegistrations(t *testing.T) {
 	workspaces, err := backend.ListWorkspaces(t.Context())
 
 	require.NoError(t, err)
+	states := make(map[string]string)
 	for _, candidate := range workspaces {
-		assert.NotEqual(t, path, candidate.Path)
+		states[filepath.Base(candidate.Path)] = candidate.State
 	}
+	assert.Equal(t, workspaceMissing, states["missing"])
 }
 
 func TestMapSharedChangeRequestErrorPreservesUnknownErrors(t *testing.T) {

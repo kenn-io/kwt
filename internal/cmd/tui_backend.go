@@ -71,7 +71,7 @@ type tuiBackend struct {
 	removeWorktree            func(context.Context, kwt.RemovalRequest) (kwt.RemovalResult, error)
 	resolveRemovalRoot        func(context.Context, dashboard.Row, *models.Config) (string, error)
 	runProjectOperation       func(context.Context, string, bool, []string, func() error) error
-	stderr                    io.Writer
+	notices                   *dashboardNotices
 }
 
 type tuiRemovalEndpoint struct {
@@ -127,7 +127,8 @@ func newTUIBackend(cfg *models.Config) *tuiBackend {
 
 func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBackend {
 	protectedNames := credentials.ProtectedNames(cfg)
-	sessions := newConfiguredWorkspaceSessions(cfg, protectedNames, os.Stderr)
+	notices := &dashboardNotices{}
+	sessions := newConfiguredWorkspaceSessions(cfg, protectedNames, notices)
 	backend := &tuiBackend{
 		cfg:               cfg,
 		workspaceSessions: sessions,
@@ -144,7 +145,7 @@ func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBacken
 		collectStatuses:          collectTUIStatuses,
 		resolveSessions: bestEffortDashboardSessionResolver(
 			sessions.ResolveAllBestEffort,
-			tmuxDiagnosticReporter(os.Stderr),
+			tmuxDiagnosticReporter(notices),
 		),
 		liveEndpoints:         sessions.LiveEndpoints,
 		resolveLive:           sessions.ResolveLive,
@@ -160,6 +161,7 @@ func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBacken
 		resolveRemovalRoot:    repositoryRootForRowWithConfig,
 		runProjectOperation:   runTUIProjectOperation,
 		now:                   time.Now,
+		notices:               notices,
 	}
 	backend.cleanupEndpoint = sessions.KillMatching
 	backend.killProtectedEndpoint = backend.killProtectedTUIEndpoint
@@ -181,7 +183,6 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 	b.mu.Lock()
 	queryInventory := b.queryInventory
 	launchDir := b.launchDir
-	stderr := b.stderr
 	b.mu.Unlock()
 	if queryInventory == nil {
 		rows, warnings, err := b.list(ctx, request.CollectStatuses)
@@ -213,7 +214,7 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 		return dashboard.InventoryResult{}, fmt.Errorf("unknown inventory scope %d", request.Scope)
 	}
 
-	result, err := queryInventory(ctx, query, interactive, stderr)
+	result, err := queryInventory(ctx, query, interactive, b.notices)
 	if err != nil {
 		return dashboard.InventoryResult{}, err
 	}
@@ -286,7 +287,7 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 	}
 	return dashboard.InventoryResult{
 		Rows:       rows,
-		Warnings:   warnings,
+		Warnings:   append(b.notices.take(), warnings...),
 		ObservedAt: result.ObservedAt,
 		Current:    result.Freshness == kwt.Fresh,
 	}, nil
@@ -425,7 +426,7 @@ func (b *tuiBackend) listDaemon(ctx context.Context, includeStatuses bool) ([]da
 			IncludeProtectedSockets: true,
 		},
 		config.StdinInteractive(),
-		b.stderr,
+		b.notices,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -521,11 +522,7 @@ func (b *tuiBackend) applyInventoryConfigLocked(effective *models.Config) error 
 }
 
 func (b *tuiBackend) reportTmuxDiagnostic(err error) {
-	writer := b.stderr
-	if writer == nil {
-		writer = os.Stderr
-	}
-	tmuxDiagnosticReporter(writer)(err)
+	tmuxDiagnosticReporter(b.notices)(err)
 }
 
 // inventoryCoreSocket is the Core route the inventory observed, so dashboard
@@ -693,12 +690,15 @@ func (b *tuiBackend) mergeFleetRows(ctx context.Context, rows []dashboard.Row) (
 		return rows, nil
 	}
 	state, err := b.readFleetState(ctx, b.cfg)
-	if err != nil {
-		return rows, nil
+	currentHost := ""
+	if err == nil {
+		currentHost, err = currentFleetHostID(b.cfg)
 	}
-	currentHost, err := currentFleetHostID(b.cfg)
+	for i := range rows {
+		rows[i].HubUnavailable = err != nil
+	}
 	if err != nil {
-		return rows, nil
+		return rows, []string{fmt.Sprintf("sync hub unavailable: %v", err)}
 	}
 	warnings := make([]string, 0, len(state.Warnings))
 	for _, warning := range state.Warnings {
@@ -889,9 +889,10 @@ func workspaceRows(workspaces []models.Workspace, sessions []workspaceRuntime.Se
 // registerLaunchWorkspace records a non-git launch directory as a workspace,
 // best-effort, mirroring launch-repo project registration. The home directory
 // is never auto-registered: running kwt from ~ is common and would create a
-// junk entry. Registration is attempted at most once per backend lifetime, so
-// a later refresh never re-registers a workspace the user just unregistered
-// in the TUI, and the global config is not rewritten on every List call.
+// junk entry. Registration succeeds at most once per backend lifetime, so a
+// later refresh never re-registers a workspace the user just unregistered in
+// the TUI, and the global config is not rewritten on every List call. A failure
+// is tried and reported again, so its warning lasts as long as the problem.
 func (b *tuiBackend) registerLaunchWorkspace(launchEntries []*discovery.GlobalWorktreeEntry) {
 	if b.launchWorkspaceRegistered {
 		return
@@ -912,6 +913,8 @@ func (b *tuiBackend) registerLaunchWorkspace(launchEntries []*discovery.GlobalWo
 	}
 	stored, err := b.registerWorkspace(models.Workspace{Path: b.launchDir})
 	if err != nil {
+		b.launchWorkspaceRegistered = false
+		_, _ = fmt.Fprintf(b.notices, "could not add this folder with kwt workspace add: %v\n", err)
 		return
 	}
 	b.cfg.Workspaces = upsertWorkspace(b.cfg.Workspaces, stored)
@@ -1594,6 +1597,8 @@ func (b *tuiBackend) materializeWorktree(
 	opts := worktree.CreateOptions{Branch: row.Fleet.Branch, RequireGeneration: true, SkipSetup: true}
 	if !branchExisted {
 		opts.Source, err = resolveFetchedRemoteSource(repo, row.Fleet.Branch)
+	} else if err := fastForwardToHubHead(ctx, repo, project.Path, credentials.ProtectedNames(cfg), row.Fleet); err != nil {
+		return "", err
 	}
 	var created shared.CreateResult
 	if err == nil {
@@ -1611,6 +1616,39 @@ func (b *tuiBackend) materializeWorktree(
 		return "", rollbackMaterialization(ctx, created, err)
 	}
 	return created.Path, nil
+}
+
+// fastForwardToHubHead moves an old local branch to the head that the hub
+// reported. It never moves a branch that has commits of its own, and says what
+// to do when the branch cannot reach that head.
+func fastForwardToHubHead(ctx context.Context, repo *git.Git, path string, protectedNames []string, info *dashboard.FleetInfo) error {
+	want := strings.TrimSpace(info.RemoteHead)
+	if want == "" {
+		return nil
+	}
+	if _, err := repo.RunWithContext(ctx, "cat-file", "-e", want+"^{commit}"); err != nil {
+		return fmt.Errorf(
+			"could not sync %s: commit %s from %s is not in this repository; push it there, run git fetch in %s, and sync again",
+			info.Branch, shortCommit(want), info.MaterializeHost, path,
+		)
+	}
+	repository, err := repo.WorktreeRepository(ctx, protectedNames)
+	if err != nil {
+		return fmt.Errorf("could not sync %s: %w", info.Branch, err)
+	}
+	if err := repository.WithLock(ctx, func(scope *shared.Scope) error {
+		return scope.SyncBase(ctx, shared.BaseSyncRequest{Branch: info.Branch, SourceRef: want})
+	}); err != nil {
+		return fmt.Errorf("could not sync %s: %w", info.Branch, err)
+	}
+	// Creation explains a branch that did not move because it is checked out.
+	if _, err := repo.RunWithContext(ctx, "merge-base", "--is-ancestor", "refs/heads/"+info.Branch, want); err != nil {
+		return fmt.Errorf(
+			"could not sync %s: your local branch has commits that %s does not have; run kwt add %s in %s, then merge or rebase",
+			info.Branch, info.MaterializeHost, info.Branch, path,
+		)
+	}
+	return nil
 }
 
 func resolveFetchedRemoteSource(repo *git.Git, branch string) (string, error) {
@@ -2097,7 +2135,12 @@ func (b *tuiBackend) KillSession(row dashboard.Row) error {
 	inspect := func() (tmux.SessionInstance, error) {
 		return sessions.InspectTmuxSession(context.Background(), endpoint)
 	}
-	return killAndForgetSession(context.Background(), endpoint.SocketName, inspect, kill, b.reportTmuxDiagnostic)
+	var warning error
+	err = killAndForgetSession(context.Background(), endpoint.SocketName, inspect, kill, func(err error) { warning = err })
+	if err == nil && warning != nil {
+		return &tuiRemovalRefreshRequiredError{err: warning}
+	}
+	return err
 }
 
 func killEndpointRequest(row dashboard.Row) (workspaceRuntime.Request, error) {
@@ -2277,11 +2320,19 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 		}
 		var endpoint workspaceRuntime.Endpoint
 		existing, err := openWithoutDirectory(rowPaneRoot(row), func() (*workspaceRuntime.Endpoint, error) {
-			live, err := b.resolveLive(ctx, workspaceRuntime.Request{SessionName: sessionName, WorkspacePath: rowPaneRoot(row)})
-			if err != nil {
+			request := workspaceRuntime.Request{SessionName: sessionName, WorkspacePath: rowPaneRoot(row)}
+			live, err := b.liveEndpoints(ctx, request)
+			if err == nil && len(live) == 0 {
 				return nil, nil
 			}
-			return &live, nil
+			var endpoint workspaceRuntime.Endpoint
+			if err == nil {
+				endpoint, err = b.resolveLive(ctx, request)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("directory workspace folder %s is missing, and its session could not be read: %w", rowPaneRoot(row), err)
+			}
+			return &endpoint, nil
 		})
 		if err != nil {
 			return workspaceRuntime.Endpoint{}, err

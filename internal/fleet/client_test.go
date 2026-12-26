@@ -64,7 +64,7 @@ func TestLoadTokenRejectsEmptyAndMissingTokens(t *testing.T) {
 
 func TestClientUsesBearerTokenAndTimeout(t *testing.T) {
 	var gotAuth string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(provingHub(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -120,7 +120,7 @@ func TestClientAllowsHTTPSHubURL(t *testing.T) {
 	assert.Equal(t, "Bearer secret", req.Header.Get("Authorization"))
 }
 
-func TestClientRejectsPlaintextRedirectToUnverifiedHost(t *testing.T) {
+func TestClientDoesNotFollowARedirectToAnotherHost(t *testing.T) {
 	var mu sync.Mutex
 	destinationRequests := 0
 	destinationAuth := ""
@@ -168,7 +168,7 @@ func TestClientRejectsPlaintextRedirectToUnverifiedHost(t *testing.T) {
 
 	assert.Error(t, err)
 	if err != nil {
-		assert.Contains(t, err.Error(), "plaintext sync hub URL")
+		assert.Contains(t, err.Error(), "redirect")
 	}
 	mu.Lock()
 	assert.Zero(t, destinationRequests)
@@ -253,7 +253,7 @@ func TestClientStateReturnsStateETagAndNotModified(t *testing.T) {
 			ObservedAt: fixedStoreTime,
 		}},
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(provingHub(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method)
 		assert.Equal(t, "Bearer secret", r.Header.Get("Authorization"))
 		w.Header().Set("ETag", `"state-1"`)
@@ -283,7 +283,7 @@ func TestClientForgetSendsDeleteWithBearerToken(t *testing.T) {
 	var gotMethod string
 	var gotPath string
 	var gotAuth string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(provingHub(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
 		gotPath = r.URL.EscapedPath()
 		gotAuth = r.Header.Get("Authorization")

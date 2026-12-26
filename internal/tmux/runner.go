@@ -645,6 +645,25 @@ func (r *WorkspaceRunner) create(
 		})
 }
 
+// runSessionCreate runs a command batch that starts with new-session. It runs
+// the batch again when an exiting server closed the connection, because that
+// server never read it.
+func runSessionCreate(
+	ctx context.Context,
+	command interface {
+		RunCommandOutputContext(context.Context, ...string) (string, error)
+	},
+	args []string,
+) (string, error) {
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		output, err := command.RunCommandOutputContext(ctx, args...)
+		if attempt == attempts || !errors.Is(err, errServerExited) {
+			return output, err
+		}
+	}
+}
+
 // CreateFromSkeleton creates a worktree session the way create does — the
 // same bootstrap, lifetime hold, and first-pane login shell — but runs build
 // in place of a layout preset. Session restore uses it to rebuild a saved
@@ -698,7 +717,7 @@ func (r *WorkspaceRunner) createWith(
 	} else if !info.IsDir() {
 		return fmt.Errorf("workspace path %s is not a folder", worktreeDir)
 	}
-	firstPane, err := r.tmux.RunCommandOutputContext(ctx, createCmd...)
+	firstPane, err := runSessionCreate(ctx, r.tmux, createCmd)
 	if err != nil {
 		return r.removeOwnedSession(ctx, session, token, wrapTmuxErr(createCmd, err))
 	}

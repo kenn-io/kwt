@@ -37,7 +37,9 @@ kwt pr attach /path/from/import-result
 Direct `kwt open` and dashboard attachment refuse imported pull-request
 workspaces. The protected command rechecks the live worktree and its recorded
 project before it creates or repairs the isolated session: a protected tmux
-session, or with `workspace.backend = "herdr-core"` a Core terminal.
+session, or with `workspace.backend = "herdr-core"` a Core terminal. It also
+records your review, so `kwt exec --on` can then run commands in the workspace
+from another machine.
 
 ## Working with `gh stack`
 
@@ -63,7 +65,8 @@ PR identity:
 
 `kwt prune --merged` conservatively requires the worktree to be back on its
 recorded import branch before auto-pruning, so switching to another stack branch
-does not cause premature cleanup. Legacy provenance records created without a
+does not cause premature cleanup. Until then it reports `import_branch_mismatch`
+and names the recorded branch. Legacy provenance records created without a
 worktree generation still require the recorded branch to match; switch back to
 the recorded branch if `kwt pr attach` reports `workspace no longer matches its
 pull-request provenance` on an older import.
@@ -359,6 +362,10 @@ operations.
 
 ## Listing contract
 
+The list leaves out pull requests whose head repository is gone, such as a
+deleted fork, because they cannot be imported. When it does, kwt prints how many
+it left out on stderr.
+
 ```json
 {
   "pull_requests": [
@@ -591,10 +598,19 @@ updated under a cross-process file lock. Kwt holds that lock only to reserve the
 workspace before fetching and to record the result, so an import does not hold up
 kwt in other repositories. The project lifecycle fence covers the whole import,
 so concurrent imports converge on one workspace. A stale provenance record is not reported as imported when its Git
-worktree no longer exists. Existing imports require complete source provenance and matching project-clone,
-live worktree path, and worktree generation identities (or matching branch for
-legacy records without a generation) before `already_imported` is returned. Importing the same PR from another clone
-returns a conflict rather than replacing the original clone's provenance. KWT
+worktree no longer exists. Existing imports require complete source provenance, the same project clone, and a
+live worktree with the recorded generation (or, for legacy records without a generation, the recorded path and
+branch) before `already_imported` is returned.
+
+You can move an imported worktree with `git worktree move`, or move its repository and
+[recover it](../workflows/worktree-maintenance.md#diagnose-structural-problems). The next `kwt pr attach <new-path>` or
+`kwt pr import` recognizes the checkout by its generation and records the new paths. Until then `kwt list` shows it as
+an ordinary worktree, and `kwt open` still refuses it. A new worktree path means a new session, so exit the old session
+before you move the worktree: kwt no longer finds it afterwards.
+
+Importing the same PR from another clone returns a conflict while the recorded clone exists. When the recorded clone is
+missing, or Git still registers an imported worktree whose folder is missing, kwt creates a new import and keeps the old
+record. The old checkout therefore stays protected if a disconnected drive comes back. KWT
 does not push during this check or rewrite Git remotes and routing that the
 local user changed after import.
 

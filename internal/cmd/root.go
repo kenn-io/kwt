@@ -30,7 +30,8 @@ var (
 	mergeCwdLocal  = config.MergeCwdLocal
 	configInitErr  error
 	skipConfigInit bool
-	// quietConfigInit leaves out the warning about unknown settings.
+	// quietConfigInit leaves out the warning about unknown settings and skips
+	// the repository's .kwt.toml, which could ask for trust.
 	quietConfigInit bool
 
 	stdinIsTerminal = func() bool {
@@ -60,7 +61,7 @@ one terminal dashboard, JSON CLI, and local daemon.`,
 		if err := requireConfigInitialization(); err != nil {
 			return err
 		}
-		if cmd == cmd.Root() {
+		if cmd == cmd.Root() || quietConfigInit {
 			return nil
 		}
 		return mergeCwdLocal()

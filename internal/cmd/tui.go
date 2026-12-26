@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 
@@ -54,9 +53,11 @@ func runTUI(cmd *cobra.Command, args []string) error {
 
 	backend := newTUIBackend(cfg)
 	backend.queryInventory = queryCLIInventory
-	backend.stderr = os.Stderr
 	model := newTUIModel(cmd.Context(), backend)
+	config.Warnings = backend.notices
+	backend.notices.hold(true)
 	final, err := tea.NewProgram(model).Run()
+	backend.notices.hold(false)
 	if err != nil {
 		return err
 	}
@@ -89,7 +90,7 @@ func executeTUIHandoff(ctx context.Context, backend *tuiBackend, handoff dashboa
 		}
 		return backend.AttachOutsideTmux(ctx, handoff.Row, handoff.LayoutName)
 	case dashboard.HandoffShell:
-		return LaunchShell(ctx, rowPathForHandoff(handoff.Row))
+		return LaunchShell(ctx, rowPathForHandoff(handoff.Row), backend.protectedNames)
 	default:
 		return nil
 	}

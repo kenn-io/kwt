@@ -133,10 +133,12 @@ Run commands inside a worktree without attaching to tmux:
 kwt exec fix/flaky-status -- go test ./internal/status
 ```
 
-Check status across every project or list exact changed files in one checkout:
+Check the status of the current repository's worktrees, or of every worktree
+under `worktree.basedir`, or list exact changed files in one checkout:
 
 ```sh
 kwt status
+kwt status --global
 kwt changes "$(kwt get fix/flaky-status)"
 ```
 

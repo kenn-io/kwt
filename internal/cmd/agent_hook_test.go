@@ -312,7 +312,7 @@ func recordStopThroughHook(t *testing.T, kwtHome string, inPane bool) (string, s
 		require.NoError(t, err, string(output))
 		elapsed = time.Since(started)
 	}
-	assert.Less(t, elapsed, 2*time.Second, "hook must not wait on kwt configuration")
+	assert.Less(t, elapsed, 2*time.Second, "hook must not wait on kwt configuration") //nolint:kennlint // benchtest: the agent stops a hook after two seconds
 
 	option := func(name string) string {
 		value, err := tmux("show-options", "-p", "-q", "-v", "-t", fields[0], name).CombinedOutput()

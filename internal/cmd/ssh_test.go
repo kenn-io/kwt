@@ -826,6 +826,7 @@ func TestSSHLeaseHumanPromptEscapesTerminalControls(t *testing.T) {
 	) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
 		value, err := callbacks.Prompt(ctx, service.OperationPrompt{
 			ID: "prompt-1", Message: message, Sensitive: true,
+			Details: map[string]any{"display_target": "me@relay\x1b.example.test"},
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "secret", value)
@@ -839,7 +840,7 @@ func TestSSHLeaseHumanPromptEscapesTerminalControls(t *testing.T) {
 	err := runSSHLease(command, []string{"build.example.test"})
 	require.Error(t, err)
 	assert.Contains(t, stderr.String(),
-		`Password:\x1b]52;c;ignored\x07\x0d\x0aNext\x7f\x85 `)
+		`[me@relay\x1b.example.test] Password:\x1b]52;c;ignored\x07\x0d\x0aNext\x7f\x85 `)
 	assert.NotContains(t, stderr.String(), "\x1b")
 	assert.NotContains(t, stderr.String(), "\x07")
 	assert.NotContains(t, stderr.String(), "\r")

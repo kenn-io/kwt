@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
 )
 
 var cdGlobal bool
@@ -103,5 +104,5 @@ Or, to use the old behavior (launching a new shell), run:
 	}
 
 	// Default behavior: launch a new shell
-	return LaunchShell(commandContext(cmd), target.Path)
+	return LaunchShell(commandContext(cmd), target.Path, credentials.ProtectedNames(cfg))
 }

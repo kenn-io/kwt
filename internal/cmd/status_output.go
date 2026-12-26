@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"go.kenn.io/kwt/internal/table"
 	"go.kenn.io/kwt/internal/ui"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -35,6 +37,7 @@ func outputCSV(statuses []*models.WorktreeStatus) error {
 	t := table.New().Headers(
 		"branch", "status", "modified", "added", "deleted",
 		"ahead", "behind", "last_activity",
+		"untracked", "staged", "conflicts", "repository", "path",
 	)
 
 	for _, s := range statuses {
@@ -47,6 +50,11 @@ func outputCSV(statuses []*models.WorktreeStatus) error {
 			strconv.Itoa(s.GitStatus.Ahead),
 			strconv.Itoa(s.GitStatus.Behind),
 			s.LastActivity.Format(time.RFC3339),
+			strconv.Itoa(s.GitStatus.Untracked),
+			strconv.Itoa(s.GitStatus.Staged),
+			strconv.Itoa(s.GitStatus.Conflicts),
+			s.Repository,
+			s.Path,
 		)
 	}
 
@@ -54,18 +62,30 @@ func outputCSV(statuses []*models.WorktreeStatus) error {
 }
 
 // outputTable outputs worktree statuses in table format.
-func outputTable(statuses []*models.WorktreeStatus, printer *ui.Printer, verbose bool) error {
+func outputTable(statuses []*models.WorktreeStatus, printer *ui.Printer, tildeHome bool) error {
 	if len(statuses) == 0 {
 		fmt.Println("No worktrees found")
 		return nil
 	}
 
-	var t *table.Builder
-	if verbose {
-		t = table.New().Headers("BRANCH", "STATUS", "CHANGES", "AHEAD/BEHIND", "ACTIVITY")
-	} else {
-		t = table.New().Headers("BRANCH", "STATUS", "CHANGES", "ACTIVITY")
+	showAheadBehind := statusVerbose || slices.ContainsFunc(statuses, func(s *models.WorktreeStatus) bool {
+		return s.GitStatus.Ahead > 0 || s.GitStatus.Behind > 0
+	})
+	// A branch name does not identify a row across repositories, and a detached
+	// worktree, such as one in the middle of a rebase, has none.
+	showPath := statusGlobal || slices.ContainsFunc(statuses, func(s *models.WorktreeStatus) bool {
+		return s.Branch == "" || s.Branch == "HEAD"
+	})
+
+	headers := []string{"BRANCH", "STATUS", "CHANGES"}
+	if showAheadBehind {
+		headers = append(headers, "AHEAD/BEHIND")
 	}
+	headers = append(headers, "ACTIVITY")
+	if showPath {
+		headers = append(headers, "PATH")
+	}
+	t := table.New().Headers(headers...)
 
 	for _, s := range statuses {
 		// Apply marker for current worktree, with consistent spacing
@@ -76,19 +96,23 @@ func outputTable(statuses []*models.WorktreeStatus, printer *ui.Printer, verbose
 			branchWithMarker = "  " + s.Branch // Two spaces to match "● " width
 		}
 
-		status := formatStatusNoColor(s.Status)
-		changes := formatChanges(s.GitStatus)
-		activity := formatActivity(s.LastActivity)
-
-		if verbose {
+		row := []string{branchWithMarker, formatStatusNoColor(s.Status), formatChanges(s.GitStatus)}
+		if showAheadBehind {
 			aheadBehind := formatAheadBehind(s.GitStatus.Ahead, s.GitStatus.Behind)
 			if s.Status == models.WorktreeStatusUnknown {
 				aheadBehind = "unknown"
 			}
-			t.Row(branchWithMarker, status, changes, aheadBehind, activity)
-		} else {
-			t.Row(branchWithMarker, status, changes, activity)
+			row = append(row, aheadBehind)
 		}
+		row = append(row, formatActivity(s.LastActivity))
+		if showPath {
+			path := s.Path
+			if tildeHome {
+				path = utils.TildePath(path)
+			}
+			row = append(row, path)
+		}
+		t.Row(row...)
 	}
 
 	return t.Println()
@@ -97,7 +121,7 @@ func outputTable(statuses []*models.WorktreeStatus, printer *ui.Printer, verbose
 func formatStatusNoColor(status models.WorktreeState) string {
 	switch status {
 	case models.WorktreeStatusClean:
-		return "up to date"
+		return "clean"
 	case models.WorktreeStatusModified:
 		return "changed"
 	case models.WorktreeStatusStaged:

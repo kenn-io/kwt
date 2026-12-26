@@ -177,6 +177,11 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		if len(addTakes) != 0 && !addBranch {
 			return fmt.Errorf("--take requires -b")
 		}
+		if len(addTakes) != 0 {
+			if err := rejectUnreviewedTake(commandContext, ctx.Git); err != nil {
+				return err
+			}
+		}
 
 		var branch string
 		var path string
@@ -194,7 +199,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 
 			selectedBranch, err := ctx.GetFinder().SelectBranch(branches)
 			if err != nil {
-				return pickerError("branch", err, "Run 'kwt branches' and pass a branch name instead of -i.")
+				return pickerError("branch", err, "Pass a branch name from 'kwt branches' instead of -i. For a remote branch, also pass --from with the ref listed next to it.")
 			}
 
 			branch = selectedBranch.Name
@@ -326,6 +331,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			created, mutationErr := ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{
 				Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
 				RequireGeneration: addExpires != "" || launch,
+				Notice:            func(message string) { fmt.Fprintf(os.Stderr, "[kwt] %s\n", message) },
 			})
 			worktreePath, worktreeGeneration = created.Path, created.IdentityValue
 			if mutationErr != nil {
@@ -516,15 +522,8 @@ func prepareLaunch(ctx *CommandContext) (models.Layout, *url.RepositoryInfo, err
 		return models.Layout{}, nil, err
 	}
 
-	finder := ctx.GetFinder()
 	layout, err := tmux.ResolveLayout(ctx.Config.Layouts, addLayout, addSelectLayout, "",
-		func(ls []models.Layout) (models.Layout, error) {
-			sel, err := finder.SelectLayout(ls)
-			if err != nil {
-				return models.Layout{}, err
-			}
-			return *sel, nil
-		})
+		layoutChooser(ctx.GetFinder()))
 	if err != nil {
 		return models.Layout{}, nil, err
 	}

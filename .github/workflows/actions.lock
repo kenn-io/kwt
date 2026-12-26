@@ -10,7 +10,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'astral-sh/setup-uv@v10.3.3'
         - 'kenn-io/actions@main'
-        - 'kenn-io/kit@v0.71.0'
+        - 'kenn-io/kit@v0.72.0'
     '.github/workflows/race.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
@@ -69,9 +69,9 @@ dependencies:
             - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
             - 'actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e'
             - 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1'
-    'kenn-io/kit@v0.71.0':
-        ref: 'v0.71.0'
-        commit: 'sha1-500523f70281e9728953af921b9f71517464a689'
+    'kenn-io/kit@v0.72.0':
+        ref: 'v0.72.0'
+        commit: 'sha1-0284bf6d15bb44d5a56128d187dcca3c5c9bfac8'
         owner_id: 259885253
         repo_id: 1238000987
     'step-security/jactionlint@v2.2.0':

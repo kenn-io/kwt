@@ -241,7 +241,11 @@ func (a *attachment) stream(ctx context.Context, conn *websocket.Conn, nonce uin
 			}
 			return nil, fmt.Errorf("rex terminal stream: %w", err)
 		}
-		for _, p := range filter.push(data) {
+		pieces, err := filter.push(data)
+		if err != nil {
+			return nil, fmt.Errorf("rex terminal stream: %w", err)
+		}
+		for _, p := range pieces {
 			switch p.kind {
 			case pieceSnapshot:
 				continue

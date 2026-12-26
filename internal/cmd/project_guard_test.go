@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
+	"go.kenn.io/kwt/internal/status"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
@@ -114,6 +115,26 @@ func TestWorktreeSessionEstablishmentCancelsWhileWaitingForMutationLock(t *testi
 	}
 }
 
+// Git run in the replaced folder answers from the parent checkout, so the session
+// and the registry entry would get that checkout's branch.
+func TestWorktreeSessionEstablishmentRejectsReplacedWorktreeFolder(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	repoPath := newTUITestRepo(t)
+	path := filepath.Join(repoPath, "worktrees", "feature")
+	runTUITestGit(t, repoPath, "worktree", "add", "-b", "feature", path)
+	generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), path, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(path))
+	require.NoError(t, os.MkdirAll(path, 0o755))
+
+	_, err = runWorktreeSessionEstablishment(t.Context(), path, generation, nil, func(session string) error {
+		t.Errorf("established session %q for a folder that is not a checkout", session)
+		return nil
+	})
+
+	assert.ErrorIs(t, err, status.ErrWorktreeMissing)
+}
+
 func TestRequiredProjectGuardRejectsUnexpectedRepository(t *testing.T) {
 	for _, repository := range []string{"github.com/acme/replacement", "ssh.github.com:443/acme/replacement"} {
 		t.Run(repository, func(t *testing.T) {
@@ -190,9 +211,19 @@ func TestRequiredProjectGuardAcceptsEquivalentRepository(t *testing.T) {
 }
 
 func TestRegisterProjectIdentityMatchesPublishedCanonicalIdentity(t *testing.T) {
+	t.Setenv("KWT_TEST_FOLDER", "other")
+	for name, folder := range map[string]string{"plain": "plain", "dollar sign": "$KWT_TEST_FOLDER"} {
+		t.Run(name, func(t *testing.T) {
+			projectPath := newTUITestRepoAt(t, filepath.Join(newShortTUITestRoot(t), folder, "repo"))
+			requirePublishedIdentity(t, projectPath)
+		})
+	}
+}
+
+func requirePublishedIdentity(t *testing.T, projectPath string) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("KWT_HOME", home)
-	projectPath := newTUITestRepo(t)
 
 	registered, err := registerProjectIdentityWithLifecycle(
 		t.Context(),

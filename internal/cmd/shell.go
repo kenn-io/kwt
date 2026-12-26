@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 )
 
@@ -45,13 +46,19 @@ func updateEnvVar(env []string, key, value string) []string {
 	return append(env, prefix+value)
 }
 
-// LaunchShell launches an interactive shell in the specified directory.
-// Used by the cd command and by exec with the --stay flag.
-func LaunchShell(ctx context.Context, dir string) error {
-	return shellCommand(ctx, dir).Run()
+// checkoutEnvironment is kwt's environment for programs that run in a checkout.
+// They can come from its branch, so they do not get kwt's tokens.
+func checkoutEnvironment(protectedNames []string) []string {
+	return credentials.StripEnvironment(git.WithoutRepositoryBindings(os.Environ()), protectedNames)
 }
 
-func shellCommand(ctx context.Context, dir string) *exec.Cmd {
+// LaunchShell launches an interactive shell in the specified directory.
+// Used by the cd command and by exec with the --stay flag.
+func LaunchShell(ctx context.Context, dir string, protectedNames []string) error {
+	return shellCommand(ctx, dir, protectedNames).Run()
+}
+
+func shellCommand(ctx context.Context, dir string, protectedNames []string) *exec.Cmd {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
@@ -73,7 +80,7 @@ func shellCommand(ctx context.Context, dir string) *exec.Cmd {
 	shellCmd.Dir = dir
 
 	// Copy current environment and update depth
-	env := git.WithoutRepositoryBindings(os.Environ())
+	env := checkoutEnvironment(protectedNames)
 	env = updateEnvVar(env, EnvShellDepth, strconv.Itoa(newDepth))
 	shellCmd.Env = env
 

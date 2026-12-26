@@ -131,14 +131,22 @@ func (f *Finder) formatBranchForDisplay(
 	}
 }
 
-// SelectMultipleWorktrees displays a fuzzy finder for multiple worktree selection.
-func (f *Finder) SelectMultipleWorktrees(worktrees []models.Worktree) ([]models.Worktree, error) {
+// SelectMultipleWorktrees displays a fuzzy finder for multiple worktree
+// selection, with a header line above the prompt. The preview covers the right
+// half of the prompt line, so keep the prompt short enough to type a filter
+// after it on an 80-column terminal. Pass an empty header for lists that can
+// exceed the screen, because the highlighted row can scroll out of view above a
+// header.
+func (f *Finder) SelectMultipleWorktrees(
+	worktrees []models.Worktree, prompt, header string,
+) ([]models.Worktree, error) {
 	if len(worktrees) == 0 {
 		return nil, fmt.Errorf("no worktrees available for multiple selection")
 	}
 
 	opts := []fuzzyfinder.Option{
-		fuzzyfinder.WithPromptString("Select worktrees (Tab to select multiple)> "),
+		fuzzyfinder.WithPromptString(prompt),
+		fuzzyfinder.WithHeader(header),
 	}
 
 	if f.config.Preview {

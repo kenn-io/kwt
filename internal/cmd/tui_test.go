@@ -3147,50 +3147,72 @@ func TestTUIBackendMaterializeWorktreeTracksRemoteOnlyBranch(t *testing.T) {
 	)
 }
 
-func TestTUIBackendMaterializeWorktreeRejectsStaleLocalHead(t *testing.T) {
-	isolateCommandTestHome(t)
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+func TestTUIBackendMaterializeWorktreeMovesOnlyABranchThatIsBehind(t *testing.T) {
+	for _, tt := range []struct {
+		name                 string
+		ownCommit, unfetched bool
+		wantSync             bool
+	}{
+		{name: "behind", wantSync: true},
+		{name: "own commits", ownCommit: true},
+		{name: "head not fetched", unfetched: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateCommandTestHome(t)
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
-	runTUITestGit(t, repoPath, "branch", "feature/studio-only")
-	baseDir := filepath.Join(t.TempDir(), "worktrees")
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: baseDir, AutoMkdir: true},
-		Projects: []models.Project{{
-			Repository: "github.com/example/kwt",
-			Name:       "kwt",
-			Path:       repoPath,
-		}},
+			repoPath := newTUITestRepo(t)
+			head := func(ref string) string {
+				return strings.TrimSpace(runTUITestGitOutput(t, repoPath, "rev-parse", ref))
+			}
+			runTUITestGit(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
+			runTUITestGit(t, repoPath, "branch", "feature/old")
+			if tt.ownCommit {
+				own := strings.TrimSpace(runTUITestGitOutput(t, repoPath, "commit-tree", "-p", "HEAD", "-m", "own", "HEAD^{tree}"))
+				runTUITestGit(t, repoPath, "update-ref", "refs/heads/feature/old", own)
+			}
+			runTUITestGit(t, repoPath, "commit", "--allow-empty", "-m", "newer")
+			reported := head("HEAD")
+			if tt.unfetched {
+				reported = strings.Repeat("b", 40)
+			}
+			before := head("feature/old")
+			baseDir := filepath.Join(t.TempDir(), "worktrees")
+			cfg := &models.Config{
+				Worktree: models.WorktreeConfig{BaseDir: baseDir, AutoMkdir: true},
+				Projects: []models.Project{{
+					Repository: "github.com/example/kwt",
+					Name:       "kwt",
+					Path:       repoPath,
+				}},
+			}
+			backend := newTUIBackendWithLaunchDir(cfg, "")
+			allowTUIProjectOperations(backend)
+			stubTUITargetConfig(backend, cfg)
+
+			path, err := backend.MaterializeWorktree(t.Context(), dashboard.Row{Fleet: &dashboard.FleetInfo{
+				ProjectIdentity: "github.com/example/kwt",
+				ProjectName:     "kwt",
+				Kind:            "branch",
+				Ref:             "feature/old",
+				Branch:          "feature/old",
+				Hosts:           []string{"host-b"},
+				MaterializeHost: "host-b",
+				RemoteHead:      reported,
+			}})
+
+			if tt.wantSync {
+				require.NoError(t, err)
+				assert.DirExists(t, path)
+				assert.Equal(t, reported, head("feature/old"))
+				return
+			}
+			require.Error(t, err)
+			assert.Equal(t, before, head("feature/old"))
+			assert.NoDirExists(t, filepath.Join(baseDir, "github.com", "example", "kwt", "feature-old"))
+		})
 	}
-	backend := newTUIBackendWithLaunchDir(cfg, "")
-	allowTUIProjectOperations(backend)
-	stubTUITargetConfig(backend, cfg)
-	row := dashboard.Row{Fleet: &dashboard.FleetInfo{
-		ProjectIdentity: "github.com/example/kwt",
-		ProjectName:     "kwt",
-		Kind:            "branch",
-		Ref:             "feature/studio-only",
-		Branch:          "feature/studio-only",
-		Hosts:           []string{"host-b"},
-		RemoteHead:      strings.Repeat("b", 40),
-	}}
-
-	path, err := backend.MaterializeWorktree(t.Context(), row)
-
-	require.Error(t, err)
-	assert.Empty(t, path)
-	assert.Contains(t, err.Error(), "reported head")
-	assert.Contains(t, err.Error(), "push or fetch")
-	assert.NoDirExists(t, filepath.Join(baseDir, "github.com", "example", "kwt", "feature-studio-only"))
-	assert.True(t, tuiTestBranchExists(t, repoPath, "feature/studio-only"),
-		"pre-existing branch must survive a failed sync")
-	reg, registryErr := registry.New()
-	require.NoError(t, registryErr)
-	assert.False(t, reg.IsUnreviewedRemoteSource(
-		filepath.Join(baseDir, "github.com", "example", "kwt", "feature-studio-only"),
-	))
 }
 
 func TestTUIBackendMaterializeWorktreeDeletesAutoCreatedBranchOnStaleHead(t *testing.T) {

@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/tmux"
 	urlutil "go.kenn.io/kwt/internal/url"
+	"go.kenn.io/kwt/internal/utils"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
@@ -94,6 +95,7 @@ func withPRCommandDeps(t *testing.T, cfg *models.Config, service prService) {
 	oldInspectProjectClone := inspectPRProjectClone
 	oldReadWorkspaceGeneration := readPRWorkspaceGeneration
 	oldWithWorkspaceGeneration := withPRWorkspaceGeneration
+	oldRecordReview := recordPRWorkspaceReview
 	t.Cleanup(func() {
 		loadPRConfig = oldLoad
 		loadPRTargetConfig = oldTargetLoad
@@ -117,7 +119,9 @@ func withPRCommandDeps(t *testing.T, cfg *models.Config, service prService) {
 		inspectPRProjectClone = oldInspectProjectClone
 		readPRWorkspaceGeneration = oldReadWorkspaceGeneration
 		withPRWorkspaceGeneration = oldWithWorkspaceGeneration
+		recordPRWorkspaceReview = oldRecordReview
 	})
+	recordPRWorkspaceReview = func(context.Context, string, string) error { return nil }
 	loadPRConfig = func() (*models.Config, error) { return cfg, nil }
 	loadPRTargetConfig = func(string, bool) (*models.Config, error) { return cfg, nil }
 	newPRService = func(
@@ -381,6 +385,7 @@ func TestPRConfigInitializationFailureUsesJSONContract(t *testing.T) {
 func TestRunPRListWritesStructuredOutput(t *testing.T) {
 	service := &fakePRService{prs: []pullrequest.PullRequest{{
 		ID: "github:github.com/acme/widget#17", Number: 17, Title: "Improve widgets",
+		Source: pullrequest.Branch{Repository: pullrequest.Repository{Identity: "github.com/octocat/widget"}},
 	}}}
 	withPRCommandDeps(t, testPRConfig(), service)
 	prState = "all"
@@ -1201,19 +1206,33 @@ func TestRunPRAttachPreservesLegacyGenerationForUnguardedSession(t *testing.T) {
 		}
 		return tmux.ProtectedWorkspaceSocketName(got.SessionName, got.Path), nil
 	}
+	attaches := 0
 	attachExistingPRWorkspaceSession = func(
 		context.Context,
 		pullrequest.Workspace,
 		*models.Config,
 		string,
 	) error {
+		attaches++
 		return nil
+	}
+	// The review permits remote commands, so it must name the verified checkout.
+	var reviewErr error
+	recordPRWorkspaceReview = func(_ context.Context, path, generation string) error {
+		assert.Equal(t, live.Path, path)
+		assert.Equal(t, live.Generation, generation)
+		return reviewErr
 	}
 	cmd, _, _ := prTestCommand()
 
 	err := runPRAttach(cmd, []string{recorded.Path})
 
 	require.NoError(t, err)
+	require.Equal(t, 1, attaches)
+
+	reviewErr = errors.New("registry unavailable")
+	require.Error(t, runPRAttach(cmd, []string{recorded.Path}))
+	assert.Equal(t, 1, attaches, "an unrecorded review must stop the attach")
 }
 
 func TestRunPRAttachGuardUsesVerifiedLiveWorkspaceIdentity(t *testing.T) {
@@ -2542,17 +2561,19 @@ func TestRunPRAttachRejectsStaleProvenanceAgainstLiveInventory(t *testing.T) {
 	assert.False(t, attached)
 }
 
-func TestRunPRAttachSucceedsAfterBranchSwitchWithMatchingGeneration(t *testing.T) {
+func TestRunPRAttachFollowsMatchingGeneration(t *testing.T) {
 	info, ok := urlutil.CanonicalRepositoryInfo("github.com/acme/widget")
 	require.True(t, ok)
 	for _, tc := range []struct {
 		name    string
 		guarded bool
 		detach  bool
+		move    bool
 	}{
 		{name: "unguarded branch switch", guarded: false, detach: false},
 		{name: "guarded branch switch", guarded: true, detach: false},
 		{name: "guarded detached HEAD", guarded: true, detach: true},
+		{name: "branch switch and worktree move", move: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -2609,6 +2630,13 @@ func TestRunPRAttachSucceedsAfterBranchSwitchWithMatchingGeneration(t *testing.T
 					return nil
 				},
 			))
+			if tc.move {
+				movedPath := workspacePath + "-moved"
+				runPRInspectionGit(t, repo, "worktree", "move", workspacePath, movedPath)
+				workspacePath = movedPath
+				recordedSession = tmux.WorkspaceSessionName(info, recordedBranch, workspacePath)
+				expectedSocket = tmux.ProtectedWorkspaceSocketName(recordedSession, workspacePath)
+			}
 			cfg := &models.Config{Projects: []models.Project{{
 				Repository: project.Identity,
 				Name:       project.Name,
@@ -2655,6 +2683,16 @@ func TestRunPRAttachSucceedsAfterBranchSwitchWithMatchingGeneration(t *testing.T
 				_ *models.Config,
 			) (string, error) {
 				ensuredWorkspace = got
+				// Protection of the session relies on the stored paths.
+				require.NoError(t, pullrequest.NewFileStore(prStorePath()).View(
+					t.Context(),
+					func(records map[string]pullrequest.Provenance) error {
+						stored := records["github:github.com/acme/widget#32"].Workspace
+						assert.True(t, samePRPath(workspacePath, stored.Path), stored.Path)
+						assert.Equal(t, recordedSession, stored.SessionName)
+						return nil
+					},
+				))
 				return expectedSocket, nil
 			}
 			attached := false
@@ -2918,6 +2956,48 @@ func TestProtectedWorkspaceOpenUsesPlatformPathIdentity(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "protected pull-request workspace")
+}
+
+func TestProtectedWorkspaceOpenCoversFoldersInsideAnImport(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	repo := newTUITestRepo(t)
+	root := utils.CanonicalPath(t.TempDir())
+	imported := filepath.Join(root, "pr-1")
+	runTUITestGit(t, repo, "worktree", "add", "-b", "pr-1", imported)
+	generation := ensureTestGeneration(t, repo, imported)
+	inside := filepath.Join(imported, "docs", "guide")
+	require.NoError(t, os.MkdirAll(inside, 0o755))
+	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
+		records["record"] = pullrequest.Provenance{Number: 1, Workspace: pullrequest.Workspace{Path: imported, Generation: generation}}
+		return nil
+	}))
+
+	require.ErrorContains(t, rejectProtectedWorkspaceOpen(t.Context(), inside, ""), "kwt pr attach "+imported)
+	require.NoError(t, rejectProtectedWorkspaceOpen(t.Context(), repo, ""), "another checkout stays ordinary")
+
+	moved := filepath.Join(root, "moved")
+	runTUITestGit(t, repo, "worktree", "move", imported, moved)
+	require.ErrorContains(t, rejectProtectedWorkspaceOpen(t.Context(), filepath.Join(moved, "docs"), ""), "kwt pr attach "+moved)
+	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), moved, ""))
+
+	// Both copies hold the contributor's files and the import's generation.
+	folderCopy, repoCopy := filepath.Join(root, "folder-copy"), filepath.Join(root, "repo-copy")
+	require.NoError(t, os.CopyFS(folderCopy, os.DirFS(moved)))
+	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), folderCopy, ""))
+	nested := filepath.Join(repo, "nested")
+	runTUITestGit(t, repo, "worktree", "move", moved, nested)
+	require.NoError(t, os.CopyFS(repoCopy, os.DirFS(repo)))
+	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), filepath.Join(repoCopy, "nested"), ""))
+	require.NoError(t, rejectProtectedWorkspaceOpen(t.Context(), repoCopy, ""))
+}
+
+func TestProtectedAncestorCheckStopsWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := importedAncestor(ctx, newTUITestRepo(t), []pullrequest.Provenance{{Workspace: pullrequest.Workspace{
+		Path: "/worktrees/elsewhere", Generation: "0123456789abcdef0123456789abcdef",
+	}}})
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestProtectedWorkspaceOpenRecognizesMovedWorkspaceByGeneration(t *testing.T) {

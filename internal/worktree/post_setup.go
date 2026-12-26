@@ -131,9 +131,15 @@ func copyProtection(ctx context.Context, repoRoot, worktreePath string) (CopyPro
 	return protected, nil
 }
 
+// setupEnvironment leaves out kwt's tokens: setup commands such as package
+// installs run programs that the user did not write.
+func (m *Manager) setupEnvironment() []string {
+	return credentials.StripEnvironment(os.Environ(), credentials.ProtectedNames(m.config))
+}
+
 func (m *Manager) runSetupCommands(ctx context.Context, executor Executor, branch, worktreePath string, commands []string) []SetupResult {
 	data := m.buildSetupTemplateData(branch, worktreePath)
-	return m.runRenderedSetup(ctx, executor, setupRun{dir: worktreePath}, commands, data)
+	return m.runRenderedSetup(ctx, executor, setupRun{dir: worktreePath, env: m.setupEnvironment()}, commands, data)
 }
 
 // buildSetupTemplateData assembles the data for rendering setup commands.
@@ -191,9 +197,8 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 		return
 	}
 	data := m.buildSetupTemplateData(branch, path)
-	env := credentials.StripEnvironment(os.Environ(), credentials.ProtectedNames(m.config))
 	commands := m.branchSafeCommands(setting.SetupCommands, data)
-	m.runRenderedSetup(ctx, command.NewStandardExecutor(), setupRun{dir: path, env: env}, commands, data)
+	m.runRenderedSetup(ctx, command.NewStandardExecutor(), setupRun{dir: path, env: m.setupEnvironment()}, commands, data)
 }
 
 // branchSafeCommands drops, with a warning, each command whose rendering

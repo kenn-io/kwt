@@ -253,7 +253,7 @@ func resolveExecOnTarget(ctx context.Context, snapshot *config.GlobalSnapshot, p
 	if err != nil {
 		return nil, err
 	}
-	const record = "inspect the checkout and explicitly open it on the host to record review when its generation exists; existing incomplete entries require repair"
+	const record = "inspect the checkout and explicitly open it on the host with kwt open, or kwt pr attach for an imported pull request, to record review when its generation exists; existing incomplete entries require repair"
 	switch {
 	case found == nil:
 		return nil, errors.New("missing matching repository and branch in the worktree registry, " + record)
@@ -262,11 +262,15 @@ func resolveExecOnTarget(ctx context.Context, snapshot *config.GlobalSnapshot, p
 	case found.CreationToken != "":
 		return nil, errors.New("remote worktree creation is provisional")
 	case found.IsExpired():
-		return nil, errors.New("remote worktree registration has expired; " + record)
+		return nil, expiredExecOnError(found.Path)
 	case found.UnreviewedRemoteSource:
-		return nil, errors.New("unreviewed remote checkout, inspect it on the host before using kwt open to acknowledge it")
+		return nil, errors.New("unreviewed remote checkout, inspect it on the host before using kwt open, or kwt pr attach for an imported pull request, to acknowledge it")
 	}
 	return &execOnTarget{main: primary, reg: reg, entry: *found, protected: credentials.ProtectedNames(snapshot.Config), guard: guard, common: filepath.Clean(common), projectPath: match.Path, projectName: project}, nil
+}
+
+func expiredExecOnError(path string) error {
+	return fmt.Errorf("remote worktree registration has expired; to keep using it, run kwt expire %s <duration|never> on the host", path)
 }
 
 // execOnRegistered uses the worktree owner for linked registrations; the
@@ -389,7 +393,7 @@ func (t *execOnTarget) start(ctx context.Context, start func(string) error) (res
 			return errors.New("worktree registration changed before remote exec")
 		}
 		if t.entry.IsExpired() {
-			return errors.New("remote worktree registration has expired; opening it does not replace existing metadata")
+			return expiredExecOnError(t.entry.Path)
 		}
 		return start(t.entry.Path)
 	})
