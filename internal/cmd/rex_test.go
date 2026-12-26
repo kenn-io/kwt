@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/rex"
 )
 
@@ -263,8 +264,8 @@ func TestRexOneShotSubprocessExitCodesAndLeadingDashLabel(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	binary := buildDaemonTestBinary(t, daemonTestBuild{Name: "kwt"})
-	home := newDaemonTestHome(t, "")
+	binary := buildDaemonTestBinary(t, cmdtest.Build{Name: "kwt"})
+	home := cmdtest.NewHome(t, "")
 	run := func(args ...string) (string, string, error) {
 		cmd := exec.CommandContext(t.Context(), binary, args...)
 		cmd.Env = append(os.Environ(), "KWT_HOME="+home, "REX_SERVER="+srv.URL)
@@ -343,8 +344,8 @@ func TestRexCLISubprocessLiveGA(t *testing.T) {
 		return err == nil
 	}, 5*time.Second, 25*time.Millisecond)
 
-	binary := buildDaemonTestBinary(t, daemonTestBuild{Name: "kwt"})
-	home := newDaemonTestHome(t, "")
+	binary := buildDaemonTestBinary(t, cmdtest.Build{Name: "kwt"})
+	home := cmdtest.NewHome(t, "")
 	run := func(args ...string) (string, string, error) {
 		cmd := exec.CommandContext(t.Context(), binary, args...)
 		cmd.Env = append(os.Environ(), "KWT_HOME="+home, "REX_SERVER="+endpoint)

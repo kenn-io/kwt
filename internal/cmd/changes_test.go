@@ -13,7 +13,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/service"
 )
 
@@ -201,10 +202,10 @@ No changed files
 func TestChangesInitializationFailureUsesSharedJSONEnvelope(t *testing.T) {
 	resetChangesCommand(t)
 	changesJSON = true
-	originalInitErr := configInitErr
+	originalInitErr := cli.ConfigInitErr
 	privateConfigErr := errors.New("private config path: /private/config.toml")
-	configInitErr = privateConfigErr
-	t.Cleanup(func() { configInitErr = originalInitErr })
+	cli.ConfigInitErr = privateConfigErr
+	t.Cleanup(func() { cli.ConfigInitErr = originalInitErr })
 	var stdout, stderr bytes.Buffer
 	changesCmd.SetOut(&stdout)
 	changesCmd.SetErr(&stderr)
@@ -214,7 +215,7 @@ func TestChangesInitializationFailureUsesSharedJSONEnvelope(t *testing.T) {
 	var coded interface{ ExitCode() int }
 	require.ErrorAs(t, err, &coded)
 	assert.Equal(t, 1, coded.ExitCode())
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.InspectionFailed, envelope.Error.Code)
 	assert.False(t, envelope.Error.Retryable)
@@ -268,7 +269,7 @@ func TestRunChangesWritesStableJSONFailures(t *testing.T) {
 			var coded interface{ ExitCode() int }
 			require.ErrorAs(t, err, &coded)
 			assert.Equal(t, tt.exitCode, coded.ExitCode())
-			var envelope jsonErrorEnvelope
+			var envelope cli.ErrorEnvelope
 			require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 			assert.Equal(t, tt.code, envelope.Error.Code)
 			assert.Equal(t, tt.retryable, envelope.Error.Retryable)
@@ -330,7 +331,7 @@ func TestRunChangesWritesTypedInspectionTimeoutAsJSONFailure(t *testing.T) {
 	var coded interface{ ExitCode() int }
 	require.ErrorAs(t, err, &coded)
 	assert.Equal(t, 1, coded.ExitCode())
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.InspectionFailed, envelope.Error.Code)
 	assert.True(t, envelope.Error.Retryable)
@@ -354,7 +355,7 @@ func TestChangesArgumentFailureUsesSharedJSONEnvelope(t *testing.T) {
 	var coded interface{ ExitCode() int }
 	require.ErrorAs(t, err, &coded)
 	assert.Equal(t, 2, coded.ExitCode())
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.InvalidRequest, envelope.Error.Code)
 	assert.Equal(t, "kwt changes: invalid_request: expected at most one worktree path\n", stderr.String())
@@ -406,7 +407,7 @@ func TestChangesFlagFailureFindsJSONAfterUnknownFlag(t *testing.T) {
 	var coded interface{ ExitCode() int }
 	require.ErrorAs(t, err, &coded)
 	assert.Equal(t, 2, coded.ExitCode())
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.InvalidRequest, envelope.Error.Code)
 	assert.Equal(t, "kwt changes: invalid_request: unknown flag: --bogus\n", stderr.String())
