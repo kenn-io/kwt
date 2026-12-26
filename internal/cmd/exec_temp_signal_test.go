@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 )
 
 func TestExecTempSignal(t *testing.T) {
@@ -31,7 +32,7 @@ func TestExecTempSignal(t *testing.T) {
 			t.Fatal("signal was not forwarded")
 		}
 	}
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	ready := filepath.Join(t.TempDir(), "ready")
 	c := tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempSignal$")
 	c.Env = append(c.Env, "KWT_TEST_TEMP_READY="+ready)
@@ -59,8 +60,8 @@ func TestExecTempSignal(t *testing.T) {
 }
 
 func TestExecTempInterruptCheckout(t *testing.T) {
-	repo := newTUITestRepo(t)
-	before := runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain")
+	repo := cmdtest.NewRepo(t)
+	before := cmdtest.GitOutput(t, repo, "worktree", "list", "--porcelain")
 	realGit, err := exec.LookPath("git")
 	require.NoError(t, err)
 	dir := t.TempDir()
@@ -89,7 +90,7 @@ func TestExecTempInterruptCheckout(t *testing.T) {
 	require.ErrorAs(t, err, &exit)
 	require.Equal(t, 143, exit.ExitCode(), stderr.String())
 	require.NotContains(t, stderr.String(), "left temporary checkout: ")
-	require.Equal(t, before, runTUITestGitOutput(t, repo, "worktree", "list", "--porcelain"))
+	require.Equal(t, before, cmdtest.GitOutput(t, repo, "worktree", "list", "--porcelain"))
 }
 
 func TestExecTempForegroundInterruptOnce(t *testing.T) {
@@ -109,7 +110,7 @@ func TestExecTempForegroundInterruptOnce(t *testing.T) {
 			os.Exit(0)
 		}
 	}
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	ready := filepath.Join(t.TempDir(), "ready")
 	c := tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempForegroundInterruptOnce$")
 	c.Env = append(c.Env, "KWT_TEST_TEMP_INTERRUPT_READY="+ready)
@@ -128,7 +129,7 @@ func TestExecTempForegroundInterruptOnce(t *testing.T) {
 }
 
 func TestExecTempCheckoutCredentialIsolation(t *testing.T) {
-	repo := newTUITestRepo(t)
+	repo := cmdtest.NewRepo(t)
 	realGit, err := exec.LookPath("git")
 	require.NoError(t, err)
 	dir := t.TempDir()
