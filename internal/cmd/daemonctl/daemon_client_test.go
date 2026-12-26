@@ -13,7 +13,6 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
-	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/service"
 )
 
@@ -71,7 +70,7 @@ func TestAcquireSSHLeaseDoesNotRetryDrainAfterExposingOperation(t *testing.T) {
 					service.DaemonDraining,
 					"daemon is draining",
 					true,
-					map[string]any{"drain_deadline": time.Now().Add(5 * time.Millisecond)},
+					map[string]any{"drain_deadline": time.Now().Add(5 * time.Millisecond).Format(time.RFC3339Nano)},
 					nil,
 				)
 			}
@@ -134,14 +133,7 @@ func TestInventoryDrainDeadlineRequiresDaemonDrainingCode(t *testing.T) {
 			want: &deadline,
 		},
 		{
-			name: "legacy daemon drain",
-			err: service.NewError(service.Busy, "daemon is draining", true, map[string]any{
-				"drain_deadline": deadline,
-			}, nil),
-			want: &deadline,
-		},
-		{
-			name: "legacy busy without deadline",
+			name: "busy",
 			err:  service.NewError(service.Busy, "inventory is busy", true, nil, nil),
 		},
 	}
@@ -151,12 +143,10 @@ func TestInventoryDrainDeadlineRequiresDaemonDrainingCode(t *testing.T) {
 			got, ok := inventoryDrainDeadline(tt.err)
 			if tt.want == nil {
 				assert.False(t, ok)
-				assert.Nil(t, got)
 				return
 			}
 			require.True(t, ok)
-			require.NotNil(t, got)
-			assert.Equal(t, *tt.want, *got)
+			assert.Equal(t, *tt.want, got)
 		})
 	}
 }
@@ -221,49 +211,6 @@ func TestTrustRequirementDecodesHTTPDetailTypes(t *testing.T) {
 	require.NoError(t, decodeErr)
 	assert.Equal(t, 42, requirement.Size)
 	assert.True(t, requirement.Truncated)
-}
-
-func TestConditionalRemovalRejectsVersionOneDaemonBeforeMutation(t *testing.T) {
-	oldFactory := NewController
-	oldRemove := removeWorktreeWithDaemonClient
-	t.Cleanup(func() {
-		NewController = oldFactory
-		removeWorktreeWithDaemonClient = oldRemove
-	})
-
-	NewController = func() (Controller, error) {
-		return &cmdtest.FakeController{Observation: kwtdaemon.Observation{
-			State: kwtdaemon.RuntimeReady,
-			Status: kwtdaemon.Status{
-				Capabilities: []string{kwtdaemon.CapabilityRemoval},
-			},
-			Client: &kwtdaemon.Client{},
-		}}, nil
-	}
-	mutated := false
-	removeWorktreeWithDaemonClient = func(
-		context.Context,
-		*kwtdaemon.Client,
-		kwt.RemovalRequest,
-	) (kwt.RemovalResult, error) {
-		mutated = true
-		return kwt.RemovalResult{}, nil
-	}
-
-	requests := map[string]kwt.RemovalRequest{
-		"session condition":  {Session: &tmux.RemovalSessionCondition{}},
-		"checkout condition": {ExpectedBranch: "topic", ExpectedHead: "abc123"},
-	}
-	for name, request := range requests {
-		t.Run(name, func(t *testing.T) {
-			mutated = false
-			_, err := removeWorktreeThroughDaemon(t.Context(), request)
-
-			require.Error(t, err)
-			assert.True(t, service.IsCode(err, service.DaemonIncompatible))
-			assert.False(t, mutated, "an older daemon must be rejected before removal is dispatched")
-		})
-	}
 }
 
 func TestInventoryAcceptsVersionTwoDaemon(t *testing.T) {

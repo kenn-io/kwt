@@ -22,7 +22,6 @@ var (
 	changesJSON               bool
 	changesExpectedRepository string
 	changesExpectedGeneration string
-	queryChangesInventory     = daemonctl.QueryInspectionInventory
 	newChangesInspector       = func(cmd *cobra.Command) kwt.Inspector {
 		return kwt.NewInspectionService(kwt.InspectionServiceOptions{
 			Inventory: changesCLIInventory{stderr: cmd.ErrOrStderr()},
@@ -85,7 +84,7 @@ func (i changesCLIInventory) Query(
 	ctx context.Context,
 	request kwt.Request,
 ) (kwt.Result, error) {
-	return queryChangesInventory(ctx, request, false, i.stderr)
+	return daemonctl.QueryInventory(ctx, request, false, i.stderr)
 }
 
 func (changesCLIInventory) ApproveConfig(

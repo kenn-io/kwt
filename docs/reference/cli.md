@@ -1147,11 +1147,8 @@ foreground process. The command strips Kwt-protected credentials, disables
 optional Git index writes, uses a locale-independent parser, and honors the
 five-second Git-operation budget; cleanup is additionally bounded to 100
 milliseconds when a descendant retains an output descriptor. `kwt changes`
-requires the daemon's config-bearing inventory capability and fails closed if
-effective configuration is absent. A compatible older daemon without that
-capability returns `daemon_incompatible`; with `daemon.auto_restart = "newer"`
-a provably newer client may replace it, while `"never"` requires an explicit
-daemon restart. The command does not fetch, calculate activity or
+fails closed if the inventory lacks the effective configuration. The command
+does not fetch, calculate activity or
 ahead/behind state, run diff or numstat, generate patches, discover siblings,
 watch, or require tmux. The same command and JSON contract are available on
 macOS, Linux, and Windows.
