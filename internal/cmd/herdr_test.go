@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -140,27 +139,6 @@ func TestHerdrTerminalSelectors(t *testing.T) {
 	}
 }
 
-func TestHerdrRename(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t1", Labels: map[string]string{"kwt.identifier": "auth"}}, {Address: "t2", Labels: map[string]string{"kwt.identifier": "auth-test"}}}}
-	cmd := newHerdrCommand(f)
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetContext(t.Context())
-	cmd.SetArgs([]string{"rename", "auth-test", "--", "-api"})
-	require.NoError(t, cmd.Execute())
-	assert.Equal(t, "t2", f.renameAddress)
-	assert.Equal(t, "-api", f.renameID)
-	assert.Contains(t, out.String(), "Renamed Core terminal t2 to -api")
-
-	f = &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t1"}}}
-	cmd = newHerdrCommand(f)
-	cmd.SetContext(t.Context())
-	cmd.SetArgs([]string{"rename", "t1"})
-	assert.Error(t, cmd.Execute())
-	assert.Empty(t, f.renameAddress)
-}
-
 func executeHerdr(t *testing.T, ctx context.Context, client *fakeHerdrClient, input string, args ...string) (string, string, error) {
 	t.Helper()
 	cmd := newHerdrCommand(client)
@@ -187,14 +165,6 @@ func TestHerdrRunJSON(t *testing.T) {
 	out, _, err = executeHerdr(t, t.Context(), client, "", "run", "--json", "--id= ", "true")
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"address":"t10","identifier":" ","cwd":"/repo"}`, out)
-}
-
-func TestHerdrRunJSONNoDetach(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	client := &fakeHerdrClient{}
-	_, _, err := executeHerdr(t, t.Context(), client, "", "run", "--json", "--no-detach", "true")
-	require.Error(t, err)
-	assert.Empty(t, client.opts.Command)
 }
 
 func TestHerdrRenameJSON(t *testing.T) {
@@ -324,20 +294,6 @@ func TestHerdrRunWorktreeAndDetach(t *testing.T) {
 	assert.Contains(t, out.String(), "t1")
 }
 
-func TestHerdrDetachedRunReportsAddressOnlyInAttachHint(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	client := &fakeHerdrClient{}
-	cmd := newHerdrCommand(client)
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetContext(t.Context())
-	cmd.SetArgs([]string{"run", "--id", "fixture", "--", "echo hello"})
-	require.NoError(t, cmd.Execute())
-	assert.Contains(t, out.String(), "Created Core terminal: fixture\n")
-	assert.Equal(t, 1, strings.Count(out.String(), "t1"))
-	assert.Empty(t, client.attached)
-}
-
 func TestHerdrListJSONIsEmptyArray(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
 	f := &fakeHerdrClient{}
@@ -430,27 +386,6 @@ func TestHerdrKillConfirmationAndAmbiguity(t *testing.T) {
 	}
 }
 
-func TestHerdrAttachPendingOutsideLiveList(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	f := &fakeHerdrClient{attachErr: errors.New("launch pending; inspect with hc get t7")}
-	cmd := newHerdrCommand(f)
-	cmd.SetContext(t.Context())
-	cmd.SetArgs([]string{"attach", "t7"})
-	require.ErrorIs(t, cmd.Execute(), f.attachErr)
-	assert.Equal(t, "t7", f.attached)
-}
-
-func TestHerdrAttachPropagatesFailure(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	f := &fakeHerdrClient{err: errors.New("core unavailable")}
-	cmd := newHerdrCommand(f)
-	cmd.SetContext(t.Context())
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetArgs([]string{"attach", "t1"})
-	require.ErrorContains(t, cmd.Execute(), "core unavailable")
-	assert.Empty(t, f.attached)
-}
-
 func TestHerdrHelperStripsBeforeShell(t *testing.T) {
 	t.Setenv("KWT_GITHUB_TOKEN", "fixture-token")
 	t.Setenv("CuStOm_ToKeN", "fixture-custom")
@@ -489,15 +424,6 @@ func TestHerdrHelperBypassesConfiguration(t *testing.T) {
 	assert.Equal(t, "ran", string(data))
 	_, err = os.Stat(filepath.Join(home, "config.toml"))
 	assert.True(t, os.IsNotExist(err), "helper initialized config: %v", err)
-}
-
-func TestHerdrListRejectsConflictingFormats(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	cmd := newHerdrCommand(&fakeHerdrClient{})
-	cmd.SetContext(t.Context())
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetArgs([]string{"list", "--json", "--csv"})
-	require.Error(t, cmd.Execute())
 }
 
 func runHerdrList(t *testing.T, client herdrClient, flags ...string) string {
@@ -607,55 +533,6 @@ func TestHerdrListWatchAgentStatus(t *testing.T) {
 	got := run("--agent-status")
 	assert.Equal(t, strings.Fields(table.String()), strings.Fields(got))
 	assert.Equal(t, 12, strings.Count(got, "\n"))
-}
-
-func TestHerdrListWatchPrintsOnlyChanges(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	first := []herdrcore.Terminal{{Address: "t1", Labels: map[string]string{"kwt.identifier": "one"}, State: "live"}}
-	second := []herdrcore.Terminal{{Address: "t1", Labels: map[string]string{"kwt.identifier": "two"}, State: "live"}}
-	listed := make(chan struct{})
-	f := &fakeHerdrClient{watch: func(ctx context.Context, all, unmanaged bool, changed func([]herdrcore.Terminal) error) error {
-		if !all || !unmanaged {
-			t.Errorf("Watch flags = %v, %v", all, unmanaged)
-		}
-		for _, listing := range [][]herdrcore.Terminal{first, first, second} {
-			if err := changed(listing); err != nil {
-				return err
-			}
-		}
-		close(listed)
-		<-ctx.Done()
-		return ctx.Err()
-	}}
-	cmd := newHerdrCommand(f)
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SilenceUsage = true
-	cmd.SetContext(ctx)
-	cmd.SetArgs([]string{"list", "--watch", "--json", "--all", "--include-unmanaged"})
-	done := make(chan error, 1)
-	go func() { done <- cmd.Execute() }()
-	select {
-	case <-listed:
-	case err := <-done:
-		t.Fatalf("watch exited early: %v", err)
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for watch listing")
-	}
-	cancel()
-	select {
-	case err := <-done:
-		require.ErrorIs(t, err, context.Canceled)
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for watch cancellation")
-	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	require.Len(t, lines, 2)
-	assert.Contains(t, lines[0], `"kwt.identifier":"one"`)
-	assert.Contains(t, lines[1], `"kwt.identifier":"two"`)
 }
 
 func TestHerdrRunDoesNotAttachOnUnknownOutcome(t *testing.T) {

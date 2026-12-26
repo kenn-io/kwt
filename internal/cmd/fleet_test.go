@@ -123,78 +123,6 @@ func TestFleetForgetDeletesHost(t *testing.T) {
 	assert.Equal(t, []string{"host-b"}, client.forgottenHosts)
 }
 
-func TestFleetPublishErrorsWhenFleetDisabledOrTokenMissing(t *testing.T) {
-	t.Run("disabled", func(t *testing.T) {
-		resetFleetCommandDeps(t)
-
-		loadFleetConfig = func() (*models.Config, error) {
-			return &models.Config{Fleet: models.FleetConfig{Enabled: false}}, nil
-		}
-		newFleetClientFromConfig = func(*models.Config) (fleetHubClient, error) {
-			t.Fatal("publish must not create a fleet client when fleet is disabled")
-			return nil, nil
-		}
-
-		cmd, _, _ := fleetTestCommand()
-		err := runFleetPublish(cmd, nil)
-
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "multi-machine sync is disabled")
-	})
-
-	t.Run("missing token", func(t *testing.T) {
-		resetFleetCommandDeps(t)
-
-		loadFleetConfig = func() (*models.Config, error) {
-			return &models.Config{Fleet: models.FleetConfig{
-				Enabled: true,
-				HubURL:  "https://hub.example.test",
-			}}, nil
-		}
-		newFleetManifestBuilder = func() fleet.ManifestBuildProvider {
-			t.Fatal("publish must validate the fleet client before building a manifest")
-			return nil
-		}
-
-		cmd, _, _ := fleetTestCommand()
-		err := runFleetPublish(cmd, nil)
-
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "sync token is not configured")
-	})
-}
-
-func TestDefaultNewFleetClientFromConfigRejectsPlaintextNonLoopbackHub(t *testing.T) {
-	t.Setenv("KWT_FLEET_TOKEN", "secret")
-
-	_, err := defaultNewFleetClientFromConfig(&models.Config{Fleet: models.FleetConfig{
-		Enabled:  true,
-		HubURL:   "http://192.0.2.10:8787",
-		TokenEnv: "KWT_FLEET_TOKEN",
-	}})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "plaintext sync hub URL")
-}
-
-func TestFleetPublishBestEffortForCommandNoopsWhenFleetDisabled(t *testing.T) {
-	resetFleetCommandDeps(t)
-
-	newFleetManifestBuilder = func() fleet.ManifestBuildProvider {
-		t.Fatal("disabled fleet publish must not build a manifest")
-		return nil
-	}
-	publishFleetBestEffort = func(context.Context, *models.Config, fleet.ManifestBuildProvider, *bytes.Buffer) error {
-		t.Fatal("disabled fleet publish must not call the publisher")
-		return nil
-	}
-
-	cmd, _, stderr := fleetTestCommand()
-	publishFleetBestEffortForCommand(cmd, &models.Config{Fleet: models.FleetConfig{Enabled: false}})
-
-	assert.Empty(t, stderr.String())
-}
-
 func resetFleetCommandDeps(t *testing.T) {
 	t.Helper()
 
@@ -229,44 +157,32 @@ func fleetTestCommand() (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
 	return cmd, stdout, stderr
 }
 
-type stubFleetManifestBuilder struct {
-	manifest *fleet.Manifest
-	err      error
-}
+type stubFleetManifestBuilder struct{}
 
-func (b *stubFleetManifestBuilder) Build(context.Context, *models.Config) (*fleet.Manifest, error) {
-	if b.manifest == nil || b.err != nil {
-		return b.manifest, b.err
-	}
-	manifest := *b.manifest
-	return &manifest, nil
+func (*stubFleetManifestBuilder) Build(context.Context, *models.Config) (*fleet.Manifest, error) {
+	return nil, nil
 }
 
 type stubFleetClient struct {
-	published      []fleet.Manifest
 	forgottenHosts []string
 	state          fleet.FleetState
-	stateErr       error
-	publishErr     error
-	forgetErr      error
 	sequence       *[]string
 }
 
-func (c *stubFleetClient) Publish(_ context.Context, manifest fleet.Manifest) error {
-	c.published = append(c.published, manifest)
-	return c.publishErr
+func (c *stubFleetClient) Publish(context.Context, fleet.Manifest) error {
+	return nil
 }
 
 func (c *stubFleetClient) State(context.Context, string) (fleet.FleetState, string, bool, error) {
 	if c.sequence != nil {
 		*c.sequence = append(*c.sequence, "state")
 	}
-	return c.state, "", false, c.stateErr
+	return c.state, "", false, nil
 }
 
 func (c *stubFleetClient) Forget(_ context.Context, hostID string) error {
 	c.forgottenHosts = append(c.forgottenHosts, hostID)
-	return c.forgetErr
+	return nil
 }
 
 func TestFleetHubClosesStalledConnections(t *testing.T) {

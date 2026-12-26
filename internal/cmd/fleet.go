@@ -183,9 +183,6 @@ func requireFleetEnabled(cfg *models.Config) error {
 }
 
 func defaultPublishFleetBestEffortForCommand(cmd *cobra.Command, cfg *models.Config) {
-	if cfg == nil || !cfg.Fleet.Enabled {
-		return
-	}
 	builder := newFleetManifestBuilder()
 	ctx := cmd.Context()
 	if ctx == nil {

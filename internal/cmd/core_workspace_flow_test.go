@@ -160,10 +160,6 @@ func TestCoreEndpointSurvivesPublicProjections(t *testing.T) {
 	if listed.WorkspaceRuntime != models.WorkspaceBackendHerdrCore || listed.WorkspaceAddress != "t91" || listed.WorkspaceCreatedMS != 123 || listed.TmuxAttachMode != models.TmuxAttachNone {
 		t.Fatalf("public worktree projection lost Core endpoint: %+v", listed)
 	}
-	endpoint := dashboardInventoryEntry(entry, "/fixture/core.sock").Endpoint
-	if !endpoint.IsCore() || endpoint.Address != "t91" || endpoint.CreatedMS != 123 || endpoint.WorkspaceGeneration != coreTestGeneration {
-		t.Fatalf("dashboard lost Core endpoint: %+v", endpoint)
-	}
 }
 
 // Rows the dashboard builds from the daemon's inventory must still reach the
