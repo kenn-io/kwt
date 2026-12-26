@@ -408,7 +408,7 @@ func newHerdrRenameCommand(client herdrClient) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			renamed, err := client.Rename(commandContext(cmd), terminal.Address, utils.Printable(args[1]))
+			renamed, err := client.Rename(commandContext(cmd), terminal.Address, args[1])
 			if err != nil {
 				return herdrMutationError(err, asJSON)
 			}
@@ -418,7 +418,7 @@ func newHerdrRenameCommand(client herdrClient) *cobra.Command {
 				}
 				return writeHerdrResult(cmd, map[string]string{"address": terminal.Address, "identifier": renamed.Identifier()}, nil)
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Renamed Core terminal %s to %s\n", terminal.Address, args[1])
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Renamed Core terminal %s to %s\n", terminal.Address, utils.Printable(args[1]))
 			return nil
 		}),
 	}

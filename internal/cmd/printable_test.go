@@ -116,3 +116,15 @@ func TestTerminalListsKeepOneRowPerTerminal(t *testing.T) {
 	assert.Equal(t, 2, strings.Count(herdrOutput, "\n"), "a header and one terminal")
 	assert.Contains(t, herdrOutput, `\x0at9`)
 }
+
+func TestHerdrRenameEscapesOnlyItsMessage(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	client := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t1", State: "live"}}}
+	command := newHerdrRenameCommand(client)
+	var output bytes.Buffer
+	command.SetOut(&output)
+	command.SetArgs([]string{"t1", "--", deceptiveName})
+	require.NoError(t, command.Execute())
+	assert.Equal(t, deceptiveName, client.renameID)
+	assert.Contains(t, output.String(), `topic\x9b2J\u202egnp`)
+}
