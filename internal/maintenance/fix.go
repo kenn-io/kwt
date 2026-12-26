@@ -64,6 +64,7 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 		var repairBacklinksBlocked bool
 		var pruneMissing bool
 		replaced := make(map[string]bool)
+		brokenLinks := make(map[string]bool)
 		for _, finding := range repositoryReport.Findings {
 			key := pathKey(finding.Path)
 			repairBacklinksBlocked = repairBacklinksBlocked || blocksRepair(finding)
@@ -77,6 +78,7 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 			case RepositoryIdentityMismatch:
 				blocked[key] = true
 			case BrokenWorktreeBacklink:
+				brokenLinks[key] = true
 				if finding.Fixable {
 					repairBacklinks = true
 					structural[key] = finding.Code
@@ -189,6 +191,10 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 		for _, finding := range repositoryReport.Findings {
 			key := pathKey(finding.Path)
 			if finding.Code != RegistryGenerationMismatch || !finding.Fixable || blocked[key] {
+				continue
+			}
+			if repairBacklinksBlocked && brokenLinks[key] {
+				// Git cannot open the checkout until its link is repaired.
 				continue
 			}
 			entry := entries[key]
