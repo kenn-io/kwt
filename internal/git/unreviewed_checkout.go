@@ -366,8 +366,9 @@ func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, files 
 			"check that they do not mix it with stored contents before you commit them", strings.Join(edited, ", ")))
 	}
 	if len(remaining) > 0 {
-		failure = fmt.Errorf("filters are on, but kwt did not convert these files: %s; "+
-			"to convert one, delete it and run git checkout -- <file>: %w", strings.Join(slices.Sorted(maps.Keys(remaining)), ", "), failure)
+		// A small screen can cut off the end, so the names come after the advice.
+		failure = fmt.Errorf("filters are on, but kwt did not convert %d of the files; "+
+			"to convert one, delete it and run git checkout -- <file>: %s: %w", len(remaining), strings.Join(slices.Sorted(maps.Keys(remaining)), ", "), failure)
 	}
 	return failure
 }
