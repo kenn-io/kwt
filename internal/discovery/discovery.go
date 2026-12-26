@@ -603,7 +603,7 @@ func DiscoverWorktree(path string, projects []models.Project) (*GlobalWorktreeEn
 
 // DiscoverWorktreeContext is DiscoverWorktree with the caller's context.
 func DiscoverWorktreeContext(ctx context.Context, path string, projects []models.Project) (*GlobalWorktreeEntry, error) {
-	expanded, err := utils.ExpandPath(path)
+	expanded, err := utils.ExpandExistingPath(path, utils.ExpandPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to expand worktree path: %w", err)
 	}

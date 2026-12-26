@@ -106,7 +106,7 @@ func ResolveProspectiveProjectIdentity(
 		Persisted: project,
 		Effective: project,
 	}
-	effectivePath, err := expansion.expandPath(project.Path)
+	effectivePath, err := utils.ExpandExistingPath(project.Path, expansion.expandPath)
 	if err != nil {
 		return "", err
 	}
