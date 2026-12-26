@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -234,6 +236,31 @@ func TestProblemRoundTripsServiceDescriptor(t *testing.T) {
 	assert.Equal(t, descriptor.Retryable, typed.Retryable)
 	assert.Equal(t, descriptor.Details, typed.Details)
 	assert.NotContains(t, string(encoded), "private cause")
+}
+
+func TestProblemNamesAFullDiskButNoOtherCause(t *testing.T) {
+	diskFull := fmt.Errorf("write /home/user/private: %w", syscall.ENOSPC)
+	for _, tc := range []struct {
+		name string
+		err  error
+		code service.Code
+		want string
+	}{
+		{"unexpected failure", diskFull, service.Internal, diskFullMessage},
+		{"known failure", service.NewError(service.DaemonDraining, "draining", true, nil, diskFull), service.DaemonDraining, "draining: " + diskFullMessage},
+		{"another cause", errors.New("write /home/user/private: broken"), service.Internal, "internal failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problem := problemFromError(tc.err)
+			encoded, err := json.Marshal(problem)
+			require.NoError(t, err)
+			assert.NotContains(t, string(encoded), "private")
+
+			decoded := service.AsError(decodeProblem(problem.Status, bytes.NewReader(encoded)))
+			assert.Equal(t, tc.code, decoded.Code)
+			assert.Equal(t, tc.want, decoded.Message)
+		})
+	}
 }
 
 func TestSSHProblemCodesRoundTrip(t *testing.T) {
