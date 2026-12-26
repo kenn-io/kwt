@@ -20,7 +20,6 @@ var (
 	workspaceAddName string
 	workspaceJSON    bool
 
-	registerWorkspace        = config.RegisterWorkspace
 	unregisterWorkspace      = config.UnregisterWorkspace
 	loadWorkspaceConfig      = config.Load
 	resolveDirectorySessions = resolveRegisteredDirectorySessions
@@ -117,7 +116,7 @@ func runWorkspaceAdd(cmd *cobra.Command, args []string) error {
 		}
 		path = cwd
 	}
-	stored, err := registerWorkspace(models.Workspace{Name: workspaceAddName, Path: path})
+	stored, err := config.RegisterWorkspace(models.Workspace{Name: workspaceAddName, Path: path})
 	if err != nil {
 		return err
 	}

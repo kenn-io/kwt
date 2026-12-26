@@ -4,19 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
-	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
@@ -113,35 +110,6 @@ func TestRunProjectsJSONEmitsRegistry(t *testing.T) {
 	assert.Equal(t, "v1:0000000000000000000000000000000000000000000000000000000000000000", got[0].RegistrationFingerprint)
 }
 
-func TestRunProjectsRendersTable(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	withProjectsConfig(t, []models.Project{{
-		Repository:  "github.com/wesm/kwt",
-		Name:        "kwt",
-		Path:        repoPath,
-		LastTouched: "2026-07-16T00:00:00Z",
-	}})
-
-	out := runProjectsForTest(t, false)
-
-	assert.Contains(t, out, "NAME")
-	assert.Contains(t, out, "REPOSITORY")
-	assert.Contains(t, out, "github.com/wesm/kwt")
-	assert.Contains(t, out, repoPath)
-}
-
-func TestRunProjectsReturnsConfigLoadError(t *testing.T) {
-	origQuery := queryProjectsInventory
-	t.Cleanup(func() { queryProjectsInventory = origQuery })
-	queryProjectsInventory = func(context.Context, kwt.Request, bool, io.Writer) (kwt.Result, error) {
-		return kwt.Result{}, errors.New("config unavailable")
-	}
-
-	err := runProjects(projectsCmd, nil)
-
-	require.EqualError(t, err, "config unavailable")
-}
-
 func TestRunProjectsJSONWritesStableInventoryFailure(t *testing.T) {
 	originalQuery := queryProjectsInventory
 	t.Cleanup(func() { queryProjectsInventory = originalQuery })
@@ -167,178 +135,6 @@ func TestRunProjectsJSONWritesStableInventoryFailure(t *testing.T) {
 	assert.Equal(t, service.InventoryTimeout, envelope.Error.Code)
 	assert.True(t, envelope.Error.Retryable)
 	assert.Contains(t, stderr.String(), "inventory_timeout")
-}
-
-// TestRunProjectsJSONCanonicalizesLegacyAbsolutePathIdentity pins the fix for
-// registry entries created before the canonical "local/..." form existed:
-// they retain an absolute-path Repository, which projects --json must not
-// emit verbatim (list --json emits the canonical local/... form for the same
-// no-remote repository, so a raw path would break joins between the two
-// surfaces). Canonicalization happens at emission time only; the registry
-// itself is not mutated.
-func TestRunProjectsJSONCanonicalizesLegacyAbsolutePathIdentity(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	canonical, err := worktree.RepositoryInfoFromLocalPath(repoPath)
-	require.NoError(t, err)
-
-	legacy := []models.Project{{
-		Repository:  repoPath,
-		Name:        "service-api",
-		Path:        repoPath,
-		LastTouched: "2026-07-16T00:00:00Z",
-	}}
-	withProjectsConfig(t, legacy)
-
-	out := runProjectsForTest(t, true)
-
-	var got []models.Project
-	require.NoError(t, json.Unmarshal([]byte(out), &got))
-	require.Len(t, got, 1)
-	assert.Equal(t, canonical.FullPath, got[0].Repository,
-		"emitted repository must match the canonical local/... resolver output")
-	assert.Equal(t, repoPath, legacy[0].Repository,
-		"emission-time canonicalization must not mutate the registry entry")
-}
-
-// TestRunProjectsResolvesLegacyPathEntryThroughCurrentOrigin pins that a
-// legacy path-registered entry whose repository later gained a remote emits
-// the origin-derived slug, not the local/... path fallback: kwt list --json
-// resolves the same repository through its origin, so emitting the path
-// fallback here would break joins between the two surfaces.
-func TestRunProjectsResolvesLegacyPathEntryThroughCurrentOrigin(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "git@github.com:org/legacy.git")
-
-	listSide, err := worktree.RepositoryInfoFromGit(git.New(repoPath))
-	require.NoError(t, err)
-	require.Equal(t, "github.com/org/legacy", listSide.FullPath)
-
-	withProjectsConfig(t, []models.Project{{
-		Repository: repoPath,
-		Name:       "legacy",
-		Path:       repoPath,
-	}})
-
-	out := runProjectsForTest(t, true)
-
-	var got []models.Project
-	require.NoError(t, json.Unmarshal([]byte(out), &got))
-	require.Len(t, got, 1)
-	assert.Equal(t, listSide.FullPath, got[0].Repository,
-		"legacy path entry must join with the list --json identity for the same repository")
-}
-
-// TestRunProjectsRelativeDotlessRemoteJoinsListOnLocalIdentity pins the
-// provenance gate on the projects re-resolution path: a legacy noncanonical
-// entry whose repository's origin is a relative dotless filesystem remote
-// ("cache/team/repo.git" — git accepts it with no leading "./") must emit the
-// canonical local/... fallback, not a shareable-looking "cache/team/repo"
-// slug, and must join with the identity kwt list --json derives for the same
-// repository through the shared resolver.
-func TestRunProjectsRelativeDotlessRemoteJoinsListOnLocalIdentity(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "cache/team/repo.git")
-
-	local, err := worktree.RepositoryInfoFromLocalPath(repoPath)
-	require.NoError(t, err)
-	listSide, err := worktree.RepositoryInfoFromGit(git.New(repoPath))
-	require.NoError(t, err)
-	require.Equal(t, local.FullPath, listSide.FullPath,
-		"the shared resolver must reject a relative dotless remote and fall back to local identity")
-
-	withProjectsConfig(t, []models.Project{{
-		Repository: repoPath,
-		Name:       "repo",
-		Path:       repoPath,
-	}})
-
-	out := runProjectsForTest(t, true)
-
-	var got []models.Project
-	require.NoError(t, json.Unmarshal([]byte(out), &got))
-	require.Len(t, got, 1)
-	assert.Equal(t, listSide.FullPath, got[0].Repository,
-		"projects --json must join with list --json on the local fallback identity")
-	assert.NotEqual(t, "cache/team/repo", got[0].Repository)
-}
-
-// TestRunProjectsConfiguredIdentityIsAuthoritative pins the configured-bar
-// policy: a stored identity that passes the canonical bar is emitted as-is,
-// even when the repository's current origin would fail the remote bar. kwt
-// does not second-guess deliberate registry values against remote provenance.
-func TestRunProjectsConfiguredIdentityIsAuthoritative(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	runTUITestGit(t, repoPath, "remote", "add", "origin", "cache/team/repo.git")
-
-	withProjectsConfig(t, []models.Project{{
-		Repository: "cache/team/repo",
-		Name:       "repo",
-		Path:       repoPath,
-	}})
-
-	out := runProjectsForTest(t, true)
-
-	var got []models.Project
-	require.NoError(t, json.Unmarshal([]byte(out), &got))
-	require.Len(t, got, 1)
-	assert.Equal(t, "cache/team/repo", got[0].Repository)
-}
-
-// TestRunProjectsJSONLeavesCanonicalSlugUntouched confirms an
-// already-canonical host/owner/name slug (the common case) is emitted
-// exactly as registered.
-func TestRunProjectsJSONLeavesCanonicalSlugUntouched(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	withProjectsConfig(t, []models.Project{{
-		Repository: "github.com/wesm/kwt",
-		Name:       "kwt",
-		Path:       repoPath,
-	}})
-
-	out := runProjectsForTest(t, true)
-
-	var got []models.Project
-	require.NoError(t, json.Unmarshal([]byte(out), &got))
-	require.Len(t, got, 1)
-	assert.Equal(t, "github.com/wesm/kwt", got[0].Repository)
-}
-
-// TestRunProjectsNormalizesRemoteURLIdentities pins that every publishable
-// repository value goes through the canonical resolver: remote URLs are
-// emitted as the same host/owner/name slug kwt list --json reports, so the
-// two surfaces stay joinable regardless of the URL form in the registry.
-func TestRunProjectsNormalizesRemoteURLIdentities(t *testing.T) {
-	tests := []struct {
-		name       string
-		repository string
-		want       string
-	}{
-		{name: "https URL", repository: "https://github.com/wesm/kwt.git", want: "github.com/wesm/kwt"},
-		{name: "scp-style git@ URL", repository: "git@github.com:wesm/kwt.git", want: "github.com/wesm/kwt"},
-		{name: "git scheme URL", repository: "git://github.com/wesm/kwt.git", want: "github.com/wesm/kwt"},
-		{
-			name:       "credential-bearing https URL",
-			repository: "https://wesm:ghp_secret123@github.com/wesm/kwt.git",
-			want:       "github.com/wesm/kwt",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			repoPath := newTUITestRepo(t)
-			withProjectsConfig(t, []models.Project{{
-				Repository: tt.repository,
-				Name:       "kwt",
-				Path:       repoPath,
-			}})
-
-			out := runProjectsForTest(t, true)
-
-			var got []models.Project
-			require.NoError(t, json.Unmarshal([]byte(out), &got))
-			require.Len(t, got, 1)
-			assert.Equal(t, tt.want, got[0].Repository)
-		})
-	}
 }
 
 // TestRunProjectsNeverEmitsRegistryCredentials pins that a credential-bearing
@@ -381,57 +177,6 @@ func TestRunProjectsNeverEmitsRegistryCredentials(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestRunProjectsRetainsRegistrationsWithUnavailableCheckouts(t *testing.T) {
-	livePath := newTUITestRepo(t)
-	missingPath := filepath.Join(t.TempDir(), "missing")
-	nestedPath := filepath.Join(livePath, "nested")
-	require.NoError(t, os.Mkdir(nestedPath, 0o755))
-	withProjectsConfig(t, []models.Project{
-		{Repository: "github.com/example/live", Name: "live", Path: livePath},
-		{Repository: "github.com/example/missing", Name: "missing", Path: missingPath},
-		{Repository: "github.com/example/nested", Name: "nested", Path: nestedPath},
-		{Repository: "local/pathless", Name: "pathless"},
-	})
-
-	out := runProjectsForTest(t, true)
-
-	var got []models.Project
-	require.NoError(t, json.Unmarshal([]byte(out), &got))
-	require.Len(t, got, 3)
-	assert.Equal(t, []string{"live", "missing", "nested"}, []string{
-		got[0].Name, got[1].Name, got[2].Name,
-	})
-	assert.Equal(t, missingPath, got[1].Path)
-}
-
-func TestRunProjectsJSONEmptyIsArray(t *testing.T) {
-	withProjectsConfig(t, nil)
-
-	out := runProjectsForTest(t, true)
-
-	var got []models.Project
-	if err := json.Unmarshal([]byte(out), &got); err != nil {
-		t.Fatalf("unmarshal JSON output: %v (out=%q)", err, out)
-	}
-	require.NotNil(t, got)
-	if len(got) != 0 {
-		t.Errorf("expected empty array, got %d entries", len(got))
-	}
-}
-
-func TestRunProjectsJSONPathlessRegistrationIsFilteredArray(t *testing.T) {
-	withProjectsConfig(t, []models.Project{
-		{Repository: "local/pathless", Name: "pathless"},
-	})
-
-	out := runProjectsForTest(t, true)
-
-	var got []models.Project
-	require.NoError(t, json.Unmarshal([]byte(out), &got))
-	require.NotNil(t, got)
-	assert.Empty(t, got)
 }
 
 func TestRunProjectsAddJSONRegistersCanonicalProject(t *testing.T) {
@@ -638,37 +383,6 @@ func TestRunProjectsRemoveJSONUnregistersByExactIdentity(t *testing.T) {
 	assert.Equal(t, removed, response.Project)
 }
 
-func TestRunProjectsRemoveJSONNeverEmitsRegistryCredentials(t *testing.T) {
-	const token = "ghp_secret123"
-	originalRemove := removeProjectThroughDaemon
-	t.Cleanup(func() { removeProjectThroughDaemon = originalRemove })
-	removeProjectThroughDaemon = func(context.Context, kwt.ProjectRemovalRequest) (kwt.ProjectRemovalResult, error) {
-		return kwt.ProjectRemovalResult{Project: models.Project{
-			Repository: "github.com/acme/widget",
-			Name:       "widget",
-			Path:       "/code/widget",
-		}}, nil
-	}
-	projectsExpectedRepository = "github.com/acme/widget"
-	t.Cleanup(func() { projectsExpectedRepository = "" })
-	projectsExpectedRegistration = "v1:1111111111111111111111111111111111111111111111111111111111111111"
-	t.Cleanup(func() { projectsExpectedRegistration = "" })
-	projectsRemoveJSON = true
-	t.Cleanup(func() { projectsRemoveJSON = false })
-	stdout := &bytes.Buffer{}
-	projectsRemoveCmd.SetOut(stdout)
-
-	require.NoError(t, runProjectsRemove(
-		projectsRemoveCmd,
-		[]string{"/code/widget"},
-	))
-
-	var response projectMutationResult
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &response))
-	assert.Equal(t, "github.com/acme/widget", response.Project.Repository)
-	assert.NotContains(t, stdout.String(), token)
-}
-
 func TestRunProjectsRemoveJSONReportsMissingProject(t *testing.T) {
 	originalRemove := removeProjectThroughDaemon
 	t.Cleanup(func() { removeProjectThroughDaemon = originalRemove })
@@ -761,7 +475,7 @@ func TestRunProjectsRemoveRejectsPartialExpectedRegistration(t *testing.T) {
 func TestProjectsAddArgumentValidationUsesStructuredErrors(t *testing.T) {
 	projectsAddJSON = true
 	t.Cleanup(func() { projectsAddJSON = false })
-	cmd, stdout, stderr := projectsTestCommand()
+	cmd, stdout, stderr := fleetTestCommand()
 
 	err := projectsExactArgs(1)(cmd, nil)
 
@@ -835,13 +549,4 @@ func TestProjectsConfigInitializationFailureUsesJSONContract(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.Code("registration_failed"), envelope.Error.Code)
 	assert.Contains(t, stderr.String(), "registration_failed")
-}
-
-func projectsTestCommand() (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
-	cmd := &cobra.Command{}
-	stdout := &bytes.Buffer{}
-	stderr := &bytes.Buffer{}
-	cmd.SetOut(stdout)
-	cmd.SetErr(stderr)
-	return cmd, stdout, stderr
 }

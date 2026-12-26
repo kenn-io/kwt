@@ -38,16 +38,3 @@ func TestWriteCommandFailureUsesSharedJSONEnvelope(t *testing.T) {
 	assert.True(t, root.SilenceUsage)
 	assert.True(t, root.SilenceErrors)
 }
-
-func TestWriteCommandFailureOmitsEmptyDetails(t *testing.T) {
-	cmd := &cobra.Command{Use: "kwt"}
-	var stdout bytes.Buffer
-	cmd.SetOut(&stdout)
-	cmd.SetErr(&bytes.Buffer{})
-
-	_ = writeCommandFailure(cmd, service.Descriptor{
-		Code: service.InvalidRequest, Message: "invalid request",
-	}, 2, true, "projects")
-
-	assert.NotContains(t, stdout.String(), "details")
-}

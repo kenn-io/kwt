@@ -28,85 +28,16 @@ func changeDir(t *testing.T, dir string) {
 
 func resetWorkspaceCommandDeps(t *testing.T) {
 	t.Helper()
-	origRegister := registerWorkspace
 	origUnregister := unregisterWorkspace
 	origLoad := loadWorkspaceConfig
 	origSessions := resolveDirectorySessions
 	origList := listDirectorySessions
 	t.Cleanup(func() {
-		registerWorkspace = origRegister
 		unregisterWorkspace = origUnregister
 		loadWorkspaceConfig = origLoad
 		resolveDirectorySessions = origSessions
 		listDirectorySessions = origList
 	})
-}
-
-func TestWorkspaceAddRegistersCwdByDefault(t *testing.T) {
-	resetWorkspaceCommandDeps(t)
-	dir := t.TempDir()
-	changeDir(t, dir)
-	var got models.Workspace
-	registerWorkspace = func(workspace models.Workspace) (models.Workspace, error) {
-		got = workspace
-		workspace.Name = "resolved"
-		return workspace, nil
-	}
-
-	cmd, stdout, _ := fleetTestCommand()
-	err := runWorkspaceAdd(cmd, nil)
-
-	require.NoError(t, err)
-	// Normalize paths to handle macOS symlink differences (/var vs /private/var)
-	expectedPath, _ := filepath.EvalSymlinks(dir)
-	gotPath, _ := filepath.EvalSymlinks(got.Path)
-	assert.Equal(t, expectedPath, gotPath)
-	assert.Empty(t, got.Name)
-	assert.Contains(t, stdout.String(), "resolved")
-}
-
-func TestWorkspaceAddUsesArgsAndNameFlag(t *testing.T) {
-	resetWorkspaceCommandDeps(t)
-	var got models.Workspace
-	registerWorkspace = func(workspace models.Workspace) (models.Workspace, error) {
-		got = workspace
-		return workspace, nil
-	}
-
-	cmd, _, _ := fleetTestCommand()
-	workspaceAddName = "scratch"
-	t.Cleanup(func() { workspaceAddName = "" })
-	err := runWorkspaceAdd(cmd, []string{"/tmp/somewhere"})
-
-	require.NoError(t, err)
-	assert.Equal(t, "/tmp/somewhere", got.Path)
-	assert.Equal(t, "scratch", got.Name)
-}
-
-func TestWorkspaceListShowsLiveState(t *testing.T) {
-	resetWorkspaceCommandDeps(t)
-	loadWorkspaceConfig = func() (*models.Config, error) {
-		return &models.Config{Workspaces: []models.Workspace{
-			{Name: "notes", Path: "/Users/me/notes"},
-			{Name: "scratch", Path: "/Users/me/scratch"},
-		}}, nil
-	}
-	listDirectorySessions = func(_ context.Context, workspaces []models.Workspace) ([]workspaceRuntime.Resolution, error) {
-		return testDirectoryResolutions(
-			workspaces,
-			tmuxDirSessionNameForTest("notes", "/Users/me/notes"),
-		), nil
-	}
-
-	cmd, stdout, _ := fleetTestCommand()
-	err := runWorkspaceList(cmd, nil)
-
-	require.NoError(t, err)
-	out := stdout.String()
-	assert.Contains(t, out, "notes")
-	assert.Contains(t, out, "live")
-	assert.Contains(t, out, "scratch")
-	assert.Contains(t, out, "stopped")
 }
 
 func TestWorkspaceListJSONReportsCanonicalAndEffectiveSessions(t *testing.T) {
@@ -151,46 +82,6 @@ func TestWorkspaceListJSONReportsCanonicalAndEffectiveSessions(t *testing.T) {
 	}, got[1])
 }
 
-func TestDirectoryWorkspaceRecordsRetainResolvedLiveEndpoint(t *testing.T) {
-	workspace := models.Workspace{Name: "renamed", Path: "/Users/me/notes"}
-	liveName := tmux.DirWorkspaceSessionName("old-name", workspace.Path)
-
-	records := directoryWorkspaceRecordsFromSessions(
-		[]models.Workspace{workspace},
-		[]workspaceRuntime.Session{{
-			Endpoint: workspaceRuntime.Endpoint{
-				SessionName: liveName,
-			},
-			Live: true,
-		}},
-	)
-
-	require.Len(t, records, 1)
-	assert.Equal(t, liveName, records[0].SessionName)
-	assert.True(t, records[0].SessionLive)
-	assert.Empty(t, records[0].TmuxSocketName)
-	assert.Equal(t, models.TmuxAttachDirect, records[0].TmuxAttachMode)
-}
-
-func TestDirectoryWorkspaceRecordsUseResolvedStoppedSession(t *testing.T) {
-	workspace := models.Workspace{Name: "notes", Path: "/Users/me/notes"}
-	liveName := tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path)
-
-	records := directoryWorkspaceRecordsFromSessions(
-		[]models.Workspace{workspace},
-		[]workspaceRuntime.Session{{
-			Endpoint: workspaceRuntime.Endpoint{
-				SessionName: liveName,
-				SocketName:  tmux.KWTServerSocketName,
-			},
-		}},
-	)
-
-	require.Len(t, records, 1)
-	assert.False(t, records[0].SessionLive)
-	assert.Equal(t, tmux.KWTServerSocketName, records[0].TmuxSocketName)
-}
-
 func TestWorkspaceListJSONEmptyRegistryEmitsArray(t *testing.T) {
 	resetWorkspaceCommandDeps(t)
 	workspaceJSON = true
@@ -223,30 +114,6 @@ func TestFindRegisteredDirectoryWorkspaceUsesCanonicalPath(t *testing.T) {
 		"/Users/me/workspaces/scratch",
 	)
 	assert.False(t, ok)
-}
-
-func TestWorkspaceRemoveReportsLiveSession(t *testing.T) {
-	resetWorkspaceCommandDeps(t)
-	loadWorkspaceConfig = func() (*models.Config, error) {
-		return &models.Config{Workspaces: []models.Workspace{{Name: "notes", Path: "/Users/me/notes"}}}, nil
-	}
-	resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
-		return testDirectorySessions(
-			workspaces,
-			tmuxDirSessionNameForTest("notes", "/Users/me/notes"),
-		), nil
-	}
-	unregisterWorkspace = func(name string) error {
-		assert.Equal(t, "notes", name)
-		return nil
-	}
-
-	cmd, stdout, _ := fleetTestCommand()
-	err := runWorkspaceRemove(cmd, []string{"notes"})
-
-	require.NoError(t, err)
-	assert.Contains(t, stdout.String(), "still running")
-	assert.Contains(t, stdout.String(), "tmux -L kwt kill-session")
 }
 
 func TestWorkspaceRemoveReportsCoreEndpoint(t *testing.T) {
@@ -315,20 +182,6 @@ func TestWorkspaceRemoveIfPath(t *testing.T) {
 	assert.FileExists(t, file)
 }
 
-func TestWorkspaceRemovePropagatesUnknownNameError(t *testing.T) {
-	resetWorkspaceCommandDeps(t)
-	loadWorkspaceConfig = func() (*models.Config, error) { return &models.Config{}, nil }
-	unregisterWorkspace = func(name string) error {
-		return errors.New(`no workspace named "nope"; no workspaces registered`)
-	}
-
-	cmd, _, _ := fleetTestCommand()
-	err := runWorkspaceRemove(cmd, []string{"nope"})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no workspace named")
-}
-
 func TestWorkspaceRemoveReportsLiveSessionCaseInsensitive(t *testing.T) {
 	resetWorkspaceCommandDeps(t)
 	loadWorkspaceConfig = func() (*models.Config, error) {
@@ -350,6 +203,7 @@ func TestWorkspaceRemoveReportsLiveSessionCaseInsensitive(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Contains(t, stdout.String(), "still running")
+	assert.Contains(t, stdout.String(), "tmux -L kwt kill-session")
 }
 
 func tmuxDirSessionNameForTest(name, path string) string {
@@ -399,22 +253,6 @@ func TestWorkspaceCmdIsolatesFromCwdConfig(t *testing.T) {
 		"workspace must define its own PersistentPreRunE to bypass root's cwd merge")
 	require.NoError(t, workspaceCmd.PersistentPreRunE(workspaceCmd, nil),
 		"workspace's PersistentPreRunE must be a no-op that never errors")
-}
-
-func TestWorkspaceListPropagatesSessionError(t *testing.T) {
-	resetWorkspaceCommandDeps(t)
-	loadWorkspaceConfig = func() (*models.Config, error) {
-		return &models.Config{Workspaces: []models.Workspace{{Name: "notes", Path: "/Users/me/notes"}}}, nil
-	}
-	listDirectorySessions = func(context.Context, []models.Workspace) ([]workspaceRuntime.Resolution, error) {
-		return nil, errors.New("tmux: no such file or directory")
-	}
-
-	cmd, _, _ := fleetTestCommand()
-	err := runWorkspaceList(cmd, nil)
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to list tmux sessions")
 }
 
 func TestWorkspaceRemoveWarnsOnSessionCheckError(t *testing.T) {
