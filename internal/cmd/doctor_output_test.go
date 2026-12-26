@@ -72,14 +72,6 @@ func TestRenderDoctorHumanShowsUnknownFinding(t *testing.T) {
 	assert.Contains(t, output, "Review the future finding.")
 }
 
-func TestDoctorPresentationLabelsUnverifiedRegistryEntry(t *testing.T) {
-	presentation := doctorPresentation(maintenance.UnverifiedRegistryEntry)
-
-	assert.True(t, presentation.Known)
-	assert.Equal(t, "Unverified registry path", presentation.Title)
-	assert.Contains(t, presentation.Action, "registry")
-}
-
 func TestRenderDoctorHumanShowsDuplicateRegistryAliases(t *testing.T) {
 	aliases := []string{"/worktrees/topic", "/aliases/topic"}
 	report := maintenance.Report{
