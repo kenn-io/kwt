@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
@@ -79,7 +80,7 @@ func discardTemporary(ctx context.Context, checkout *worktree.TemporaryCheckout,
 	// Discard bounds its own wait and removal.
 	wait, stop := context.WithCancel(context.WithoutCancel(ctx))
 	defer stop()
-	checkout.OtherWorktrees = knownWorktrees(wait)
+	checkout.OtherWorktrees = safeguard.KnownWorktrees(wait)
 	return checkout.Discard(wait, func() {
 		fmt.Fprintln(os.Stderr, "kwt: waiting for another kwt command to finish before removing", checkout.Path())
 		// These were meant for the command that has ended.

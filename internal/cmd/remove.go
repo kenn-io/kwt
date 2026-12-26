@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/cmd/hub"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/finder"
 	"go.kenn.io/kwt/internal/git"
@@ -364,7 +365,7 @@ func removeLocalWorktree(
 	}
 	for _, wt := range deepestFirst(toRemove) {
 		if wt.Unreadable {
-			failures.add(ctx, unreadableRemovalError(wt.Path, wt.UnreadableReason))
+			failures.add(ctx, safeguard.UnreadableRemovalError(wt.Path, wt.UnreadableReason))
 			continue
 		}
 		generation := wt.Generation
@@ -378,7 +379,7 @@ func removeLocalWorktree(
 			ForceDeleteBranch: forceDeleteBranch,
 			Session:           conditions.session,
 		}, wt.Branch, wt.CommitHash))
-		removalErr = explainCommandRefusal(commandContext, ctx.Config, removalErr, wt.Path, generation)
+		removalErr = safeguard.ExplainCommandRefusal(commandContext, ctx.Config, removalErr, wt.Path, generation)
 		if result.WorktreeRemoved || daemonctl.MutationRequiresRefresh(removalErr) {
 			removed++
 		}
@@ -445,7 +446,7 @@ func primaryCheckoutRemovalError(pattern, path string) error {
 // with --force, such as when Git has it locked, and prints the reason.
 func printRemovalRefusal(ctx context.Context, g *git.Git, path string) bool {
 	var refusal *shared.ConditionError
-	if !errors.As(inspectPruneRemoval(ctx, g, path, shared.RemovalConditions{OtherWorktrees: knownWorktrees(ctx)}), &refusal) {
+	if !errors.As(safeguard.InspectRemoval(ctx, g, path, shared.RemovalConditions{OtherWorktrees: safeguard.KnownWorktrees(ctx)}), &refusal) {
 		return false
 	}
 	fmt.Printf("    - Would be refused: %v\n", refusal)
@@ -580,7 +581,7 @@ func removeGlobalWorktree(
 			repoName = entry.RepositoryInfo.Repository
 		}
 		if entry.Unreadable {
-			failures.add(ctx, unreadableRemovalError(entry.Path, entry.UnreadableReason))
+			failures.add(ctx, safeguard.UnreadableRemovalError(entry.Path, entry.UnreadableReason))
 			continue
 		}
 		repoPath, resolveErr := git.NewWithContext(commandContext, entry.Path).GetMainRepositoryPath()
@@ -604,7 +605,7 @@ func removeGlobalWorktree(
 			ForceDeleteBranch: forceDeleteBranch,
 			Session:           conditions.session,
 		}, entry.Branch, entry.CommitHash))
-		removalErr = explainCommandRefusal(commandContext, ctx.Config, removalErr, entry.Path, generation)
+		removalErr = safeguard.ExplainCommandRefusal(commandContext, ctx.Config, removalErr, entry.Path, generation)
 		if result.WorktreeRemoved || daemonctl.MutationRequiresRefresh(removalErr) {
 			removed++
 		}

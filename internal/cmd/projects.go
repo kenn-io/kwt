@@ -13,10 +13,10 @@ import (
 	"go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/daemonctl"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/table"
-	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
@@ -28,7 +28,7 @@ var (
 	projectsAddJSON              bool
 	projectsRemoveJSON           bool
 	loadProjectsConfig           = config.Load
-	registerProject              = registerProjectIdentityWithLifecycle
+	registerProject              = safeguard.RegisterProjectIdentity
 	queryProjectsInventory       = daemonctl.QueryInventory
 	removeProjectThroughDaemon   = daemonctl.RemoveProject
 	projectsExpectedRepository   string
@@ -201,10 +201,10 @@ func runProjectsAdd(cmd *cobra.Command, args []string) error {
 		)
 	}
 	for _, existing := range cfg.Projects {
-		if !samePath(existing.Path, project.Path) {
+		if !safeguard.SameComparablePath(existing.Path, project.Path) {
 			continue
 		}
-		if reusable, ok := reusableExistingProject(existing, project); ok {
+		if reusable, ok := safeguard.ReusableProject(existing, project); ok {
 			project = reusable
 		}
 		break
@@ -220,7 +220,7 @@ func runProjectsAdd(cmd *cobra.Command, args []string) error {
 		)
 	}
 
-	if missing := missingOriginMessage(git.NewWithContext(cmd.Context(), project.Path)); missing != "" {
+	if missing := safeguard.MissingOriginMessage(git.NewWithContext(cmd.Context(), project.Path)); missing != "" {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", missing)
 	}
 
@@ -239,18 +239,6 @@ func runProjectsAdd(cmd *cobra.Command, args []string) error {
 		project.Path,
 	)
 	return err
-}
-
-// missingOriginMessage explains that kwt reads only the remote called origin,
-// or returns an empty string when that is not what is wrong.
-func missingOriginMessage(g *git.Git) string {
-	remotes := g.RemotesWithoutOrigin()
-	if len(remotes) == 0 {
-		return ""
-	}
-	return fmt.Sprintf(
-		"kwt needs a remote called origin, but this repository has only %s; rename it with git remote rename <name> origin, then run kwt projects add again",
-		strings.Join(remotes, ", "))
 }
 
 func runProjectsRemove(cmd *cobra.Command, args []string) error {
@@ -472,34 +460,4 @@ func projectCommandJSONRequested() bool {
 		}
 	}
 	return requested
-}
-
-// publishableProjectRepository resolves the repository identity projects
-// emits for a registry entry: path-backed entries resolve through the same
-// registered-identity resolver every other surface uses; otherwise a stored
-// canonical identity is authoritative, and path fallbacks resolve through the
-// canonical local-path identity. A raw unvalidated registry value is never
-// emitted.
-func publishableProjectRepository(project models.Project) string {
-	if project.Path != "" {
-		// The same registered-identity precedence kwt list uses, applied to
-		// this single entry.
-		info, err := worktree.RepositoryInfoWithProjects(
-			git.New(project.Path), []models.Project{project})
-		if err == nil {
-			return info.FullPath
-		}
-	}
-	if identity, ok := url.CanonicalRepositoryIdentity(project.Repository); ok {
-		return identity
-	}
-	if project.Path != "" {
-		if info, err := worktree.RepositoryInfoFromLocalPath(project.Path); err == nil {
-			return info.FullPath
-		}
-	}
-	if stored := strings.TrimSpace(project.Repository); url.IsLocalFallbackIdentity(stored) {
-		return stored
-	}
-	return ""
 }

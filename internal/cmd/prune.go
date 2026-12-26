@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/hub"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
@@ -35,7 +36,7 @@ var (
 		return registry.New()
 	}
 	checkPruneProcesses          = lifecycle.CheckWorktreeProcesses
-	validatePruneExpiredWorktree = inspectPruneRemoval
+	validatePruneExpiredWorktree = safeguard.InspectRemoval
 	removePruneExpiredWorktree   = func(ctx context.Context, g *git.Git, path string, force bool, conditions shared.RemovalConditions,
 		claim func(func() (shared.RemovalResult, error)) (bool, error)) (bool, error) {
 		repo, err := g.WorktreeRepository(ctx, nil)
@@ -173,7 +174,7 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 		branch, detachedCommit string
 	}
 	prepared := make([]preparedExpiredCandidate, 0, len(expired))
-	otherWorktrees := knownWorktrees(cmd.Context())
+	otherWorktrees := safeguard.KnownWorktrees(cmd.Context())
 	progress.Phase("validate candidates", len(expired))
 	for index, entry := range expired {
 		candidate := preparedExpiredCandidate{
@@ -369,17 +370,6 @@ func inspectExpiredWorktree(ctx context.Context, g *git.Git, path string) (share
 		return shared.Entry{}, &shared.ConditionError{Reason: shared.ReasonBacklinkChanged, Path: path}
 	}
 	return inspection, nil
-}
-
-// knownWorktrees lists the worktrees of every repository kwt knows, so that
-// removal keeps those that lie inside its target.
-func knownWorktrees(ctx context.Context) func(context.Context) []string {
-	reg, _ := registry.New() // nil after an error, which still lists the projects
-	var projects []models.Project
-	if snapshot, err := config.LoadGlobalSnapshot(); err == nil {
-		projects = snapshot.Config.Projects
-	}
-	return reg.KnownWorktrees(ctx, projects)
 }
 
 func expirationPolicyChangedOutcome(entry *registry.WorktreeEntry) prunepolicy.Outcome {
@@ -580,20 +570,6 @@ func renderPruneReport(
 		report.Summary.WouldRemove,
 		report.Summary.Skipped,
 	)
-	return err
-}
-
-// inspectPruneRemoval runs the checks of a real removal and then declines it, so
-// a dry run reports the same skips.
-func inspectPruneRemoval(ctx context.Context, g *git.Git, path string, conditions shared.RemovalConditions) error {
-	repo, err := g.WorktreeRepository(ctx, nil)
-	if err != nil {
-		return err
-	}
-	_, err = repo.Remove(ctx, shared.RemovalRequest{Path: path, Force: !conditions.RequireClean, Conditions: &conditions,
-		Claim: func(context.Context, func() error, func() (shared.RemovalResult, error)) (bool, error) {
-			return false, nil
-		}})
 	return err
 }
 

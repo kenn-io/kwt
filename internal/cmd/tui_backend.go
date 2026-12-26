@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/cmd/hub"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
@@ -139,7 +140,7 @@ func newTUIBackend(cfg *models.Config) *tuiBackend {
 func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBackend {
 	protectedNames := credentials.ProtectedNames(cfg)
 	notices := &dashboardNotices{}
-	sessions := newConfiguredWorkspaceSessions(cfg, protectedNames, notices)
+	sessions := workspaceRuntime.NewConfigured(cfg, protectedNames, notices)
 	backend := &tuiBackend{
 		cfg:               cfg,
 		workspaceSessions: sessions,
@@ -156,7 +157,7 @@ func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBacken
 		collectStatuses:          collectTUIStatuses,
 		resolveSessions: bestEffortDashboardSessionResolver(
 			sessions.ResolveAllBestEffort,
-			tmuxDiagnosticReporter(notices),
+			workspaceRuntime.DiagnosticReporter(notices),
 		),
 		liveEndpoints:         sessions.LiveEndpoints,
 		resolveLive:           sessions.ResolveLive,
@@ -165,7 +166,7 @@ func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBacken
 		ensureWorktree:        sessions.EstablishWithGeneration,
 		attachSession:         sessions.Attach,
 		prepareResidentAttach: sessions.PrepareResidentAttach,
-		registerProject:       registerProjectWithLifecycle,
+		registerProject:       safeguard.RegisterProject,
 		registerWorkspace:     config.RegisterWorkspace,
 		unregisterWorkspace:   config.UnregisterWorkspace,
 		readFleetState:        readTUIFleetState,
@@ -537,7 +538,7 @@ func (b *tuiBackend) applyInventoryConfigLocked(effective *models.Config) error 
 }
 
 func (b *tuiBackend) reportTmuxDiagnostic(err error) {
-	tmuxDiagnosticReporter(b.notices)(err)
+	workspaceRuntime.DiagnosticReporter(b.notices)(err)
 }
 
 // inventoryCoreSocket is the Core route the inventory observed, so dashboard
@@ -871,7 +872,7 @@ func (b *tuiBackend) registerLaunchProject(
 	}
 	b.launchProjectRegistered = true
 	if existing, found := b.projectByPath(project.Path); found {
-		if reusable, ok := reusableExistingProject(existing, project); ok {
+		if reusable, ok := safeguard.ReusableProject(existing, project); ok {
 			project = reusable
 		}
 	}
@@ -917,7 +918,7 @@ func (b *tuiBackend) registerLaunchWorkspace(launchEntries []*discovery.GlobalWo
 	if b.registerWorkspace == nil || b.launchDir == "" || len(launchEntries) > 0 {
 		return
 	}
-	if home, err := os.UserHomeDir(); err == nil && samePath(home, b.launchDir) {
+	if home, err := os.UserHomeDir(); err == nil && safeguard.SameComparablePath(home, b.launchDir) {
 		return
 	}
 	if launchDirAlreadyRegistered(b.cfg, b.launchDir) {
@@ -940,7 +941,7 @@ func launchDirAlreadyRegistered(cfg *models.Config, launchDir string) bool {
 		return false
 	}
 	for _, workspace := range cfg.Workspaces {
-		if samePath(workspace.Path, launchDir) {
+		if safeguard.SameComparablePath(workspace.Path, launchDir) {
 			return true
 		}
 	}
@@ -949,7 +950,7 @@ func launchDirAlreadyRegistered(cfg *models.Config, launchDir string) bool {
 
 func upsertWorkspace(workspaces []models.Workspace, workspace models.Workspace) []models.Workspace {
 	for i := range workspaces {
-		if samePath(workspaces[i].Path, workspace.Path) {
+		if safeguard.SameComparablePath(workspaces[i].Path, workspace.Path) {
 			workspaces[i] = workspace
 			return workspaces
 		}
@@ -962,7 +963,7 @@ func (b *tuiBackend) projectByPath(projectPath string) (models.Project, bool) {
 		return models.Project{}, false
 	}
 	for _, project := range b.cfg.Projects {
-		if project.Path != "" && samePath(project.Path, projectPath) {
+		if project.Path != "" && safeguard.SameComparablePath(project.Path, projectPath) {
 			return project, true
 		}
 	}
@@ -1035,31 +1036,12 @@ func (b *tuiBackend) upsertProject(project models.Project) {
 	for i := range b.cfg.Projects {
 		// A project row represents one local checkout. Matching paths share a
 		// registry slot so path-fallback identities can be upgraded to remotes.
-		if existing := b.cfg.Projects[i].Path; existing != "" && samePath(existing, project.Path) {
+		if existing := b.cfg.Projects[i].Path; existing != "" && safeguard.SameComparablePath(existing, project.Path) {
 			b.cfg.Projects[i] = project
 			return
 		}
 	}
 	b.cfg.Projects = append(b.cfg.Projects, project)
-}
-
-func reusableExistingProject(existing, discovered models.Project) (models.Project, bool) {
-	// A publish-canonical identity is authoritative: manifest publishing
-	// prefers project.Repository over origin, so launch registration must
-	// not replace it with an origin-derived identity (e.g. a fork remote).
-	// Weaker identities (path-like, local/...) never reach the hub, so an
-	// origin-derived identity may upgrade them — but a path fallback must
-	// not downgrade a stable one.
-	if info, ok := url.CanonicalRepositoryInfo(existing.Repository); ok {
-		existing.Repository = info.FullPath
-		return existing, true
-	}
-	return existing, hasStableProjectIdentity(existing) && !hasStableProjectIdentity(discovered)
-}
-
-func hasStableProjectIdentity(project models.Project) bool {
-	repository := strings.TrimSpace(project.Repository)
-	return repository != "" && !url.IsPathFallbackIdentity(repository)
 }
 
 func discoverLaunchRepoWorktrees(launchDir string) ([]*discovery.GlobalWorktreeEntry, error) {
@@ -1218,7 +1200,7 @@ func mergeTUIEntries(
 }
 
 func entryPathKey(entryPath string) string {
-	return cleanComparablePath(entryPath)
+	return safeguard.CleanComparablePath(entryPath)
 }
 
 func shouldReplaceTUIEntry(
@@ -1474,7 +1456,7 @@ func observeTUIProjectGuard(
 	repositoryPath string,
 	required bool,
 	expectedIdentities []string,
-) (*guardedProjectOperation, error) {
+) (*safeguard.ProjectOperation, error) {
 	mainPath, err := git.NewWithContext(ctx, repositoryPath).GetMainRepositoryPath()
 	if err != nil {
 		return nil, fmt.Errorf("resolve selected repository root: %w", err)
@@ -1488,11 +1470,11 @@ func observeTUIProjectGuard(
 		return nil, err
 	}
 	if required {
-		return observeRequiredGuardedProjectOperation(
+		return safeguard.ObserveRequiredProject(
 			ctx, home, mainPath, expansion, expectedIdentities...,
 		)
 	}
-	return observeGuardedProjectOperation(ctx, home, mainPath, expansion)
+	return safeguard.ObserveProject(ctx, home, mainPath, expansion)
 }
 
 func runTUIProjectOperation(
@@ -1508,7 +1490,7 @@ func runTUIProjectOperation(
 	if err != nil {
 		return err
 	}
-	return guard.run(ctx, mutation)
+	return guard.Run(ctx, mutation)
 }
 
 func (b *tuiBackend) ListBranches(
@@ -1794,7 +1776,7 @@ func (b *tuiBackend) RemoveWorktree(ctx context.Context, row dashboard.Row, forc
 		return err
 	}
 	operation.confirmed = confirmed
-	return operation.run(ctx)
+	return operation.Run(ctx)
 }
 
 func (b *tuiBackend) prepareRemoval(
@@ -1870,7 +1852,7 @@ func cloneTUIConfig(value *models.Config) *models.Config {
 	return &copyConfig
 }
 
-func (operation tuiRemovalOperation) run(ctx context.Context) error {
+func (operation tuiRemovalOperation) Run(ctx context.Context) error {
 	result, removalErr := operation.remove(ctx, operation.request)
 	sessionClosed := false
 	var closeErr error
@@ -1884,7 +1866,7 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 		dirtyConflict := strings.Contains(
 			removalErr.Error(), "contains modified or untracked files",
 		) || strings.Contains(removalErr.Error(), "has local changes") ||
-			removalRefusalReason(removalErr) == string(shared.ReasonDirty)
+			safeguard.RefusalReason(removalErr) == string(shared.ReasonDirty)
 		refreshRequired := sessionClosed || daemonctl.MutationRequiresRefresh(removalErr) ||
 			service.IsCode(removalErr, service.Conflict) || dirtyConflict
 		if refreshRequired {
@@ -1893,7 +1875,7 @@ func (operation tuiRemovalOperation) run(ctx context.Context) error {
 		if dirtyConflict {
 			removalErr = errors.New("worktree has uncommitted changes")
 		}
-		removalErr = explainRemovalRefusal(ctx, removalErr, operation.endpointRequest, operation.liveEndpoints)
+		removalErr = safeguard.ExplainRefusal(ctx, removalErr, operation.endpointRequest, operation.liveEndpoints)
 		if sessionClosed {
 			removalErr = fmt.Errorf("its session was closed, but the worktree was not deleted: %w", removalErr)
 		}
@@ -2137,16 +2119,6 @@ func rowRepositoryIdentityCandidates(info *url.RepositoryInfo) []string {
 	return candidates
 }
 
-func samePath(a string, b string) bool {
-	a = cleanComparablePath(a)
-	b = cleanComparablePath(b)
-	return a == b
-}
-
-func cleanComparablePath(path string) string {
-	return utils.PathKey(path)
-}
-
 func (b *tuiBackend) KillSession(row dashboard.Row) error {
 	b.mu.Lock()
 	cleanupEndpoint := b.cleanupEndpoint
@@ -2260,7 +2232,7 @@ func resolveExistingWorkspaceEndpoint(
 		generation = row.Entry.Generation
 	}
 	workspacePath := rowPaneRoot(row)
-	if err := rejectProtectedWorkspaceOpen(ctx, workspacePath, generation); err != nil {
+	if err := safeguard.RejectProtectedOpen(ctx, workspacePath, generation); err != nil {
 		return workspaceRuntime.Endpoint{}, err
 	}
 	if row.SessionName == "" {
@@ -2280,10 +2252,10 @@ func resolveExistingWorkspaceEndpoint(
 	if row.Endpoint.IsCore() && (!endpoint.IsCore() || endpoint.Address != row.Endpoint.Address || endpoint.CreatedMS != row.Endpoint.CreatedMS) {
 		return workspaceRuntime.Endpoint{}, fmt.Errorf("cached Core workspace was replaced; refresh before attaching")
 	}
-	if row.Entry != nil && generation != "" && !canOpenWithoutLock(ctx, workspacePath, generation) {
-		err := runGuardedWorktreeOperation(ctx, workspacePath, func(mainPath string, _ []models.Project) error {
-			return withCurrentWorktreeIdentity(ctx, mainPath, workspacePath, generation, func() error {
-				return recordOpenedWorktree(ctx, workspacePath, generation)
+	if row.Entry != nil && generation != "" && !safeguard.CanOpenWithoutLock(ctx, workspacePath, generation) {
+		err := safeguard.RunWorktreeOperation(ctx, workspacePath, func(mainPath string, _ []models.Project) error {
+			return safeguard.WithCurrentIdentity(ctx, mainPath, workspacePath, generation, func() error {
+				return safeguard.RecordOpened(ctx, workspacePath, generation)
 			})
 		})
 		if err != nil {
@@ -2339,7 +2311,7 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 	if row.Entry != nil {
 		generation = row.Entry.Generation
 	}
-	if err := rejectProtectedWorkspaceOpen(ctx, rowPaneRoot(row), generation); err != nil {
+	if err := safeguard.RejectProtectedOpen(ctx, rowPaneRoot(row), generation); err != nil {
 		return workspaceRuntime.Endpoint{}, err
 	}
 	layout, err := b.resolveLayout(row, layoutName, interactive)
@@ -2355,7 +2327,7 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 			return workspaceRuntime.Endpoint{}, err
 		}
 		var endpoint workspaceRuntime.Endpoint
-		existing, err := openWithoutDirectory(rowPaneRoot(row), func() (*workspaceRuntime.Endpoint, error) {
+		existing, err := workspaceRuntime.OpenWithoutDirectory(rowPaneRoot(row), func() (*workspaceRuntime.Endpoint, error) {
 			request := workspaceRuntime.Request{SessionName: sessionName, WorkspacePath: rowPaneRoot(row)}
 			live, err := b.liveEndpoints(ctx, request)
 			if err == nil && len(live) == 0 {
@@ -2376,7 +2348,7 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 		if existing != nil {
 			return *existing, nil
 		}
-		err = runDirectorySessionEstablishment(ctx, b.cfg, rowPaneRoot(row), func(containingGeneration string) error {
+		err = safeguard.EstablishDirectorySession(ctx, b.cfg, rowPaneRoot(row), func(containingGeneration string) error {
 			var establishErr error
 			endpoint, establishErr = b.ensureDirectory(ctx, sessionName, rowPaneRoot(row), containingGeneration, layout)
 			return establishErr
@@ -2386,7 +2358,7 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 		}
 		return endpoint, nil
 	}
-	if row.SessionLive && generation != "" && canOpenWithoutLock(ctx, row.Entry.Path, generation) {
+	if row.SessionLive && generation != "" && safeguard.CanOpenWithoutLock(ctx, row.Entry.Path, generation) {
 		// Removing another worktree can hold the project lock for a long time, and
 		// a running session needs it only when there is something to record.
 		live, err := b.repairLive(ctx, workspaceRuntime.Request{
@@ -2397,7 +2369,7 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 		}
 	}
 	var endpoint workspaceRuntime.Endpoint
-	_, err = runWorktreeSessionEstablishment(
+	_, err = safeguard.EstablishWorktreeSession(
 		ctx,
 		row.Entry.Path,
 		row.Entry.Generation,
@@ -2408,7 +2380,7 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 				ctx, sessionName, row.Entry.Path, row.Entry.Generation, layout,
 			)
 			if establishErr == nil {
-				establishErr = recordOpenedWorktree(ctx, row.Entry.Path, row.Entry.Generation)
+				establishErr = safeguard.RecordOpened(ctx, row.Entry.Path, row.Entry.Generation)
 			}
 			return establishErr
 		},
@@ -2501,7 +2473,7 @@ func (b *tuiBackend) UnregisterWorkspace(row dashboard.Row) error {
 		// what turns a concurrent read into duplicated rows.
 		kept := make([]models.Workspace, 0, len(b.cfg.Workspaces))
 		for _, workspace := range b.cfg.Workspaces {
-			if !samePath(workspace.Path, row.Workspace.Path) {
+			if !safeguard.SameComparablePath(workspace.Path, row.Workspace.Path) {
 				kept = append(kept, workspace)
 			}
 		}

@@ -349,20 +349,13 @@ func tmuxDirSessionNameForTest(name, path string) string {
 	return tmux.DirWorkspaceSessionName(name, path)
 }
 
-func testCanonicalSessionEndpoint(name string) workspaceRuntime.Endpoint {
-	return workspaceRuntime.Endpoint{
-		SessionName: name,
-		SocketName:  tmux.KWTServerSocketName,
-	}
-}
-
 func testDirectorySessions(
 	workspaces []models.Workspace,
 	liveName string,
 ) []workspaceRuntime.Session {
 	sessions := make([]workspaceRuntime.Session, len(workspaces))
 	for index, workspace := range workspaces {
-		sessions[index] = workspaceRuntime.Session{Endpoint: testCanonicalSessionEndpoint(
+		sessions[index] = workspaceRuntime.Session{Endpoint: cmdtest.CanonicalEndpoint(
 			tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path),
 		)}
 	}

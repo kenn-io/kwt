@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/tmuxrestore"
@@ -48,13 +49,13 @@ func runOpenPane(ctx context.Context, command *cli.CommandContext, args []string
 	if entry.RepositoryInfo == nil {
 		return fmt.Errorf("could not resolve worktree %s", requested)
 	}
-	if err := rejectProtectedWorkspaceOpen(ctx, entry.Path, entry.Generation); err != nil {
+	if err := safeguard.RejectProtectedOpen(ctx, entry.Path, entry.Generation); err != nil {
 		return err
 	}
 	names := credentials.ProtectedNames(command.Config)
 	runner := tmuxrestore.Tmux{Socket: socket, StripNames: names}
-	return runGuardedWorktreeOperation(ctx, entry.Path, func(mainPath string, _ []models.Project) error {
-		return withCurrentWorktreeIdentity(ctx, mainPath, entry.Path, entry.Generation, func() error {
+	return safeguard.RunWorktreeOperation(ctx, entry.Path, func(mainPath string, _ []models.Project) error {
+		return safeguard.WithCurrentIdentity(ctx, mainPath, entry.Path, entry.Generation, func() error {
 			shell, err := paneShell(ctx, runner, pane, agentCommand, agentSet)
 			if err != nil {
 				return err
@@ -81,7 +82,7 @@ func runOpenPane(ctx context.Context, command *cli.CommandContext, args []string
 					return fmt.Errorf("record agent for restore on tmux pane %s: %w", newPane, err)
 				}
 			}
-			return recordOpenedWorktree(ctx, entry.Path, entry.Generation)
+			return safeguard.RecordOpened(ctx, entry.Path, entry.Generation)
 		})
 	})
 }
