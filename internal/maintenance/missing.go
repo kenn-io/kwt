@@ -146,7 +146,9 @@ func relinkAdvice(root string, entries []shared.Entry, entry shared.Entry) (stri
 	var commands []string
 	info, err := os.Lstat(filepath.Join(filepath.FromSlash(entry.Path), ".git"))
 	switch {
-	case err == nil && info.Mode().IsRegular() && relinkedByRepair(entries, entry.Path) == "":
+	case err == nil && info.Mode().IsRegular() && pathKey(root) != pathKey(entry.Path) &&
+		relinkedByRepair(entries, entry.Path) == "":
+		// Git cannot run in the damaged checkout itself.
 		// Naming the path too makes Git exit with an error after the repair.
 		step, commands = gitCommand(root, "worktree repair")
 		step = "run " + step
