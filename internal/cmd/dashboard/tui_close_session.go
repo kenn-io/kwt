@@ -1,4 +1,4 @@
-package cmd
+package dashboard
 
 import (
 	"context"
@@ -51,13 +51,11 @@ func (b *tuiBackend) DescribeDeletion(ctx context.Context, row dashboard.Row) da
 }
 
 // holdsDashboard reports whether this dashboard runs in the session at endpoint.
-// The kwt remove command sets no sessionPanes, because --force also ends the
-// session that the command runs in.
-func (operation tuiRemovalOperation) holdsDashboard(ctx context.Context, endpoint tuiRemovalEndpoint) bool {
-	if operation.sessionPanes == nil || endpoint.Protected || endpoint.Endpoint.IsCore() {
+func (operation tuiRemovalOperation) holdsDashboard(ctx context.Context, endpoint workspaceRuntime.Endpoint) bool {
+	if operation.sessionPanes == nil || endpoint.IsCore() {
 		return false
 	}
-	panes, _ := operation.sessionPanes.closablePanes(ctx, endpoint.Endpoint)
+	panes, _ := operation.sessionPanes.closablePanes(ctx, endpoint)
 	return panes.HoldsCaller
 }
 

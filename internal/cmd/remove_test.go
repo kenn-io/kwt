@@ -90,8 +90,8 @@ func TestRemoveWithBranchDeletionNamesTheSelectedBranch(t *testing.T) {
 
 	require.Error(t, err)
 	assert.DirExists(t, worktreePath)
-	assert.True(t, tuiTestBranchExists(t, repoPath, "newer"))
-	assert.True(t, tuiTestBranchExists(t, repoPath, "selected"))
+	assert.True(t, cmdtest.BranchExists(t, repoPath, "newer"))
+	assert.True(t, cmdtest.BranchExists(t, repoPath, "selected"))
 }
 
 func TestRemoveLocalPublishesOnceAfterSuccessfulRemoval(t *testing.T) {

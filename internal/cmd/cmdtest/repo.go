@@ -156,3 +156,10 @@ func GitWithoutConfig(t *testing.T, dir string, args ...string) {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "git %v in %s: %s", args, dir, string(out))
 }
+
+func BranchExists(t *testing.T, repoPath string, branch string) bool {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	cmd.Dir = repoPath
+	return cmd.Run() == nil
+}
