@@ -6,17 +6,18 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/registry"
 )
 
 func TestExpireChangesOnlyTheNamedCheckout(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	repo := newTUITestRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
+	repo := cmdtest.NewRepo(t)
 	path := filepath.Join(t.TempDir(), "checkout")
-	runTUITestGit(t, repo, "worktree", "add", "-b", "feature", path)
+	cmdtest.Git(t, repo, "worktree", "add", "-b", "feature", path)
 	t.Chdir(repo)
 	expire := func(name, lifetime string) error {
-		cmd, _, _ := fleetTestCommand()
+		cmd, _, _ := cmdtest.NewCommand()
 		return runExpire(cmd, []string{name, lifetime})
 	}
 	entries := func() []*registry.WorktreeEntry {
@@ -34,7 +35,7 @@ func TestExpireChangesOnlyTheNamedCheckout(t *testing.T) {
 	require.NotNil(t, recorded[0].ExpiresAt)
 	assert.True(t, recorded[0].UnreviewedRemoteSource, "setting an expiration is not a review")
 
-	runTUITestGit(t, repo, "worktree", "add", "--force", filepath.Join(t.TempDir(), "second"), "feature")
+	cmdtest.Git(t, repo, "worktree", "add", "--force", filepath.Join(t.TempDir(), "second"), "feature")
 	require.Error(t, expire("feature", "2d"))
 	assert.Equal(t, recorded, entries(), "a branch checked out twice is ambiguous")
 

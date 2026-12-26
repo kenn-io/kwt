@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
@@ -44,14 +46,14 @@ func installInventoryTmuxFixture(t *testing.T) {
 	if os.Getenv("KWT_TEST_TMUX_FIXTURE_DIR") != "" {
 		return
 	}
-	directory := filepath.Dir(cachedTestToolBinary(t, "./internal/cmd/testdata/tmuxfixture", "tmux"))
+	directory := filepath.Dir(cmdtest.ToolBinary(t, "./internal/cmd/testdata/tmuxfixture", "tmux"))
 	t.Setenv("KWT_TEST_TMUX_FIXTURE_DIR", directory)
 	t.Setenv("PATH", directory+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func buildDaemonFixture(t *testing.T) string {
 	t.Helper()
-	return cachedTestToolBinary(t, "./internal/cmd/testdata/daemonfixture", "daemonfixture")
+	return cmdtest.ToolBinary(t, "./internal/cmd/testdata/daemonfixture", "daemonfixture")
 }
 
 func startDaemonFixture(t *testing.T, fixture, home, mode string) {
@@ -73,7 +75,7 @@ func startDaemonFixture(t *testing.T, fixture, home, mode string) {
 
 func TestInventorySubprocessPreservesGhosthubJSONAndTrustBehavior(t *testing.T) {
 	binary, cleanupBinary := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, validDaemonConfig)
+	home := cmdtest.NewHome(t, cmdtest.DaemonConfig)
 	registerDaemonCleanup(t, cleanupBinary, home)
 	repository := filepath.Join(t.TempDir(), "repo")
 	require.NoError(t, exec.CommandContext(t.Context(), "git", "init", repository).Run())
@@ -96,17 +98,17 @@ func TestInventorySubprocessPreservesGhosthubJSONAndTrustBehavior(t *testing.T) 
 
 func TestInventorySubprocessListsBareProjectWorktrees(t *testing.T) {
 	binary, cleanupBinary := buildDaemonTestBinaries(t)
-	repository := newTUITestRepo(t)
+	repository := cmdtest.NewRepo(t)
 	linkedPath := filepath.Join(t.TempDir(), "topic")
-	runTUITestGit(t, repository, "worktree", "add", "-b", "topic", linkedPath)
-	runTUITestGit(t, repository, "config", "core.bare", "true")
+	cmdtest.Git(t, repository, "worktree", "add", "-b", "topic", linkedPath)
+	cmdtest.Git(t, repository, "config", "core.bare", "true")
 	linkedPath, err := filepath.EvalSymlinks(linkedPath)
 	require.NoError(t, err)
 	t.Setenv("KWT_TEST_PROJECT", repository)
 
 	for _, registration := range []string{"unregistered", "registered"} {
 		t.Run(registration, func(t *testing.T) {
-			body := validDaemonConfig
+			body := cmdtest.DaemonConfig
 			if registration == "registered" {
 				body += `
 [[projects]]
@@ -115,7 +117,7 @@ name = "project"
 path = "$KWT_TEST_PROJECT"
 `
 			}
-			home := newDaemonTestHome(t, body)
+			home := cmdtest.NewHome(t, body)
 			registerDaemonCleanup(t, cleanupBinary, home)
 			stdout, stderr, err := runInventoryCommand(t, binary, home, repository, "list", "--json")
 			require.NoError(t, err, "stdout=%s stderr=%s", stdout, stderr)
@@ -137,7 +139,7 @@ path = "$KWT_TEST_PROJECT"
 
 func TestInventorySubprocessPreservesExactPathWithClientScopedIdentity(t *testing.T) {
 	binary, cleanupBinary := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, validDaemonConfig+`
+	home := cmdtest.NewHome(t, cmdtest.DaemonConfig+`
 [[projects]]
 repository = ""
 name = "selected"
@@ -187,7 +189,7 @@ func TestInventorySubprocessDaemonFailuresNeverUseSSHExit255(t *testing.T) {
 		{mode: "inventory_failed", code: service.InventoryFailed},
 	} {
 		t.Run(test.mode, func(t *testing.T) {
-			home := newDaemonTestHome(t, validDaemonConfig)
+			home := cmdtest.NewHome(t, cmdtest.DaemonConfig)
 			repository := filepath.Join(t.TempDir(), "repo")
 			require.NoError(t, exec.CommandContext(t.Context(), "git", "init", repository).Run())
 			startDaemonFixture(t, fixture, home, test.mode)
@@ -197,7 +199,7 @@ func TestInventorySubprocessDaemonFailuresNeverUseSSHExit255(t *testing.T) {
 			require.ErrorAs(t, err, &exitErr, "stderr=%s", stderr)
 			assert.Equal(t, 1, exitErr.ExitCode(), "stderr=%s", stderr)
 			assert.NotEqual(t, 255, exitErr.ExitCode())
-			var envelope jsonErrorEnvelope
+			var envelope cli.ErrorEnvelope
 			require.NoError(t, json.Unmarshal(stdout, &envelope), "stdout=%s stderr=%s", stdout, stderr)
 			assert.Equal(t, test.code, envelope.Error.Code)
 			assert.NotEmpty(t, envelope.Error.Message)
