@@ -1,4 +1,4 @@
-package cmd
+package sessions
 
 import (
 	"cmp"
@@ -30,10 +30,10 @@ type workspaceFolderListing struct {
 	Truncated bool              `json:"truncated"`
 }
 
-var workspaceBrowseCmd *cobra.Command
+var WorkspaceBrowseCmd *cobra.Command
 
 func init() {
-	workspaceBrowseCmd = &cobra.Command{
+	WorkspaceBrowseCmd = &cobra.Command{
 		Use:   "browse <path>",
 		Short: "List visible child folders without registering them (JSON)",
 		Args:  cobra.ExactArgs(1),
@@ -47,7 +47,7 @@ func init() {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(listing)
 		},
 	}
-	workspaceCmd.AddCommand(workspaceBrowseCmd)
+	workspaceCmd.AddCommand(WorkspaceBrowseCmd)
 }
 
 // browseWorkspace reads one level only. Symlink entries are omitted so

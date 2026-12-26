@@ -1,8 +1,6 @@
-package cmd
+package sessions
 
-import (
-	"github.com/spf13/cobra"
-)
+import "github.com/spf13/cobra"
 
 var tmuxCmd = &cobra.Command{
 	Use:   "tmux",
@@ -22,8 +20,4 @@ or processes, enabling process persistence, monitoring, and history management.`
 
   # Terminate session
   kwt tmux kill auth`,
-}
-
-func init() {
-	rootCmd.AddCommand(tmuxCmd)
 }

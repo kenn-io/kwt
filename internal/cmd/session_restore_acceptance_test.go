@@ -19,16 +19,16 @@ import (
 // restoreAcceptance runs a built kwt, as front ends and restored panes do.
 // Restored panes type kwt's own path, so the test binary cannot stand in.
 type restoreAcceptance struct {
-	sessionEnv
+	cmdtest.SessionEnv
 	kwtPath string
 	logs    string
 }
 
 func newRestoreAcceptance(t *testing.T) restoreAcceptance {
 	t.Helper()
-	env := newSessionEnv(t)
+	env := cmdtest.NewSessionEnv(t)
 	a := restoreAcceptance{
-		sessionEnv: env,
+		SessionEnv: env,
 		kwtPath:    buildDaemonTestBinary(t, cmdtest.Build{Name: "kwt"}),
 		logs:       t.TempDir(),
 	}
@@ -43,7 +43,7 @@ func newRestoreAcceptance(t *testing.T) restoreAcceptance {
 		require.NoError(t, os.Symlink(script, filepath.Join(bin, agent)))
 		config += agent + " = \"" + filepath.Join(bin, agent) + "\"\n"
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(env.home, "config.toml"), []byte(config), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(env.Home, "config.toml"), []byte(config), 0o600))
 
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -61,7 +61,7 @@ func (a restoreAcceptance) Run(t *testing.T, stdin string, extraEnv []string, ar
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, a.kwtPath, args...)
-	cmd.Env = a.environ(extraEnv...)
+	cmd.Env = a.Environ(extraEnv...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout strings.Builder
 	cmd.Stdout = &stdout
@@ -76,11 +76,11 @@ func (a restoreAcceptance) startAgent(t *testing.T, socket, pane, agent, convers
 	t.Helper()
 	args := []string{"agent-hook", "run", "--agent", agent, "--source", "kwt-tmux-agent-state"}
 	tmux := func(args ...string) *exec.Cmd {
-		return a.tmux(t.Context(), append([]string{"-L", socket}, args...)...)
+		return a.Tmux(t.Context(), append([]string{"-L", socket}, args...)...)
 	}
 	runInPane(t, tmux, pane, "TestKwtHelperProcess", []string{
-		"KWT_HOME=" + a.home, "TMUX_TMPDIR=" + a.tmpdir, "KWT_TEST_ARGS=" + strings.Join(args, "\n"),
-	}, sessionStartPayload(conversation))
+		"KWT_HOME=" + a.Home, "TMUX_TMPDIR=" + a.Tmpdir, "KWT_TEST_ARGS=" + strings.Join(args, "\n"),
+	}, cmdtest.SessionStartPayload(conversation))
 }
 
 func (a restoreAcceptance) entries(t *testing.T) []tmuxrestore.Listed {
@@ -122,19 +122,19 @@ func TestColdRestoreOfTwoSameNamedSessions(t *testing.T) {
 	a := newRestoreAcceptance(t)
 	left, right, other := t.TempDir(), t.TempDir(), t.TempDir()
 
-	a.mustTmux(t, "-L", "default", "new-session", "-d", "-s", "work", "-c", left, "-x", "120", "-y", "30")
-	a.mustTmux(t, "-L", "default", "split-window", "-h", "-l", "40", "-t", "work", "-c", right)
-	panes := strings.Fields(a.mustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", "#{pane_id}"))
+	a.MustTmux(t, "-L", "default", "new-session", "-d", "-s", "work", "-c", left, "-x", "120", "-y", "30")
+	a.MustTmux(t, "-L", "default", "split-window", "-h", "-l", "40", "-t", "work", "-c", right)
+	panes := strings.Fields(a.MustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", "#{pane_id}"))
 	require.Len(t, panes, 2)
 	a.startAgent(t, "default", panes[1], "claude", "c-1")
 	geometry := "#{pane_index} #{pane_left} #{pane_top} #{pane_width} #{pane_height} #{pane_active}"
-	saved := a.mustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", geometry)
+	saved := a.MustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", geometry)
 
-	otherPane := a.mustTmux(t, "-L", "other", "new-session", "-d", "-s", "work", "-c", other, "-P", "-F", "#{pane_id}")
+	otherPane := a.MustTmux(t, "-L", "other", "new-session", "-d", "-s", "work", "-c", other, "-P", "-F", "#{pane_id}")
 	a.startAgent(t, "other", otherPane, "codex", "x-1")
 
-	a.mustTmux(t, "-L", "default", "kill-server")
-	a.mustTmux(t, "-L", "other", "kill-server")
+	a.MustTmux(t, "-L", "default", "kill-server")
+	a.MustTmux(t, "-L", "other", "kill-server")
 
 	entries := a.entries(t)
 	require.Len(t, entries, 2, "both servers' sessions survive with the same name")
@@ -159,11 +159,11 @@ func TestColdRestoreOfTwoSameNamedSessions(t *testing.T) {
 	require.NotNil(t, report.Live)
 	assert.Equal(t, "default", report.Live.Socket.Name)
 
-	assert.Equal(t, saved, a.mustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", geometry),
+	assert.Equal(t, saved, a.MustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", geometry),
 		"pane geometry and the active pane come back by index")
-	restoredPanes := strings.Fields(a.mustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", "#{pane_id}"))
+	restoredPanes := strings.Fields(a.MustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", "#{pane_id}"))
 	require.Len(t, restoredPanes, 2)
-	assert.Equal(t, resolved(t, left), resolved(t, a.mustTmux(t, "-L", "default", "display-message", "-p", "-t", restoredPanes[0], "#{pane_current_path}")))
+	assert.Equal(t, resolved(t, left), resolved(t, a.MustTmux(t, "-L", "default", "display-message", "-p", "-t", restoredPanes[0], "#{pane_current_path}")))
 
 	started := a.agentLog(t, restoredPanes[1])
 	assert.Equal(t, "claude", started["name"])
@@ -188,15 +188,15 @@ func TestColdRestoreResumesCodexWithItsLatestModel(t *testing.T) {
 			`{"type":"turn_context","payload":{"model":"gpt-b","effort":"low"}}`+"\n"+
 			`{"type":"event_msg","payload":{"type":"agent_message","message":"done"}}`+"\n"), 0o600))
 
-	pane := a.mustTmux(t, "-L", "default", "new-session", "-d", "-s", "work", "-c", t.TempDir(), "-P", "-F", "#{pane_id}")
+	pane := a.MustTmux(t, "-L", "default", "new-session", "-d", "-s", "work", "-c", t.TempDir(), "-P", "-F", "#{pane_id}")
 	a.startAgent(t, "default", pane, "codex", "x-1")
-	a.mustTmux(t, "-L", "default", "kill-server")
+	a.MustTmux(t, "-L", "default", "kill-server")
 
 	entries := a.entries(t)
 	require.Len(t, entries, 1)
 	a.Run(t, "", nil, "session", "restore", entries[0].ID, "--json")
 
-	restored := strings.TrimSpace(a.mustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", "#{pane_id}"))
+	restored := strings.TrimSpace(a.MustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", "#{pane_id}"))
 	started := a.agentLog(t, restored)
 	assert.Equal(t, "codex", started["name"])
 	assert.True(t, strings.HasSuffix(started["args"], "-m gpt-b -c model_reasoning_effort=low resume x-1"), started["args"])
@@ -236,23 +236,23 @@ func TestColdRestoreContinuesInterruptedTurns(t *testing.T) {
 	writeClaudeTranscript(t, "c-2", reply,
 		`{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"interruptedMessageId":"msg_1"}`)
 
-	a.mustTmux(t, "-L", "default", "new-session", "-d", "-s", "work", "-c", t.TempDir(), "-x", "150", "-y", "30")
+	a.MustTmux(t, "-L", "default", "new-session", "-d", "-s", "work", "-c", t.TempDir(), "-x", "150", "-y", "30")
 	for range 4 {
-		a.mustTmux(t, "-L", "default", "split-window", "-h", "-t", "work", "-c", t.TempDir())
-		a.mustTmux(t, "-L", "default", "select-layout", "-t", "work", "even-horizontal")
+		a.MustTmux(t, "-L", "default", "split-window", "-h", "-t", "work", "-c", t.TempDir())
+		a.MustTmux(t, "-L", "default", "select-layout", "-t", "work", "even-horizontal")
 	}
-	panes := strings.Fields(a.mustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", "#{pane_id}"))
+	panes := strings.Fields(a.MustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", "#{pane_id}"))
 	require.Len(t, panes, 5)
 	a.startAgent(t, "default", panes[0], "codex", "x-1")
 	a.startAgent(t, "default", panes[1], "codex", "x-2")
 	a.startAgent(t, "default", panes[2], "claude", "c-1")
 	a.startAgent(t, "default", panes[3], "codex", "x-3")
 	a.startAgent(t, "default", panes[4], "claude", "c-2")
-	a.mustTmux(t, "-L", "default", "set-option", "-p", "-t", panes[2], "@kwt_agent", "working 1795000000 claude")
-	a.mustTmux(t, "-L", "default", "set-option", "-p", "-t", panes[3], "@kwt_agent", "approval 1795000000 codex")
-	a.mustTmux(t, "-L", "default", "set-option", "-p", "-t", panes[4], "@kwt_agent", "working 1795000000 claude")
+	a.MustTmux(t, "-L", "default", "set-option", "-p", "-t", panes[2], "@kwt_agent", "working 1795000000 claude")
+	a.MustTmux(t, "-L", "default", "set-option", "-p", "-t", panes[3], "@kwt_agent", "approval 1795000000 codex")
+	a.MustTmux(t, "-L", "default", "set-option", "-p", "-t", panes[4], "@kwt_agent", "working 1795000000 claude")
 	a.entries(t)
-	a.mustTmux(t, "-L", "default", "kill-server")
+	a.MustTmux(t, "-L", "default", "kill-server")
 
 	entries := a.entries(t)
 	require.Len(t, entries, 1)
@@ -270,7 +270,7 @@ func TestColdRestoreContinuesInterruptedTurns(t *testing.T) {
 	}
 	assert.Equal(t, map[int]bool{0: true, 1: false, 2: true, 3: false, 4: false}, continued, output)
 
-	live := strings.Fields(a.mustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", "#{pane_id}"))
+	live := strings.Fields(a.MustTmux(t, "-L", "default", "list-panes", "-t", "work", "-F", "#{pane_id}"))
 	require.Len(t, live, 5)
 	args := func(pane string) string { return a.agentLog(t, pane)["args"] }
 	assert.True(t, strings.HasSuffix(args(live[0]), "resume x-1 "+tmuxrestore.ContinuePrompt), args(live[0]))
