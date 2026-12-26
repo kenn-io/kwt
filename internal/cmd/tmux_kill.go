@@ -60,7 +60,7 @@ func runTmuxKill(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 
-	sessionManager := tmux.NewSessionManager(nil)
+	sessionManager := tmux.NewSessionManager()
 
 	sessions, err := sessionManager.ListSessions()
 	if err != nil {
@@ -124,7 +124,7 @@ func runTmuxKill(cmd *cobra.Command, args []string) error {
 }
 
 func selectSessionsToKillWithFinder(sessions []*tmux.Session, cfg *models.Config) ([]*tmux.Session, error) {
-	selected, err := createSessionFinder(cfg).SelectMultipleSessions(sessions)
+	selected, err := CreateGlobalFinder(cfg).SelectMultipleSessions(sessions)
 	if err != nil {
 		return nil, sessionPickerError(err, sessions)
 	}

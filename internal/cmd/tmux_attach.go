@@ -7,20 +7,21 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
-	"go.kenn.io/kwt/internal/finder"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/pkg/models"
 )
 
 var (
 	tmuxAttachInteractive       bool
-	newTmuxAttachSessionManager = func(
-		config *tmux.SessionConfig,
-		stripNames ...string,
-	) tmux.SessionManagerInterface {
-		return tmux.NewSessionManager(config, stripNames...)
+	newTmuxAttachSessionManager = func(stripNames ...string) attachSessionManager {
+		return tmux.NewSessionManager(stripNames...)
 	}
 )
+
+type attachSessionManager interface {
+	ListSessions() ([]*tmux.Session, error)
+	AttachSessionDirect(*tmux.Session) error
+}
 
 var tmuxAttachCmd = &cobra.Command{
 	Use:   "attach [pattern]",
@@ -56,10 +57,7 @@ func runTmuxAttach(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 
-	sessionManager := newTmuxAttachSessionManager(
-		nil,
-		credentials.ProtectedNames(cfg)...,
-	)
+	sessionManager := newTmuxAttachSessionManager(credentials.ProtectedNames(cfg)...)
 
 	sessions, err := sessionManager.ListSessions()
 	if err != nil {
@@ -94,10 +92,6 @@ func runTmuxAttach(cmd *cobra.Command, args []string) error {
 				return err
 			}
 		}
-	}
-
-	if sessionToAttach == nil {
-		return fmt.Errorf("no session selected")
 	}
 
 	return sessionManager.AttachSessionDirect(sessionToAttach)
@@ -139,13 +133,8 @@ func findMatchingSessions(sessions []*tmux.Session, pattern string) []*tmux.Sess
 	return partial
 }
 
-func createSessionFinder(cfg *models.Config) *finder.Finder {
-	// Use centralized factory for global finder
-	return CreateGlobalFinder(cfg)
-}
-
 func selectSessionWithFinder(sessions []*tmux.Session, cfg *models.Config) (*tmux.Session, error) {
-	selected, err := createSessionFinder(cfg).SelectSession(sessions)
+	selected, err := CreateGlobalFinder(cfg).SelectSession(sessions)
 	if err != nil {
 		return nil, sessionPickerError(err, sessions)
 	}

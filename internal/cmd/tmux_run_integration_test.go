@@ -25,7 +25,7 @@ func TestTmuxRunAutoCleanupUsesPaneServer(t *testing.T) {
 	}
 	tempDir, err := os.MkdirTemp("/tmp", "kwt-run-")
 	require.NoError(t, err)
-	manager := tmux.NewSessionManagerWithTempDir(nil, tempDir)
+	manager := tmux.NewSessionManagerWithTempDir(tempDir)
 	kwtServer := tmux.NewTmuxCommandForSocketInTempDirWithStripNames(
 		"tmux", tmux.KWTServerSocketName, tempDir, nil,
 	)
@@ -52,7 +52,6 @@ func TestTmuxRunAutoCleanupUsesPaneServer(t *testing.T) {
 	})
 	var protectedNames []string
 	newTmuxRunSessionManager = func(
-		_ *tmux.SessionConfig,
 		names ...string,
 	) *tmux.SessionManager {
 		protectedNames = append([]string(nil), names...)

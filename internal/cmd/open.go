@@ -51,7 +51,6 @@ var (
 )
 
 type openWorkspaceRunner interface {
-	Establish(context.Context, string, string, models.Layout) (workspaceRuntime.Endpoint, error)
 	EstablishWithGeneration(context.Context, string, string, string, models.Layout) (workspaceRuntime.Endpoint, error)
 	EstablishExpectedWithGeneration(context.Context, string, string, string, string, models.Layout) (workspaceRuntime.Endpoint, error)
 	EstablishDirectory(context.Context, string, string, string, string, models.Layout) (workspaceRuntime.Endpoint, error)

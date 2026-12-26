@@ -5,7 +5,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
-	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/finder"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/ui"
@@ -92,44 +91,6 @@ func CreateFinder(g *git.Git, cfg *models.Config) *finder.Finder {
 func CreateGlobalFinder(cfg *models.Config) *finder.Finder {
 	emptyGit := &git.Git{}
 	return finder.NewWithUI(emptyGit, &cfg.Finder, &cfg.UI)
-}
-
-// DiscoverGlobalWorktrees discovers global worktrees when -g flag is used.
-func (ctx *CommandContext) DiscoverGlobalWorktrees() ([]*models.Worktree, error) {
-	entries, err := discovery.DiscoverGlobalWorktrees(ctx.Config.Worktree.BaseDir, ctx.Config.Projects)
-	if err != nil {
-		return nil, err
-	}
-
-	worktrees := make([]*models.Worktree, 0, len(entries))
-	for _, entry := range entries {
-		model := entry.Model()
-		worktrees = append(worktrees, &model)
-	}
-
-	return worktrees, nil
-}
-
-// GetWorktrees returns worktrees with support for both global and local modes
-func (ctx *CommandContext) GetWorktrees(forceGlobal bool) ([]*models.Worktree, error) {
-	// Use global discovery if forced or not in a git repository
-	if forceGlobal || !ctx.IsGitRepo {
-		return ctx.DiscoverGlobalWorktrees()
-	}
-
-	// Use local worktree manager for repository-specific worktrees
-	localWorktrees, err := ctx.WorktreeManager.List()
-	if err != nil {
-		return nil, fmt.Errorf("failed to list worktrees: %w", err)
-	}
-
-	// Convert []models.Worktree to []*models.Worktree
-	var worktrees []*models.Worktree
-	for i := range localWorktrees {
-		worktrees = append(worktrees, &localWorktrees[i])
-	}
-
-	return worktrees, nil
 }
 
 // WithGlobalLocalSupport handles commands that support both global and local modes.
