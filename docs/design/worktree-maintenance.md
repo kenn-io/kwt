@@ -265,11 +265,23 @@ removal:
 The transaction also rejects active creation reservations, main worktrees,
 worktrees that Git marks as locked, and worktrees that contain another
 registered worktree of the repository. Force does not relax any of these.
+The caller can also list worktrees of other repositories, which block removal in
+the same way. kwt lists its registry entries and the administrative records of
+registered projects. It reads those without Git, and only a listed path inside
+the target is inspected. The read has one short time limit for all projects, and
+a project that fails or does not answer is left out, because an unrelated
+repository must not stop a removal.
 Dry-runs use the same lock-scoped inventory and precondition validation as
 removals. A changed condition returns a typed reason such as
 `generation_changed`, `head_changed`,
-`repository_identity_changed`, `locked_worktree`, `nested_worktree`, or
-`dirty_worktree`; the worktree remains.
+`repository_identity_changed`, `locked_worktree`, `nested_worktree`,
+`hidden_changes`, or `dirty_worktree`; the worktree remains.
+
+Git status does not report edits to files marked `skip-worktree` or
+`assume-unchanged`, so the transaction compares the marked files that exist with
+the index itself. Confirming the merged-prune prompt or the dashboard's discard
+prompt does not relax this check, because neither prompt can show those edits.
+Only an explicit `--force` does.
 
 Merged-prune inventory carries the protected credential names derived from the
 loaded global configuration into the removal transaction. Every Git process
@@ -382,7 +394,7 @@ outcomes include `removed`, `would_remove`, `missing_generation`,
 `source_repository_mismatch`, `source_branch_mismatch`, `ambiguous_pr_match`,
 `authentication_failed`, `network_failure`, `generation_changed`,
 `expiration_policy_changed`, `head_changed`, `repository_identity_changed`, `main_worktree`,
-`locked_worktree`, `nested_worktree`, `protected_session_live`,
+`locked_worktree`, `nested_worktree`, `hidden_changes`, `protected_session_live`,
 `protected_endpoint_inventory_incomplete`, `registration_changed`, and
 `cleanup_incomplete`. They also include `process_working_directory_live`,
 `process_working_directory_indeterminate`, `operation_in_progress`,
