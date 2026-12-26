@@ -1,4 +1,4 @@
-package cmd
+package inspect
 
 import (
 	"encoding/json"
@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/kwt/service"
 )
 
-var landCmd = &cobra.Command{
+var LandCmd = &cobra.Command{
 	Use:   "land --check <source> --into <target> --json",
 	Short: "Check a local fast-forward without merging",
 	Long: `Compare two exact worktree paths in one repository. Report the commits,
@@ -25,12 +25,12 @@ Requires Git 2.31 or newer.`,
 }
 
 func init() {
-	rootCmd.AddCommand(landCmd)
-	flags := landCmd.Flags()
+
+	flags := LandCmd.Flags()
 	flags.Bool("check", false, "Inspect only (required)")
 	flags.String("into", "", "Path to the target worktree (required)")
 	flags.Bool("json", false, "Output a JSON snapshot (required)")
-	landCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+	LandCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return cli.WriteFailure(cmd, service.Descriptor{
 			Code: service.InvalidRequest, Message: err.Error(),
 		}, 2, cli.JSONRequested(false), "land")
