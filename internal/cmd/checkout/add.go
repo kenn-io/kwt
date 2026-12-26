@@ -1,4 +1,4 @@
-package cmd
+package checkout
 
 import (
 	"context"
@@ -105,7 +105,6 @@ the checkout and explicitly open it. Opening does not run repository setup.`,
 }
 
 func init() {
-	rootCmd.AddCommand(addCmd)
 
 	addCmd.Flags().BoolVarP(&addBranch, "branch", "b", false, "Create new branch")
 	addCmd.Flags().BoolVarP(&addInteractive, "interactive", "i", false, "Select branch using fuzzy finder")
