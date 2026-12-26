@@ -104,7 +104,9 @@ func killWorkspaceSessionIfMatching(
 	if !validLowerHex(observedIdentity, identityLength) {
 		return workspaceCleanupSafetyError(request.SessionName, malformedReason)
 	}
-	if observedIdentity != expectedIdentity {
+	if observedIdentity != expectedIdentity &&
+		(markerOption != workspaceIdentityOption ||
+			!matchesWorkspaceIdentity(observedIdentity, request.SessionName, request.WorkspacePath)) {
 		return workspaceCleanupSafetyError(request.SessionName, mismatchReason)
 	}
 
@@ -113,7 +115,7 @@ func killWorkspaceSessionIfMatching(
 		request.SessionName,
 		identity.SessionID,
 		markerOption,
-		expectedIdentity,
+		observedIdentity,
 	)
 	if err != nil {
 		return err

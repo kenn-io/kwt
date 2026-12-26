@@ -88,6 +88,7 @@ type checkoutProbe struct {
 	unreadableReason      string
 	unreadableErr         error
 	err                   error
+	registeredPaths       []string // set only by registeredPathsTracker
 }
 
 // DotGitProbe describes the bounded inspection result of a single candidate

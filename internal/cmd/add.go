@@ -2,15 +2,21 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	managed "go.kenn.io/kit/git/managed"
 	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/hub"
+	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/duration"
@@ -39,8 +45,8 @@ var (
 	addExpectedRepository   string
 	addExpectedRegistration string
 
-	newAddWorkspaceRunner = func(cfg *models.Config, names []string) openWorkspaceRunner {
-		return newConfiguredWorkspaceSessions(cfg, names, os.Stderr)
+	newAddWorkspaceRunner = func(cfg *models.Config, names []string) workspaceRuntime.Runner {
+		return workspaceRuntime.NewConfigured(cfg, names, os.Stderr)
 	}
 )
 
@@ -95,7 +101,7 @@ the checkout and explicitly open it. Opening does not run repository setup.`,
   # Create worktree expiring in 1 hour
   kwt add --expires 1h hotfix/quick-test`,
 	RunE:              runAdd,
-	ValidArgsFunction: getBranchCompletions,
+	ValidArgsFunction: cli.BranchCompletions,
 }
 
 func init() {
@@ -103,7 +109,8 @@ func init() {
 
 	addCmd.Flags().BoolVarP(&addBranch, "branch", "b", false, "Create new branch")
 	addCmd.Flags().BoolVarP(&addInteractive, "interactive", "i", false, "Select branch using fuzzy finder")
-	addCmd.Flags().BoolVarP(&addForce, "force", "f", false, "Overwrite existing directory")
+	addCmd.Flags().BoolVarP(&addForce, "force", "f", false,
+		"Skip the early destination check; an existing folder is still refused")
 	addCmd.Flags().StringVar(&addExpires, "expires", "", "Set expiration (e.g., 1d, 7d, 1h)")
 	addCmd.Flags().StringVar(&addLayout, "layout", "", "Workspace layout preset to launch (\"none\" = blank session)")
 	addCmd.Flags().BoolVarP(&addSelectLayout, "select-layout", "L", false,
@@ -128,7 +135,7 @@ func init() {
 	)
 	if err := addCmd.RegisterFlagCompletionFunc(
 		"from",
-		getRemoteBranchCompletions,
+		cli.RemoteBranchCompletions,
 	); err != nil {
 		panic(err)
 	}
@@ -138,13 +145,14 @@ func init() {
 }
 
 func runAdd(cmd *cobra.Command, args []string) error {
-	commandContext := cmd.Context()
-	if commandContext == nil {
-		commandContext = context.Background()
+	if cmd.Context() == nil {
+		cmd.SetContext(context.Background())
 	}
-	return ExecuteWithArgs(true, func(ctx *CommandContext, cmd *cobra.Command, args []string) error {
-		hasExpectedRepository := commandFlagChanged(cmd, "expected-repository")
-		hasExpectedRegistration := commandFlagChanged(cmd, "expected-registration")
+	var attach func(context.Context) error
+	run := cli.ExecuteWithArgs(true, func(ctx *cli.CommandContext, cmd *cobra.Command, args []string) error {
+		commandContext := cmd.Context()
+		hasExpectedRepository := cli.FlagChanged(cmd, "expected-repository")
+		hasExpectedRegistration := cli.FlagChanged(cmd, "expected-registration")
 		guardedAdd := hasExpectedRepository || hasExpectedRegistration
 		if hasExpectedRepository != hasExpectedRegistration ||
 			(guardedAdd && (addExpectedRepository == "" || addExpectedRegistration == "")) {
@@ -178,7 +186,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("--take requires -b")
 		}
 		if len(addTakes) != 0 {
-			if err := rejectUnreviewedTake(commandContext, ctx.Git); err != nil {
+			if err := safeguard.RejectUnreviewedTake(commandContext, ctx.Git); err != nil {
 				return err
 			}
 		}
@@ -199,7 +207,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 
 			selectedBranch, err := ctx.GetFinder().SelectBranch(branches)
 			if err != nil {
-				return pickerError("branch", err, "Run 'kwt branches' and pass a branch name instead of -i.")
+				return cli.PickerError("branch", err, "Pass a branch name from 'kwt branches' instead of -i. For a remote branch, also pass --from with the ref listed next to it.")
 			}
 
 			branch = selectedBranch.Name
@@ -300,9 +308,9 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
-		var guard *guardedProjectOperation
+		var guard *safeguard.ProjectOperation
 		if guardedAdd {
-			guard, err = observeExpectedGuardedProjectOperation(
+			guard, err = safeguard.ObserveExpectedProject(
 				commandContext,
 				home,
 				mainPath,
@@ -311,7 +319,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 				addExpectedRegistration,
 			)
 		} else {
-			guard, err = observeGuardedProjectOperation(
+			guard, err = safeguard.ObserveProject(
 				commandContext, home, mainPath, expansion,
 			)
 		}
@@ -320,14 +328,14 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		}
 
 		var expiresAt *time.Time
-		var launchRunner openWorkspaceRunner
+		var launchRunner workspaceRuntime.Runner
 		var launchEndpoint workspaceRuntime.Endpoint
 		var protectedNames []string
 		if launch {
 			protectedNames = credentials.ProtectedNames(ctx.Config)
 			launchRunner = newAddWorkspaceRunner(ctx.Config, protectedNames)
 		}
-		err = guard.run(commandContext, func() error {
+		err = guard.Run(commandContext, func() error {
 			created, mutationErr := ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{
 				Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
 				RequireGeneration: addExpires != "" || launch,
@@ -335,7 +343,13 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			})
 			worktreePath, worktreeGeneration = created.Path, created.IdentityValue
 			if mutationErr != nil {
+				if remoteSource == "" && errors.Is(mutationErr, managed.ErrBranchNotFound) {
+					return suggestRemoteBranch(ctx.Git, mutationErr, branch, path)
+				}
 				return mutationErr
+			}
+			if ctxErr := commandContext.Err(); ctxErr != nil {
+				return fmt.Errorf("interrupted during setup; the new worktree remains at %s: %w", worktreePath, ctxErr)
 			}
 
 			if addExpires != "" {
@@ -364,13 +378,13 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			if unreviewedSource {
 				_, _ = fmt.Fprintln(os.Stdout, existingBranchReviewMessage())
 			}
-			publishFleetBestEffortForCommand(cmd, ctx.Config)
+			hub.PublishForCommand(cmd, ctx.Config)
 			if launch {
 				projects := []models.Project(nil)
-				if guard.claim != nil {
-					projects = []models.Project{guard.claim.Registration.Effective}
+				if guard.Claim != nil {
+					projects = []models.Project{guard.Claim.Registration.Effective}
 				}
-				_, mutationErr = withCurrentWorktreeSession(
+				_, mutationErr = safeguard.WithCurrentSession(
 					commandContext,
 					mainPath,
 					worktreePath,
@@ -398,10 +412,23 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		}
 
 		if launch {
-			return launchRunner.Attach(commandContext, launchEndpoint)
+			if !cli.StdinIsTerminal() || !cli.StdoutIsTerminal() {
+				_, _ = fmt.Fprintf(os.Stdout, "Workspace started. To attach from a terminal: kwt open %s\n", shellArgument(worktreePath))
+				return nil
+			}
+			attach = func(ctx context.Context) error { return launchRunner.Attach(ctx, launchEndpoint) }
 		}
 		return nil
-	})(cmd, args)
+	})
+	if len(addTakes) != 0 {
+		// An interrupt must not leave the captured changes in the temporary directory.
+		run = cli.WithGracefulSignals(run)
+	}
+	if err := run(cmd, args); err != nil || attach == nil {
+		return err
+	}
+	// Attaching ignores cancellation, so it runs after signal handling ends.
+	return attach(cmd.Context())
 }
 
 func registerWorktreeExpiration(
@@ -481,6 +508,54 @@ func resolveRemoteBranchSource(
 	return match, nil
 }
 
+// suggestRemoteBranch adds the --from command for each fetched remote that has
+// the missing local branch.
+func suggestRemoteBranch(g *git.Git, notFound error, branch, path string) error {
+	branches, err := g.ListAvailableBranches()
+	if err != nil {
+		return notFound
+	}
+	var commands strings.Builder
+	for _, candidate := range branches {
+		if !candidate.IsRemote || candidate.Name != branch {
+			continue
+		}
+		source := strings.TrimPrefix(candidate.Source, "refs/remotes/")
+		fmt.Fprintf(&commands, "\n  kwt add --from %s", shellArgument(source))
+		if addExpires != "" {
+			fmt.Fprintf(&commands, " --expires %s", shellArgument(addExpires))
+		}
+		if strings.HasPrefix(path, "-") {
+			commands.WriteString(" --")
+		}
+		fmt.Fprintf(&commands, " %s", shellArgument(branch))
+		if path != "" {
+			fmt.Fprintf(&commands, " %s", shellArgument(path))
+		}
+	}
+	if commands.Len() == 0 {
+		return notFound
+	}
+	return fmt.Errorf("%w\nTo create it from a fetched remote branch, run:%s", notFound, commands.String())
+}
+
+// shellArgument quotes value for a command the user can paste into a shell
+// (PowerShell on Windows). Branch names from a remote may hold shell syntax.
+func shellArgument(value string) string {
+	plain := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-"
+	if runtime.GOOS == "windows" {
+		plain += `:\`
+	}
+	if value != "" && strings.Trim(value, plain) == "" {
+		return value
+	}
+	if runtime.GOOS == "windows" {
+		// PowerShell also reads typographic single quotes as delimiters.
+		return "'" + strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛").Replace(value) + "'"
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
 // printAddResult reports a successful worktree creation.
 func printAddResult(w io.Writer, branch string, expiresAt *time.Time) {
 	_, _ = fmt.Fprintf(w, "Created worktree for branch '%s'\n", branch)
@@ -510,7 +585,7 @@ func shouldLaunch(autoLaunch, layoutFlagPassed, noLaunch bool) (bool, error) {
 // worktree: a missing tmux binary, invalid layouts config, an unknown
 // --layout/--select-layout pick, or a repository identity failure is caught
 // here rather than after a worktree already exists.
-func prepareLaunch(ctx *CommandContext) (models.Layout, *url.RepositoryInfo, error) {
+func prepareLaunch(ctx *cli.CommandContext) (models.Layout, *url.RepositoryInfo, error) {
 	runtimeCommand := "tmux"
 	if ctx.Config.Workspace.UsesCore() {
 		runtimeCommand = "hc"
@@ -522,15 +597,8 @@ func prepareLaunch(ctx *CommandContext) (models.Layout, *url.RepositoryInfo, err
 		return models.Layout{}, nil, err
 	}
 
-	finder := ctx.GetFinder()
 	layout, err := tmux.ResolveLayout(ctx.Config.Layouts, addLayout, addSelectLayout, "",
-		func(ls []models.Layout) (models.Layout, error) {
-			sel, err := finder.SelectLayout(ls)
-			if err != nil {
-				return models.Layout{}, err
-			}
-			return *sel, nil
-		})
+		cli.LayoutChooser(ctx.GetFinder()))
 	if err != nil {
 		return models.Layout{}, nil, err
 	}

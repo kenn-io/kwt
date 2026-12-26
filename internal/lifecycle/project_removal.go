@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
+	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/herdrcore"
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/tmux"
@@ -399,7 +400,7 @@ func classifyProjectRemovalFailure(err error) error {
 		waitErr, details := lockWaitDetails(err, nil)
 		return projectRemovalError(
 			service.ProtectedEndpointInventoryIncomplete,
-			formatLockWaitMessage("project removal could not acquire endpoint authority", waitErr),
+			discovery.LockWaitMessage("project removal could not acquire endpoint authority", waitErr),
 			true, details, err,
 		)
 	}
