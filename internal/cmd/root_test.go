@@ -33,6 +33,8 @@ func TestRootPersistentPreRunMergesCwdConfigForSubcommands(t *testing.T) {
 		return nil
 	}
 
+	statusCmd, _, err := rootCmd.Find([]string{"status"})
+	require.NoError(t, err)
 	require.NoError(t, rootCmd.PersistentPreRunE(statusCmd, nil))
 
 	assert.True(t, called, "ordinary subcommands must still merge cwd local config")
