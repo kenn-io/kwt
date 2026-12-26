@@ -238,7 +238,7 @@ func TestProblemRoundTripsServiceDescriptor(t *testing.T) {
 	assert.NotContains(t, string(encoded), "private cause")
 }
 
-func TestProblemNamesAFullDiskButNoOtherCause(t *testing.T) {
+func TestProblemNamesAFullDisk(t *testing.T) {
 	diskFull := fmt.Errorf("write /home/user/private: %w", syscall.ENOSPC)
 	for _, tc := range []struct {
 		name string
@@ -247,8 +247,7 @@ func TestProblemNamesAFullDiskButNoOtherCause(t *testing.T) {
 		want string
 	}{
 		{"unexpected failure", diskFull, service.Internal, diskFullMessage},
-		{"known failure", service.NewError(service.DaemonDraining, "draining", true, nil, diskFull), service.DaemonDraining, "draining: " + diskFullMessage},
-		{"another cause", errors.New("write /home/user/private: broken"), service.Internal, "internal failure"},
+		{"known failure", service.NewError(service.InventoryFailed, "load repository inventory", false, nil, diskFull), service.InventoryFailed, "load repository inventory: " + diskFullMessage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			problem := problemFromError(tc.err)

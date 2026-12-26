@@ -464,7 +464,8 @@ func ReportStartFailure(home string, err error) {
 		processDiagnosticSecrets("", configuredFleetTokenEnvironment(home)),
 	)
 	if isDiskFull(err) {
-		message += "; to free space without the daemon, run git worktree remove <path>"
+		// The daemon writes only below home, and worktrees can be on another disk.
+		message += "; free space on the disk that holds " + home
 	}
 	_, _ = os.Stdin.WriteString(message)
 }
