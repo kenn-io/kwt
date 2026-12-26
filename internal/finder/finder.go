@@ -127,8 +127,8 @@ func (f *Finder) formatBranchForDisplay(
 		} else if branch.IsRemote {
 			marker = "→ "
 		}
-		label := strings.TrimSpace(branch.Label)
-		if label == "" {
+		label := branch.Label
+		if strings.TrimSpace(label) == "" {
 			label = branch.Name
 		}
 		return utils.Printable(marker + label)

@@ -2971,8 +2971,8 @@ func (m Model) renderExistingBranchView() string {
 }
 
 func branchDisplayLabel(branch models.Branch) string {
-	if label := strings.TrimSpace(branch.Label); label != "" {
-		return label
+	if strings.TrimSpace(branch.Label) != "" {
+		return branch.Label
 	}
 	if branch.IsRemote {
 		source := strings.TrimPrefix(branch.Source, "refs/remotes/")

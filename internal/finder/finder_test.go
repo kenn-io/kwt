@@ -659,6 +659,7 @@ func TestPickersShowInvisibleCharacters(t *testing.T) {
 		"session":          finder.formatSessionForDisplay([]*tmux.Session{session})(0),
 		"session preview":  finder.generateSessionPreview(session, 20),
 		"branch":           finder.formatBranchForDisplay([]models.Branch{branch})(0),
+		"branch label":     finder.formatBranchForDisplay([]models.Branch{{Label: name + "\u0085"}})(0),
 		"branch preview":   finder.generateBranchPreview(branch, 20),
 		"worktree":         finder.formatWorktreeForDisplay([]models.Worktree{worktree})(0),
 		"worktree preview": finder.generateWorktreePreview(worktree, 20),

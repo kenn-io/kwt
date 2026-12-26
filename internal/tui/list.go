@@ -75,7 +75,7 @@ func shortCommitHash(hash string) string {
 const primaryBranchSuffix = " [primary]"
 
 func rowDisplayBranch(row Row) string {
-	branch := utils.Printable(rowBranch(row))
+	branch := rowBranch(row)
 	detached := false
 	commit := ""
 	primary := false
@@ -108,7 +108,7 @@ func rowDisplayBranch(row Row) string {
 	if primary {
 		branch += primaryBranchSuffix
 	}
-	return branch
+	return utils.Printable(branch)
 }
 
 // FleetKey identifies one worktree for matching hub state against what is on

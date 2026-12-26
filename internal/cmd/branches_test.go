@@ -34,3 +34,15 @@ func TestBranchesJSONListsAvailableCandidates(t *testing.T) {
 	assert.Equal(t, "feature/ready", branches[0].Name)
 	assert.Equal(t, "refs/heads/feature/ready", branches[0].Source)
 }
+
+func TestBranchesPrintsSafeNames(t *testing.T) {
+	repoPath := newTUITestRepo(t)
+	initCommandTestConfig(t, t.TempDir())
+	t.Chdir(repoPath)
+	runTUITestGit(t, repoPath, "branch", deceptiveName)
+
+	cmd, stdout, _ := fleetTestCommand()
+	require.NoError(t, runBranches(cmd, nil))
+
+	assert.Equal(t, `topic\x9b2J\u202egnp`+"\n", stdout.String())
+}

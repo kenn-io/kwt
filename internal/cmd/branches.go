@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 var branchesJSON bool
@@ -53,9 +54,9 @@ func runBranches(cmd *cobra.Command, _ []string) error {
 	}
 	for _, branch := range branches {
 		if branch.IsRemote {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", branch.Name, branch.Source)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", utils.Printable(branch.Name), utils.Printable(branch.Source))
 		} else {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), branch.Name)
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), utils.Printable(branch.Name))
 		}
 	}
 	return nil

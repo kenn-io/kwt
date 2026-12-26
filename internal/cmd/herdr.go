@@ -408,7 +408,7 @@ func newHerdrRenameCommand(client herdrClient) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			renamed, err := client.Rename(commandContext(cmd), terminal.Address, args[1])
+			renamed, err := client.Rename(commandContext(cmd), terminal.Address, utils.Printable(args[1]))
 			if err != nil {
 				return herdrMutationError(err, asJSON)
 			}

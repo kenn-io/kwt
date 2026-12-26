@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/internal/worktree"
 )
 
@@ -52,7 +53,7 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	}
 	defer func() {
 		if args.keep {
-			fmt.Fprintln(os.Stderr, "kept temporary checkout:", checkout.Path())
+			fmt.Fprintln(os.Stderr, "kept temporary checkout:", utils.Printable(checkout.Path()))
 			return
 		}
 		if err := discardTemporary(ctx, checkout, signals); err != nil {
@@ -79,7 +80,7 @@ func discardTemporary(ctx context.Context, checkout *worktree.TemporaryCheckout,
 	wait, stop := context.WithCancel(context.WithoutCancel(ctx))
 	defer stop()
 	return checkout.Discard(wait, func() {
-		fmt.Fprintln(os.Stderr, "kwt: waiting for another kwt command to finish before removing", checkout.Path())
+		fmt.Fprintln(os.Stderr, "kwt: waiting for another kwt command to finish before removing", utils.Printable(checkout.Path()))
 		// These were meant for the command that has ended.
 		for len(signals) > 0 {
 			<-signals

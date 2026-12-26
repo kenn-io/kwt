@@ -490,4 +490,8 @@ func TestDashboardShowsInvisibleCharactersInNames(t *testing.T) {
 	values := dashboardCellValues(row, time.Now())
 	assert.Equal(t, `topic\u202egnp`, values[dashboardColumnBranch])
 	assert.NotContains(t, rowLabel(row), "\u202e")
+	for _, entry := range []discovery.GlobalWorktreeEntry{{Branch: "HEAD"}, {Unreadable: true}} {
+		entry.Path = "/w/hidden\x1b[8m"
+		assert.Contains(t, rowDisplayBranch(Row{Entry: &entry}), `hidden\x1b[8m`)
+	}
 }
