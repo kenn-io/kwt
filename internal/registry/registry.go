@@ -101,7 +101,8 @@ func New() (*Registry, error) {
 			registryDir = expanded
 		}
 	} else {
-		registryDir = platformRegistryDir()
+		userHome, _ := os.UserHomeDir()
+		registryDir = platformRegistryDir(userHome, os.Getenv)
 	}
 	return NewAt(registryDir)
 }
@@ -131,11 +132,32 @@ func NewAt(registryDir string) (*Registry, error) {
 	return r, nil
 }
 
-func platformRegistryDir() string {
-	configDir, err := os.UserConfigDir()
-	if err != nil {
-		home, _ := os.UserHomeDir()
-		configDir = filepath.Join(home, ".config")
+// DirFor returns the registry folder of a process that uses the kwt home. The
+// user's home folder and the environment are that process's, so the daemon
+// finds the folder its caller uses. Without KWT_HOME, the registry is in the
+// platform's config folder, unlike everything else in the kwt home.
+func DirFor(home, userHome string, getenv func(string) string) string {
+	if getenv("KWT_HOME") != "" ||
+		PathKey(home) != PathKey(filepath.Join(userHome, ".config", "kwt")) {
+		return home
+	}
+	return platformRegistryDir(userHome, getenv)
+}
+
+// platformRegistryDir follows os.UserConfigDir for another process's
+// environment.
+func platformRegistryDir(userHome string, getenv func(string) string) string {
+	var configDir string
+	switch runtime.GOOS {
+	case "darwin":
+		configDir = filepath.Join(userHome, "Library", "Application Support")
+	case "windows":
+		configDir = getenv("AppData")
+	default:
+		configDir = getenv("XDG_CONFIG_HOME")
+	}
+	if !filepath.IsAbs(configDir) {
+		configDir = filepath.Join(userHome, ".config")
 	}
 	return filepath.Join(configDir, "kwt")
 }
