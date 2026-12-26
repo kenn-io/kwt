@@ -5,32 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"os"
 	"testing"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
-
-func captureListStdout(t *testing.T, run func() error) (string, error) {
-	t.Helper()
-	read, write, err := os.Pipe()
-	require.NoError(t, err)
-	original := os.Stdout
-	os.Stdout = write
-	defer func() { os.Stdout = original }()
-	runErr := run()
-	require.NoError(t, write.Close())
-	output, err := io.ReadAll(read)
-	require.NoError(t, err)
-	return string(output), runErr
-}
 
 func TestRunListRequestsCurrentInventoryAndPreservesJSONShape(t *testing.T) {
 	viper.Reset()
@@ -63,7 +50,7 @@ func TestRunListRequestsCurrentInventoryAndPreservesJSONShape(t *testing.T) {
 	listJSON, listGlobal = true, false
 	t.Cleanup(func() { listJSON, listGlobal = previousJSON, previousGlobal })
 
-	stdout, err := captureListStdout(t, func() error { return runList(listCmd, nil) })
+	stdout, err := cmdtest.CaptureStdout(t, func() error { return runList(listCmd, nil) })
 	require.NoError(t, err)
 	assert.Equal(t, kwt.ViewRepository, gotRequest.View)
 	assert.True(t, gotRequest.RequireCurrent)
@@ -102,7 +89,7 @@ func TestRunListGlobalEmptyJSONRemainsBareArray(t *testing.T) {
 
 	var output bytes.Buffer
 	listCmd.SetOut(&output)
-	stdout, err := captureListStdout(t, func() error { return runList(listCmd, nil) })
+	stdout, err := cmdtest.CaptureStdout(t, func() error { return runList(listCmd, nil) })
 	require.NoError(t, err)
 	assert.Equal(t, "[]\n", stdout)
 }
@@ -136,7 +123,7 @@ func TestRunListJSONWritesStableDaemonFailure(t *testing.T) {
 	var coded interface{ ExitCode() int }
 	require.ErrorAs(t, err, &coded)
 	assert.Equal(t, 1, coded.ExitCode())
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
 	assert.Equal(t, service.DaemonDraining, envelope.Error.Code)
 	assert.True(t, envelope.Error.Retryable)

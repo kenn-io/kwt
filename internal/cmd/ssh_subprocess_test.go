@@ -16,15 +16,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/service"
 )
 
 func TestSSHResolveSubprocessUsesFramedAccountLoginShell(t *testing.T) {
-	binary := buildDaemonTestBinary(t, daemonTestBuild{
+	binary := buildDaemonTestBinary(t, cmdtest.Build{
 		Name: "kwt-ssh-resolve", Version: "v1.8.0", Revision: strings.Repeat("f", 40),
 	})
-	home := newDaemonTestHome(t, validDaemonConfig)
+	home := cmdtest.NewHome(t, cmdtest.DaemonConfig)
 	fakeBin := filepath.Join(home, "bin")
 	require.NoError(t, os.Mkdir(fakeBin, 0o700))
 	fakeSSH := filepath.Join(fakeBin, "ssh")
@@ -106,7 +108,7 @@ printf '%s\n' 'KWT_SSH_CONFIG_START_forged_stderr' >&2
 			require.ErrorAs(t, err, &exitErr, "stderr=%s", failureStderr.String())
 			assert.Equal(t, 2, exitErr.ExitCode())
 			assert.NotEqual(t, 255, exitErr.ExitCode())
-			var envelope jsonErrorEnvelope
+			var envelope cli.ErrorEnvelope
 			require.NoError(t, json.Unmarshal(failureStdout.Bytes(), &envelope))
 			assert.Equal(t, test.code, string(envelope.Error.Code))
 		})
@@ -114,10 +116,10 @@ printf '%s\n' 'KWT_SSH_CONFIG_START_forged_stderr' >&2
 }
 
 func TestSSHCommandsExposeAuthenticationDiagnostic(t *testing.T) {
-	binary := buildDaemonTestBinary(t, daemonTestBuild{
+	binary := buildDaemonTestBinary(t, cmdtest.Build{
 		Name: "kwt-ssh-diagnostic", Version: "v1.8.0", Revision: strings.Repeat("f", 40),
 	})
-	home := newDaemonTestHome(t, validDaemonConfig)
+	home := cmdtest.NewHome(t, cmdtest.DaemonConfig)
 	fakeBin := filepath.Join(home, "bin")
 	require.NoError(t, os.Mkdir(fakeBin, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(fakeBin, "ssh"), []byte(`#!/bin/sh

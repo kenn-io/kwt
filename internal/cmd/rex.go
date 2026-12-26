@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/rex"
 	"golang.org/x/term"
 )
@@ -73,7 +74,7 @@ session or window IDs. None of these commands starts a Rex server.`,
   kwt rex kill session:01a1...`,
 	// Rex commands never use repository configuration, so they skip the
 	// project merge and its trust prompt.
-	PersistentPreRunE: globalOnlyPreRun,
+	PersistentPreRunE: cli.GlobalOnlyPreRun,
 }
 
 var (
@@ -95,7 +96,7 @@ var rexListCmd = &cobra.Command{
 	Short:   "List the sessions and terminals on the Rex server",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		listing, err := rexListing(commandContext(cmd), rex.Executables())
+		listing, err := rexListing(cli.Context(cmd), rex.Executables())
 		if err != nil {
 			return err
 		}
@@ -134,11 +135,11 @@ is already known to skip scanning every session.`,
 	Args: cobra.ExactArgs(1),
 	// A SIGINT or SIGTERM from outside ends the attach through its context,
 	// so the terminal is restored. Ctrl-C typed here is input for Rex.
-	RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+	RunE: cli.WithGracefulSignals(func(cmd *cobra.Command, args []string) error {
 		if rexAttachSessionID != "" && !rexSessionID.MatchString(rexAttachSessionID) {
 			return fmt.Errorf("%q is not a Rex session ID", rexAttachSessionID)
 		}
-		ctx := commandContext(cmd)
+		ctx := cli.Context(cmd)
 		server, err := rex.FindServer(ctx, rex.Executables())
 		if err != nil {
 			return err
@@ -173,12 +174,12 @@ use kwt rex kill instead. The command fills in the session, writes
 {"type":"ended"} and exits when the session ends, and exits when standard
 input closes. It never starts a Rex server.`,
 	Args: cobra.MaximumNArgs(1),
-	RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+	RunE: cli.WithGracefulSignals(func(cmd *cobra.Command, args []string) error {
 		var windowID string
 		if len(args) == 1 {
 			windowID = args[0]
 		}
-		return runRexControl(commandContext(cmd), windowID, rexControlSessionID, rex.Executables(), cmd.InOrStdin(), cmd.OutOrStdout())
+		return runRexControl(cli.Context(cmd), windowID, rexControlSessionID, rex.Executables(), cmd.InOrStdin(), cmd.OutOrStdout())
 	}),
 }
 
@@ -194,7 +195,7 @@ becomes that session's active window. --label names the new session, or
 the new window with --session. The command never starts a Rex server.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		return runRexNew(commandContext(cmd), rexNewOptions, rex.Executables(), cmd.OutOrStdout())
+		return runRexNew(cli.Context(cmd), rexNewOptions, rex.Executables(), cmd.OutOrStdout())
 	},
 }
 
@@ -210,7 +211,7 @@ starts a Rex server.`,
   kwt rex rename --window window:01a1... --session session:01a1... -- tests`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runRexRename(commandContext(cmd), rexRenameOptions{
+		return runRexRename(cli.Context(cmd), rexRenameOptions{
 			windowID:  rexRenameWindowID,
 			windowSet: cmd.Flags().Changed("window"),
 			sessionID: rexRenameSessionID,
@@ -228,7 +229,7 @@ to skip scanning every session. Exits with status 3 when the session or window
 does not exist. Never starts a Rex server.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runRexClose(commandContext(cmd), args[0], rexCloseSessionID, rexCloseJSON, rex.Executables(), cmd.OutOrStdout())
+		return runRexClose(cli.Context(cmd), args[0], rexCloseSessionID, rexCloseJSON, rex.Executables(), cmd.OutOrStdout())
 	},
 }
 
@@ -241,7 +242,7 @@ or status 4 when session.destroy was sent but the server connection dropped
 before replying. Never starts a Rex server.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return runRexKill(commandContext(cmd), args[0], rexKillJSON, rex.Executables(), cmd.OutOrStdout())
+		return runRexKill(cli.Context(cmd), args[0], rexKillJSON, rex.Executables(), cmd.OutOrStdout())
 	},
 }
 
