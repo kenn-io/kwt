@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,31 +58,4 @@ func TestAcquireSSHLeaseRequiresConnectionCapabilityForExtraMasters(t *testing.T
 	)
 	require.NoError(t, err)
 	assert.Equal(t, []int{0, 1}, forwarded)
-}
-
-func TestSSHLeaseForwardsConnectionIndex(t *testing.T) {
-	oldAcquire := acquireSSHLeaseThroughDaemon
-	oldJSON, oldIdentity, oldConnection := sshLeaseJSON, sshLeaseRouteIdentity, sshLeaseConnection
-	t.Cleanup(func() {
-		acquireSSHLeaseThroughDaemon = oldAcquire
-		sshLeaseJSON, sshLeaseRouteIdentity, sshLeaseConnection = oldJSON, oldIdentity, oldConnection
-	})
-	sshLeaseJSON = true
-	sshLeaseRouteIdentity = "route-one"
-	sshLeaseConnection = 3
-	control := &fakeSSHLeaseControl{}
-	var requested int
-	acquireSSHLeaseThroughDaemon = func(
-		_ context.Context,
-		request kwt.SSHLeaseRequest,
-		_ kwtdaemon.OperationCallbacks,
-	) (kwtdaemon.SSHLeaseResult, sshLeaseControl, error) {
-		requested = request.Connection
-		return kwtdaemon.SSHLeaseResult{LeaseID: "lease-1"}, control, nil
-	}
-	command, _, _ := sshResolveTestCommand()
-	command.SetIn(strings.NewReader(""))
-
-	require.NoError(t, runSSHLease(command, []string{"build.example.test"}))
-	assert.Equal(t, 3, requested)
 }

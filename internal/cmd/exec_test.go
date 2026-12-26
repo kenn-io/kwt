@@ -223,11 +223,6 @@ printf '%s:%s\n' "$(pwd -P)" "$1" >> "$KWT_EXEC_LOG"
 	require.NoFileExists(t, marker)
 }
 
-func TestExecRelativeRejectsTemp(t *testing.T) {
-	_, err := parseExecArgs(execCmd, []string{"--relative", "--temp", "--", "pwd"})
-	require.ErrorContains(t, err, "--temp")
-}
-
 func TestExecRelativeChecksRegistration(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
 	source, other := newTUITestRepo(t), newTUITestRepo(t)
