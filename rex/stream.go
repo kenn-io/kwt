@@ -32,6 +32,10 @@ type message struct {
 	ExitCode *int   `json:"exit_code"`
 }
 
+// maxMessageBytes bounds a message whose end has not arrived. Real ones hold a
+// few fields.
+const maxMessageBytes = 1 << 20
+
 var messageEnd = []byte("\x1b\\")
 
 type streamFilter struct {
@@ -46,31 +50,33 @@ func newStreamFilter(nonce uint64) *streamFilter {
 
 // push returns the pieces that the bytes read so far complete. It holds back
 // a tail that could begin a Rex message.
-func (f *streamFilter) push(data []byte) []piece {
-	f.pending = append(f.pending, data...)
+func (f *streamFilter) push(data []byte) ([]piece, error) {
+	buffer := append(f.pending, data...) //nolint:gocritic // pending is replaced below.
 	var pieces []piece
 	for {
-		at := bytes.Index(f.pending, f.marker)
+		at := bytes.Index(buffer, f.marker)
 		if at < 0 {
-			ready := len(f.pending) - partialTail(f.pending, f.marker)
-			pieces = f.emit(pieces, f.pending[:ready])
-			f.pending = append([]byte(nil), f.pending[ready:]...)
-			return pieces
+			ready := len(buffer) - partialTail(buffer, f.marker)
+			pieces = f.emit(pieces, buffer[:ready])
+			f.pending = bytes.Clone(buffer[ready:])
+			return pieces, nil
 		}
-		bodyStart := at + len(f.marker)
-		length := bytes.Index(f.pending[bodyStart:], messageEnd)
+		pieces = f.emit(pieces, buffer[:at])
+		body := buffer[at+len(f.marker):]
+		length := bytes.Index(body, messageEnd)
 		if length < 0 {
-			pieces = f.emit(pieces, f.pending[:at])
-			f.pending = append([]byte(nil), f.pending[at:]...)
-			return pieces
+			if len(body) > maxMessageBytes {
+				return nil, fmt.Errorf("a Rex message is longer than %d bytes", maxMessageBytes)
+			}
+			f.pending = bytes.Clone(buffer[at:])
+			return pieces, nil
 		}
-		pieces = f.emit(pieces, f.pending[:at])
 		var m message
 		// An unreadable message still ends the snapshot.
-		_ = json.Unmarshal(f.pending[bodyStart:bodyStart+length], &m)
+		_ = json.Unmarshal(body[:length], &m)
 		f.inSnapshot = false
 		pieces = append(pieces, piece{kind: pieceMessage, message: m})
-		f.pending = append([]byte(nil), f.pending[bodyStart+length+len(messageEnd):]...)
+		buffer = body[length+len(messageEnd):]
 	}
 }
 

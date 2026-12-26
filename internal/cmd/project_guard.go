@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
+	"go.kenn.io/kwt/internal/status"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
@@ -175,6 +176,9 @@ func runWorktreeSessionEstablishment(
 }
 
 func runGuardedWorktreeOperation(ctx context.Context, worktreePath string, operation func(string, []models.Project) error) error {
+	if err := status.CheckWorktreeRoot(ctx, worktreePath); err != nil {
+		return fmt.Errorf("cannot use %s: %w", worktreePath, err)
+	}
 	mainPath, err := git.NewWithContext(ctx, worktreePath).GetMainRepositoryPath()
 	if err != nil {
 		return fmt.Errorf("resolve selected repository root: %w", err)

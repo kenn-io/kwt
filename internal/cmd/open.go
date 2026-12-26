@@ -191,14 +191,7 @@ func runOpenWithContext(
 	if err := validateOpenOutputMode(args, openStartSession, openJSON); err != nil {
 		return service.NewError(service.InvalidRequest, err.Error(), false, nil, err)
 	}
-	finder := ctx.GetGlobalFinder()
-	selectLayout := func(layouts []models.Layout) (models.Layout, error) {
-		selected, err := finder.SelectLayout(layouts)
-		if err != nil {
-			return models.Layout{}, err
-		}
-		return *selected, nil
-	}
+	selectLayout := layoutChooser(ctx.GetGlobalFinder())
 	if len(args) == 1 {
 		if workspace, ok := findRegisteredDirectoryWorkspace(
 			ctx.Config.Workspaces,

@@ -342,6 +342,18 @@ func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entr
 	if conditions.Branch != "" && entry.Branch != conditions.Branch {
 		return &ConditionError{Reason: ReasonBranchChanged, Path: path}
 	}
+	if conditions.RequireReachableHead && entry.Detached {
+		// Other refs do not keep work: applications overwrite their own, and
+		// refs such as refs/bisect belong to one worktree.
+		refs, err := s.repo.run(ctx, path, "for-each-ref", "--count=1", "--contains", entry.Head,
+			"refs/heads", "refs/tags", "refs/remotes", "refs/stash")
+		if err != nil {
+			return fmt.Errorf("find refs containing %s: %w", entry.Head, err)
+		}
+		if strings.TrimSpace(string(refs)) == "" {
+			return &ConditionError{Reason: ReasonUnreachableCommit, Path: path, Commit: entry.Head}
+		}
+	}
 	if conditions.RepositoryIdentity != "" {
 		remote, err := s.repo.run(ctx, path, "remote", "get-url", "origin")
 		if err != nil || !conditions.MatchRepositoryIdentity(strings.TrimSpace(string(remote)), conditions.RepositoryIdentity) {

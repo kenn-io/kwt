@@ -319,7 +319,8 @@ func TestCorePRListReportsRuntimeAndLiveAddress(t *testing.T) {
 				f.fake.Stop()
 			}
 			runs := f.fake.Calls("terminal.run")
-			withPRCommandDeps(t, cfg, &fakePRService{prs: []pullrequest.PullRequest{{Number: 32, Workspace: &workspace}, {Number: 33}}})
+			source := pullrequest.Branch{Repository: pullrequest.Repository{Identity: "github.com/octocat/widget"}}
+			withPRCommandDeps(t, cfg, &fakePRService{prs: []pullrequest.PullRequest{{Number: 32, Source: source, Workspace: &workspace}, {Number: 33, Source: source}}})
 			cmd, stdout, _ := prTestCommand()
 			if err := runPRList(cmd, nil); err != nil {
 				t.Fatal(err)

@@ -91,9 +91,10 @@ type managedRoute struct {
 }
 
 type routeCleanupTarget struct {
-	identity   string
-	generation openssh.Generation
-	depth      int
+	identity         string
+	upstreamIdentity string
+	generation       openssh.Generation
+	depth            int
 }
 
 func NewManager(options ManagerOptions) *Manager {
@@ -864,9 +865,6 @@ func (m *Manager) disconnectIdle(identity string, generation openssh.Generation)
 
 func (m *Manager) Close(ctx context.Context) error {
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		m.mu.Lock()
 		m.closed = true
 		if m.closeDone != nil {
@@ -883,12 +881,17 @@ func (m *Manager) Close(ctx context.Context) error {
 			m.mu.Unlock()
 			return nil
 		}
+		if err := ctx.Err(); err != nil {
+			m.mu.Unlock()
+			return err
+		}
 		done := make(chan struct{})
 		m.closeDone = done
 		routeTargets := make([]routeCleanupTarget, 0, len(m.routes))
 		for identity, route := range m.routes {
 			routeTargets = append(routeTargets, routeCleanupTarget{
-				identity: identity, generation: route.generation, depth: route.hopDepth,
+				identity: identity, upstreamIdentity: route.upstreamIdentity,
+				generation: route.generation, depth: route.hopDepth,
 			})
 			if route.idle != nil {
 				route.idle.Stop()
@@ -922,7 +925,11 @@ func (m *Manager) Close(ctx context.Context) error {
 		for _, event := range events {
 			m.emit(event)
 		}
-		return closeErr
+		if closeErr != nil {
+			return closeErr
+		}
+		// An Acquire that was in progress may have left a master that it could
+		// not stop, so look again before reporting success.
 	}
 }
 
@@ -966,57 +973,36 @@ func (m *Manager) closeAttempt(
 		}
 		return routeTargets[left].identity < routeTargets[right].identity
 	})
-	for _, target := range routeTargets {
-		identity := target.identity
-		unlockIdentity, err := m.lockIdentityContext(ctx, identity)
-		if err != nil {
-			closeErr = errors.Join(closeErr, err)
-			break
+	// Stop all masters at once, so that a slow one cannot use up the time of the
+	// others. Only a proxy hop waits, for the connections that run through it;
+	// deeper hops come first in routeTargets.
+	type routeResult struct {
+		event *Event
+		err   error
+	}
+	results := make([]routeResult, len(routeTargets))
+	downstream := make(map[string][]<-chan struct{})
+	var stopping sync.WaitGroup
+	for index, target := range routeTargets {
+		waitFor := downstream[target.identity]
+		done := make(chan struct{})
+		if target.upstreamIdentity != "" {
+			downstream[target.upstreamIdentity] = append(downstream[target.upstreamIdentity], done)
 		}
-		m.mu.Lock()
-		route := m.routes[identity]
-		var heartbeatDone <-chan struct{}
-		if route != nil {
-			if route.idle != nil {
-				route.idle.Stop()
+		stopping.Go(func() {
+			defer close(done)
+			for _, stopped := range waitFor {
+				<-stopped
 			}
-			heartbeatDone = m.stopPersistenceHeartbeat(route)
-		}
-		m.mu.Unlock()
-		if route == nil {
-			unlockIdentity()
-			continue
-		}
-		if err = waitPersistenceHeartbeat(ctx, heartbeatDone); err != nil {
-			unlockIdentity()
-			closeErr = errors.Join(closeErr, err)
-			break
-		}
-		err = m.persistent.Disconnect(ctx, identity)
-		if err != nil {
-			unlockIdentity()
-			failure := cleanupFailed(err)
-			closeErr = errors.Join(closeErr, failure)
-			descriptor := failure.Descriptor
-			events = append(events, Event{
-				RouteIdentity: route.routeIdentity,
-				Generation:    uint64(route.generation),
-				State:         EventStateError,
-				Failure:       &descriptor,
-			})
-			continue
-		}
-		m.mu.Lock()
-		if m.routes[identity] == route {
-			delete(m.routes, identity)
-		}
-		m.mu.Unlock()
-		unlockIdentity()
-		events = append(events, Event{
-			RouteIdentity: route.routeIdentity,
-			Generation:    uint64(route.generation),
-			State:         EventStateDisconnected,
+			results[index].event, results[index].err = m.closeRoute(ctx, target.identity)
 		})
+	}
+	stopping.Wait()
+	for _, result := range results {
+		closeErr = errors.Join(closeErr, result.err)
+		if result.event != nil {
+			events = append(events, *result.event)
+		}
 	}
 
 	if ctx.Err() == nil {
@@ -1031,6 +1017,50 @@ func (m *Manager) closeAttempt(
 		}
 	}
 	return events, closeErr
+}
+
+// closeRoute stops one master. The event is nil when the master was already
+// gone or the attempt never reached it.
+func (m *Manager) closeRoute(ctx context.Context, identity string) (*Event, error) {
+	unlockIdentity, err := m.lockIdentityContext(ctx, identity)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockIdentity()
+	m.mu.Lock()
+	route := m.routes[identity]
+	var heartbeatDone <-chan struct{}
+	if route != nil {
+		if route.idle != nil {
+			route.idle.Stop()
+		}
+		heartbeatDone = m.stopPersistenceHeartbeat(route)
+	}
+	m.mu.Unlock()
+	if route == nil {
+		return nil, nil
+	}
+	if err := waitPersistenceHeartbeat(ctx, heartbeatDone); err != nil {
+		return nil, err
+	}
+	event := &Event{
+		RouteIdentity: route.routeIdentity,
+		Generation:    uint64(route.generation),
+		State:         EventStateDisconnected,
+	}
+	if err := m.persistent.Disconnect(ctx, identity); err != nil {
+		failure := cleanupFailed(err)
+		descriptor := failure.Descriptor
+		event.State = EventStateError
+		event.Failure = &descriptor
+		return event, failure
+	}
+	m.mu.Lock()
+	if m.routes[identity] == route {
+		delete(m.routes, identity)
+	}
+	m.mu.Unlock()
+	return event, nil
 }
 
 func (m *Manager) lockIdentity(identity string) func() {

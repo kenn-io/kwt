@@ -14,6 +14,7 @@ const (
 	ReasonUpstreamRepositoryChanged ConditionReason = "upstream_repository_changed"
 	ReasonUpstreamBranchChanged     ConditionReason = "upstream_branch_changed"
 	ReasonDirty                     ConditionReason = "dirty_worktree"
+	ReasonUnreachableCommit         ConditionReason = "unreachable_commit"
 	ReasonInitializedSubmodule      ConditionReason = "initialized_submodule"
 	ReasonLocked                    ConditionReason = "locked_worktree"
 	ReasonMainWorktree              ConditionReason = "main_worktree"
@@ -21,8 +22,10 @@ const (
 )
 
 type ConditionError struct {
-	Reason  ConditionReason
-	Path    string
+	Reason ConditionReason
+	Path   string
+	// Commit is the detached commit behind ReasonUnreachableCommit.
+	Commit  string
 	message string
 }
 
@@ -39,9 +42,12 @@ func (e *ConditionError) Error() string {
 // callers that require generation fencing must supply a validated Generation.
 // Generation compares kwt's generation marker; select another application's
 // marker with RemovalRequest.Identity and MatchingIdentity instead.
+// RequireReachableHead refuses a detached worktree whose commit is not in any
+// branch, tag, remote-tracking branch, or the latest stash, because removal
+// could lose that work.
 type RemovalConditions struct {
 	ExpectedGitDir, Generation, Head, RepositoryIdentity string
 	Branch, UpstreamRepository, UpstreamBranch           string
-	RequireClean, IncludeIgnored                         bool
+	RequireClean, IncludeIgnored, RequireReachableHead   bool
 	MatchRepositoryIdentity                              func(remoteURL, expected string) bool
 }

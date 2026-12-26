@@ -1,8 +1,11 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -26,7 +29,8 @@ var tmuxKillCmd = &cobra.Command{
 
 A session whose identifier or full name equals the pattern wins over partial
 matches. If multiple sessions match the pattern, an interactive selection will be shown.
-If no pattern is provided, an interactive session selector will be displayed.`,
+If no pattern is provided, an interactive session selector will be displayed.
+Without a terminal to confirm on, it kills nothing and fails unless --yes is given.`,
 	Example: `  # Terminate session matching 'auth'
   kwt tmux kill auth
 
@@ -77,7 +81,7 @@ func runTmuxKill(cmd *cobra.Command, args []string) error {
 		// Interactive selection using fuzzy finder
 		selected, err := selectSessionsToKillWithFinder(sessions, cfg)
 		if err != nil {
-			return fmt.Errorf("session selection cancelled: %w", err)
+			return err
 		}
 		sessionsToKill = selected
 	default:
@@ -92,7 +96,7 @@ func runTmuxKill(cmd *cobra.Command, args []string) error {
 			// Multiple matches - use fuzzy finder
 			selected, err := selectSessionsToKillWithFinder(matches, cfg)
 			if err != nil {
-				return fmt.Errorf("session selection cancelled: %w", err)
+				return err
 			}
 			sessionsToKill = selected
 		}
@@ -105,8 +109,12 @@ func runTmuxKill(cmd *cobra.Command, args []string) error {
 
 	// Confirmation unless either skip-confirmation flag is used.
 	if !tmuxKillYes && !tmuxKillForce {
-		if !confirmKillSessions(sessionsToKill) {
-			fmt.Println("Operation cancelled")
+		confirmed, err := confirmKillSessions(cmd.InOrStdin(), sessionsToKill)
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			fmt.Println("Nothing was killed")
 			return nil
 		}
 	}
@@ -116,21 +124,36 @@ func runTmuxKill(cmd *cobra.Command, args []string) error {
 }
 
 func selectSessionsToKillWithFinder(sessions []*tmux.Session, cfg *models.Config) ([]*tmux.Session, error) {
-	return createSessionFinder(cfg).SelectMultipleSessions(sessions)
+	selected, err := createSessionFinder(cfg).SelectMultipleSessions(sessions)
+	if err != nil {
+		return nil, sessionPickerError(err, sessions)
+	}
+	return selected, nil
 }
 
-func confirmKillSessions(sessions []*tmux.Session) bool {
+var errKillNeedsYes = errors.New("nothing was killed: kwt could not ask for confirmation; pass --yes to skip it")
+
+func confirmKillSessions(input io.Reader, sessions []*tmux.Session) (bool, error) {
 	fmt.Printf("\nThis will terminate %d session(s):\n", len(sessions))
 	for _, session := range sessions {
 		fmt.Printf("  ● %s\n", formatTmuxSessionLabel(session))
 	}
 
+	if !stdinIsTerminal() {
+		return false, errKillNeedsYes
+	}
 	fmt.Print("\nAre you sure? (y/N): ")
-	var response string
-	_, _ = fmt.Scanln(&response)
+	response, err := bufio.NewReader(input).ReadString('\n')
+	if err != nil {
+		fmt.Println()
+		if errors.Is(err, io.EOF) {
+			return false, errKillNeedsYes
+		}
+		return false, fmt.Errorf("nothing was killed: read confirmation: %w", err)
+	}
 
 	response = strings.ToLower(strings.TrimSpace(response))
-	return response == "y" || response == "yes"
+	return response == "y" || response == "yes", nil
 }
 
 func killSessions(ctx context.Context, sessionManager *tmux.SessionManager, sessions []*tmux.Session) error {

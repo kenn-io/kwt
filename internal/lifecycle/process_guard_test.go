@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/user"
+	"runtime"
 	"testing"
 
 	"github.com/shirou/gopsutil/v4/process"
@@ -14,6 +15,8 @@ import (
 
 type fakeWorktreeProcess struct {
 	processID        int32
+	parentID         int32
+	name             string
 	workingDirectory string
 	workingDirErr    error
 	statuses         []string
@@ -22,6 +25,10 @@ type fakeWorktreeProcess struct {
 }
 
 func (p fakeWorktreeProcess) pid() int32 { return p.processID }
+
+func (p fakeWorktreeProcess) NameWithContext(context.Context) (string, error) { return p.name, nil }
+
+func (p fakeWorktreeProcess) PpidWithContext(context.Context) (int32, error) { return p.parentID, nil }
 
 func (p fakeWorktreeProcess) CwdWithContext(context.Context) (string, error) {
 	return p.workingDirectory, p.workingDirErr
@@ -77,6 +84,33 @@ func TestProcessGuardRejectsUninspectableCurrentUserProcess(t *testing.T) {
 	var inspectionErr *worktreeProcessInspectionError
 	require.ErrorAs(t, err, &inspectionErr)
 	require.Contains(t, err.Error(), "PID 42")
+}
+
+func TestProcessGuardIgnoresOnlyLinuxLoginProcesses(t *testing.T) {
+	currentUser, err := user.Current()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, process, parentUser string
+		ignored                   bool
+	}{
+		{name: "login process", process: "sshd-session", parentUser: "root", ignored: true},
+		{name: "SSH server the user started", process: "sshd-session", parentUser: currentUser.Username},
+		{name: "unknown process", process: "agent", parentUser: "root"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := rejectProcessCandidatesUsingWorktree(t.Context(), "/worktrees/topic", []worktreeProcess{
+				fakeWorktreeProcess{processID: 41, name: "parent", workingDirectory: "/", username: tc.parentUser},
+				fakeWorktreeProcess{processID: 42, parentID: 41, name: tc.process, username: currentUser.Username},
+			})
+
+			if tc.ignored && runtime.GOOS == "linux" {
+				require.NoError(t, err)
+				return
+			}
+			var inspectionErr *worktreeProcessInspectionError
+			require.ErrorAs(t, err, &inspectionErr)
+		})
+	}
 }
 
 func TestProcessGuardRejectsEmptyWorkingDirectoryForCurrentUserProcess(t *testing.T) {

@@ -177,7 +177,7 @@ func TestCollectWorktreeStatusesRetainsHealthyAndUnknownOnUnreadableWorktree(t *
 	assert.Equal(t, models.WorktreeStatusUnknown, byPath[blocked].Status)
 }
 
-func TestExpiredWorktreeGitDirRejectsUnreadableCheckout(t *testing.T) {
+func TestInspectExpiredWorktreeRejectsUnreadableCheckout(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("chmod 000 permission test requires non-root POSIX")
 	}
@@ -188,7 +188,7 @@ func TestExpiredWorktreeGitDirRejectsUnreadableCheckout(t *testing.T) {
 	require.NoError(t, os.Chmod(dotGit, 0o000))
 	t.Cleanup(func() { _ = os.Chmod(dotGit, 0o600) })
 
-	_, err = expiredWorktreeGitDir(t.Context(), git.NewWithContext(t.Context(), dir), dir)
+	_, err = inspectExpiredWorktree(t.Context(), git.NewWithContext(t.Context(), dir), dir)
 	require.Error(t, err)
 	var cond *shared.ConditionError
 	require.ErrorAs(t, err, &cond)

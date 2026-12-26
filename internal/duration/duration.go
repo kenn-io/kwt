@@ -3,6 +3,7 @@ package duration
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -28,6 +29,10 @@ func Parse(s string) (time.Duration, error) {
 		}
 		if days <= 0 {
 			return 0, fmt.Errorf("days must be positive")
+		}
+		// A wrapped value would be negative, which means already expired.
+		if maxDays := int64(math.MaxInt64 / (24 * time.Hour)); int64(days) > maxDays {
+			return 0, fmt.Errorf("days must be at most %d", maxDays)
 		}
 		return time.Duration(days) * 24 * time.Hour, nil
 	}

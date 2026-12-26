@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -27,7 +28,8 @@ var tmuxListCmd = &cobra.Command{
 	Short: "List active tmux sessions",
 	Long: `List active tmux sessions with their information.
 
-Shows running tmux sessions with context, identifier, duration and working directory.
+Shows tmux sessions with context, identifier, status, duration and working directory.
+A finished 'kwt tmux run' session shows its exit status.
 Supports various output formats and real-time monitoring.`,
 	Example: `  # List all sessions
   kwt tmux list
@@ -138,6 +140,8 @@ type tmuxSessionRecord struct {
 	Metadata       map[string]string     `json:"metadata,omitempty"`
 	TmuxSocketName string                `json:"tmux_socket_name,omitempty"`
 	TmuxAttachMode models.TmuxAttachMode `json:"tmux_attach_mode"`
+	Finished       bool                  `json:"finished"`
+	ExitStatus     *int                  `json:"exit_status,omitempty"`
 }
 
 func tmuxSessionRecordFromSession(session *tmux.Session) tmuxSessionRecord {
@@ -153,15 +157,21 @@ func tmuxSessionRecordFromSession(session *tmux.Session) tmuxSessionRecord {
 		Metadata:       session.Metadata,
 		TmuxSocketName: session.SocketName,
 		TmuxAttachMode: models.TmuxAttachDirect,
+		Finished:       session.Finished,
+		ExitStatus:     session.ExitStatus,
 	}
 }
 
 func outputSessionsCSV(sessions []*tmux.Session) error {
-	t := table.New().Headers("context", "identifier", "endpoint", "duration", "command", "working_dir", "session_name")
+	t := table.New().Headers("context", "identifier", "endpoint", "duration", "command", "working_dir", "session_name", "finished", "exit_status")
 
 	// Write data
 	for _, session := range sessions {
 		duration := time.Since(session.StartTime).Round(time.Second).String()
+		exitStatus := ""
+		if session.ExitStatus != nil {
+			exitStatus = strconv.Itoa(*session.ExitStatus)
+		}
 		t.Row(
 			session.Context,
 			session.Identifier,
@@ -170,6 +180,8 @@ func outputSessionsCSV(sessions []*tmux.Session) error {
 			session.Command,
 			session.WorkingDir,
 			session.SessionName,
+			strconv.FormatBool(session.Finished),
+			exitStatus,
 		)
 	}
 
@@ -182,14 +194,14 @@ func outputSessionsTable(sessions []*tmux.Session, printer *ui.Printer) error {
 		return nil
 	}
 
-	t := table.New().Headers("SESSION", "DURATION", "WORKING_DIR")
+	t := table.New().Headers("SESSION", "STATUS", "DURATION", "WORKING_DIR")
 
 	for _, session := range sessions {
 		sessionIdentifier := formatTmuxSessionLabel(session)
 		duration := formatSessionDuration(session.StartTime)
 		workdir := formatWorkingDir(session.WorkingDir, printer)
 
-		t.Row(sessionIdentifier, duration, workdir)
+		t.Row(sessionIdentifier, formatSessionStatus(session), duration, workdir)
 	}
 
 	return t.Println()
@@ -202,6 +214,17 @@ func formatTmuxSessionLabel(session *tmux.Session) string {
 		session.Identifier,
 		tmux.SessionEndpointLabel(session),
 	)
+}
+
+func formatSessionStatus(session *tmux.Session) string {
+	switch {
+	case !session.Finished:
+		return "running"
+	case session.ExitStatus == nil:
+		return "finished (no exit status)"
+	default:
+		return fmt.Sprintf("finished (exit %d)", *session.ExitStatus)
+	}
 }
 
 func formatSessionDuration(startTime time.Time) string {

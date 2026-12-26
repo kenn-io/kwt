@@ -1,6 +1,7 @@
 package rex
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,6 +27,20 @@ func collect(into *split, pieces []piece) {
 	}
 }
 
+func mustPush(t *testing.T, filter *streamFilter, data []byte) []piece {
+	t.Helper()
+	pieces, err := filter.push(data)
+	require.NoError(t, err)
+	return pieces
+}
+
+func TestStreamFilterRefusesAMessageWithoutEnd(t *testing.T) {
+	filter := newStreamFilter(42)
+	mustPush(t, filter, []byte("\x1b_rex1;42;{"))
+	_, err := filter.push(bytes.Repeat([]byte("x"), maxMessageBytes))
+	require.Error(t, err, "the client must not collect it forever")
+}
+
 func TestStreamFilterSeparatesSnapshotOutputAndRexMessages(t *testing.T) {
 	stream := []byte("GHOSTSNP\x01\x00\x1b" +
 		"\x1b_rex1;42;{\"type\":\"resize\",\"cols\":80}\x1b\\" +
@@ -33,13 +48,13 @@ func TestStreamFilterSeparatesSnapshotOutputAndRexMessages(t *testing.T) {
 		"\x1b_rex1;42;{\"type\":\"child_exited\",\"exit_code\":3}\x1b\\")
 
 	var whole split
-	collect(&whole, newStreamFilter(42).push(stream))
+	collect(&whole, mustPush(t, newStreamFilter(42), stream))
 
 	// A marker split across reads must still parse.
 	var bytewise split
 	filter := newStreamFilter(42)
 	for _, b := range stream {
-		collect(&bytewise, filter.push([]byte{b}))
+		collect(&bytewise, mustPush(t, filter, []byte{b}))
 	}
 
 	for _, got := range []split{whole, bytewise} {
