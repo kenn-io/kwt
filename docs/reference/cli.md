@@ -463,6 +463,10 @@ open the link explicitly. The original SSH attempt stays alive for up to two
 minutes from the prompt, including time after acknowledgement. Expiry reports
 `ssh_prompt_timed_out`; cancellation closes the attempt.
 
+Text prompts start with the host that sent them, as in
+`[me@relay.example.test] Password:`. The Tailscale link comes from that host and
+kwt cannot confirm it, so open it only if you expect a check from that host.
+
 Browser opening is controlled by the client-side `--open-browser` option on
 `kwt ssh lease`, `exec`, and `copy`. The default is false: text output shows the
 URL, while `kwt ssh lease --json` clients receive the prompt and handle the
@@ -1178,7 +1182,8 @@ worktree and directory-workspace session names.
 `kwt tmux attach` and `kwt tmux kill` accept a session name, the `--id` given to
 `kwt tmux run`, the `context/id` that `kwt tmux list` prints, or part of a name.
 An exact match wins over partial matches. If several sessions still match, a
-picker opens.
+picker opens. If the picker cannot open, the command fails and lists the full
+session names to pass.
 
 When the command of a `kwt tmux run` session has ended, `kwt tmux list` shows
 `finished` and the exit status in the `STATUS` column. JSON has `finished` and
@@ -1650,7 +1655,8 @@ Without a terminal on stdin the command deletes nothing, lists the candidates,
 and exits `1`, so repeating a removal cannot delete a similarly named worktree.
 `--dry-run` and `--force` follow the same rule. An empty pattern, such as an
 unset variable in `kwt remove "$branch"`, is refused; omit the argument to open
-the picker.
+the picker. Without a terminal, omitting it also deletes nothing and lists the
+candidates.
 
 With `-g`, `<repository>:<branch>` also counts as an exact name. An exact branch
 name still asks when it is part of another worktree's name or path; pass the

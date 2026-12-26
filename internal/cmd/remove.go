@@ -36,7 +36,7 @@ var (
 	forceDeleteBranch              bool
 )
 
-var selectRemovalWorktrees = (*finder.Finder).SelectMultipleWorktreesWithPrompt
+var selectRemovalWorktrees = (*finder.Finder).SelectMultipleWorktrees
 
 type removalGenerationCondition struct {
 	generation string
@@ -322,9 +322,11 @@ func removeLocalWorktree(
 			toRemove = selected
 		}
 	} else {
-		selected, err := ctx.GetFinder().SelectMultipleWorktrees(nonMainWorktrees)
+		selected, err := chooseRemovalWorktrees(
+			ctx.GetFinder(), "", nonMainWorktrees, "an exact branch name or absolute path",
+		)
 		if err != nil {
-			return 0, fmt.Errorf("worktree selection cancelled")
+			return 0, err
 		}
 		toRemove = selected
 	}
@@ -363,13 +365,13 @@ func removeLocalWorktree(
 		if conditions.generation.specified {
 			generation = conditions.generation.generation
 		}
-		result, removalErr := removeDaemonWorktree(commandContext, kwt.RemovalRequest{
+		result, removalErr := removeDaemonWorktree(commandContext, bindBranchDeletion(kwt.RemovalRequest{
 			RepositoryPath: repositoryPath,
 			Path:           wt.Path, ExpectedGeneration: generation,
 			Force: removeForce, DeleteBranch: deleteBranch,
 			ForceDeleteBranch: forceDeleteBranch,
 			Session:           conditions.session,
-		})
+		}, wt.Branch, wt.CommitHash))
 		removalErr = explainCommandRefusal(commandContext, ctx.Config, removalErr, wt.Path, generation)
 		if result.WorktreeRemoved || daemonMutationRequiresRefresh(removalErr) {
 			removed++
@@ -391,6 +393,16 @@ func removeLocalWorktree(
 	}
 
 	return removed, failures.result()
+}
+
+// bindBranchDeletion makes a removal that deletes the branch apply only to the
+// branch and commit that the user selected. The checkout can switch to another
+// branch in between, and a forced deletion would lose that branch's commits.
+func bindBranchDeletion(request kwt.RemovalRequest, branch, head string) kwt.RemovalRequest {
+	if request.DeleteBranch && branch != "" && head != "" {
+		request.ExpectedBranch, request.ExpectedHead = branch, head
+	}
+	return request
 }
 
 // deepestFirst orders a selection so that a worktree inside another selected one
@@ -512,9 +524,9 @@ func removeGlobalWorktree(
 
 		// Use global finder for selection
 		f := ctx.GetGlobalFinder()
-		selected, err := f.SelectMultipleWorktrees(worktrees)
+		selected, err := chooseRemovalWorktrees(f, "", worktrees, "an absolute path")
 		if err != nil {
-			return 0, fmt.Errorf("worktree selection cancelled")
+			return 0, err
 		}
 
 		// Map selected worktrees back to entries
@@ -578,13 +590,13 @@ func removeGlobalWorktree(
 		if conditions.generation.specified {
 			generation = conditions.generation.generation
 		}
-		result, removalErr := removeDaemonWorktree(commandContext, kwt.RemovalRequest{
+		result, removalErr := removeDaemonWorktree(commandContext, bindBranchDeletion(kwt.RemovalRequest{
 			RepositoryPath: repoPath,
 			Path:           entry.Path, ExpectedGeneration: generation,
 			Force: removeForce, DeleteBranch: deleteBranch,
 			ForceDeleteBranch: forceDeleteBranch,
 			Session:           conditions.session,
-		})
+		}, entry.Branch, entry.CommitHash))
 		removalErr = explainCommandRefusal(commandContext, ctx.Config, removalErr, entry.Path, generation)
 		if result.WorktreeRemoved || daemonMutationRequiresRefresh(removalErr) {
 			removed++
@@ -633,7 +645,8 @@ func isExactGlobalRemovalTarget(pattern string, entry *discovery.GlobalWorktreeE
 
 // chooseRemovalWorktrees asks which candidates to delete. Without a terminal
 // it fails, so a repeated command cannot fall through to a similar name.
-// accepted names what the caller deletes without asking.
+// accepted names what the caller deletes without asking. pattern is empty when
+// the user named no worktree.
 func chooseRemovalWorktrees(
 	f *finder.Finder,
 	pattern string,
@@ -641,30 +654,33 @@ func chooseRemovalWorktrees(
 	accepted string,
 ) ([]models.Worktree, error) {
 	reason := fmt.Sprintf("no exact match for %q", pattern)
-	if len(candidates) > 1 {
+	if pattern == "" {
+		reason = "no worktree was named"
+	} else if len(candidates) > 1 {
 		reason = fmt.Sprintf("%d worktrees match %q", len(candidates), pattern)
 	}
-	if !stdinIsTerminal() {
-		var list strings.Builder
-		for _, candidate := range candidates {
-			// Global candidates are labeled <repository>:<branch>.
-			if candidate.Branch == "HEAD" || strings.HasSuffix(candidate.Branch, ":HEAD") {
-				fmt.Fprintf(&list, "\n  %s", candidate.Path)
-				accepted = "an absolute path"
-				continue
-			}
-			fmt.Fprintf(&list, "\n  %s (%s)", candidate.Branch, candidate.Path)
-			if candidate.Branch == pattern {
-				// The caller already passed this name, so only a path can work.
-				accepted = "an absolute path"
-			}
+	var list strings.Builder
+	for _, candidate := range candidates {
+		// Global candidates are labeled <repository>:<branch>.
+		if candidate.Branch == "HEAD" || strings.HasSuffix(candidate.Branch, ":HEAD") {
+			fmt.Fprintf(&list, "\n  %s", candidate.Path)
+			accepted = "an absolute path"
+			continue
 		}
-		return nil, fmt.Errorf(
-			"%s, and there is no terminal to ask in. Nothing was deleted. Pass %s:%s",
-			reason, accepted, list.String(),
-		)
+		fmt.Fprintf(&list, "\n  %s (%s)", candidate.Branch, candidate.Path)
+		if candidate.Branch == pattern {
+			// The caller already passed this name, so only a path can work.
+			accepted = "an absolute path"
+		}
+	}
+	help := fmt.Sprintf("Nothing was deleted. Pass %s:%s", accepted, list.String())
+	if !stdinIsTerminal() {
+		return nil, fmt.Errorf("%s, and there is no terminal to ask in. %s", reason, help)
 	}
 	action, hint, header := "Enter deletes", "Esc cancels", reason
+	if pattern == "" {
+		header = ""
+	}
 	if removeDryRun {
 		action = "Dry run"
 	}
@@ -676,7 +692,7 @@ func chooseRemovalWorktrees(
 	prompt := action + ", " + hint + "> "
 	selected, err := selectRemovalWorktrees(f, candidates, prompt, header)
 	if err != nil {
-		return nil, fmt.Errorf("worktree selection cancelled")
+		return nil, pickerError("worktree", err, help)
 	}
 	return selected, nil
 }

@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -443,12 +446,30 @@ func problemFromError(err error) *Problem {
 	return &problem
 }
 
+// diskFullMessage is the one cause of an internal failure that clients show.
+const diskFullMessage = "no space left on device, or the disk quota is used up"
+
+func isDiskFull(err error) bool {
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		return true
+	}
+	// ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL, and ERROR_DISK_QUOTA_EXCEEDED.
+	return runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(39)) ||
+		errors.Is(err, syscall.Errno(112)) || errors.Is(err, syscall.Errno(1295)))
+}
+
 func publicErrorDescriptor(err error) service.Descriptor {
 	typed := service.AsError(err)
 	message := typed.Message
 	retryable := typed.Retryable
-	if typed.Code == service.Internal {
+	diskFull := isDiskFull(err)
+	switch {
+	case typed.Code == service.Internal && diskFull:
+		message = diskFullMessage
+	case typed.Code == service.Internal:
 		message = "internal failure"
+	case diskFull:
+		message += ": " + diskFullMessage
 	}
 	if typed.Code == service.OperationOutcomeUnknown {
 		retryable = false

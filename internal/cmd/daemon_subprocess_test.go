@@ -422,7 +422,7 @@ func TestDaemonSubprocessStartFailsPromptlyWhenDaemonExitsBeforeReady(t *testing
 
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, context.DeadlineExceeded, "stderr=%s", stderr)
-	assert.Contains(t, string(stderr), "exited before becoming ready")
+	assert.Contains(t, string(stderr), "exited before becoming ready: validate daemon log")
 	assert.NotContains(t, string(stderr), "did not become ready")
 	assert.Empty(t, daemonRuntimeRecords(t, home))
 }
