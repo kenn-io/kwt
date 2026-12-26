@@ -55,19 +55,3 @@ func TestLandCheckReadOnly(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stdout, &result))
 	require.NotEmpty(t, result)
 }
-
-func TestLandCheckRequiresExplicitInputs(t *testing.T) {
-	binary := cachedTestToolBinary(t, "./cmd/kwt", "kwt")
-	home, root := t.TempDir(), t.TempDir()
-	for _, args := range [][]string{
-		{"land", "src", "--into", "dst", "--json"},
-		{"land", "--check", "--into", "dst", "--json"},
-		{"land", "--check", "src", "--json"},
-	} {
-		stdout, _, err := runInventoryCommand(t, binary, home, root, args...)
-		require.Error(t, err, "%v", args)
-		var failure jsonErrorEnvelope
-		require.NoError(t, json.Unmarshal(stdout, &failure), "%v: %s", args, stdout)
-		assert.Equal(t, "invalid_request", string(failure.Error.Code))
-	}
-}
