@@ -12,7 +12,9 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/service"
 )
 
@@ -20,7 +22,7 @@ var (
 	changesJSON               bool
 	changesExpectedRepository string
 	changesExpectedGeneration string
-	queryChangesInventory     = queryInspectionInventoryForCLI
+	queryChangesInventory     = daemonctl.QueryInspectionInventory
 	newChangesInspector       = func(cmd *cobra.Command) kwt.Inspector {
 		return kwt.NewInspectionService(kwt.InspectionServiceOptions{
 			Inventory: changesCLIInventory{stderr: cmd.ErrOrStderr()},
@@ -44,11 +46,11 @@ prior observation.`,
     --expected-generation 0123456789abcdef0123456789abcdef --json`,
 	Args:              changesMaximumOneArg,
 	PersistentPreRunE: changesPreRun,
-	RunE:              withGracefulSignals(runChanges),
+	RunE:              cli.WithGracefulSignals(runChanges),
 }
 
 func changesPreRun(cmd *cobra.Command, args []string) error {
-	if err := globalOnlyPreRun(cmd, args); err != nil {
+	if err := cli.GlobalOnlyPreRun(cmd, args); err != nil {
 		return writeChangesFailure(cmd, service.NewError(
 			service.InspectionFailed,
 			"failed to initialize configuration",
@@ -64,7 +66,7 @@ func changesMaximumOneArg(cmd *cobra.Command, args []string) error {
 	if len(args) <= 1 {
 		return nil
 	}
-	return writeCommandFailure(
+	return cli.WriteFailure(
 		cmd,
 		service.Descriptor{
 			Code: service.InvalidRequest, Message: "expected at most one worktree path",
@@ -115,7 +117,7 @@ func init() {
 		"Require the exact observed worktree generation",
 	)
 	changesCmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		return writeCommandFailure(
+		return cli.WriteFailure(
 			cmd,
 			service.Descriptor{
 				Code: service.InvalidRequest, Message: err.Error(),
@@ -128,34 +130,7 @@ func init() {
 }
 
 func changesJSONRequested() bool {
-	return inspectionJSONRequested(changesJSON)
-}
-
-func inspectionJSONRequested(enabled bool) bool {
-	if enabled {
-		return true
-	}
-	// pflag stops at the first parse error, so a later --json never reaches
-	// the bound variable. Preserve the caller's output choice from raw argv.
-	requested := false
-	for _, argument := range os.Args[1:] {
-		if argument == "--" {
-			break
-		}
-		if argument == "--json" {
-			requested = true
-			continue
-		}
-		name, value, ok := strings.Cut(argument, "=")
-		if !ok || name != "--json" {
-			continue
-		}
-		enabled, err := strconv.ParseBool(value)
-		if err == nil {
-			requested = enabled
-		}
-	}
-	return requested
+	return cli.JSONRequested(changesJSON)
 }
 
 func runChanges(cmd *cobra.Command, args []string) error {
@@ -165,9 +140,9 @@ func runChanges(cmd *cobra.Command, args []string) error {
 	switch {
 	case len(args) == 1 && args[0] == "":
 		empty = "worktree path"
-	case changesExpectedRepository == "" && commandFlagChanged(cmd, "expected-repository"):
+	case changesExpectedRepository == "" && cli.FlagChanged(cmd, "expected-repository"):
 		empty = "expected repository"
-	case changesExpectedGeneration == "" && commandFlagChanged(cmd, "expected-generation"):
+	case changesExpectedGeneration == "" && cli.FlagChanged(cmd, "expected-generation"):
 		empty = "expected generation"
 	}
 	if empty != "" {
@@ -214,14 +189,14 @@ func writeInspectionFailure(cmd *cobra.Command, err error, jsonRequested bool, n
 	if typed.Code == service.InvalidRequest || typed.Code == service.NotFound {
 		exitCode = 2
 	}
-	failure := writeCommandFailure(
+	failure := cli.WriteFailure(
 		cmd,
 		typed.Descriptor,
 		exitCode,
 		jsonRequested,
 		name,
 	)
-	failure.cause = typed.Err
+	failure.Cause = typed.Err
 	return failure
 }
 
