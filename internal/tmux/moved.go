@@ -57,6 +57,12 @@ func worktreeLeft(ctx context.Context, recorded, current, generation string) boo
 		// Nothing moved: the session's markers are missing or contradict each other.
 		return false
 	}
+	// This read has a time limit, so it comes first: the recorded path can be on
+	// a mount that no longer answers.
+	gitDir, err := shared.ReadWorktreeBacklink(ctx, recorded)
+	if err != nil {
+		return false
+	}
 	recordedInfo, recordedErr := os.Stat(recorded)
 	currentInfo, currentErr := os.Stat(current)
 	if currentErr != nil {
@@ -65,10 +71,6 @@ func worktreeLeft(ctx context.Context, recorded, current, generation string) boo
 	if recordedErr == nil && os.SameFile(recordedInfo, currentInfo) {
 		// A link to the new place, or another spelling of the same folder.
 		return true
-	}
-	gitDir, err := shared.ReadWorktreeBacklink(ctx, recorded)
-	if err != nil {
-		return false
 	}
 	if gitDir == "" {
 		_, err := os.Lstat(filepath.Join(recorded, ".git"))

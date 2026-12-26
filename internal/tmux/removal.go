@@ -256,7 +256,11 @@ func (g *removalSessionGuard) validateSharedEndpointAbsence(
 		}
 		if workspaceIdentity != "" &&
 			(row.WorkspaceIdentity == workspaceIdentity ||
-				MatchesLegacyWorkspaceSessionPath(row.SessionName, condition.WorkspacePath)) {
+				MatchesLegacyWorkspaceSessionPath(row.SessionName, condition.WorkspacePath) &&
+					!openedElsewhere(
+						workspaceSessionRecord{Identity: row.WorkspaceIdentity, Generation: row.WorkspaceGeneration},
+						WorkspaceEndpointRequest{WorkspacePath: condition.WorkspacePath, WorkspaceGeneration: condition.WorkspaceGeneration},
+					)) {
 			return &RemovalSessionConditionError{
 				Reason: "tmux session for worktree remains live",
 			}

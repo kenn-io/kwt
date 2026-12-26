@@ -293,6 +293,9 @@ func (r *WorkspaceRunner) validateExistingWorktreeIdentity(
 		return identityErr
 	}
 	if err := r.validateExistingWorktreeGeneration(ctx, session, generation); err != nil {
+		if _, unsafe := errors.AsType[*SessionSafetyError](err); !unsafe {
+			return err
+		}
 		return cmp.Or(identityErr, err)
 	}
 	if identityErr == nil {
