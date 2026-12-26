@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -179,7 +180,26 @@ func captureTakes(ctx context.Context, root, dir string, takes []take, patch str
 				return "", fmt.Errorf("--take disk selection has an assume-unchanged or skip-worktree entry: %s", entry[2:])
 			}
 		}
-		if _, err := run(append([]string{"add", "-A", "--"}, disk...)...); err != nil {
+		nested, err := large(append([]string{"ls-files", "--others", "--exclude-standard", "-z", "--"}, disk...)...)
+		if err != nil {
+			return "", err
+		}
+		add := []string{"add", "-A", "--"}
+		for _, p := range disk {
+			add = append(add, ":(literal)"+p)
+		}
+		for name := range strings.SplitSeq(string(nested), "\x00") {
+			// Git lists untracked files one by one, but an untracked nested
+			// repository only as its directory.
+			if strings.HasSuffix(name, "/") {
+				fmt.Fprintf(os.Stderr, "[kwt] --take skipped untracked nested repository %q\n", name)
+				add = append(add, ":(exclude,literal)"+strings.TrimSuffix(name, "/"))
+			}
+		}
+		// Exclusion needs pathspec magic, which the literal setting turns off.
+		addEnv := maps.Clone(env)
+		addEnv["GIT_LITERAL_PATHSPECS"] = "0"
+		if _, err := g.RunBytesWithEnvironment(addEnv, add...); err != nil {
 			return "", err
 		}
 		tree, err = run("write-tree")

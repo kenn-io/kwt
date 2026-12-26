@@ -577,6 +577,17 @@ func TestTakeIndexFlagsAndSubmodules(t *testing.T) {
 		_, err := captureTakes(t.Context(), r.Path, dir, []take{{path: "", disk: true}}, filepath.Join(dir, "patch"), nil)
 		require.ErrorContains(t, err, "submodule")
 	})
+	t.Run("untracked nested repository", func(t *testing.T) {
+		r := NewTestRepository(t)
+		require.NoError(t, r.run("worktree", "add", "-b", "agent", "nested"))
+		require.NoError(t, os.WriteFile(filepath.Join(r.Path, "nested-notes"), []byte("mine"), 0644))
+		dst := filepath.Join(t.TempDir(), "dst")
+		m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{})
+		_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{".:"}})
+		require.NoError(t, err)
+		require.NoDirExists(t, filepath.Join(dst, "nested"))
+		require.FileExists(t, filepath.Join(dst, "nested-notes"))
+	})
 	t.Run("raw filename", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("colon in filename")
