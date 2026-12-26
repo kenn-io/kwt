@@ -13,10 +13,22 @@ storage locations.
 
 Global config lives at `~/.config/kwt/config.toml`, or at
 `$KWT_HOME/config.toml` when `KWT_HOME` is set. Repository-local overrides live
-in `.kwt.toml` and are trust-gated before use. When `KWT_HOME` is set, that same
-directory also holds `registry.json` and `pull-requests.json`, isolating kwt's
-persistent state as a unit. Without it, each store follows its documented
-platform config-directory behavior.
+in `.kwt.toml` and are trust-gated before use. The same directory holds
+`pull-requests.json`, saved tmux sessions and the rest of kwt's persistent state.
+
+`registry.json` is there too when `KWT_HOME` is set. It records expiration dates,
+checkouts you have not reviewed, and worktrees that are being created. Without
+`KWT_HOME`, it is in the platform's config directory:
+
+| Platform | Default `registry.json`                                                                 |
+| -------- | --------------------------------------------------------------------------------------- |
+| macOS    | `~/Library/Application Support/kwt/registry.json`                                       |
+| Windows  | `%AppData%\kwt\registry.json`                                                           |
+| Linux    | `$XDG_CONFIG_HOME/kwt/registry.json`, or `~/.config/kwt/registry.json` when it is unset |
+
+The daemon uses the registry of the command that calls it. Set `KWT_HOME` in
+every shell or in none, even to `~/.config/kwt`: with it, kwt reads the
+`registry.json` there and not the platform's.
 
 `KWT_HOME` is an isolation boundary: kwt never imports registry entries from
 the platform config directory automatically. To move an existing installation,

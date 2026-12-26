@@ -504,7 +504,8 @@ func (m *Manager) preparePath(
 		if err != nil {
 			return "", fmt.Errorf("failed to expand path: %w", err)
 		}
-		path = expandedPath
+		// With a trailing slash, filepath.Dir would name the destination itself.
+		path = filepath.Clean(expandedPath)
 	}
 
 	if err := tmux.ValidateStartDirectory(path); err != nil {
