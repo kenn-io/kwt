@@ -1,12 +1,13 @@
-package cmd
+package shell
 
 import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-	"go.kenn.io/kwt/internal/shell"
 )
 
-var completionCmd = &cobra.Command{
+// CompletionCommand is `kwt completion`. The caller adds it to its root command,
+// whose name the scripts use.
+var CompletionCommand = &cobra.Command{
 	Use:   "completion [bash|zsh|fish|powershell]",
 	Short: "Generate shell completion and integration scripts",
 	Long: `Generate shell completion scripts with optional shell integration.
@@ -37,7 +38,7 @@ var completionBashCmd = &cobra.Command{
 			return err
 		}
 		if !viper.GetBool("cd.launch_shell") {
-			return shell.WriteWrapper(cmd.OutOrStdout(), "bash", shell.TemplateData{CommandName: "kwt"})
+			return WriteWrapper(cmd.OutOrStdout(), "bash", TemplateData{CommandName: "kwt"})
 		}
 		return nil
 	},
@@ -51,7 +52,7 @@ var completionZshCmd = &cobra.Command{
 			return err
 		}
 		if !viper.GetBool("cd.launch_shell") {
-			return shell.WriteWrapper(cmd.OutOrStdout(), "zsh", shell.TemplateData{CommandName: "kwt"})
+			return WriteWrapper(cmd.OutOrStdout(), "zsh", TemplateData{CommandName: "kwt"})
 		}
 		return nil
 	},
@@ -65,7 +66,7 @@ var completionFishCmd = &cobra.Command{
 			return err
 		}
 		if !viper.GetBool("cd.launch_shell") {
-			return shell.WriteWrapper(cmd.OutOrStdout(), "fish", shell.TemplateData{CommandName: "kwt"})
+			return WriteWrapper(cmd.OutOrStdout(), "fish", TemplateData{CommandName: "kwt"})
 		}
 		return nil
 	},
@@ -80,9 +81,5 @@ var completionPowershellCmd = &cobra.Command{
 }
 
 func init() {
-	completionCmd.AddCommand(completionBashCmd)
-	completionCmd.AddCommand(completionZshCmd)
-	completionCmd.AddCommand(completionFishCmd)
-	completionCmd.AddCommand(completionPowershellCmd)
-	rootCmd.AddCommand(completionCmd)
+	CompletionCommand.AddCommand(completionBashCmd, completionZshCmd, completionFishCmd, completionPowershellCmd)
 }
