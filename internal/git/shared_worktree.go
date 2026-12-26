@@ -91,6 +91,9 @@ func StopCreationGently(ctx context.Context, runner gitcmd.Runner, dir string, a
 		}
 		return stdout, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	killCtx, kill := context.WithCancel(context.WithoutCancel(ctx))
 	defer kill()
 	cmd := runner.Command(killCtx, dir, args...)

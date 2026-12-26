@@ -184,7 +184,11 @@ func undoNewBranch(ctx context.Context, repo *shared.Repository, base string, re
 	// existing destination.
 	if result.Path == "" && !errors.Is(createErr, managed.ErrWorktreeDestinationExists) {
 		err = repo.WithLock(cleanupCtx, func(scope *shared.Scope) error {
-			_, err := scope.RemoveBranch(cleanupCtx, managed.BranchRemoval{Name: result.OwnedBranch, ExpectedOID: base, Force: true})
+			absent, err := scope.RemoveBranch(cleanupCtx, managed.BranchRemoval{Name: result.OwnedBranch, ExpectedOID: base, Force: true})
+			if absent {
+				// Git can stop before it creates the branch.
+				return nil
+			}
 			return err
 		})
 	}
