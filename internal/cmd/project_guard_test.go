@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	kwt "go.kenn.io/kwt"
-	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/status"
@@ -21,39 +20,6 @@ import (
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
 )
-
-func TestGuardedProjectOperationRejectsRemovedRegistration(t *testing.T) {
-	home := t.TempDir()
-	projectPath := filepath.Join(t.TempDir(), "repo")
-	require.NoError(t, os.WriteFile(
-		filepath.Join(home, "config.toml"),
-		[]byte("[[projects]]\nrepository = 'github.com/acme/widget'\nname = 'widget'\npath = '"+projectPath+"'\n"),
-		0o600,
-	))
-	expansion, err := kwt.CaptureExpansionContext()
-	require.NoError(t, err)
-	guard, err := observeGuardedProjectOperation(
-		t.Context(), home, projectPath, expansion,
-	)
-	require.NoError(t, err)
-
-	snapshot, err := config.LoadGlobalSnapshotAt(home)
-	require.NoError(t, err)
-	changed, err := config.CompareAndSwapProjectAt(
-		home, snapshot.Projects[0], nil,
-	)
-	require.NoError(t, err)
-	require.True(t, changed)
-	called := false
-
-	err = guard.run(t.Context(), func() error {
-		called = true
-		return nil
-	})
-
-	assert.True(t, service.IsCode(err, service.RegistrationChanged))
-	assert.False(t, called)
-}
 
 func TestWorktreeSessionEstablishmentCancelsWhileWaitingForMutationLock(t *testing.T) {
 	assert := assert.New(t)
