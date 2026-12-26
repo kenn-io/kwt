@@ -81,7 +81,7 @@ var (
 		return repo.ReadIdentity(context.Background(), path, "kwt-generation")
 	}
 	withPRWorkspaceGeneration     = defaultWithPRWorkspaceGeneration
-	recordPRWorkspaceReview       = recordOpenedWorktree
+	recordPRWorkspaceReview       = worktree.RecordOpened
 	errImportedPRWorkspaceChanged = errors.New(
 		"imported pull-request workspace changed",
 	)

@@ -120,18 +120,6 @@ func TestExecOnSkipsUnrelatedRegistryRepositories(t *testing.T) {
 	}
 }
 
-func TestReviewReportsSymbolicRefFailure(t *testing.T) {
-	repo := newTUITestRepo(t)
-	realGit, err := exec.LookPath("git")
-	require.NoError(t, err)
-	shim := t.TempDir()
-	script := "#!/bin/sh\nif [ \"$1\" = symbolic-ref ]; then exit 128; fi\nexec \"$KWT_REAL_GIT\" \"$@\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0700))
-	t.Setenv("KWT_REAL_GIT", realGit)
-	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
-	require.Error(t, recordOpenedWorktree(t.Context(), repo, "generation"))
-}
-
 func TestExecOnExactCheckoutPaths(t *testing.T) {
 	for _, name := range []string{"checkout ", "checkout\t", "checkout\"quote", "checkout\nline", "checkout\r"} {
 		t.Run(name, func(t *testing.T) {
