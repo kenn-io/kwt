@@ -48,6 +48,15 @@ func explainRemovalRefusal(
 	)
 }
 
+func removalRefusalReason(err error) string {
+	var refusal *service.Error
+	if !errors.As(err, &refusal) {
+		return ""
+	}
+	reason, _ := refusal.Details["reason"].(string)
+	return reason
+}
+
 func explainCommandRefusal(ctx context.Context, cfg *models.Config, err error, path, generation string) error {
 	sessions := newConfiguredWorkspaceSessions(cfg, credentials.ProtectedNames(cfg), os.Stderr)
 	request := workspaceRuntime.Request{WorkspacePath: path, WorkspaceGeneration: generation}
