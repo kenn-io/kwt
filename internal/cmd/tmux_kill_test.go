@@ -59,7 +59,7 @@ func TestTmuxKillYesPreservesInteractiveSelection(t *testing.T) {
 	output, calls, err := runSyntheticTmuxKill(t, strings.NewReader(""), "work", "--yes")
 	// An unset TERM makes finder initialization fail even with a controlling TTY.
 	require.Error(t, err, output)
-	require.Contains(t, output, "session selection cancelled")
+	require.Contains(t, output, "cannot open the session picker")
 	require.Empty(t, calls)
 }
 
