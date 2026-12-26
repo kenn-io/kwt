@@ -390,7 +390,7 @@ func leftoverMessage(remaining Workspace) string {
 	switch {
 	case remaining.Path == "":
 	case remaining.State == workspaceMissing:
-		parts = append(parts, fmt.Sprintf("the Git registration of %q", remaining.Path))
+		parts = append(parts, fmt.Sprintf("the Git registration of %q, if the import created it,", remaining.Path))
 	default:
 		parts = append(parts, fmt.Sprintf("path %q", remaining.Path))
 	}
