@@ -78,6 +78,7 @@ func discardTemporary(ctx context.Context, checkout *worktree.TemporaryCheckout,
 	// Discard bounds its own wait and removal.
 	wait, stop := context.WithCancel(context.WithoutCancel(ctx))
 	defer stop()
+	checkout.OtherWorktrees = knownWorktrees(wait)
 	return checkout.Discard(wait, func() {
 		fmt.Fprintln(os.Stderr, "kwt: waiting for another kwt command to finish before removing", checkout.Path())
 		// These were meant for the command that has ended.
