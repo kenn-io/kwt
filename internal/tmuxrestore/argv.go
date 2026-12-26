@@ -352,7 +352,8 @@ func (g flagGroup) permissive() bool {
 		values := g.values()
 		return len(values) == 1 && slices.Contains([]string{"bypassPermissions", "auto", "never", "danger-full-access"}, values[0])
 	case "-c", "--config":
-		_, value, _ := strings.Cut(g.tokens[len(g.tokens)-1], g.codexSetting()+"=")
+		_, assignment, _ := strings.Cut(g.tokens[len(g.tokens)-1], g.codexSetting())
+		_, value, _ := strings.Cut(assignment, "=")
 		return slices.Contains([]string{"sandbox_mode", "approval_policy"}, g.codexSetting()) &&
 			slices.Contains([]string{"never", "danger-full-access"}, strings.Trim(value, `"' `))
 	}

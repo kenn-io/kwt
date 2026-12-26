@@ -139,7 +139,7 @@ func TestBuildLaunchCodex(t *testing.T) {
 		},
 		{
 			name:    "a config override that allows more is left out next to an unknown flag",
-			argv:    []string{"codex", "--telemetry", "-capproval_policy='never'"},
+			argv:    []string{"codex", "--telemetry", "-c", "approval_policy = 'never'"},
 			want:    []string{"codex", "-a", "on-request", "resume", "x-1"},
 			dropped: []string{"--telemetry", "-c"},
 		},
