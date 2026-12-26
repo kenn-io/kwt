@@ -13,10 +13,22 @@ storage locations.
 
 Global config lives at `~/.config/kwt/config.toml`, or at
 `$KWT_HOME/config.toml` when `KWT_HOME` is set. Repository-local overrides live
-in `.kwt.toml` and are trust-gated before use. When `KWT_HOME` is set, that same
-directory also holds `registry.json` and `pull-requests.json`, isolating kwt's
-persistent state as a unit. Without it, each store follows its documented
-platform config-directory behavior.
+in `.kwt.toml` and are trust-gated before use. The same directory holds
+`pull-requests.json`, saved tmux sessions and the rest of kwt's persistent state.
+
+`registry.json` is there too when `KWT_HOME` is set. It records expiration dates,
+checkouts you have not reviewed, and worktrees that are being created. Without
+`KWT_HOME`, it is in the platform's config directory:
+
+| Platform | Default `registry.json`                                                                 |
+| -------- | --------------------------------------------------------------------------------------- |
+| macOS    | `~/Library/Application Support/kwt/registry.json`                                       |
+| Windows  | `%AppData%\kwt\registry.json`                                                           |
+| Linux    | `$XDG_CONFIG_HOME/kwt/registry.json`, or `~/.config/kwt/registry.json` when it is unset |
+
+The daemon uses the registry of the command that calls it. Set `KWT_HOME` in
+every shell or in none, even to `~/.config/kwt`: with it, kwt reads the
+`registry.json` there and not the platform's.
 
 `KWT_HOME` is an isolation boundary: kwt never imports registry entries from
 the platform config directory automatically. To move an existing installation,
@@ -105,7 +117,9 @@ Listing and removing worktrees keep working.
 
 The default places newly created worktrees under `~/.kwt/worktrees`. Relative
 paths in a trusted repository-local `.kwt.toml` are resolved from that
-repository's root; a repository-local `worktree.basedir` cannot be empty.
+repository's root. `worktree.basedir` cannot be empty in either file. When the
+global value is only a variable, such as `"$WORKTREES"`, and that variable is
+empty or not set, commands still work, but kwt refuses to create a worktree there.
 For a detected bare-container repository (`.bare/` with a checked-out `main/`
 worktree), generated paths preserve the repository's flat sibling layout
 instead: the container is the base and the sanitized branch name is the
@@ -233,11 +247,14 @@ and `--start-session` opens never ask; they skip an untrusted file.
 path is the repository or workspace directory, or the `.kwt.toml` itself. It
 defaults to the root of the current checkout, or to the current directory outside
 a checkout. Without a terminal, the command requires `--yes`, which records trust
-without showing the file.
+without showing the file. The dashboard never asks: its warning line names an
+untrusted file that it skipped.
 
 The prompt numbers the lines, folds long runs of blank lines and spaces, and shows invisible
 characters as codes such as `\u202e`. It cannot show a whole file over 4 KiB, so it
 does not offer to trust one. Read such a file yourself, then use `--yes`.
+
+The command refuses a file with a syntax error, and the message names the line.
 
 `kwt projects --json` and `kwt workspace list --json` report each entry's
 `config_trust`:

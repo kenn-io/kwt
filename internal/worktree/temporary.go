@@ -15,12 +15,28 @@ import (
 	shared "go.kenn.io/kwt/worktree"
 )
 
+// temporaryMarker sits in the Git registration of a temporary checkout, so other
+// kwt processes can recognize it. Git deletes it with the registration.
+const temporaryMarker = "kwt-temporary"
+
+// IsTemporary reports whether CreateTemporary made the checkout at path.
+func IsTemporary(ctx context.Context, path string) bool {
+	probe, err := shared.ProbeWorktreeDotGit(ctx, path)
+	if err != nil || probe.Target == "" {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(probe.Target, temporaryMarker))
+	return err == nil
+}
+
 // TemporaryCheckout retains the evidence needed to discard disposable writes.
 type TemporaryCheckout struct {
 	repo   *shared.Repository
 	result shared.CreateResult
 	oid    string
 	parent string
+	// OtherWorktrees is a condition of Discard; see shared.RemovalConditions.
+	OtherWorktrees func(context.Context) []string
 }
 
 // lockAttempt is how long one attempt waits for the repository lock before the
@@ -117,7 +133,13 @@ func CreateTemporary(ctx context.Context, g *git.Git, revision string, onWait fu
 					Path: filepath.Join(physical, "checkout"), Mode: managed.CheckoutDetached, BaseRef: c.oid, Checkout: managed.CheckoutIsolated,
 				},
 			})
-			return err
+			if err != nil {
+				return err
+			}
+			// Mark it before other commands can list it. Without the mark, sync
+			// publishes the checkout, which is no reason to refuse the command.
+			_, _ = s.EnsureIdentity(ctx, c.Path(), shared.IdentityPolicy{FileName: temporaryMarker, Generate: true})
+			return nil
 		})
 		if errors.Is(err, shared.ErrCreationInProgress) && os.Getenv(git.CreatingWorktreeEnv) != "" {
 			// The creation waits for the hook that runs this command.
@@ -164,7 +186,7 @@ func (c *TemporaryCheckout) Discard(ctx context.Context, onWait func()) error {
 func (c *TemporaryCheckout) discard(ctx context.Context, s *shared.Scope) error {
 	check, err := s.InspectRemoval(ctx, shared.RemovalRequest{
 		Path: c.Path(), Force: true,
-		Conditions: &shared.RemovalConditions{Head: c.oid},
+		Conditions: &shared.RemovalConditions{Head: c.oid, OtherWorktrees: c.OtherWorktrees},
 	})
 	if err != nil {
 		return err

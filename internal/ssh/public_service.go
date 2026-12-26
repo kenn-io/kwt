@@ -169,6 +169,12 @@ func (s *PublicService) initializeManager(idleTimeout time.Duration) error {
 		return connectionChanged()
 	}
 	if s.leases != nil {
+		if s.managerDir == "" {
+			return nil
+		}
+		if err := checkManagerDirectory(s.managerDir); err != nil {
+			return connectionFailed(err)
+		}
 		return nil
 	}
 	if s.managerErr != nil {

@@ -345,7 +345,7 @@ func TestGitHubProviderClassifiesFailures(t *testing.T) {
 	}
 }
 
-func TestGitHubProviderListSkipsDeletedHeadRepository(t *testing.T) {
+func TestGitHubProviderListMarksDeletedHeadRepository(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `[{"number":1,"html_url":"https://github.com/acme/widget/pull/1","title":"gone",`+
@@ -365,8 +365,9 @@ func TestGitHubProviderListSkipsDeletedHeadRepository(t *testing.T) {
 	prs, err := provider.List(t.Context(), Repository{Owner: "acme", Name: "widget", Identity: "github.com/acme/widget"}, "all")
 
 	require.NoError(t, err)
-	require.Len(t, prs, 1)
-	assert.Equal(t, 2, prs[0].Number)
+	require.Len(t, prs, 2)
+	assert.Empty(t, prs[0].Source.Repository.Identity)
+	assert.Equal(t, "github.com/hubot/widget", prs[1].Source.Repository.Identity)
 }
 
 func TestGitHubProviderRejectsMalformedSuccessfulResponse(t *testing.T) {

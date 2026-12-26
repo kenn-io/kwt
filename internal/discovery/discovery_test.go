@@ -1206,3 +1206,23 @@ func BenchmarkFilterGlobalWorktrees(b *testing.B) {
 		FilterGlobalWorktrees(entries, "branch-500")
 	}
 }
+
+func TestDiscoverWorktreeKeepsADollarSignInItsPath(t *testing.T) {
+	root := t.TempDir()
+	repo := initRepoAt(t, filepath.Join(root, "widget"), "https://github.com/acme/widget.git")
+	repo.CreateBranch(t, "$KWT_TEST_BRANCH")
+	repo.CreateBranch(t, "other")
+	t.Setenv("KWT_TEST_BRANCH", "other")
+	literal := filepath.Join(root, "$KWT_TEST_BRANCH")
+	repo.CreateWorktree(t, literal, "$KWT_TEST_BRANCH")
+	repo.CreateWorktree(t, filepath.Join(root, "other"), "other")
+
+	entry, err := DiscoverWorktree(literal, nil)
+
+	if err != nil {
+		t.Fatalf("DiscoverWorktree() error = %v", err)
+	}
+	if entry.Branch != "$KWT_TEST_BRANCH" {
+		t.Errorf("Branch = %q, want the branch at the exact path", entry.Branch)
+	}
+}
