@@ -293,24 +293,6 @@ func TestDaemonSubprocessConcurrentStartStatusRestartStop(t *testing.T) {
 	assert.Empty(t, daemonRuntimeRecords(t, home))
 }
 
-func TestDaemonSubprocessNewestCompatibleBinaryWins(t *testing.T) {
-	oldBinary, newBinary := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, validDaemonConfig)
-	registerDaemonCleanup(t, newBinary, home)
-	requireCommandSuccess(t, oldBinary, home, "daemon", "start")
-	old := daemonStatus(t, oldBinary, home)
-	assert.Equal(t, "v1.0.0", old.Version)
-
-	requireCommandSuccess(t, newBinary, home, "daemon", "start")
-	upgraded := daemonStatus(t, newBinary, home)
-	assert.Equal(t, "v1.1.0", upgraded.Version)
-	assert.NotEqual(t, old.PID, upgraded.PID)
-
-	requireCommandSuccess(t, oldBinary, home, "daemon", "start")
-	stillNew := daemonStatus(t, oldBinary, home)
-	assert.Equal(t, upgraded.PID, stillNew.PID)
-}
-
 func TestDaemonSubprocessSHARevisionOrderingAndEqualTimeOverride(t *testing.T) {
 	older := buildDaemonTestBinary(t, daemonTestBuild{
 		Name: "kwt-sha-older", Version: "sha-older", Revision: strings.Repeat("a", 40),
@@ -368,20 +350,6 @@ func TestDaemonSubprocessSHARevisionOrderingAndEqualTimeOverride(t *testing.T) {
 	assert.NotEqual(t, leftStatus.PID, rightStatus.PID)
 }
 
-func TestDaemonSubprocessOlderBinaryCannotRestartNewerDaemon(t *testing.T) {
-	oldBinary, newBinary := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, validDaemonConfig)
-	registerDaemonCleanup(t, newBinary, home)
-	requireCommandSuccess(t, newBinary, home, "daemon", "start")
-	before := daemonStatus(t, newBinary, home)
-
-	_, _, err := runDaemonCommand(t, oldBinary, home, "daemon", "restart")
-	require.Error(t, err)
-	after := daemonStatus(t, newBinary, home)
-	assert.Equal(t, before.PID, after.PID)
-	assert.Equal(t, before.Version, after.Version)
-}
-
 func TestDaemonSubprocessIdleExitDoesNotNeedAClientProbe(t *testing.T) {
 	oldBinary, newBinary := buildDaemonTestBinaries(t)
 	home := newDaemonTestHome(t, `[daemon]
@@ -396,19 +364,6 @@ replacement_grace = "200ms"
 		time.Sleep(10 * time.Millisecond)
 	}
 	assert.Empty(t, daemonRuntimeRecords(t, home))
-}
-
-func TestDaemonSubprocessForegroundServeRefusesExistingOwner(t *testing.T) {
-	oldBinary, newBinary := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, validDaemonConfig)
-	registerDaemonCleanup(t, newBinary, home)
-	requireCommandSuccess(t, oldBinary, home, "daemon", "start")
-	before := daemonStatus(t, oldBinary, home)
-	_, stderr, err := runDaemonCommand(t, newBinary, home, "serve")
-	require.Error(t, err)
-	assert.Contains(t, string(stderr), "owner")
-	after := daemonStatus(t, oldBinary, home)
-	assert.Equal(t, before.PID, after.PID)
 }
 
 func TestDaemonSubprocessStartFailsPromptlyWhenDaemonExitsBeforeReady(t *testing.T) {

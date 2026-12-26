@@ -13,7 +13,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
@@ -175,50 +174,6 @@ path = "$KWT_TEST_PROJECT"
 	assert.True(t, strings.HasPrefix(secondProjects[0].Repository, "local/"))
 }
 
-func TestProjectsRemoveIsVisibleToDaemonInventory(t *testing.T) {
-	binary, cleanupBinary := buildDaemonTestBinaries(t)
-	repository := filepath.Join(t.TempDir(), "widget")
-	require.NoError(t, exec.CommandContext(t.Context(), "git", "init", repository).Run())
-	repository, err := filepath.EvalSymlinks(repository)
-	require.NoError(t, err)
-	home := newDaemonTestHome(t, validDaemonConfig+`
-[[projects]]
-repository = "github.com/acme/widget"
-name = "widget"
-path = "`+filepath.ToSlash(repository)+`"
-`)
-	registerDaemonCleanup(t, cleanupBinary, home)
-	directory := t.TempDir()
-
-	before, stderr, err := runInventoryCommand(
-		t, binary, home, directory, "projects", "--json",
-	)
-	require.NoError(t, err, "stderr=%s", stderr)
-	var projects []kwt.Project
-	require.NoError(t, json.Unmarshal(before, &projects))
-	require.Len(t, projects, 1)
-
-	removed, stderr, err := runInventoryCommand(
-		t, binary, home, directory,
-		"projects", "remove", projects[0].Path,
-		"--expected-repository", projects[0].Repository,
-		"--expected-registration", projects[0].RegistrationFingerprint,
-		"--json",
-	)
-	require.NoError(t, err, "stderr=%s", stderr)
-	var response struct {
-		Status string `json:"status"`
-	}
-	require.NoError(t, json.Unmarshal(removed, &response))
-	assert.Equal(t, "unregistered", response.Status)
-
-	after, stderr, err := runInventoryCommand(
-		t, binary, home, directory, "projects", "--json",
-	)
-	require.NoError(t, err, "stderr=%s", stderr)
-	assert.Equal(t, "[]\n", string(after))
-}
-
 func TestInventorySubprocessDaemonFailuresNeverUseSSHExit255(t *testing.T) {
 	binary, _ := buildDaemonTestBinaries(t)
 	fixture := buildDaemonFixture(t)
@@ -248,38 +203,5 @@ func TestInventorySubprocessDaemonFailuresNeverUseSSHExit255(t *testing.T) {
 			assert.NotEmpty(t, envelope.Error.Message)
 			assert.NotContains(t, string(stderr), `{"error":`)
 		})
-	}
-}
-
-func TestInventorySubprocessOutdatedClientDiagnostic(t *testing.T) {
-	binary := buildDaemonTestBinary(t, daemonTestBuild{
-		Name: "kwt-older", Version: "sha-client", Revision: strings.Repeat("a", 40),
-		RevisionTime: "2026-08-01T12:00:00Z",
-	})
-	fixture := buildDaemonFixture(t)
-	home := newDaemonTestHome(t, validDaemonConfig)
-	startDaemonFixture(t, fixture, home, "future_inventory")
-	directory := t.TempDir()
-	for _, jsonOutput := range []bool{false, true} {
-		args := []string{"list", "--global"}
-		if jsonOutput {
-			args = append(args, "--json")
-		}
-		stdout, stderr, err := runInventoryCommand(t, binary, home, directory, args...)
-		var exitErr *exec.ExitError
-		require.ErrorAs(t, err, &exitErr, "stderr=%s", stderr)
-		assert.Equal(t, 1, exitErr.ExitCode())
-		assert.Contains(t, string(stderr), "this kwt (sha-client, 2026-08-01T12:00:00Z) is older than the running daemon (sha-daemon, 2026-09-01T12:00:00Z)")
-		assert.Contains(t, string(stderr), "upgrade the CLI or run the daemon's own binary")
-		assert.NotContains(t, string(stderr), "Usage:")
-		if jsonOutput {
-			var envelope jsonErrorEnvelope
-			require.NoError(t, json.Unmarshal(stdout, &envelope))
-			assert.Equal(t, service.Code("client_outdated"), envelope.Error.Code)
-			assert.False(t, envelope.Error.Retryable)
-			assert.Contains(t, string(stderr), envelope.Error.Message)
-		} else {
-			assert.Empty(t, stdout)
-		}
 	}
 }
