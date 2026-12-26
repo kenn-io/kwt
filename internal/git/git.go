@@ -60,7 +60,9 @@ type Git struct {
 	workDir     string
 	ctx         context.Context
 	environment []string
-	executable  string
+	// withoutPrompts is set when no command may ask on the terminal.
+	withoutPrompts bool
+	executable     string
 }
 
 // New creates a new Git instance.
@@ -131,15 +133,6 @@ func NewFromCwd() (*Git, error) {
 		return nil, fmt.Errorf("failed to get current directory: %w", err)
 	}
 	return New(cwd), nil
-}
-
-// Environment returns the environment of g's commands, for another program that
-// runs Git in the same way.
-func (g *Git) Environment() []string {
-	if g.environment != nil {
-		return slices.Clone(g.environment)
-	}
-	return os.Environ()
 }
 
 // RunCommand executes a git command with the provided arguments and returns the output.

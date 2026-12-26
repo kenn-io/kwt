@@ -19,7 +19,28 @@ func NewWithoutPrompts(workDir string) *Git {
 		// which options it takes.
 		environment = append(environment, "GIT_SSH_COMMAND="+command, "GIT_SSH_VARIANT=ssh")
 	}
-	return &Git{workDir: workDir, environment: environment}
+	return &Git{workDir: workDir, environment: environment, withoutPrompts: true}
+}
+
+// Environment returns the environment for another program that runs in a worktree
+// of g, such as a setup command. It keeps that program from asking on the
+// terminal if g does. It names no SSH command, because each repository can have
+// its own: OpenSSH 8.4 and later asks the program in SSH_ASKPASS instead.
+func (g *Git) Environment() []string {
+	environment := os.Environ()
+	if !g.withoutPrompts {
+		return environment
+	}
+	environment = append(environment, "GIT_TERMINAL_PROMPT=0")
+	switch strings.ToLower(os.Getenv("SSH_ASKPASS_REQUIRE")) {
+	case "force":
+		return environment
+	case "prefer":
+		if os.Getenv("DISPLAY")+os.Getenv("WAYLAND_DISPLAY") != "" {
+			return append(environment, "SSH_ASKPASS_REQUIRE=force")
+		}
+	}
+	return append(environment, "SSH_ASKPASS=false", "SSH_ASKPASS_REQUIRE=force")
 }
 
 // sshCommandWithoutPrompts adds OpenSSH's batch mode to the command that Git

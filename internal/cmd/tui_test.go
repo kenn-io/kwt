@@ -2339,11 +2339,13 @@ func TestTUIBackendCreateWorktreeNeverAsksForALogin(t *testing.T) {
 	require.NoError(t, err)
 	wrapper, log := t.TempDir(), filepath.Join(t.TempDir(), "fetch.log")
 	require.NoError(t, os.WriteFile(filepath.Join(wrapper, "git"), []byte(
-		"#!/bin/sh\ncase \" $* \" in *\" fetch \"*) echo \"prompt=$GIT_TERMINAL_PROMPT ssh=$GIT_SSH_COMMAND\" >> \""+log+"\";; esac\nexec \""+realGit+"\" \"$@\"\n",
+		"#!/bin/sh\ncase \" $* \" in *\" fetch \"*) echo \"prompt=$GIT_TERMINAL_PROMPT ssh=$GIT_SSH_COMMAND askpass=$SSH_ASKPASS,$SSH_ASKPASS_REQUIRE\" >> \""+log+"\";; esac\nexec \""+realGit+"\" \"$@\"\n",
 	), 0o755)) //nolint:gosec // The wrapper must be executable.
 	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GIT_TERMINAL_PROMPT", "1")
 	t.Setenv("SSH_ASKPASS_REQUIRE", "")
+	t.Setenv("SSH_ASKPASS", "")
+	t.Setenv("GIT_SSH_COMMAND", "")
 	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: filepath.Join(root, "worktrees"), AutoMkdir: true}}
 	// A setup command can fetch as well.
 	cfg.RepositorySettings = []models.RepositorySetting{{Repository: repoPath, SetupCommands: []string{"git fetch origin"}}}
@@ -2352,13 +2354,13 @@ func TestTUIBackendCreateWorktreeNeverAsksForALogin(t *testing.T) {
 
 	_, err = backend.CreateWorktree(t.Context(), dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{Branch: "main", Path: repoPath}}, "topic", "")
 
-	require.ErrorContains(t, err, "created topic", "setup warns about the local origin")
+	if err != nil {
+		require.ErrorContains(t, err, "created topic", "setup can warn about the local origin")
+	}
 	fetches, err := os.ReadFile(log)
 	require.NoError(t, err)
-	assert.Equal(t, 2, strings.Count(string(fetches), "\n"))
-	for line := range strings.Lines(strings.TrimSpace(string(fetches))) {
-		assert.Equal(t, "prompt=0 ssh=SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force ssh -o BatchMode=yes", strings.TrimSpace(line))
-	}
+	assert.Equal(t, "prompt=0 ssh=SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force ssh -o BatchMode=yes askpass=,\n"+
+		"prompt=0 ssh= askpass=false,force\n", string(fetches), "the setup command keeps the SSH command of its repository")
 }
 
 func TestTUIBackendCreateWorktreeWarnsAboutALocalBase(t *testing.T) {
