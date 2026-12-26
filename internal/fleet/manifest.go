@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/kwt/internal/status"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	localworktree "go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 	"golang.org/x/sync/errgroup"
@@ -267,6 +268,10 @@ func (b *ManifestBuilder) addGlobalWorktrees(
 		if !ok || hasSeenPath(seenWorktreePaths, path) {
 			continue
 		}
+		// The hub drops what a manifest leaves out, so keep the last one.
+		if entry.UnresponsiveRepository != "" {
+			return fmt.Errorf("read %s: %s", entry.UnresponsiveRepository, entry.UnreadableReason)
+		}
 
 		identity, ok := globalProjectIdentity(entry)
 		if !ok {
@@ -352,7 +357,7 @@ func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdent
 		}
 		return WorktreeManifest{}, false, nil
 	}
-	headTime, err := gitTime(ctx, g, "show", "-s", "--format=%cI", "HEAD")
+	headTime, err := gitTime(ctx, g, "show", "-s", "--format=%ct", "HEAD")
 	if err != nil {
 		if isContextError(err) {
 			return WorktreeManifest{}, false, err
@@ -372,6 +377,10 @@ func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdent
 	kind := "branch"
 	ref := branch
 	if branch == "" || branch == "HEAD" {
+		// One that got a branch holds work that somebody continues.
+		if localworktree.IsTemporary(ctx, worktree.Path) {
+			return WorktreeManifest{}, false, nil
+		}
 		kind = "detached"
 		ref = head
 		branch = ""
@@ -399,6 +408,10 @@ func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdent
 	}
 
 	changeStatus, lastActivity, err := collectChangeStatus(ctx, cfg, worktree, branch)
+	if errors.Is(err, status.ErrWorktreeMissing) {
+		// The commit read above can belong to a checkout in a parent folder.
+		return WorktreeManifest{}, false, nil
+	}
 	if err != nil {
 		return WorktreeManifest{}, false, err
 	}
@@ -579,7 +592,11 @@ func gitTime(ctx context.Context, g *git.Git, args ...string) (time.Time, error)
 	if err != nil {
 		return time.Time{}, err
 	}
-	return time.Parse(time.RFC3339, output)
+	seconds, err := strconv.ParseInt(output, 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return utils.JSONTime(time.Unix(seconds, 0).UTC()), nil
 }
 
 func countRevList(ctx context.Context, g *git.Git, revRange string) (int, error) {

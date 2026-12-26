@@ -93,12 +93,17 @@ func rowDisplayBranch(row Row) string {
 
 	if detached {
 		branch = "detached"
+		if row.Entry != nil && !primary {
+			// Several worktrees can be detached at the same commit, as when
+			// rebases onto one base stop on conflicts.
+			branch += " " + filepath.Base(row.Entry.Path)
+		}
 		if short := shortCommitHash(commit); short != "" {
 			branch += "@" + short
 		}
 	}
 	if row.Entry != nil && row.Entry.Unreadable && rowBranch(row) == "" {
-		branch = "unreadable"
+		branch = "unreadable " + filepath.Base(row.Entry.Path)
 	}
 	if primary {
 		branch += primaryBranchSuffix
@@ -533,6 +538,9 @@ func formatRowSync(row Row) string {
 	}
 	if pushPull, ok := formatPushPullStatus(row.Status); ok {
 		return pushPull
+	}
+	if row.HubUnavailable {
+		return "unknown"
 	}
 	return "local only"
 }

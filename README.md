@@ -223,7 +223,8 @@ Global configuration lives at `~/.config/kwt/config.toml`, or
 files require explicit trust before use (run `kwt config trust [path]` to
 review and trust one without opening a workspace). `KWT_HOME` also holds
 `registry.json`, `pull-requests.json`, and saved tmux sessions under `tmux/`,
-isolating kwt's state in one directory.
+isolating kwt's state in one directory. Without `KWT_HOME`, `registry.json` is in
+the [platform's config directory](docs/reference/configuration.md).
 
 See the [configuration reference](docs/reference/configuration.md) for paths,
 layouts, agents, repository setup, trusted PR merge drivers, daemon and SSH
@@ -237,6 +238,7 @@ Start with:
 - [Agent workspaces](docs/workflows/agent-workspaces.md)
 - [CLI reference](docs/reference/cli.md)
 - [Configuration](docs/reference/configuration.md)
+- [Development guide](docs/development/contributing.md)
 - [Changelog](docs/changelog.md)
 
 To build and check the documentation locally:
@@ -258,8 +260,14 @@ Thanks to everyone who has contributed code, fixes, and docs to kwt, including
 [@salmonumbrella](https://github.com/salmonumbrella),
 [@sarcasticbird](https://github.com/sarcasticbird), and
 [@wesm](https://github.com/wesm). See the
-[changelog](docs/changelog.md) for per-release acknowledgments and the
-[contributing guide](docs/development/contributing.md) to get involved.
+[changelog](docs/changelog.md) for per-release acknowledgments.
+
+## Contributing
+
+We welcome bug reports and feature requests from everyone. To protect our users'
+security, we accept pull requests only from trusted collaborators, so please do
+not send unsolicited ones. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+report a problem, request a feature, or become a collaborator.
 
 ## License
 
