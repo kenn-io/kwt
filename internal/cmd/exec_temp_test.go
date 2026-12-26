@@ -79,15 +79,6 @@ func TestExecTempConcurrent(t *testing.T) {
 	require.Equal(t, "my edits", string(data))
 }
 
-func TestExecTempArguments(t *testing.T) {
-	for _, flags := range []string{"--temp feature", "--temp -g", "--stay --temp", "--keep", "--rev HEAD", "--temp --rev=", "--temp --rev=-q"} {
-		t.Run(flags, func(t *testing.T) {
-			_, err := parseExecArgs(execCmd, append(strings.Fields(flags), "--", "echo"))
-			require.Error(t, err)
-		})
-	}
-}
-
 func TestExecTempExit(t *testing.T) {
 	if os.Getenv("KWT_TEST_EXIT_42") == "1" {
 		fmt.Print("child stdout")

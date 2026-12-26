@@ -1,4 +1,4 @@
-package cmd
+package remote
 
 import (
 	"bytes"
@@ -126,11 +126,9 @@ func runExecOn(cmd *cobra.Command, args *execArgs) error {
 	return runLeasedSSHCommand(cmd, kwt.SSHTarget{Hostname: args.on}, kwt.SSHHostKeyPolicy(args.hostKeyPolicy), "", true, false, "exec --on", []string{remote})
 }
 
-func init() {
-	rootCmd.AddCommand(&cobra.Command{
-		Use: "_exec-on TOKEN", Hidden: true, DisableFlagParsing: true, Args: cobra.ExactArgs(1),
-		PersistentPreRunE: cli.GlobalOnlyPreRun, RunE: cli.WithGracefulSignals(runExecOnPeer),
-	})
+var execPeerCmd = &cobra.Command{
+	Use: "_exec-on TOKEN", Hidden: true, DisableFlagParsing: true, Args: cobra.ExactArgs(1),
+	PersistentPreRunE: cli.GlobalOnlyPreRun, RunE: cli.WithGracefulSignals(runExecOnPeer),
 }
 
 func runExecOnPeer(cmd *cobra.Command, args []string) error {
@@ -143,7 +141,7 @@ func runExecOnPeer(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	ctx := cli.Context(cmd)
-	target, err := resolveExecOnTarget(ctx, snapshot, r.Project, r.Branch)
+	target, err := ResolveExecTarget(ctx, snapshot, r.Project, r.Branch)
 	if err != nil {
 		return err
 	}
@@ -188,7 +186,7 @@ type execOnTarget struct {
 	projectName string
 }
 
-func resolveExecOnTarget(ctx context.Context, snapshot *config.GlobalSnapshot, project, branch string) (*execOnTarget, error) {
+func ResolveExecTarget(ctx context.Context, snapshot *config.GlobalSnapshot, project, branch string) (*execOnTarget, error) {
 	var match *models.Project
 	var persistedPath string
 	var fingerprint string

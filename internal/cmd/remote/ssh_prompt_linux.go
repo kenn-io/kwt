@@ -1,6 +1,6 @@
 //go:build linux
 
-package cmd
+package remote
 
 import (
 	"os"
