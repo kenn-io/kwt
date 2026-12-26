@@ -2333,7 +2333,9 @@ func TestTUIBackendCreateWorktreeNeverAsksForALogin(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	root := newShortTUITestRoot(t)
-	repoPath := newTUITestRepoAt(t, filepath.Join(root, "repo"))
+	// Settings match the resolved path, and macOS links its temporary folder.
+	repoPath, err := filepath.EvalSymlinks(newTUITestRepoAt(t, filepath.Join(root, "repo")))
+	require.NoError(t, err)
 	addLocalTUIOrigin(t, repoPath)
 	realGit, err := exec.LookPath("git")
 	require.NoError(t, err)
