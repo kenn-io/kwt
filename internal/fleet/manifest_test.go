@@ -579,6 +579,7 @@ func TestBuildManifestReadsOnlyRepositoriesThatStartAtTheProjectPath(t *testing.
 	require.Len(t, manifest.Projects, 1)
 	assert.Equal(t, "bare", manifest.Projects[0].Name)
 	assert.Equal(t, []string{"branch:topic"}, worktreeRefs(manifest))
+	assert.NoFileExists(t, filepath.Join(outer, ".git", "kwt-generation"), "the repository around it stays untouched")
 }
 
 func TestBuildManifestIncludesGlobalBaseDirWorktrees(t *testing.T) {

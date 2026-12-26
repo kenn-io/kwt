@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -78,10 +79,11 @@ func NewManifestBuilder(opts ManifestBuilderOptions) *ManifestBuilder {
 			if err != nil {
 				return nil, err
 			}
-			listed, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-			if err == nil && !startsRepository(ctx, project.Path, listed) {
-				return nil, shared.ErrWorktreeNotFound
+			// Listing writes lock and generation files, so check first.
+			if !startsRepository(ctx, project.Path) {
+				return nil, cmp.Or(ctx.Err(), shared.ErrWorktreeNotFound)
 			}
+			listed, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 			return models.WorktreeModels(listed), err
 		}
 	}
@@ -91,18 +93,17 @@ func NewManifestBuilder(opts ManifestBuilderOptions) *ManifestBuilder {
 // startsRepository reports whether the repository that Git found from path starts
 // there. Git also searches the parent folders, so an ordinary folder left at a
 // project's old path would publish the repository around it as that project.
-func startsRepository(ctx context.Context, path string, listed []shared.Entry) bool {
-	if shared.HasExactWorktreeRoot(listed, path) {
-		// Git also lists a deleted worktree until it is pruned.
-		_, err := os.Lstat(filepath.Join(path, ".git"))
-		return err == nil
+func startsRepository(ctx context.Context, path string) bool {
+	repo := git.NewWithContext(ctx, path)
+	key := utils.PathKey(path)
+	if root, err := repo.RunWithContext(ctx, "rev-parse", "--show-toplevel"); err == nil {
+		return utils.PathKey(filepath.FromSlash(strings.TrimRight(root, "\r\n"))) == key
 	}
-	// The inventory has no entry for a bare repository or the folder that holds it.
-	commonDir, err := git.NewWithContext(ctx, path).GetCommonDir()
+	// A bare repository, and the folder that holds it, have no checkout.
+	commonDir, err := repo.GetCommonDir()
 	if err != nil {
 		return false
 	}
-	key := utils.PathKey(path)
 	return utils.PathKey(commonDir) == key || utils.PathKey(filepath.Dir(commonDir)) == key
 }
 

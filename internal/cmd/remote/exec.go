@@ -330,8 +330,12 @@ func silenceChildFailure(cmd *cobra.Command, err error) error {
 // requireWorktreeFolder refuses a worktree whose folder was moved away or
 // replaced by an ordinary one. Git still lists its old path.
 func requireWorktreeFolder(ctx context.Context, target *models.Worktree) error {
-	if err := status.CheckWorktreeRoot(ctx, target.Path); errors.Is(err, status.ErrWorktreeMissing) {
+	err := status.CheckWorktreeRoot(ctx, target.Path)
+	if errors.Is(err, status.ErrWorktreeMissing) {
 		return fmt.Errorf("cannot use %s: %w; if you moved the folder, run git worktree repair <new-path> in the repository", target.Path, err)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot use %s: %w", target.Path, err)
 	}
 	return nil
 }
