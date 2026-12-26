@@ -60,9 +60,7 @@ type Git struct {
 	workDir     string
 	ctx         context.Context
 	environment []string
-	// withoutPrompts is set when no command may ask on the terminal.
-	withoutPrompts bool
-	executable     string
+	executable  string
 }
 
 // New creates a new Git instance.
@@ -75,6 +73,25 @@ func New(workDir string) *Git {
 // NewWithContext creates a Git instance whose operations stop when ctx is canceled.
 func NewWithContext(ctx context.Context, workDir string) *Git {
 	return &Git{workDir: workDir, ctx: ctx}
+}
+
+// NewWithoutPrompts returns a Git whose commands fail instead of asking for a
+// login on the terminal. A caller that reads the keyboard itself needs it: Git
+// and SSH read the same terminal directly, even after that caller exits.
+// OpenSSH 8.4 and later then asks only the program in SSH_ASKPASS. Changing the
+// SSH command instead would also replace the one of other repositories, for
+// example in a hook that Git starts.
+func NewWithoutPrompts(workDir string) *Git {
+	return &Git{workDir: workDir, environment: append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS_REQUIRE=force")}
+}
+
+// Environment returns the environment that g's commands run in, for another
+// program in the same worktree, such as a setup command.
+func (g *Git) Environment() []string {
+	if g.environment == nil {
+		return os.Environ()
+	}
+	return slices.Clone(g.environment)
 }
 
 // NewWithoutCredentials creates a Git instance with kwt's environment except

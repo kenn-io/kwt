@@ -71,7 +71,7 @@ type tuiBackend struct {
 	removeWorktree            func(context.Context, kwt.RemovalRequest) (kwt.RemovalResult, error)
 	resolveRemovalRoot        func(context.Context, dashboard.Row, *models.Config) (string, error)
 	runProjectOperation       func(context.Context, string, bool, []string, func() error) error
-	notices                   *dashboardNotices
+	notices                   *dashboard.Notices
 }
 
 type tuiRemovalEndpoint struct {
@@ -127,7 +127,7 @@ func newTUIBackend(cfg *models.Config) *tuiBackend {
 
 func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBackend {
 	protectedNames := credentials.ProtectedNames(cfg)
-	notices := &dashboardNotices{}
+	notices := &dashboard.Notices{}
 	sessions := newConfiguredWorkspaceSessions(cfg, protectedNames, notices)
 	backend := &tuiBackend{
 		cfg:               cfg,
@@ -287,7 +287,7 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 	}
 	return dashboard.InventoryResult{
 		Rows:       rows,
-		Warnings:   append(b.notices.take(), warnings...),
+		Warnings:   append(b.notices.Take(), warnings...),
 		ObservedAt: result.ObservedAt,
 		Current:    result.Freshness == kwt.Fresh,
 	}, nil

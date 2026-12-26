@@ -576,10 +576,11 @@ branch it used and the reason, and the dashboard shows the same warning. If the
 branch name already exists or conflicts with an existing branch, creation
 stops before fetching.
 
-The dashboard never lets Git or SSH ask for a login on its terminal. A program
-that you set up to ask in its own window, with `GIT_ASKPASS` or with
-`SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE=force`, still can. Otherwise a fetch that
-needs a login fails, and the dashboard uses the local base.
+When it creates a worktree, the dashboard does not let Git or SSH ask for a
+login on its terminal, also in hooks and setup commands. A program that you set
+in `GIT_ASKPASS` or `SSH_ASKPASS` can still ask in its own window. Otherwise a
+fetch that needs a login fails, and the dashboard uses the local base. For SSH,
+this needs OpenSSH 8.4 or later.
 
 To start at the current checkout's `HEAD` and bring selected changes along,
 pass `--take` with `-b` (repeatable):

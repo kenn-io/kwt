@@ -1,4 +1,4 @@
-package cmd
+package tui
 
 import (
 	"os"
@@ -7,22 +7,23 @@ import (
 	"sync"
 )
 
-// dashboardNotices is where dashboard code writes warnings. While the dashboard
+// Notices is where dashboard code writes warnings. While the dashboard
 // owns the terminal it keeps them for the warning line, because stderr would
 // overwrite the screen.
-type dashboardNotices struct {
+type Notices struct {
 	mu    sync.Mutex
 	held  bool
 	lines []string
 }
 
-func (n *dashboardNotices) hold(held bool) {
+// Hold starts or stops keeping the warnings.
+func (n *Notices) Hold(held bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.held = held
 }
 
-func (n *dashboardNotices) Write(p []byte) (int, error) {
+func (n *Notices) Write(p []byte) (int, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if !n.held {
@@ -37,8 +38,8 @@ func (n *dashboardNotices) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// take returns the kept warnings and forgets them.
-func (n *dashboardNotices) take() []string {
+// Take returns the kept warnings and forgets them.
+func (n *Notices) Take() []string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	lines := n.lines
