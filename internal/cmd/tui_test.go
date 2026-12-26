@@ -2345,14 +2345,17 @@ func TestTUIBackendCreateWorktreeNeverAsksForALogin(t *testing.T) {
 	t.Setenv("GIT_TERMINAL_PROMPT", "1")
 	t.Setenv("SSH_ASKPASS_REQUIRE", "")
 	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: filepath.Join(root, "worktrees"), AutoMkdir: true}}
+	// A setup command can fetch as well.
+	cfg.RepositorySettings = []models.RepositorySetting{{Repository: repoPath, SetupCommands: []string{"git fetch origin"}}}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
 	stubTUITargetConfig(backend, cfg)
 
 	_, err = backend.CreateWorktree(t.Context(), dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{Branch: "main", Path: repoPath}}, "topic", "")
 
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "created topic", "setup warns about the local origin")
 	fetches, err := os.ReadFile(log)
 	require.NoError(t, err)
+	assert.Equal(t, 2, strings.Count(string(fetches), "\n"))
 	for line := range strings.Lines(strings.TrimSpace(string(fetches))) {
 		assert.Equal(t, "prompt=0 ssh=SSH_ASKPASS=false SSH_ASKPASS_REQUIRE=force ssh -o BatchMode=yes", strings.TrimSpace(line))
 	}

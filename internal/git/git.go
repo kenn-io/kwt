@@ -133,6 +133,15 @@ func NewFromCwd() (*Git, error) {
 	return New(cwd), nil
 }
 
+// Environment returns the environment of g's commands, for another program that
+// runs Git in the same way.
+func (g *Git) Environment() []string {
+	if g.environment != nil {
+		return slices.Clone(g.environment)
+	}
+	return os.Environ()
+}
+
 // RunCommand executes a git command with the provided arguments and returns the output.
 // The command is executed in the Git instance's working directory if set.
 func (g *Git) RunCommand(args ...string) (string, error) {

@@ -210,6 +210,8 @@ func (m *mockGit) GetRecentCommits(path string, limit int) ([]models.CommitInfo,
 	return m.recentCommits, nil
 }
 
+func (m *mockGit) Environment() []string { return os.Environ() }
+
 func (m *mockGit) GetRepositoryURL() (string, error) {
 	if m.repoURLError != nil {
 		return "", m.repoURLError
