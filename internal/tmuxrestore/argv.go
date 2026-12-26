@@ -303,6 +303,9 @@ func askAgain(agent string, groups []flagGroup) ([]flagGroup, []string) {
 			sandbox = true
 		case "-a", "--ask-for-approval":
 			approval = true
+		case "-c", "--config":
+			sandbox = sandbox || group.codexSetting() == "sandbox_mode"
+			approval = approval || group.codexSetting() == "approval_policy"
 		case "--dangerously-bypass-hook-trust":
 		default:
 			sandbox, approval = true, true
@@ -348,8 +351,21 @@ func (g flagGroup) permissive() bool {
 	case "--permission-mode", "--ask-for-approval", "-a", "--sandbox", "-s":
 		values := g.values()
 		return len(values) == 1 && slices.Contains([]string{"bypassPermissions", "auto", "never", "danger-full-access"}, values[0])
+	case "-c", "--config":
+		_, value, _ := strings.Cut(g.tokens[len(g.tokens)-1], g.codexSetting()+"=")
+		return slices.Contains([]string{"sandbox_mode", "approval_policy"}, g.codexSetting()) &&
+			slices.Contains([]string{"never", "danger-full-access"}, strings.Trim(value, `"' `))
 	}
 	return false
+}
+
+// codexSetting returns the key that a Codex config override sets, or "" for
+// another flag.
+func (g flagGroup) codexSetting() string {
+	if g.name != "-c" && g.name != "--config" {
+		return ""
+	}
+	return configKey(g.tokens)
 }
 
 // values returns the flag's values from each form: "-s x", "-s=x", and "-sx".
@@ -396,7 +412,7 @@ func applyCodexTurn(groups []flagGroup, turn Turn) []flagGroup {
 	}
 	if turn.Effort != "" {
 		groups = slices.DeleteFunc(groups, func(g flagGroup) bool {
-			return (g.name == "-c" || g.name == "--config") && configKey(g.tokens) == "model_reasoning_effort"
+			return g.codexSetting() == "model_reasoning_effort"
 		})
 		groups = append(groups, flagGroup{
 			name: "-c", tokens: []string{"-c", "model_reasoning_effort=" + turn.Effort},
@@ -415,7 +431,11 @@ func applyCodexPolicy(groups []flagGroup, turn Turn) []flagGroup {
 		return func(g flagGroup) bool { return slices.Contains(names, g.name) }
 	}
 	bypass, review := named(bypassFlags...), named("--approve-for-me")
-	sandbox, approval := named("-s", "--sandbox"), named("-a", "--ask-for-approval")
+	setting := func(flag func(flagGroup) bool, key string) func(flagGroup) bool {
+		return func(g flagGroup) bool { return flag(g) || g.codexSetting() == key }
+	}
+	sandbox := setting(named("-s", "--sandbox"), "sandbox_mode")
+	approval := setting(named("-a", "--ask-for-approval"), "approval_policy")
 	// These set the sandbox and the approvals at once.
 	preset := func(g flagGroup) bool { return bypass(g) || review(g) || g.name == "--full-auto" }
 	both := slices.ContainsFunc(groups, preset)

@@ -137,6 +137,12 @@ func TestBuildLaunchCodex(t *testing.T) {
 			want:    []string{"codex", "-s", "read-only", "resume", "x-1"},
 			dropped: []string{"--telemetry"},
 		},
+		{
+			name:    "a config override that allows more is left out next to an unknown flag",
+			argv:    []string{"codex", "--telemetry", "-capproval_policy='never'"},
+			want:    []string{"codex", "-a", "on-request", "resume", "x-1"},
+			dropped: []string{"--telemetry", "-c"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -396,6 +402,7 @@ func TestBuildLaunchCodexUsesTheLatestPolicy(t *testing.T) {
 		{"bypass replaced by rules for single actions", "codex --yolo", Turn{Sandbox: "danger-full-access", Approval: "on-request"}, "codex -s danger-full-access -a on-request resume x"},
 		{"automatic approval widened later", "codex --full-auto", Turn{Sandbox: "danger-full-access", Approval: "never"}, "codex -s danger-full-access -a never resume x"},
 		{"flags replaced in every form", "codex -sdanger-full-access --ask-for-approval=never", readOnly, "codex -s read-only -a on-request resume x"},
+		{"config overrides replaced in every form", "codex -csandbox_mode=\"danger-full-access\" -c approval_policy=never -c x=1", readOnly, "codex -c x=1 -s read-only -a on-request resume x"},
 		{"policy without a flag value", "codex --yolo", Turn{Sandbox: "workspace-write"}, "codex -s workspace-write -a on-request resume x"},
 		{"approval kept when unknown", "codex -s danger-full-access -a untrusted", Turn{Sandbox: "read-only"}, "codex -a untrusted -s read-only resume x"},
 		// An added -s would replace a permission profile from the Codex config.
