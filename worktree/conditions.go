@@ -19,6 +19,7 @@ const (
 	ReasonLocked                    ConditionReason = "locked_worktree"
 	ReasonMainWorktree              ConditionReason = "main_worktree"
 	ReasonNestedWorktree            ConditionReason = "nested_worktree"
+	ReasonHiddenChanges             ConditionReason = "hidden_changes"
 )
 
 type ConditionError struct {
