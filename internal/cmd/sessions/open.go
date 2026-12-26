@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -397,7 +398,9 @@ func resolveOpenWorktree(
 		)
 		if err != nil {
 			err = fmt.Errorf("could not resolve worktree %s: %w", requestedPath, err)
-			_, statErr := os.Stat(requestedPath)
+			folder, expandErr := utils.ExpandPath(requestedPath)
+			_, statErr := os.Stat(folder)
+			statErr = cmp.Or(expandErr, statErr)
 			if errors.Is(statErr, os.ErrNotExist) {
 				err = fmt.Errorf("could not resolve worktree %s: no such folder; --start-session needs the worktree's path, not its branch", requestedPath)
 			}
