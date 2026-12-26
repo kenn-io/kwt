@@ -662,6 +662,11 @@ func creationLockName(name string) bool {
 // CreationActive reports whether another process currently owns path's
 // creation lock. A persisted token without a lock is abandoned state.
 func (r *Registry) CreationActive(path string) (bool, error) {
+	// Taking the lock would create its file, which Windows then keeps, and
+	// MayBeLocked would report the path as locked from then on.
+	if !r.MayBeLocked(path) {
+		return false, nil
+	}
 	release, acquired, err := r.AcquireCreation(path)
 	if err != nil {
 		return false, err
