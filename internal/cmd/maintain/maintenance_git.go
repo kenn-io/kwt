@@ -1,4 +1,4 @@
-package cmd
+package maintain
 
 import (
 	"github.com/spf13/cobra"

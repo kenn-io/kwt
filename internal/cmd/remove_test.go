@@ -80,7 +80,7 @@ func TestRemoveWithBranchDeletionNamesTheSelectedBranch(t *testing.T) {
 	daemonctl.RemoveWorktree = func(ctx context.Context, request kwt.RemovalRequest) (kwt.RemovalResult, error) {
 		cmdtest.Git(t, worktreePath, "switch", "-c", "newer")
 		return kwt.NewRemovalService(kwt.RemovalServiceOptions{
-			Home: os.Getenv("KWT_HOME"), ProcessGuard: allowTestRemovalProcesses,
+			Home: os.Getenv("KWT_HOME"), ProcessGuard: cmdtest.AllowProcesses,
 		}).Remove(ctx, request)
 	}
 	deleteBranch, forceDeleteBranch = true, true
@@ -922,12 +922,10 @@ func resetRemoveCommandFlags(t *testing.T) {
 	) (kwt.RemovalResult, error) {
 		return kwt.NewRemovalService(kwt.RemovalServiceOptions{
 			Home:         os.Getenv("KWT_HOME"),
-			ProcessGuard: allowTestRemovalProcesses,
+			ProcessGuard: cmdtest.AllowProcesses,
 		}).Remove(ctx, request)
 	}
 }
-
-func allowTestRemovalProcesses(context.Context, string) error { return nil }
 
 func removalConditionTestCommand() *cobra.Command {
 	cmd := &cobra.Command{}

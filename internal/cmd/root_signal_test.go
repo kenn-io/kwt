@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/maintain"
 	"go.kenn.io/kwt/internal/config"
 )
 
@@ -27,7 +28,7 @@ func TestExecuteCancelsProjectRecoveryOnInterrupt(t *testing.T) {
 		require.NoError(t, os.MkdirAll(home, 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"),
 			fmt.Appendf(nil, "[[projects]]\nrepository = 'github.com/acme/widget'\npath = %q\n", projectPath), 0o600))
-		resolveDoctorProjectIdentity = func(ctx context.Context, _ config.ProjectRegistration) (string, error) {
+		maintain.ResolveProjectIdentity = func(ctx context.Context, _ config.ProjectRegistration) (string, error) {
 			if err := os.WriteFile(readyPath, []byte("ready"), 0o600); err != nil {
 				return "", err
 			}

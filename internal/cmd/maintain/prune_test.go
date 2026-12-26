@@ -1,4 +1,4 @@
-package cmd
+package maintain
 
 import (
 	"context"
@@ -757,8 +757,8 @@ func resetPruneCommandFlags(t *testing.T) {
 	oldPruneDryRun := pruneDryRun
 	oldPruneForce := pruneForce
 	oldPruneJSON := pruneJSON
-	oldSilenceUsage := rootCmd.SilenceUsage
-	oldSilenceErrors := rootCmd.SilenceErrors
+	oldSilenceUsage := pruneCmd.SilenceUsage
+	oldSilenceErrors := pruneCmd.SilenceErrors
 	oldOpenExpiredRegistry := openPruneExpiredRegistry
 	oldCheckProcesses := checkPruneProcesses
 	oldValidateExpired := validatePruneExpiredWorktree
@@ -770,8 +770,8 @@ func resetPruneCommandFlags(t *testing.T) {
 		pruneDryRun = oldPruneDryRun
 		pruneForce = oldPruneForce
 		pruneJSON = oldPruneJSON
-		rootCmd.SilenceUsage = oldSilenceUsage
-		rootCmd.SilenceErrors = oldSilenceErrors
+		pruneCmd.SilenceUsage = oldSilenceUsage
+		pruneCmd.SilenceErrors = oldSilenceErrors
 		openPruneExpiredRegistry = oldOpenExpiredRegistry
 		checkPruneProcesses = oldCheckProcesses
 		validatePruneExpiredWorktree = oldValidateExpired
@@ -784,7 +784,7 @@ func resetPruneCommandFlags(t *testing.T) {
 	pruneForce = false
 	pruneJSON = false
 	requireMaintenanceGitVersion = func() error { return nil }
-	checkPruneProcesses = allowTestRemovalProcesses
+	checkPruneProcesses = cmdtest.AllowProcesses
 }
 
 func registerExpiredWorktree(t *testing.T, path string, generation string) {
