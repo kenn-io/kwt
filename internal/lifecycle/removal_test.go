@@ -121,6 +121,44 @@ func TestRemovalServiceRemovesWorktreeAndRegistryRecord(t *testing.T) {
 	assert.False(t, registered)
 }
 
+// Local main is behind the fetched commit where kwt started the branch.
+func TestRemovalServiceDeletesOnlyUnusedNewBranches(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		steps   [][]string
+		deleted bool
+	}{
+		{name: "never committed to", deleted: true},
+		{name: "own commit", steps: [][]string{{"commit", "--allow-empty", "-m", "mine"}}},
+		{name: "made by the user to keep a commit", steps: [][]string{{"checkout", "-b", "keep"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repositoryPath, _ := removalRepository(t, "other")
+			runRemovalGit(t, repositoryPath, "commit", "--allow-empty", "-m", "teammate")
+			worktreePath := filepath.Join(t.TempDir(), "idea")
+			runRemovalGit(t, repositoryPath, "worktree", "add", "-b", "idea", worktreePath, "HEAD")
+			start, err := git.New(repositoryPath).RunCommand("rev-parse", "HEAD")
+			require.NoError(t, err)
+			runRemovalGit(t, repositoryPath, "config", "branch.idea.kwtbase", strings.TrimSpace(start))
+			runRemovalGit(t, repositoryPath, "reset", "--hard", "HEAD~1")
+			for _, step := range tt.steps {
+				runRemovalGit(t, worktreePath, step...)
+			}
+			generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
+
+			result, err := newFixtureRemovalService(RemovalServiceOptions{Home: t.TempDir()}).Remove(t.Context(), RemovalRequest{
+				RepositoryPath: repositoryPath, Path: worktreePath,
+				ExpectedGeneration: generation, DeleteBranch: true,
+			})
+
+			assert.True(t, result.WorktreeRemoved)
+			assert.Equal(t, tt.deleted, result.BranchDeleted)
+			assert.Equal(t, tt.deleted, err == nil, "%v", err)
+		})
+	}
+}
+
 func TestRemovalServiceUsesConfiguredProcessGuard(t *testing.T) {
 	repositoryPath, worktreePath := removalRepository(t, "process-guard")
 	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
@@ -903,6 +941,7 @@ func TestRemovalServicePreservesConfirmedSessionWhenDirtyWorktreeCannotBeRemoved
 
 func TestRemovalServicePreservesNativeDirtyErrorWithoutSessionGuard(t *testing.T) {
 	repositoryPath, worktreePath := removalRepository(t, "direct-dirty")
+	runRemovalGit(t, repositoryPath, "config", "status.showUntrackedFiles", "no")
 	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(
@@ -922,6 +961,7 @@ func TestRemovalServicePreservesNativeDirtyErrorWithoutSessionGuard(t *testing.T
 
 	require.Error(t, err)
 	assert.True(t, service.IsCode(err, service.RemovalFailed))
+	assert.ErrorContains(t, err, `Run "git status -u" in the worktree`)
 	assert.True(t, processChecked, "native dirty refusal follows the process check")
 	assert.False(t, result.WorktreeRemoved)
 	assert.DirExists(t, worktreePath)
@@ -1096,40 +1136,56 @@ func TestRemovalServiceResumesSessionWhenCheckoutChangesDuringQuiesce(t *testing
 }
 
 func TestRemovalServiceRejectsActiveCreation(t *testing.T) {
-	repositoryPath, worktreePath := removalRepository(t, "creating")
-	generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	require.NoError(t, err)
-	home := t.TempDir()
-	reg, err := registry.NewAt(home)
-	require.NoError(t, err)
-	require.NoError(t, reg.Register(&registry.WorktreeEntry{
-		Repository: "example/widget", Branch: "creating", Path: worktreePath,
-		Generation: generation, CreationToken: "creating",
-	}))
-	release, acquired, err := reg.AcquireCreation(worktreePath)
-	require.NoError(t, err)
-	require.True(t, acquired)
-	t.Cleanup(func() { require.NoError(t, release()) })
+	for _, name := range []string{"KWT_HOME", "default home"} {
+		t.Run(name, func(t *testing.T) {
+			repositoryPath, worktreePath := removalRepository(t, "creating")
+			generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
+			userHome := t.TempDir()
+			t.Setenv("HOME", userHome)
+			t.Setenv("USERPROFILE", userHome)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(userHome, "platform"))
+			t.Setenv("AppData", filepath.Join(userHome, "platform"))
+			home := filepath.Join(userHome, ".config", "kwt")
+			t.Setenv("KWT_HOME", "")
+			if name == "KWT_HOME" {
+				home = t.TempDir()
+				t.Setenv("KWT_HOME", home)
+			}
+			reg, err := registry.New() // as kwt add opens it
+			require.NoError(t, err)
+			require.NoError(t, reg.Register(&registry.WorktreeEntry{
+				Repository: "example/widget", Branch: "creating", Path: worktreePath,
+				Generation: generation, CreationToken: "creating",
+			}))
+			release, acquired, err := reg.AcquireCreation(worktreePath)
+			require.NoError(t, err)
+			require.True(t, acquired)
+			t.Cleanup(func() { require.NoError(t, release()) })
+			expansion := testExpansion(t)
+			t.Setenv("KWT_HOME", home) // as the daemon runs
 
-	result, err := newFixtureRemovalService(RemovalServiceOptions{Home: home}).Remove(
-		t.Context(),
-		RemovalRequest{
-			RepositoryPath: repositoryPath,
-			Path:           worktreePath, ExpectedGeneration: generation,
-		},
-	)
+			result, err := newFixtureRemovalService(RemovalServiceOptions{Home: home}).Remove(
+				t.Context(),
+				RemovalRequest{
+					RepositoryPath: repositoryPath,
+					Path:           worktreePath, ExpectedGeneration: generation,
+					Expansion: expansion,
+				},
+			)
 
-	require.Error(t, err)
-	var typed *service.Error
-	require.ErrorAs(t, err, &typed)
-	assert.Equal(t, service.Conflict, typed.Code)
-	assert.True(t, typed.Retryable)
-	assert.False(t, result.WorktreeRemoved)
-	assert.DirExists(t, worktreePath)
-	reloaded, reloadErr := registry.NewAt(home)
-	require.NoError(t, reloadErr)
-	_, registered := reloaded.Get(worktreePath)
-	assert.True(t, registered)
+			require.Error(t, err)
+			var typed *service.Error
+			require.ErrorAs(t, err, &typed)
+			assert.Equal(t, service.Conflict, typed.Code)
+			assert.True(t, typed.Retryable)
+			assert.False(t, result.WorktreeRemoved)
+			assert.DirExists(t, worktreePath)
+			matches, err := reg.EntryMatches(worktreePath, reg.List()[0])
+			require.NoError(t, err)
+			assert.True(t, matches)
+		})
+	}
 }
 
 func TestRemovalServiceRejectsProcessWithWorkingDirectoryInsideWorktree(t *testing.T) {
@@ -1273,6 +1329,85 @@ func TestClassifyRemovalErrorHidesUnexpectedCredentialBearingCause(t *testing.T)
 	assert.Equal(t, "/worktrees/topic", typed.Details["path"])
 	assert.Equal(t, true, typed.Details["worktree_removed"])
 	assert.ErrorIs(t, err, cause)
+}
+
+// Git reports nothing about an ignored folder, so only kwt's own records protect
+// another repository's worktree there.
+func TestRemovalKeepsWorktreesOfOtherRepositories(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		arrange func(t *testing.T, home, other, inner string)
+		refused bool
+	}{
+		{name: "registered project, beside a damaged record and an unreadable project", refused: true, arrange: func(t *testing.T, home, other, inner string) {
+			runRemovalGit(t, other, "worktree", "add", "--detach", inner)
+			damaged := filepath.Join(other, ".git", "worktrees", "a-damaged")
+			require.NoError(t, os.MkdirAll(damaged, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(damaged, "gitdir"), []byte("damaged\n"), 0o600))
+			registerRemovalRepository(t, home, other)
+			config, err := os.OpenFile(filepath.Join(home, "config.toml"), os.O_APPEND|os.O_WRONLY, 0)
+			require.NoError(t, err)
+			_, err = fmt.Fprintf(config, "[[projects]]\nrepository = \"gone\"\nname = \"gone\"\npath = %q\n", filepath.Join(home, "gone"))
+			require.NoError(t, errors.Join(err, config.Close()))
+		}},
+		{name: "registry entry whose repository is on a disconnected drive", refused: true, arrange: func(t *testing.T, home, other, inner string) {
+			runRemovalGit(t, other, "worktree", "add", "--detach", inner)
+			registerRemovalWorktree(t, home, inner)
+			require.NoError(t, os.Rename(other, other+"-away"))
+		}},
+		{name: "leftover .git file of a worktree that was moved away", arrange: func(t *testing.T, home, other, inner string) {
+			runRemovalGit(t, other, "worktree", "add", "--detach", inner)
+			registerRemovalWorktree(t, home, inner)
+			dotGit, err := os.ReadFile(filepath.Join(inner, ".git"))
+			require.NoError(t, err)
+			runRemovalGit(t, other, "worktree", "move", inner, filepath.Join(t.TempDir(), "moved"))
+			require.NoError(t, os.MkdirAll(inner, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(inner, ".git"), dotGit, 0o600))
+		}},
+		{name: "full clone", arrange: func(t *testing.T, home, other, inner string) {
+			runRemovalGit(t, other, "clone", other, inner)
+			registerRemovalWorktree(t, home, inner)
+		}},
+		{name: "folder already gone", arrange: func(t *testing.T, home, other, inner string) {
+			runRemovalGit(t, other, "worktree", "add", "--detach", inner)
+			require.NoError(t, os.RemoveAll(inner))
+			registerRemovalRepository(t, home, other)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repositoryPath, worktreePath := removalRepository(t, "outer")
+			require.NoError(t, os.WriteFile(filepath.Join(repositoryPath, ".git", "info", "exclude"), []byte("agents/\n"), 0o600))
+			generation, err := openSharedWorktrees(t, git.New(repositoryPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
+			home := t.TempDir()
+			other, _ := removalRepository(t, "other")
+			inner := filepath.Join(worktreePath, "agents", "inner")
+			tc.arrange(t, home, other, inner)
+
+			_, err = newFixtureRemovalService(RemovalServiceOptions{Home: home}).Remove(t.Context(), RemovalRequest{
+				RepositoryPath: repositoryPath, Path: worktreePath, ExpectedGeneration: generation, Force: true,
+			})
+
+			if !tc.refused {
+				require.NoError(t, err)
+				assert.NoDirExists(t, worktreePath)
+				return
+			}
+			var condition *shared.ConditionError
+			require.ErrorAs(t, err, &condition)
+			assert.Equal(t, shared.ReasonNestedWorktree, condition.Reason)
+			assert.Contains(t, err.Error(), filepath.Join("agents", "inner"))
+			assert.Contains(t, err.Error(), filepath.Base(other))
+			assert.FileExists(t, filepath.Join(inner, "README.md"))
+		})
+	}
+}
+
+func registerRemovalWorktree(t *testing.T, home, path string) {
+	t.Helper()
+	reg, err := registry.NewAt(home)
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(&registry.WorktreeEntry{Repository: "example/other", Branch: "inner", Path: path}))
 }
 
 func removalRepository(t *testing.T, branch string) (string, string) {

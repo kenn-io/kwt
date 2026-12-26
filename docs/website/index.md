@@ -20,7 +20,7 @@ kwt          # registers the project and opens the dashboard
 
 Single Go binary. Prebuilt macOS, Linux, and Windows archives with checksums are
 on [GitHub Releases](https://github.com/kenn-io/kwt/releases). Needs Git 2.20+
-and tmux 2.1+ (tmux 3.0+ for pane mode and conversation restore) or Herdr Core.
+and tmux 2.6+ (tmux 3.0+ for pane mode and conversation restore) or Herdr Core.
 See [all install options](https://kwt.sh/docs/get-started/install/).
 
 ## Workspaces across branches, folders, and PRs

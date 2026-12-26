@@ -35,6 +35,7 @@ linters:
     custom:
       kennlint:
         settings:
+          enable: [packagesize]
           benchtest:
             enabled: true
           # Backlog from adopting the shared policy.

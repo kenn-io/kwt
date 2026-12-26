@@ -208,6 +208,20 @@ func TestUnreviewedSetupRunsOptedInCommands(t *testing.T) {
 	}
 }
 
+func TestQuietSetupFailureNamesFileWithOutput(t *testing.T) {
+	m, dir := unreviewedSetupFixture(t, "echo out; echo cause >&2; exit 3")
+	var problems []string
+	m.QuietSetup(func(message string) { problems = append(problems, message) })
+
+	m.RunUnreviewedSetup(t.Context(), "work", dir)
+
+	_, path, _ := strings.Cut(strings.Join(problems, "\n"), "output saved in ")
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "out\ncause\n" {
+		t.Fatalf("problems = %q; output = %q, %v", problems, got, err)
+	}
+}
+
 func TestUnreviewedSetupSkipsUnsafeBranch(t *testing.T) {
 	for _, branch := range []string{"feature/x$(touch${IFS}injected)", "o'b", "a;b", "#x"} {
 		t.Run(branch, func(t *testing.T) {

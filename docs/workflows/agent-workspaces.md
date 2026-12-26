@@ -133,10 +133,12 @@ Run commands inside a worktree without attaching to tmux:
 kwt exec fix/flaky-status -- go test ./internal/status
 ```
 
-Check status across every project or list exact changed files in one checkout:
+Check the status of the current repository's worktrees, or of every worktree
+under `worktree.basedir`, or list exact changed files in one checkout:
 
 ```sh
 kwt status
+kwt status --global
 kwt changes "$(kwt get fix/flaky-status)"
 ```
 
@@ -200,10 +202,27 @@ kwt agent-hook install
 ```
 
 Without `--agent`, kwt installs hooks for every supported agent whose config
-directory already exists on the machine: Claude Code, Codex, and Antigravity
-CLI (`agy`). Hooks managed by another tool (such as Skillshare or dotfiles) are
-left intact and named unless you pass `--replace`. Pass `--agent <name>` to
-target one agent, `status --json` to inspect installed and foreign hooks, or
+directory already exists on the machine:
+
+| Agent              | `--agent` name |
+| ------------------ | -------------- |
+| Antigravity CLI    | `agy`          |
+| Claude Code        | `claude`       |
+| Codex              | `codex`        |
+| GitHub Copilot CLI | `copilot`      |
+| Cursor             | `cursor`       |
+| Factory Droid      | `droid`        |
+| Gemini CLI         | `gemini`       |
+| Hermes Agent       | `hermes`       |
+| Muse Code          | `muse`         |
+| omp                | `omp`          |
+| OpenCode           | `opencode`     |
+| Pi                 | `pi`           |
+| Qwen Code          | `qwen`         |
+
+Hooks managed by another tool (such as Skillshare or dotfiles) are left intact
+and named unless you pass `--replace`. Pass `--agent <name>` to target one
+agent, `status --json` to inspect installed and foreign hooks, or
 `uninstall --dry-run` to preview removal.
 
 See [`kwt agent-hook`](../reference/cli.md#kwt-agent-hook) for the exact pane

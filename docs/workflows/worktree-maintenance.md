@@ -22,8 +22,8 @@ Existing-branch worktrees start inert: kwt skips repository setup, file copies,
 and workspace launch until you inspect the checkout and open it explicitly:
 
 ```sh
-kwt changes "$(kwt get feature/review)"
-kwt open "$(kwt get feature/review)"
+worktree=$(kwt get feature/review) && kwt changes "$worktree"
+kwt open "$worktree"
 ```
 
 `kwt pr import` creates the same inert checkout for a GitHub pull request, with
@@ -33,12 +33,17 @@ workflow.
 
 ## Inspect current state
 
-Use `kwt status` for a cross-project summary of branch, dirty files, ahead and
-behind counts, recent activity, and optional multi-machine state:
+Use `kwt status` for a summary of the current repository's worktrees: branch,
+uncommitted changes, commits ahead or behind upstream, and recent activity. Add
+`--global` to cover the worktrees of every repository under `worktree.basedir`:
 
 ```sh
 kwt status
+kwt status --global
 ```
+
+`--global` leaves out checkouts elsewhere, such as a project's main checkout in
+another directory. Run `kwt status` inside that project to see them.
 
 Use `kwt changes` to list the exact changed files in one registered worktree:
 
@@ -76,9 +81,35 @@ kwt doctor --fix
 ```
 
 `--fix` applies only repairs with one safe answer, then rescans and prints
-anything that still needs your decision. Use `--json` for a versioned report or
+anything that still needs your decision. Each finding under **Needs review**
+names the next step:
+
+- After you move a repository that has linked worktrees, run `kwt doctor` in its
+  new location. Run the `kwt projects recover` command it prints, then
+  `kwt doctor --fix`.
+- After you rename a worktree folder, run the `git worktree repair` command that
+  doctor prints. Keep the folder; it is your only checkout.
+- When a worktree's drive is disconnected, doctor leaves the worktree alone.
+  Reconnect the drive.
+
+Use `--json` for a versioned report or
 `--quiet` when a script only checks the exit status. Doctor requires Git 2.31
 or newer.
+
+## Set an expiration
+
+Give a trial worktree an expiration when you create it, then change it if the
+trial turns into real work:
+
+```sh
+kwt add -b trial --expires 7d
+kwt expire trial 30d
+kwt expire trial never
+```
+
+`kwt expire` takes an exact branch or an absolute path. `kwt list --json` shows
+the date as `expires_at`. An expired worktree stays until you run
+`kwt prune --expired`.
 
 ## Remove merged or expired worktrees
 
@@ -99,7 +130,9 @@ kwt prune --merged
 
 Expiration pruning targets live worktrees whose configured expiration time has
 passed. `--force` allows removing a dirty expired worktree while still
-enforcing kwt's generation checks.
+enforcing kwt's generation checks. A detached worktree whose commit is in no
+branch, tag, or stash is kept, even with `--force`; create a branch for the
+commit first.
 
 Merged pruning requires a confirmed merged GitHub pull request whose head SHA
 matches the worktree's `HEAD`, and it preserves the local branch. In an
@@ -108,12 +141,15 @@ worktree that still contains local files. JSON and unattended runs report
 `confirmation_required` and skip removal. Merged pruning has no `--force`
 flag.
 
+Both policies skip a worktree that a running process, such as an agent, uses as
+its working directory. `--force` and confirming the prompt do not change that.
+
 Bare `kwt prune` exits with a usage error; use `kwt doctor --fix` for
 structural metadata cleanup.
 
 ## Remove one worktree directly
 
-Preview pattern matching before deleting anything:
+Preview the target before deleting anything:
 
 ```sh
 kwt remove --dry-run feature/old
@@ -126,16 +162,41 @@ kwt remove feature/old
 kwt remove -b feature/old
 ```
 
+Part of a branch name or path opens the picker. Without a terminal, kwt lists
+the candidates and deletes nothing.
+
 Direct removal refuses dirty worktrees and checkouts used as the working
 directory of a live process, listing the blocking PIDs. `--force` overrides
 those two checks; inspect the files and stop running processes before using it.
+Untracked files count as dirty even when Git's `status.showUntrackedFiles` is
+`no`. Run `git status -u` in the worktree to list them.
+Edits also count when you hid the file from Git with `git update-index
+--skip-worktree` or `--assume-unchanged`. `kwt status` does not show them, so the
+error names the files. `kwt prune` reports the same case as `hidden_changes`.
 Deleting an unmerged branch is separate and requires `--force-delete-branch`
 alongside `-b`.
+
+`--force` also stops the worktree's own kwt session. A worktree with initialized
+submodules can only be removed with `--force`. Git does not report its local
+changes first, so check them yourself.
 
 A Git-locked worktree stays intact even with `--force`. The error prints Git's
 lock reason when recorded and gives you the quoted `git worktree unlock`
 command. Check why the worktree was locked before unlocking it from its
 repository and retrying.
+
+A worktree that contains another registered worktree also stays intact, even
+with `--force`. Coding agents often create these in an ignored folder such as
+`.claude/worktrees`, so the outer worktree can look clean while the inner one
+holds uncommitted work. The error names each inner worktree. Remove those first,
+or move them with `git worktree move`, then retry. If the error says that another
+repository may own a folder, do not delete it. Run `kwt doctor` and follow its
+advice. `kwt prune` reports the same case as `nested_worktree`.
+
+This also protects a worktree of a different repository, if kwt knows it: its
+repository is a registered project, or kwt created the worktree. kwt cannot see
+worktrees of other repositories, or full clones, in an ignored folder. Check such
+folders yourself before you remove the outer worktree.
 
 Automation can bind removal to the `generation` and tmux endpoint from
 `kwt list --json`. See [`kwt remove`](../reference/cli.md#kwt-remove) for those
@@ -154,11 +215,26 @@ When kwt declines or cannot finish a mutation, it reports a specific outcome:
 - A dirty-worktree stop preserves local edits. Commit, move, or discard them
   before retrying unless you intend to use the force or confirmation path.
 - A live-process stop protects a shell, agent, or tool whose working directory
-  is inside the checkout. Stop the listed PIDs before retrying.
-- An `unreadable` worktree means its `.git` file timed out or failed with a
-  permission or I/O error. Read-only commands keep working for healthy siblings,
+  is inside the checkout. Stop the listed PIDs before retrying. Confirming
+  "discard changes" in the dashboard does not skip this check. If only the
+  worktree's own tmux session is in the way, the dashboard closes it and then
+  deletes the worktree. It runs every other check first, so a refusal for
+  another reason, such as uncommitted files, a Git lock, or a process outside the
+  session, leaves the session open. The dashboard does not close the session of
+  an imported pull request, a Core workspace, a session that shares its windows
+  with another one, or the session it runs in. If an agent starts working after
+  you were asked, its session stays open too.
+- An `unreadable` worktree means its `.git` file or its repository timed out or
+  failed with a permission or I/O error. Read-only commands keep working for healthy siblings,
   and mutating commands (`remove`, `prune`, `doctor --fix`) refuse the
-  unreadable worktree by name.
+  unreadable worktree by name. If the reason is that the repository did not
+  respond, reconnect its drive or share. The dashboard and `kwt list -g` try it
+  again after one minute.
+- A worktree missing from `kwt list` can mean another clone's checkout now uses
+  its path. Run `kwt doctor` to confirm it, then `kwt doctor --fix` to remove the
+  stale record. The files at the path are kept. If doctor asks for review
+  instead, follow its advice first, such as moving a checkout out of the worktree
+  that contains it.
 - A contended `kwt-worktree.lock` timeout or cancellation names the holding
   process's PID and command so you can find what is holding the repository lock.
 - `inventory_timeout` means a stalled daemon inventory refresh hit its time

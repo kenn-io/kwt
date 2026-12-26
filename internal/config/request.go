@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -70,6 +69,7 @@ func ResolveWorkingDirectory(request ResolveRequest) (*ResolveResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	workingDirectory = LocalConfigDir(workingDirectory)
 
 	target, err := readGlobalViper(filepath.Join(home, configName+"."+configType))
 	if err != nil {
@@ -140,9 +140,8 @@ func ResolveWorkingDirectory(request ResolveRequest) (*ResolveResult, error) {
 		}
 	}
 
-	local := viper.New()
-	local.SetConfigType(configType)
-	if err := local.ReadConfig(bytes.NewReader(data)); err != nil {
+	local, err := newLocalViper(data)
+	if err != nil {
 		return nil, fmt.Errorf("parse repository config %s: %w", path, err)
 	}
 	if err := resolveTargetLocalPaths(local, workingDirectory); err != nil {
@@ -208,7 +207,7 @@ func mergeRequestLocal(target, local *viper.Viper) {
 			key == "ssh" || strings.HasPrefix(key, "ssh."):
 			continue
 		default:
-			target.Set(key, local.Get(key))
+			target.Set(key, localSetting(target, local, key))
 		}
 	}
 }

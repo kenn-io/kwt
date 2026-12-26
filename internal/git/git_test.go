@@ -828,9 +828,16 @@ func TestListWorktreesDoesNotAdoptGenerationFromAnotherRepository(t *testing.T) 
 	require.NoError(t, err)
 	require.NotEqual(t, repoAGeneration, repoBGeneration)
 
-	_, err = openSharedWorktrees(t, New(repoA.Path)).List(t.Context(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	after, err := openSharedWorktrees(t, New(repoA.Path)).List(t.Context(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 
-	require.ErrorContains(t, err, "belongs to a different repository")
+	require.NoError(t, err)
+	require.Len(t, after, len(before)-1)
+	for _, worktree := range after {
+		require.NotEqual(t, utils.PathKey(worktreePath), utils.PathKey(worktree.Path))
+	}
+	current, err := openSharedWorktrees(t, New(repoB.Path)).ReadIdentity(t.Context(), worktreePath, "kwt-generation")
+	require.NoError(t, err)
+	require.Equal(t, repoBGeneration, current)
 }
 
 func TestReadWorktreeGenerationRejectsAnotherWorktreeAdministrativeDirectory(
@@ -1156,6 +1163,27 @@ func TestListAvailableBranchesNormalizesRemoteAndExcludesCheckedOut(t *testing.T
 	if _, ok := byName["HEAD"]; ok {
 		t.Error("remote symbolic HEAD was offered as a branch")
 	}
+}
+
+// Git refuses to check out a branch while a worktree record still holds it, even
+// when another repository's checkout has taken over the recorded path.
+func TestListAvailableBranchesExcludesBranchOfReplacedWorktree(t *testing.T) {
+	repo, other := NewTestRepository(t), NewTestRepository(t)
+	repo.CreateBranch(t, "held")
+	repo.CreateBranch(t, "free")
+	gitOutput(t, repo.Path, "checkout", "main")
+	other.CreateBranch(t, "other")
+	path := filepath.Join(t.TempDir(), "reused")
+	repo.CreateWorktree(t, path, "held")
+	require.NoError(t, os.RemoveAll(path))
+	other.CreateWorktree(t, path, "other")
+	rejectWorktreeListExpire(t)
+
+	branches, err := New(repo.Path).ListAvailableBranches()
+
+	require.NoError(t, err)
+	require.Len(t, branches, 1)
+	require.Equal(t, "free", branches[0].Name)
 }
 
 func TestListAvailableBranchesUsesCustomRemoteFetchRefspec(t *testing.T) {
@@ -1718,4 +1746,25 @@ func TestRunWithContextKeepsOriginalErrorText(t *testing.T) {
 	require.Equal(t, "git rev-parse --verify HEAD: "+stderr.String(), err.Error())
 	var exit *exec.ExitError
 	require.ErrorAs(t, err, &exit)
+}
+
+// Git before 2.31 rejects `worktree list --expire`. Branch discovery must stay
+// within kwt's documented Git 2.20 baseline.
+func rejectWorktreeListExpire(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return // The shim is a POSIX shell script; other platforms cover this.
+	}
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	shim := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = worktree ] && [ \"$2\" = list ]; then\n" +
+		"  for arg in \"$@\"; do\n" +
+		"    if [ \"$arg\" = --expire ]; then echo \"error: unknown option \\`expire'\" >&2; exit 129; fi\n" +
+		"  done\n" +
+		"fi\n" +
+		"exec \"" + realGit + "\" \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755))
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
 }

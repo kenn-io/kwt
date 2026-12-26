@@ -76,6 +76,14 @@ func (r *recordingSessionManagerCommand) KillSession(sessionName string) error {
 	return nil
 }
 
+func (r *recordingSessionManagerCommand) KillSessionIfPresentContext(_ context.Context, sessionName string) error {
+	return r.KillSession(sessionName)
+}
+
+func (r *recordingSessionManagerCommand) InspectSessionContext(context.Context, string) (SessionInstance, error) {
+	return SessionInstance{}, nil
+}
+
 func (r *recordingSessionManagerCommand) HasSession(sessionName string) bool {
 	r.calls = append(r.calls, "has-session:"+sessionName)
 	return r.has
@@ -303,6 +311,8 @@ func TestParseLegacySessionStillWorks(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Equal(t, "review", got.Context)
 	assert.Equal(t, "pr123", got.Identifier)
+	// The name's timestamp has no time zone, so StartTime comes from tmux.
+	assert.Equal(t, time.Unix(1700000000, 0), got.StartTime)
 }
 
 func TestNonKwtSessionIgnored(t *testing.T) {

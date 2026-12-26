@@ -16,6 +16,7 @@ type workspaceSessionEnsurer interface {
 	EnsureWithGeneration(context.Context, string, string, string, models.Layout) error
 	RepairExisting(context.Context, string, string, models.Layout) error
 	RepairExistingWithGeneration(context.Context, string, string, string, models.Layout) error
+	RepairLive(context.Context, string, string, string) (string, error)
 }
 
 type workspaceAttachCommand interface {
@@ -269,6 +270,33 @@ func (s *WorkspaceSessions) establishExpected(
 	return SessionEndpoint{}, errWorkspaceSessionAbsent
 }
 
+// RepairLive repairs the workspace's verified live session without a lock.
+// Unlike Establish it never creates one. The returned endpoint names the session
+// by its ID, so attaching cannot reach a session that took the name meanwhile.
+func (s *WorkspaceSessions) RepairLive(
+	ctx context.Context,
+	request WorkspaceEndpointRequest,
+) (SessionEndpoint, error) {
+	resolved, err := s.resolveSession(ctx, request)
+	if err != nil {
+		return SessionEndpoint{}, err
+	}
+	if !resolved.Live {
+		return SessionEndpoint{}, errWorkspaceSessionAbsent
+	}
+	workspace, err := s.workspaceForEndpoint(resolved.Endpoint)
+	if err != nil {
+		return SessionEndpoint{}, err
+	}
+	id, err := workspace.RepairLive(
+		ctx, resolved.Endpoint.SessionName, request.WorkspacePath, request.WorkspaceGeneration,
+	)
+	if err != nil {
+		return SessionEndpoint{}, err
+	}
+	return SessionEndpoint{SessionName: id, SocketName: resolved.Endpoint.SocketName}, nil
+}
+
 func (s *WorkspaceSessions) Attach(
 	ctx context.Context,
 	endpoint SessionEndpoint,
@@ -380,7 +408,7 @@ func clientOnResolvedServer(
 	targetPID, err := parseCanonicalPID(strings.TrimSpace(targetRaw))
 	if err != nil {
 		return false, fmt.Errorf(
-			"resolved tmux server did not return a numeric PID; tmux 2.1 or newer is required: %w",
+			"resolved tmux server did not return a numeric PID; tmux 2.6 or newer is required: %w",
 			err,
 		)
 	}

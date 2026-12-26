@@ -73,6 +73,15 @@ func (s *Sessions) ResolveLive(ctx context.Context, r Request) (Endpoint, error)
 	return s.selected.ResolveLive(ctx, r)
 }
 
+// RepairLive returns the workspace's live endpoint, ready to attach, and never
+// creates one. Core terminals need no repair.
+func (s *Sessions) RepairLive(ctx context.Context, r Request) (Endpoint, error) {
+	if s.core != nil {
+		return s.core.ResolveLive(ctx, r)
+	}
+	return tmuxEndpointResult(s.tmux.sessions.RepairLive(ctx, r.Tmux()))
+}
+
 func (s *Sessions) Establish(ctx context.Context, name, path string, layout models.Layout) (Endpoint, error) {
 	return s.selected.Establish(ctx, Request{SessionName: name, WorkspacePath: path}, "", layout)
 }
@@ -133,6 +142,17 @@ func (s *Sessions) KillMatching(ctx context.Context, e Endpoint, r Request) erro
 		return err
 	}
 	return b.KillMatching(ctx, e, r)
+}
+
+// InspectTmuxSession identifies the session KillMatching would end at a tmux
+// endpoint.
+func (s *Sessions) InspectTmuxSession(ctx context.Context, e Endpoint) (tmux.SessionInstance, error) {
+	return s.tmux.sessions.InspectSession(ctx, e.Tmux())
+}
+
+// TmuxSessionPanes describes the panes that KillMatching would end.
+func (s *Sessions) TmuxSessionPanes(ctx context.Context, e Endpoint) (tmux.SessionPanes, error) {
+	return s.tmux.sessions.SessionPanes(ctx, e.Tmux())
 }
 
 // tmuxBackend adapts tmux workspace sessions to runtime-neutral endpoints.

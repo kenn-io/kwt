@@ -15,6 +15,9 @@ import (
 	repositoryurl "go.kenn.io/kwt/internal/url"
 )
 
+// ErrHostNotFound reports that the store has no manifest for a host ID.
+var ErrHostNotFound = errors.New("unknown host ID")
+
 // Store persists fleet manifests and returns the grouped fleet state.
 type Store interface {
 	Put(ctx context.Context, manifest Manifest) error
@@ -59,24 +62,34 @@ func (s *FileStore) Put(ctx context.Context, manifest Manifest) error {
 		return err
 	}
 	if existing, ok := file.Hosts[manifest.HostID]; ok && hostInfoChanged(existing, manifest) {
-		file.Warnings = upsertWarning(file.Warnings, Warning{
-			Code:   "host_id_collision",
-			HostID: manifest.HostID,
-			Message: fmt.Sprintf(
-				"host ID %q changed host identity from %q/%q to %q/%q",
+		message := fmt.Sprintf(
+			"host ID %q changed host identity from %q/%q to %q/%q",
+			manifest.HostID,
+			existing.Host.Hostname,
+			existing.Host.Platform,
+			manifest.Host.Hostname,
+			manifest.Host.Platform,
+		)
+		if existing.Host.Hostname == manifest.Host.Hostname && existing.Host.Platform == manifest.Host.Platform {
+			message = fmt.Sprintf(
+				"the machine ID of host ID %q changed, for example after a reinstall; "+
+					"if this is the only machine with that host ID, run: kwt sync forget %s",
 				manifest.HostID,
-				existing.Host.Hostname,
-				existing.Host.Platform,
-				manifest.Host.Hostname,
-				manifest.Host.Platform,
-			),
+				manifest.HostID,
+			)
+		}
+		file.Warnings = upsertWarning(file.Warnings, Warning{
+			Code:    "host_id_collision",
+			HostID:  manifest.HostID,
+			Message: message,
 		})
 	}
 	file.Hosts[manifest.HostID] = manifest
 	return s.write(ctx, file)
 }
 
-// Delete removes a host from the store.
+// Delete removes a host from the store. It returns ErrHostNotFound when the
+// store has nothing recorded for hostID.
 func (s *FileStore) Delete(ctx context.Context, hostID string) error {
 	ctx = storeContext(ctx)
 	if err := ctx.Err(); err != nil {
@@ -116,7 +129,7 @@ func (s *FileStore) Delete(ctx context.Context, hostID string) error {
 	}
 	file.Warnings = warnings
 	if !changed {
-		return nil
+		return fmt.Errorf("%w %q", ErrHostNotFound, hostID)
 	}
 	return s.write(ctx, file)
 }
@@ -398,6 +411,9 @@ func storeContext(ctx context.Context) context.Context {
 }
 
 func hostInfoChanged(left Manifest, right Manifest) bool {
+	if left.Host.MachineID != "" && right.Host.MachineID != "" {
+		return left.Host.MachineID != right.Host.MachineID
+	}
 	return left.Host.Hostname != right.Host.Hostname || left.Host.Platform != right.Host.Platform
 }
 

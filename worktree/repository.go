@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -97,7 +98,8 @@ func (c *Coordinator) Open(ctx context.Context, opts RepositoryOptions) (*Reposi
 	}
 	r := &Repository{coordinator: c, path: opts.Path, runner: opts.Runner, runGit: opts.RunGit}
 	// One rev-parse answers both questions; Git prints them in option order.
-	out, err := r.run(ctx, opts.Path, "rev-parse", "--git-common-dir", "--is-bare-repository")
+	// Callers classify its error with IsCheckoutAbsent.
+	out, err := r.withEnglishErrors().run(ctx, opts.Path, "rev-parse", "--git-common-dir", "--is-bare-repository")
 	if err != nil {
 		if _, statErr := os.Stat(opts.Path); os.IsNotExist(statErr) {
 			return nil, errors.Join(ErrWorktreeNotFound, err)
@@ -110,9 +112,7 @@ func (c *Coordinator) Open(ctx context.Context, opts RepositoryOptions) (*Reposi
 	if !ok || r.commonDir == "" || (bare != "true" && bare != "false") {
 		return nil, fmt.Errorf("unexpected rev-parse output for %s: %q", opts.Path, out)
 	}
-	if !filepath.IsAbs(r.commonDir) {
-		r.commonDir = filepath.Join(opts.Path, r.commonDir)
-	}
+	r.commonDir = resolveGitPath(opts.Path, r.commonDir)
 	if c.policy.ResolveCommonDirSymlinks {
 		if resolved, resolveErr := filepath.EvalSymlinks(r.commonDir); resolveErr == nil {
 			r.commonDir = resolved
@@ -130,6 +130,21 @@ func (c *Coordinator) Open(ctx context.Context, opts RepositoryOptions) (*Reposi
 		r.lockDir = filepath.Join(c.policy.NonBareRoot, fmt.Sprintf("%x", sha256.Sum256([]byte(common[0]))))
 	}
 	return r, nil
+}
+
+// resolveGitPath makes a path that Git printed while running in dir absolute.
+// Git counts ".." from the directory dir resolves to, so joining it to a
+// symlink would name a directory outside the repository.
+func resolveGitPath(dir, path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	if path == ".." || strings.HasPrefix(filepath.ToSlash(path), "../") {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = resolved
+		}
+	}
+	return filepath.Join(dir, path)
 }
 
 // revParseAbsolute returns one absolute path per rev-parse option. Git before
@@ -150,6 +165,18 @@ func (r *Repository) revParseAbsolute(ctx context.Context, dir string, options .
 		}
 	}
 	return paths, nil
+}
+
+// withEnglishErrors returns a copy whose Git calls report untranslated errors,
+// as IsCheckoutAbsent needs.
+func (r *Repository) withEnglishErrors() *Repository {
+	english := *r
+	environment := english.runner.Env
+	if environment == nil {
+		environment = os.Environ()
+	}
+	english.runner = english.runner.WithEnv(append(slices.Clone(environment), "LC_ALL=C"))
+	return &english
 }
 
 func (r *Repository) run(ctx context.Context, dir string, args ...string) ([]byte, error) {
@@ -183,10 +210,7 @@ func (s *Scope) RunGit(ctx context.Context, dir string, args ...string) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	path := strings.TrimSpace(string(common))
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(dir, path)
-	}
+	path := resolveGitPath(dir, strings.TrimSpace(string(common)))
 	if pathKey(path) != pathKey(s.repo.commonDir) {
 		return nil, ErrWorktreeRepositoryMismatch
 	}

@@ -20,12 +20,13 @@ configuration, and design notes. For shorter introductions, start with the
 
 - macOS 13 or newer, Linux, or Windows.
 - Git 2.20 or newer. `kwt doctor`, `kwt land`, and `kwt prune` require Git 2.31 or newer.
-  `kwt pr import` requires Git 2.42.0 or newer on macOS and Linux, or Git for
+  Checking out an existing branch with `kwt add`, `kwt pr import`, and
+  `kwt exec --temp` require Git 2.42.0 or newer on macOS and Linux, or Git for
   Windows 2.53.0.windows.3 or newer.
 - Herdr Core (`hc`) for the optional
   [Core workspace backend](workflows/agent-workspaces.md#choose-herdr-core) and
   `kwt herdr` terminal commands.
-- tmux 2.1 or newer for the default workspace backend and `kwt tmux`. tmux 3.0
+- tmux 2.6 or newer for the default workspace backend and `kwt tmux`. tmux 3.0
   or newer is required for `kwt open --pane`, `destroy-unattached` handling, and
   `kwt session` conversation saving. tmux 3.2 or newer is required for
   `KWT_TMUX_CLIENT_FEATURES` (3.4 or newer for hyperlink forwarding). Worktree
@@ -62,9 +63,10 @@ See [Install](get-started/install.md) for all install options and
 Global configuration lives at `~/.config/kwt/config.toml`, or
 `$KWT_HOME/config.toml` when `KWT_HOME` is set. `KWT_HOME` also holds
 `registry.json`, `pull-requests.json`, and saved tmux sessions under `tmux/`,
-keeping kwt's state in one directory. Repository-local `.kwt.toml` files
-require explicit trust before use (run `kwt config trust [path]` to review and
-trust one without opening a workspace).
+keeping kwt's state in one directory. Without `KWT_HOME`, `registry.json` is in
+the [platform's config directory](reference/configuration.md). Repository-local
+`.kwt.toml` files require explicit trust before use (run
+`kwt config trust [path]` to review and trust one without opening a workspace).
 
 ## Safety boundaries
 

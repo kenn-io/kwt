@@ -2,11 +2,13 @@ package tmux
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/url"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 // Session is KWT's internal observation of one managed tmux session. Wire
@@ -22,6 +24,10 @@ type Session struct {
 	StartTime   time.Time
 	HistorySize int
 	Metadata    map[string]string
+	// Finished reports that the command of a kwt tmux run session has ended.
+	Finished bool
+	// ExitStatus is nil until the command ends, and when a signal ended it.
+	ExitStatus *int
 }
 
 type SessionOptions struct {
@@ -29,6 +35,9 @@ type SessionOptions struct {
 	Identifier string
 	WorkingDir string
 	Command    string
+	// KeepOnExit keeps the session, with its output and exit status, after
+	// Command ends.
+	KeepOnExit bool
 	Metadata   map[string]string
 }
 
@@ -176,4 +185,21 @@ func MatchDirWorkspaceSession(sessions []string, path string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// matchesWorkspaceIdentity reports whether identity, read from session, marks
+// the workspace at path.
+func matchesWorkspaceIdentity(identity, session, path string) bool {
+	if identity == WorkspacePathIdentity(path) {
+		return true
+	}
+	// compat(kag1): directory sessions marked with the path as it was typed.
+	// The registered path keeps that spelling, and so does the session name.
+	// WorkspacePathIdentity uses another spelling only after os.SameFile
+	// confirms that both name one folder.
+	if _, ok := MatchDirWorkspaceSession([]string{session}, path); !ok {
+		return false
+	}
+	typed, err := filepath.EvalSymlinks(path)
+	return err == nil && identity == hashPathKey(utils.RecordedPathKey(typed))
 }

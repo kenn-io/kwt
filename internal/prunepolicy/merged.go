@@ -3,6 +3,7 @@ package prunepolicy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -59,11 +60,23 @@ func evaluateMergedCandidate(
 	}
 	requestedBase, ok := githubRepository(candidate.ProjectRepository)
 	if !ok {
-		return mergedOutcome(candidate, DoctorRequired, "project repository identity is unavailable")
+		message := "project repository identity is unavailable"
+		if candidate.ProjectRepository != "" {
+			message = fmt.Sprintf("project %q is not a supported github.com repository", candidate.ProjectRepository)
+		}
+		outcome := mergedOutcome(candidate, DoctorRequired, message)
+		if hint := pullrequest.SSHAliasHint(candidate.ProjectRepository); hint != "" {
+			outcome.Remediation = hint + " The URL of the branch's upstream remote must also name github.com."
+		}
+		return outcome
 	}
 	requestedSource, ok := githubRepository(candidate.SourceRepository)
 	if !ok || strings.TrimSpace(candidate.SourceBranch) == "" {
-		return mergedOutcome(candidate, SourceRepositoryUnavailable, "configured upstream does not identify a source repository and branch")
+		message := "configured upstream does not identify a source repository and branch"
+		if !ok && candidate.SourceRepository != "" {
+			message = fmt.Sprintf("upstream repository %q is not a supported github.com repository", candidate.SourceRepository)
+		}
+		return mergedOutcome(candidate, SourceRepositoryUnavailable, message)
 	}
 	observedProjectRepository := candidate.ProjectRepository
 	observedSourceRepository := candidate.SourceRepository
@@ -76,6 +89,12 @@ func evaluateMergedCandidate(
 		return mergedOutcome(candidate, RepositoryChanged, "resolved project repository identity is unavailable")
 	}
 	resolvedSource, err := provider.ResolveRepository(ctx, requestedSource)
+	var typed *pullrequest.Error
+	if candidate.Provenance != nil && errors.As(err, &typed) && typed.Code == pullrequest.CodeNotFound {
+		// The contributor deleted the fork. The import record still identifies the
+		// pull request by number and head commit.
+		resolvedSource, err = requestedSource, nil
+	}
 	if err != nil {
 		return providerFailure(candidate, err)
 	}
@@ -160,7 +179,9 @@ func evaluateImportedMerged(
 	if !strings.EqualFold(pr.Provider, record.Provider) {
 		return mergedOutcome(candidate, DoctorRequired, "provider pull request does not match recorded provenance")
 	}
-	if !pullrequest.EqualRepositoryIdentity(
+	// GitHub omits the head repository after its fork is deleted. The number and
+	// head commit checks still prove that this pull request merged this commit.
+	if pr.Source.Repository.Identity != "" && !pullrequest.EqualRepositoryIdentity(
 		candidate.SourceRepository,
 		pr.Source.Repository.Identity,
 	) {

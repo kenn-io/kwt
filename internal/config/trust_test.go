@@ -8,6 +8,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 func TestComputeSHA256(t *testing.T) {
@@ -382,7 +385,7 @@ func TestTrustStore_Add_SymlinkRejected(t *testing.T) {
 	}
 }
 
-func TestNormalizeConfigPath(t *testing.T) {
+func TestNormalizeTargetConfigPath(t *testing.T) {
 	dir := t.TempDir()
 	realDir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
@@ -405,7 +408,7 @@ func TestNormalizeConfigPath(t *testing.T) {
 	}
 
 	t.Run("regular file", func(t *testing.T) {
-		got, err := normalizeConfigPath(regularFile)
+		got, err := normalizeTargetConfigPath(regularFile)
 		if err != nil {
 			t.Fatalf("err: %v", err)
 		}
@@ -415,19 +418,13 @@ func TestNormalizeConfigPath(t *testing.T) {
 		}
 	})
 
-	t.Run("symlink to regular file", func(t *testing.T) {
-		got, err := normalizeConfigPath(symlinkFile)
-		if err != nil {
-			t.Fatalf("err: %v", err)
-		}
-		want := filepath.Join(realDir, "regular.toml")
-		if got != want {
-			t.Errorf("got %s, want %s", got, want)
-		}
+	t.Run("symlink rejected", func(t *testing.T) {
+		_, err := normalizeTargetConfigPath(symlinkFile)
+		assert.ErrorIs(t, err, errUnsafeRepositoryConfig)
 	})
 
 	t.Run("directory rejected", func(t *testing.T) {
-		_, err := normalizeConfigPath(subdir)
+		_, err := normalizeTargetConfigPath(subdir)
 		if err == nil {
 			t.Fatal("expected error for directory")
 		}
@@ -437,7 +434,7 @@ func TestNormalizeConfigPath(t *testing.T) {
 	})
 
 	t.Run("nonexistent path", func(t *testing.T) {
-		_, err := normalizeConfigPath(filepath.Join(dir, "does-not-exist"))
+		_, err := normalizeTargetConfigPath(filepath.Join(dir, "does-not-exist"))
 		if err == nil {
 			t.Fatal("expected error for nonexistent path")
 		}
@@ -448,7 +445,7 @@ func TestNormalizeConfigPath(t *testing.T) {
 		if err := makeTrustTestFIFO(fifoPath); err != nil {
 			t.Skipf("Mkfifo unavailable: %v", err)
 		}
-		_, err := normalizeConfigPath(fifoPath)
+		_, err := normalizeTargetConfigPath(fifoPath)
 		if err == nil {
 			t.Fatal("expected FIFO to be rejected")
 		}
@@ -498,22 +495,58 @@ func TestStdioPrompter_PromptTrust(t *testing.T) {
 		})
 	}
 
-	t.Run("oversized content is truncated", func(t *testing.T) {
+	t.Run("a file too long to show cannot be trusted at the prompt", func(t *testing.T) {
 		var out strings.Builder
-		p := &stdioPrompter{
-			in:  strings.NewReader("n\n"),
-			out: &out,
-		}
-		big := bytes.Repeat([]byte("A"), promptPreviewLimit*2)
-		if _, err := p.PromptTrust("/abs/big.toml", big); err != nil {
+		p := &stdioPrompter{in: strings.NewReader("y\n"), out: &out}
+		content := append(bytes.Repeat([]byte("A"), promptPreviewLimit), "\nhidden = true"...)
+		trusted, err := p.PromptTrust("/abs/it's/.kwt.toml", content)
+		if err != nil {
 			t.Fatalf("err: %v", err)
 		}
-		display := out.String()
-		if !strings.Contains(display, "truncated") {
-			t.Error("prompt should announce truncation for oversized content")
+		if trusted {
+			t.Error("trusted content that was not shown")
 		}
-		if strings.Count(display, "A") >= len(big) {
-			t.Errorf("prompt should not contain full oversized payload (%d bytes)", len(big))
+		display := out.String()
+		if strings.Contains(display, "hidden") || strings.Contains(display, "[y/N]") {
+			t.Errorf("prompt offers a choice or shows content past the limit:\n%s", display)
+		}
+		if !strings.Contains(display, "kwt config trust --yes "+utils.QuoteShellPath("/abs/it's/.kwt.toml")) {
+			t.Errorf("prompt does not say how to trust the file:\n%s", display)
+		}
+	})
+
+	t.Run("long runs of spaces cannot push settings out of sight", func(t *testing.T) {
+		var out strings.Builder
+		p := &stdioPrompter{in: strings.NewReader("n\n"), out: &out}
+		content := "    first = 1\nsecond = \"a" + strings.Repeat(" ", 2000) + "b\"\n" + strings.Repeat("\t", 1500) + "\n"
+		if _, err := p.PromptTrust("/abs/.kwt.toml", []byte(content)); err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		want := "   1 |     first = 1\n" +
+			"   2 | second = \"a(2000 spaces)b\"\n" +
+			"   3 | (1500 spaces)\n"
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("got:\n%s\nwant:\n%s", out.String(), want)
+		}
+	})
+
+	t.Run("blank lines cannot push settings out of sight", func(t *testing.T) {
+		var out strings.Builder
+		p := &stdioPrompter{in: strings.NewReader("n\n"), out: &out}
+		content := "first = 1\n\nsecond = 2\n" + strings.Repeat(" \n\t\n", 1000) + "last = 3\n"
+		if _, err := p.PromptTrust("/abs/.kwt.toml", []byte(content)); err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		want := "--- file contents ---\n" +
+			"   1 | first = 1\n" +
+			"   2 | \n" +
+			"   3 | second = 2\n" +
+			"     | (lines 4 to 2003 are blank)\n" +
+			"2004 | last = 3\n" +
+			"--------------------\n\n" +
+			"Trust this file (2004 lines) and load it? [y/N]: "
+		if !strings.HasSuffix(out.String(), want) {
+			t.Errorf("got:\n%s\nwant suffix:\n%s", out.String(), want)
 		}
 	})
 
@@ -567,9 +600,14 @@ func TestSanitizeForTerminal(t *testing.T) {
 		{"tab and newline kept", "a\tb\nc", "a\tb\nc"},
 		{"ansi escape", "pre\x1b[31mred\x1b[0mpost", `pre\x1b[31mred\x1b[0mpost`},
 		{"carriage return", "a\rb", `a\x0db`},
+		{"Windows line endings", "a\r\n\r\nb\r", "a\n\nb\\x0d"},
 		{"BEL and DEL", "x\x07y\x7fz", `x\x07y\x7fz`},
 		{"unicode preserved", "日本語", "日本語"},
 		{"C1 control via utf8", "a\u009bb", `a\x9bb`},
+		{"text direction override", "a\u202eb\u2066c", `a\u202eb\u2066c`},
+		{"zero width space", "a\u200bb", `a\u200bb`},
+		{"unicode line and paragraph separators", "a\u2028b\u2029c", `a\u2028b\u2029c`},
+		{"invisible character above the basic plane", "a\U000e0041b", `a\U000e0041b`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

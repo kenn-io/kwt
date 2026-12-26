@@ -26,9 +26,9 @@ func TestExecTempSkipsSmudgeFilter(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "filter")
 	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\necho ran > '"+marker+"'\ncat\n"), 0700))
 	require.NoError(t, repo.run("config", "filter.probe.smudge", script))
-	checkout, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD")
+	checkout, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD", nil)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = checkout.Discard(context.WithoutCancel(t.Context())) })
+	t.Cleanup(func() { _ = checkout.Discard(context.WithoutCancel(t.Context()), nil) })
 	require.NoFileExists(t, marker)
 	data, err := os.ReadFile(filepath.Join(checkout.Path(), "README.md"))
 	require.NoError(t, err)
@@ -49,7 +49,7 @@ func TestExecTempCanceledCheckout(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
-	go func() { _, err := CreateTemporary(ctx, git.New(repo.Path), "HEAD"); done <- err }()
+	go func() { _, err := CreateTemporary(ctx, git.New(repo.Path), "HEAD", nil); done <- err }()
 	t.Cleanup(func() {
 		if data, err := os.ReadFile(ready); err == nil {
 			if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {

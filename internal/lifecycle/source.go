@@ -129,7 +129,11 @@ func (s *currentSource) Load(ctx context.Context, request Request) (result Resul
 		return Result{}, inventorySourceFailure("inspect workspace endpoints", err)
 	}
 	result.Notes = append(result.Notes, notes...)
-	if !usesCore {
+	if usesCore {
+		if err := s.protectMovedImports(ctx, result.Snapshot.Entries, result.Snapshot.LaunchEntries); err != nil {
+			return Result{}, inventorySourceFailure("failed to read pull-request provenance", err)
+		}
+	} else {
 		if err := s.annotateProtectedSockets(
 			ctx,
 			request.IncludeProtectedSockets,
@@ -268,16 +272,6 @@ func lockWaitDetails(err error, base map[string]any) (*shared.LockWaitError, map
 	return waitErr, details
 }
 
-func formatLockWaitMessage(prefix string, waitErr *shared.LockWaitError) string {
-	if waitErr == nil || waitErr.Holder == nil || waitErr.Holder.PID <= 0 {
-		return prefix
-	}
-	if waitErr.Holder.Command != "" {
-		return fmt.Sprintf("%s (worktree lock held by pid %d, %s)", prefix, waitErr.Holder.PID, waitErr.Holder.Command)
-	}
-	return fmt.Sprintf("%s (worktree lock held by pid %d)", prefix, waitErr.Holder.PID)
-}
-
 func classifyInventoryError(err error) error {
 	if err == nil {
 		return nil
@@ -289,7 +283,7 @@ func classifyInventoryError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return service.NewError(
 			service.InventoryTimeout,
-			formatLockWaitMessage("inventory refresh timed out", waitErr),
+			discovery.LockWaitMessage("inventory refresh timed out", waitErr),
 			true,
 			details,
 			err,
@@ -298,7 +292,7 @@ func classifyInventoryError(err error) error {
 	if errors.Is(err, context.Canceled) {
 		return service.NewError(
 			service.InventoryFailed,
-			formatLockWaitMessage("inventory refresh canceled", waitErr),
+			discovery.LockWaitMessage("inventory refresh canceled", waitErr),
 			true,
 			details,
 			err,
@@ -344,7 +338,8 @@ func (s *currentSource) loadRepository(
 				err,
 			)
 		}
-		return Result{}, err
+		// The user must correct a config file, so the message names it.
+		return Result{}, service.NewError(service.InventoryFailed, boundedDiagnostic(err), false, nil, err)
 	}
 	if request.ForceGlobal {
 		entries, loadErr := s.loadGlobal(ctx, resolved.Config)
@@ -447,7 +442,13 @@ func (s *currentSource) loadDashboard(
 		ctx context.Context,
 		path string,
 	) ([]Entry, error) {
-		return entriesForRepository(ctx, path, cfg.Projects, protectedNames)
+		entries, err := entriesForRepository(ctx, path, cfg.Projects, protectedNames)
+		if err != nil && ctx.Err() == nil && !shared.IsIncompleteInventory(err) {
+			if entry, ok := unreadableProjectEntry(ctx, path, cfg.Projects, err); ok {
+				return []Entry{entry}, nil
+			}
+		}
+		return entries, err
 	})
 	if err != nil {
 		return nil, nil, err
@@ -462,20 +463,36 @@ func (s *currentSource) loadDashboard(
 		entries = mergeEntries(entries, result.entries)
 	}
 	var launchEntries []Entry
-	if request.LaunchDirectory != "" {
+	launchDirectory := request.LaunchDirectory
+	for _, entry := range entries {
+		// Reading a folder inside it would wait for the same repository again.
+		if launchDirectory != "" && entry.Unreadable && belongsToCheckout(ctx, launchDirectory, entry.Path) {
+			launchEntries = []Entry{{Path: entry.Path, Unreadable: true, UnreadableReason: entry.UnreadableReason}}
+			launchDirectory = ""
+		}
+	}
+	if launchDirectory != "" {
 		var loadErr error
 		launchEntries, loadErr = entriesForRepository(
 			ctx,
-			request.LaunchDirectory,
+			launchDirectory,
 			cfg.Projects,
 			protectedNames,
 		)
 		if loadErr != nil {
-			if errors.Is(loadErr, context.Canceled) || errors.Is(loadErr, context.DeadlineExceeded) {
+			if ctx.Err() != nil {
 				return nil, nil, loadErr
 			}
 			if shared.IsIncompleteInventory(loadErr) {
 				return nil, nil, loadErr
+			}
+			// Without an entry, the dashboard would save the folder as a
+			// workspace that is not a repository.
+			if shared.IsBacklinkUnreadable(loadErr) {
+				launchEntries = []Entry{{
+					Path: launchDirectory, Unreadable: true,
+					UnreadableReason: shared.BacklinkUnreadableReason(loadErr),
+				}}
 			}
 		}
 		entries = mergeEntries(entries, launchEntries)
@@ -484,6 +501,58 @@ func (s *currentSource) loadDashboard(
 		return nil, nil, err
 	}
 	return entries, launchEntries, nil
+}
+
+// belongsToCheckout reports whether directory lies in the checkout at root and
+// not in another one nested there. A folder that cannot be read counts as part
+// of root.
+func belongsToCheckout(ctx context.Context, directory, root string) bool {
+	if !utils.IsSameOrChildPath(directory, root) {
+		return false
+	}
+	rootKey := utils.PathKey(root)
+	for current := utils.CanonicalPath(directory); utils.PathKey(current) != rootKey; current = filepath.Dir(current) {
+		gitDir, err := shared.ReadWorktreeBacklink(ctx, current)
+		if shared.IsBacklinkUnreadable(err) {
+			return true
+		}
+		if gitDir != "" || current == filepath.Dir(current) {
+			return false
+		}
+	}
+	return true
+}
+
+// unreadableProjectEntry keeps a registered repository that kwt cannot read in
+// the dashboard. It returns false when no repository is left at path.
+func unreadableProjectEntry(
+	ctx context.Context,
+	path string,
+	projects []models.Project,
+	scanErr error,
+) (Entry, bool) {
+	reason := ""
+	if shared.IsBacklinkUnreadable(scanErr) {
+		reason = shared.BacklinkUnreadableReason(scanErr)
+	} else {
+		reason = discovery.UnreadableRepositoryReason(ctx, path, scanErr)
+	}
+	if reason == "" {
+		return Entry{}, false
+	}
+	info, _ := internalworktree.RepositoryInfoFromLocalPath(path)
+	for _, project := range projects {
+		if project.Path != path {
+			continue
+		}
+		if stored, ok := repositoryurl.CanonicalRepositoryInfo(project.Repository); ok {
+			info = stored
+		}
+		break
+	}
+	return modelEntry(models.Worktree{
+		Path: path, IsMain: true, Unreadable: true, UnreadableReason: reason,
+	}, "", info), true
 }
 
 func scanRepositories(
@@ -531,28 +600,31 @@ func entriesForRepository(
 	path string,
 	projects []models.Project,
 	protectedNames []string,
-) ([]Entry, error) {
+) (entries []Entry, err error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil
 	}
-	g := git.NewForInventory(ctx, path, protectedNames)
-	repo, err := g.WorktreeRepository(ctx, nil)
+	err = discovery.ReadRepository(ctx, path, func(ctx context.Context) error {
+		repo, err := git.NewForInventory(ctx, path, protectedNames).WorktreeRepository(ctx, nil)
+		if err != nil {
+			return err
+		}
+		listed, identities, err := discovery.ListRepository(ctx, repo, []string{path}, projects, protectedNames)
+		if err != nil {
+			return err
+		}
+		identity := identities[0]
+		if identity.RepositoryInfo == nil {
+			return fmt.Errorf("resolve repository identity of %s", path)
+		}
+		entries = make([]Entry, 0, len(listed))
+		for _, worktree := range models.WorktreeModels(listed) {
+			entries = append(entries, modelEntry(worktree, identity.RepositoryURL, identity.RepositoryInfo))
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	listed, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	worktrees := models.WorktreeModels(listed)
-	if err != nil {
-		return nil, err
-	}
-	info, err := internalworktree.RepositoryInfoWithProjects(g, projects)
-	if err != nil {
-		return nil, err
-	}
-	repositoryURL, _ := g.GetRepositoryURL()
-	entries := make([]Entry, 0, len(worktrees))
-	for _, worktree := range worktrees {
-		entries = append(entries, modelEntry(worktree, repositoryURL, info))
 	}
 	return entries, nil
 }
@@ -612,7 +684,7 @@ func publishedProjectRegistrations(
 		if registration.Persisted.Path == "" || registration.Effective.Path == "" {
 			continue
 		}
-		identity, err := resolveProjectIdentity(ctx, registration, protectedNames...)
+		identity, err := publishedProjectIdentity(ctx, registration, protectedNames...)
 		if err != nil {
 			continue
 		}
@@ -678,6 +750,31 @@ func (s *currentSource) annotateProtectedSockets(
 	includeSocketName bool,
 	entryGroups ...[]Entry,
 ) error {
+	records, err := s.importRecords(ctx)
+	if err != nil {
+		return err
+	}
+	for _, entries := range entryGroups {
+		annotateProtectedEntries(records, entries, includeSocketName)
+	}
+	return nil
+}
+
+// protectMovedImports runs after Core reported its terminals.
+func (s *currentSource) protectMovedImports(ctx context.Context, entryGroups ...[]Entry) error {
+	records, err := s.importRecords(ctx)
+	if err != nil {
+		return err
+	}
+	for _, entries := range entryGroups {
+		for index := range entries {
+			protectMovedImport(records, &entries[index])
+		}
+	}
+	return nil
+}
+
+func (s *currentSource) importRecords(ctx context.Context) (map[string]pullrequest.Provenance, error) {
 	records := make(map[string]pullrequest.Provenance)
 	err := pullrequest.NewFileStore(filepath.Join(s.home, "pull-requests.json")).View(
 		ctx,
@@ -689,12 +786,29 @@ func (s *currentSource) annotateProtectedSockets(
 		},
 	)
 	if err != nil {
-		return fmt.Errorf("failed to read pull-request provenance: %w", err)
+		return nil, fmt.Errorf("failed to read pull-request provenance: %w", err)
 	}
-	for _, entries := range entryGroups {
-		annotateProtectedEntries(records, entries, includeSocketName)
+	return records, nil
+}
+
+// protectMovedImport marks an entry whose generation belongs to an import that
+// is recorded only at another path, because it was moved or copied. A session
+// found by that generation belongs to the recorded checkout.
+func protectMovedImport(records map[string]pullrequest.Provenance, entry *Entry) {
+	moved := false
+	for _, record := range records {
+		if entry.Generation == "" || record.Workspace.Generation != entry.Generation {
+			continue
+		}
+		if utils.PathKey(record.Workspace.Path) == utils.PathKey(entry.Path) {
+			return
+		}
+		moved = true
 	}
-	return nil
+	if moved {
+		entry.TmuxSocketName, entry.TmuxAttachMode, entry.SessionLive = "", models.TmuxAttachProtected, false
+		entry.WorkspaceAddress, entry.WorkspaceCreatedMS = "", 0
+	}
 }
 
 func annotateProtectedEntries(
@@ -727,6 +841,9 @@ func annotateProtectedEntries(
 			// Shared-server liveness was observed for a different endpoint. Protected
 			// liveness is not part of inventory's provenance-only annotation.
 			entries[index].SessionLive = false
+			if !pullrequest.ProvenanceComplete(record) {
+				break
+			}
 			verifiedSession := false
 			for _, identity := range pullrequest.ProvenanceRepositoryIdentities(record) {
 				info, ok := repositoryurl.CanonicalRepositoryInfo(identity)
@@ -751,5 +868,6 @@ func annotateProtectedEntries(
 			}
 			break
 		}
+		protectMovedImport(records, &entries[index])
 	}
 }

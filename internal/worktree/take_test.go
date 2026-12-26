@@ -107,6 +107,14 @@ func TestTakeSetup(t *testing.T) {
 	require.NoError(t, os.Symlink("run", filepath.Join(r.Path, "link")))
 	write("ignored", "secret")
 	write("extra", "new")
+	write("private", "token")
+	write(".gitattributes", "*.txt text eol=crlf\n")
+	write("rules.txt", "line\n")
+	require.NoError(t, os.Chmod(filepath.Join(r.Path, ".gitattributes"), 0600))
+	require.NoError(t, os.Chmod(filepath.Join(r.Path, "rules.txt"), 0666))
+	// One private file is new and one is tracked.
+	require.NoError(t, os.Chmod(filepath.Join(r.Path, "private"), 0600))
+	require.NoError(t, os.Chmod(filepath.Join(r.Path, "binary"), 0640))
 	dst := filepath.Join(t.TempDir(), "dst")
 	m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{
 		Repository: "**", SetupCommands: []string{"test ! -e README.md && test -x run && test -L link && test -f extra && test ! -e ignored && cp binary observed"},
@@ -116,6 +124,14 @@ func TestTakeSetup(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dst, "observed"))
 	require.NoError(t, err)
 	require.Equal(t, []byte("new\x00data"), got)
+	for file, want := range map[string]os.FileMode{"private": 0600, "binary": 0640, ".gitattributes": 0600} {
+		info, err := os.Stat(filepath.Join(dst, file))
+		require.NoError(t, err)
+		require.Equal(t, want, info.Mode().Perm(), file)
+	}
+	got, err = os.ReadFile(filepath.Join(dst, "rules.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "line\r\n", string(got), "a private .gitattributes still applies")
 }
 
 func TestTakeInvalid(t *testing.T) {
@@ -210,7 +226,7 @@ func TestTakePrivateObjects(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "new"), []byte("unique new content"), 0644))
 	dir := t.TempDir()
-	_, err = captureTakes(t.Context(), r.Path, dir, []take{{path: "new", disk: true}}, filepath.Join(dir, "patch"))
+	_, err = captureTakes(t.Context(), r.Path, dir, []take{{path: "new", disk: true}}, filepath.Join(dir, "patch"), nil)
 	require.NoError(t, err)
 	after, err := g.RunWithContext(t.Context(), "count-objects")
 	require.NoError(t, err)
@@ -233,16 +249,17 @@ func TestTakeLargeSelection(t *testing.T) {
 }
 
 // The primary checkout and the source worktree each hold their own uncommitted
-// version, so a clash must leave both as they were.
+// version. Copies leave tracked files to the selection; only a new file can
+// clash. Either way both checkouts stay as they were.
 func TestTakeCopyConflict(t *testing.T) {
 	for _, tc := range []struct {
 		name, selector, file, source string
-		stage                        bool
+		stage, clash                 bool
 	}{
 		{name: "selected file equals HEAD", selector: ".:pkg", file: "pkg/file", source: "base"},
 		{name: "disk change", selector: ".:pkg", file: "pkg/file", source: "changed"},
 		{name: "staged change", selector: ":pkg/file", file: "pkg/file", source: "changed", stage: true},
-		{name: "new file", selector: ".:pkg/new", file: "pkg/new", source: "added"},
+		{name: "new file", selector: ".:pkg/new", file: "pkg/new", source: "added", clash: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := NewTestRepository(t)
@@ -268,11 +285,18 @@ func TestTakeCopyConflict(t *testing.T) {
 			}}})
 			dst := filepath.Join(t.TempDir(), "dst")
 			_, err = m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{tc.selector}})
-			require.ErrorContains(t, err, "copy_files")
-			require.ErrorContains(t, err, tc.file)
-			require.NoFileExists(t, marker)
-			require.NoDirExists(t, dst)
-			require.Error(t, r.run("show-ref", "--verify", "refs/heads/take"))
+			if tc.clash {
+				require.ErrorContains(t, err, "copy_files")
+				require.ErrorContains(t, err, tc.file)
+				require.NoFileExists(t, marker)
+				require.NoDirExists(t, dst)
+				require.Error(t, r.run("show-ref", "--verify", "refs/heads/take"))
+			} else {
+				require.NoError(t, err)
+				got, err := os.ReadFile(filepath.Join(dst, tc.file))
+				require.NoError(t, err)
+				require.Equal(t, tc.source, string(got))
+			}
 
 			for root, want := range map[string]string{r.Path: "primary", src: tc.source} {
 				got, err := os.ReadFile(filepath.Join(root, tc.file))
@@ -301,9 +325,11 @@ func TestTakeCopyConflict(t *testing.T) {
 		m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"alias/file"}}}})
 		dst := filepath.Join(t.TempDir(), "dst")
 		_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{":dir/file"}})
-		require.ErrorContains(t, err, "dir/file")
-		require.NoDirExists(t, dst)
-		got, err := os.ReadFile(file)
+		require.NoError(t, err)
+		got, err := os.ReadFile(filepath.Join(dst, "dir", "file"))
+		require.NoError(t, err)
+		require.Equal(t, "staged", string(got))
+		got, err = os.ReadFile(file)
 		require.NoError(t, err)
 		require.Equal(t, "disk", string(got))
 	})
@@ -469,7 +495,7 @@ func TestTakeNonConflictingCopy(t *testing.T) {
 		require.NoError(t, err)
 		got, err := os.ReadFile(filepath.Join(dst, "local"))
 		require.NoError(t, err)
-		require.Equal(t, "primary", string(got))
+		require.Equal(t, "base", string(got))
 	})
 	t.Run("invalid glob skipped", func(t *testing.T) {
 		r := NewTestRepository(t)
@@ -564,8 +590,19 @@ func TestTakeIndexFlagsAndSubmodules(t *testing.T) {
 		require.NoError(t, r.run("commit", "-am", "add submodule"))
 		require.NoError(t, os.WriteFile(filepath.Join(r.Path, "sub", "README.md"), []byte("dirty"), 0644))
 		dir := t.TempDir()
-		_, err := captureTakes(t.Context(), r.Path, dir, []take{{path: "", disk: true}}, filepath.Join(dir, "patch"))
+		_, err := captureTakes(t.Context(), r.Path, dir, []take{{path: "", disk: true}}, filepath.Join(dir, "patch"), nil)
 		require.ErrorContains(t, err, "submodule")
+	})
+	t.Run("untracked nested repository", func(t *testing.T) {
+		r := NewTestRepository(t)
+		require.NoError(t, r.run("worktree", "add", "-b", "agent", "nested"))
+		require.NoError(t, os.WriteFile(filepath.Join(r.Path, "nested-notes"), []byte("mine"), 0644))
+		dst := filepath.Join(t.TempDir(), "dst")
+		m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{})
+		_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{".:"}})
+		require.NoError(t, err)
+		require.NoDirExists(t, filepath.Join(dst, "nested"))
+		require.FileExists(t, filepath.Join(dst, "nested-notes"))
 	})
 	t.Run("raw filename", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
@@ -575,7 +612,7 @@ func TestTakeIndexFlagsAndSubmodules(t *testing.T) {
 		name := ":160000 filename"
 		require.NoError(t, os.WriteFile(filepath.Join(r.Path, name), []byte("new"), 0644))
 		dir := t.TempDir()
-		_, err := captureTakes(t.Context(), r.Path, dir, []take{{path: name, disk: true}}, filepath.Join(dir, "patch"))
+		_, err := captureTakes(t.Context(), r.Path, dir, []take{{path: name, disk: true}}, filepath.Join(dir, "patch"), nil)
 		require.NoError(t, err)
 	})
 }
@@ -596,4 +633,49 @@ func TestTakeObjectDirectorySeparator(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dst, "README.md"))
 	require.NoError(t, err)
 	require.Equal(t, "changed", string(got))
+}
+
+// Hooks, filters, and setup commands can run programs from the checkout, so
+// none of them may see kwt's tokens.
+func TestCreateHidesCredentials(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell hooks and filters")
+	}
+	for _, tc := range []struct {
+		name  string
+		takes []string
+		ran   []string
+	}{
+		{"new branch", nil, []string{"hook", "setup"}},
+		{"take", []string{".:filtered"}, []string{"filter", "hook", "setup"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewTestRepository(t)
+			logs := t.TempDir()
+			record := filepath.Join(t.TempDir(), "record")
+			require.NoError(t, os.WriteFile(record, []byte("#!/bin/sh\nprintf '%s' \"$KWT_GITHUB_TOKEN$CUSTOM_FLEET_TOKEN\" >> '"+logs+"'/\"$1\"\n"), 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(r.Path, ".git", "hooks", "post-checkout"), []byte("#!/bin/sh\n'"+record+"' hook\n"), 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(r.Path, ".gitattributes"), []byte("filtered filter=example\n"), 0600))
+			require.NoError(t, os.WriteFile(filepath.Join(r.Path, "filtered"), []byte("old\n"), 0600))
+			require.NoError(t, r.run("add", "."))
+			require.NoError(t, r.run("commit", "-m", "filtered"))
+			require.NoError(t, r.run("config", "filter.example.clean", "'"+record+"' filter; cat"))
+			require.NoError(t, os.WriteFile(filepath.Join(r.Path, "filtered"), []byte("changed\n"), 0600))
+			t.Setenv("KWT_GITHUB_TOKEN", "github-secret")
+			t.Setenv("CUSTOM_FLEET_TOKEN", "fleet-secret")
+			m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{
+				Fleet:              models.FleetConfig{TokenEnv: "CUSTOM_FLEET_TOKEN"},
+				RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupCommands: []string{"'" + record + "' setup"}}},
+			})
+
+			_, err := m.Create(t.Context(), CreateOptions{Branch: "topic", Path: filepath.Join(t.TempDir(), "dst"), NewBranch: true, Takes: tc.takes})
+
+			require.NoError(t, err)
+			for _, name := range tc.ran {
+				seen, err := os.ReadFile(filepath.Join(logs, name))
+				require.NoError(t, err, "%s did not run", name)
+				require.Empty(t, string(seen), name)
+			}
+		})
+	}
 }

@@ -987,6 +987,49 @@ func TestFilterGlobalWorktrees(t *testing.T) {
 	}
 }
 
+func TestFilterGlobalWorktreesPrefersExactNames(t *testing.T) {
+	apiRepo, _ := url.ParseRepositoryURL("https://github.com/user/api.git")
+	webRepo, _ := url.ParseRepositoryURL("https://github.com/user/web.git")
+	upperRepo, _ := url.ParseRepositoryURL("https://github.com/user/API.git")
+	// A temporary directory's name could match the partial patterns.
+	root, err := filepath.Abs("/w")
+	require.NoError(t, err)
+	entries := []*GlobalWorktreeEntry{
+		{RepositoryInfo: apiRepo, Branch: "fix", Path: filepath.Join(root, "one")},
+		{RepositoryInfo: apiRepo, Branch: "fix-2", Path: filepath.Join(root, "one-more")},
+		{RepositoryInfo: webRepo, Branch: "Fix", Path: filepath.Join(root, "two")},
+		{RepositoryInfo: apiRepo, Branch: "HEAD", Path: filepath.Join(root, "detached")},
+		{RepositoryInfo: apiRepo, Branch: "header", Path: filepath.Join(root, "three")},
+		{Branch: "lone", Path: filepath.Join(root, "four")},
+		{RepositoryInfo: upperRepo, Branch: "header", Path: filepath.Join(root, "upper")},
+	}
+
+	for _, tt := range []struct {
+		pattern string
+		want    []string
+	}{
+		{"api:fix", []string{"one"}},
+		{"API:FIX", []string{"one"}},
+		{"api:fi", nil},
+		{"pi:fix", nil},
+		{":lone", nil},
+		{"head", []string{"detached", "three", "upper"}},
+		{"api:header", []string{"three"}},
+		{"api:head", nil},
+		{"Fix", []string{"two"}},
+		{"FIX", []string{"one", "two"}},
+		{"fi", []string{"one", "one-more", "two"}},
+		{filepath.Join(root, "one"), []string{"one"}},
+		{filepath.Join(root, "one-m"), nil},
+	} {
+		var got []string
+		for _, entry := range FilterGlobalWorktrees(entries, tt.pattern) {
+			got = append(got, filepath.Base(entry.Path))
+		}
+		require.Equal(t, tt.want, got, "pattern %q", tt.pattern)
+	}
+}
+
 func TestIsSubmoduleGitDir(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -1161,5 +1204,25 @@ func BenchmarkFilterGlobalWorktrees(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		FilterGlobalWorktrees(entries, "branch-500")
+	}
+}
+
+func TestDiscoverWorktreeKeepsADollarSignInItsPath(t *testing.T) {
+	root := t.TempDir()
+	repo := initRepoAt(t, filepath.Join(root, "widget"), "https://github.com/acme/widget.git")
+	repo.CreateBranch(t, "$KWT_TEST_BRANCH")
+	repo.CreateBranch(t, "other")
+	t.Setenv("KWT_TEST_BRANCH", "other")
+	literal := filepath.Join(root, "$KWT_TEST_BRANCH")
+	repo.CreateWorktree(t, literal, "$KWT_TEST_BRANCH")
+	repo.CreateWorktree(t, filepath.Join(root, "other"), "other")
+
+	entry, err := DiscoverWorktree(literal, nil)
+
+	if err != nil {
+		t.Fatalf("DiscoverWorktree() error = %v", err)
+	}
+	if entry.Branch != "$KWT_TEST_BRANCH" {
+		t.Errorf("Branch = %q, want the branch at the exact path", entry.Branch)
 	}
 }

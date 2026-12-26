@@ -18,6 +18,7 @@ import (
 )
 
 type fakeBackend struct {
+	deletion          SessionDeletion
 	rows              []Row
 	fleetRows         []Row
 	fleetWarnings     []string
@@ -264,9 +265,9 @@ func TestStatusBearingGlobalRefreshMakesExistingProjectFreshnessStale(t *testing
 
 	model, refreshCmd := updateModel(t, model, press("r"))
 	require.NotNil(t, refreshCmd)
-	model, _ = updateModel(t, model, press("d"))
+	model, _ = updateModel(t, model, press("n"))
 
-	assert.Equal(t, confirmNone, model.confirm.kind)
+	assert.Equal(t, inputNone, model.inputMode)
 	assert.Contains(t, viewContent(model), "project inventory is refreshing")
 }
 
@@ -574,7 +575,9 @@ func (b *fakeBackend) PreviewWorktree(row Row, branch string) (Row, error) {
 	return Row{Entry: &entry}, nil
 }
 
-func (b *fakeBackend) RemoveWorktree(ctx context.Context, row Row, force bool) error {
+func (b *fakeBackend) DescribeDeletion(context.Context, Row) SessionDeletion { return b.deletion }
+
+func (b *fakeBackend) RemoveWorktree(ctx context.Context, row Row, force bool, _ SessionDeletion) error {
 	b.removeCalls = append(b.removeCalls, rowPath(row))
 	b.removeForces = append(b.removeForces, force)
 	if b.removeWorktree != nil {
@@ -593,6 +596,7 @@ func TestModelQueuesRemovalFIFOAndKeepsNavigationResponsive(t *testing.T) {
 	}}
 	first := testRow("widget", "one", "/work/one")
 	second := testRow("widget", "two", "/work/two")
+	backend.rows = []Row{second}
 	model := currentModelWithRows(t, backend, first, second)
 
 	model, firstCmd := confirmDeleteRow(t, model, 0)
@@ -609,14 +613,73 @@ func TestModelQueuesRemovalFIFOAndKeepsNavigationResponsive(t *testing.T) {
 	model, _ = updateModel(t, model, press("k"))
 	assert.NotEqual(t, before, model.cursor)
 	release <- struct{}{}
-	model, nextCmd := updateModel(t, model, <-messages)
+	model, reload := updateModel(t, model, <-messages)
+	require.NotNil(t, reload)
+	model, nextCmd := updateModel(t, model, reload())
 	require.NotNil(t, nextCmd)
-	go func() { messages <- nextCmd() }()
+	batch, ok := nextCmd().(tea.BatchMsg)
+	require.True(t, ok)
+	go func() { messages <- batch[len(batch)-1]() }()
 	assert.Equal(t, "/work/two", <-started)
 	release <- struct{}{}
 	model, _ = updateModel(t, model, <-messages)
 	assert.Nil(t, model.removalActive)
 	assert.Empty(t, model.removalQueue)
+}
+
+func TestQueuedDeletionRunsOnlyWhileRowIsUnchanged(t *testing.T) {
+	tests := []struct {
+		name    string
+		dirty   bool
+		change  func(*Row)
+		deleted bool
+	}{
+		{name: "unchanged", change: func(*Row) {}, deleted: true},
+		{name: "unchanged discard", dirty: true, change: func(*Row) {}, deleted: true},
+		{name: "new commit", change: func(row *Row) { row.Entry.CommitHash = "bbbbbbbb" }},
+		{name: "session started", change: func(row *Row) { row.SessionLive = true }},
+		{name: "file edited", change: func(row *Row) { row.Status.GitStatus.Modified = 1 }},
+		// A future-dated commit keeps LastActivity unchanged after an edit.
+		{name: "discarded file edited again", dirty: true, change: func(row *Row) {
+			row.Status.ChangeFingerprint = 1
+		}},
+	}
+	for _, tt := range tests {
+		for _, confirmedDuringReload := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/during reload %t", tt.name, confirmedDuringReload), func(t *testing.T) {
+				first := testRow("widget", "one", "/work/one")
+				second := testRow("widget", "two", "/work/two")
+				if tt.dirty {
+					second.Status.GitStatus.Modified = 1
+				}
+				entry, status := *second.Entry, *second.Status
+				changed := Row{Entry: &entry, Status: &status}
+				tt.change(&changed)
+				backend := &fakeBackend{rows: []Row{first, changed}}
+				model := currentModelWithRows(t, backend, first, second)
+
+				model, removeFirst := confirmDeleteRow(t, model, 0)
+				if !confirmedDuringReload {
+					model, _ = confirmDeleteRow(t, model, 1)
+				}
+				model, reload := updateModel(t, model, removeFirst())
+				if confirmedDuringReload {
+					model, _ = confirmDeleteRow(t, model, 0)
+				}
+				require.Nil(t, model.removalActive)
+				model, cmd := updateModel(t, model, reload())
+				if tt.deleted {
+					require.NotNil(t, model.removalActive)
+					assert.Equal(t, "/work/two", rowPath(model.removalActive.row))
+					assert.NotNil(t, cmd)
+				} else {
+					assert.Nil(t, model.removalActive)
+					assert.Contains(t, viewContent(model), "two was not deleted")
+				}
+				assert.Empty(t, model.removalQueue)
+			})
+		}
+	}
 }
 
 func TestRemovalCompletionRefreshesOnlyAffectedProject(t *testing.T) {
@@ -1039,7 +1102,7 @@ func TestModelPolishesSingleRowDashboard(t *testing.T) {
 func TestModelRendersPrimaryAndDetachedDisplayLabels(t *testing.T) {
 	primary := testRow("kwt", "main", "/w/kwt/main")
 	primary.Entry.IsMain = true
-	detached := testRow("kwt", "HEAD", "/w/kwt/detached")
+	detached := testRow("kwt", "HEAD", "/w/kwt/fix-parser")
 	detached.Entry.CommitHash = "be094b1bdf4471ea60db4656f06d8fb2551ffd3d"
 
 	model := NewModel(&fakeBackend{}, "/worktrees").WithInitialAnchor(primary.Entry.Path)
@@ -1047,7 +1110,7 @@ func TestModelRendersPrimaryAndDetachedDisplayLabels(t *testing.T) {
 
 	content := stripANSI(viewContent(model))
 	assert.Contains(t, content, "main [primary]")
-	assert.Contains(t, content, "detached@be094b1b")
+	assert.Contains(t, content, "detached fix-parser@be094b1b")
 	assert.Contains(t, content, "selected kwt:main [primary]")
 }
 
@@ -2061,12 +2124,12 @@ func TestModelDeleteLiveWorktreeConfirmsAndCallsRemove(t *testing.T) {
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	row.SessionLive = true
 	row.SessionName = "kwt-workspace-kwt-feature"
-	backend := &fakeBackend{}
+	backend := &fakeBackend{deletion: SessionDeletion{Closes: true, WorkingAgents: []string{"claude"}}}
 	model := NewModel(backend, "/worktrees")
 	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
 
 	model, _ = updateModel(t, model, press("d"))
-	assert.Contains(t, viewContent(model), "delete kwt:feature and stop any matching workspace sessions? [y/N]")
+	assert.Contains(t, viewContent(model), "delete kwt:feature and close its running session, where claude is at work? [y/N]")
 
 	_, cmd := updateModel(t, model, press("y"))
 	require.NotNil(t, cmd)
@@ -2076,7 +2139,7 @@ func TestModelDeleteLiveWorktreeConfirmsAndCallsRemove(t *testing.T) {
 	assert.Equal(t, []bool{false}, backend.removeForces)
 }
 
-func TestModelDeleteOfflineWorktreeDisclosesMatchingSessionCleanup(t *testing.T) {
+func TestModelDeleteOfflineWorktreeDoesNotMentionASession(t *testing.T) {
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	row.SessionLive = false
 	model := NewModel(&fakeBackend{}, "/worktrees")
@@ -2084,7 +2147,7 @@ func TestModelDeleteOfflineWorktreeDisclosesMatchingSessionCleanup(t *testing.T)
 
 	model, _ = updateModel(t, model, press("d"))
 
-	assert.Contains(t, viewContent(model), "delete kwt:feature and stop any matching workspace sessions? [y/N]")
+	assert.Contains(t, viewContent(model), "delete kwt:feature? [y/N]")
 }
 
 func TestModelRefreshesAfterPartialRemovalWarning(t *testing.T) {
@@ -2143,7 +2206,7 @@ func TestModelDeleteDirtyWorktreeConfirmsDiscardAndForcesRemove(t *testing.T) {
 
 	model, _ = updateModel(t, model, press("d"))
 	content := stripANSI(viewContent(model))
-	assert.Contains(t, content, "discard changes, delete kwt:feature, and stop any matching workspace sessions? [y/N]")
+	assert.Contains(t, content, "discard changes and delete kwt:feature? [y/N]")
 	assert.NotContains(t, content, "kwt remove --force")
 
 	_, cmd := updateModel(t, model, press("y"))
@@ -2154,18 +2217,18 @@ func TestModelDeleteDirtyWorktreeConfirmsDiscardAndForcesRemove(t *testing.T) {
 	assert.Equal(t, []bool{true}, backend.removeForces)
 }
 
-func TestModelDeleteDirtyLiveWorktreeDisclosesMatchingSessionCleanup(t *testing.T) {
+func TestModelDeleteDirtyLiveWorktreeNamesTheSessionItCloses(t *testing.T) {
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	row.SessionLive = true
 	row.SessionName = "kwt-workspace-kwt-feature"
 	row.Status.Status = models.WorktreeStatusModified
 	row.Status.GitStatus.Untracked = 1
-	model := NewModel(&fakeBackend{}, "/worktrees")
+	model := NewModel(&fakeBackend{deletion: SessionDeletion{Closes: true}}, "/worktrees")
 	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
 
 	model, _ = updateModel(t, model, press("d"))
 
-	assert.Contains(t, stripANSI(viewContent(model)), "discard changes, delete kwt:feature, and stop any matching workspace sessions? [y/N]")
+	assert.Contains(t, stripANSI(viewContent(model)), "discard changes, delete kwt:feature, and close its running session? [y/N]")
 }
 
 func TestModelKillWorkspaceConfirm(t *testing.T) {
@@ -2298,6 +2361,35 @@ func TestModelShellAndAttachHandoffsQuitFirst(t *testing.T) {
 	assert.Equal(t, HandoffAttach, model.Handoff().Kind)
 	assert.Equal(t, "/w/kwt/feature", rowPath(model.Handoff().Row))
 	assert.Equal(t, "focus", model.Handoff().LayoutName)
+}
+
+func TestLeavingDuringADeletionAsksFirst(t *testing.T) {
+	oldValidate := validateShellDirectory
+	validateShellDirectory = func(string) error { return nil }
+	t.Cleanup(func() { validateShellDirectory = oldValidate })
+	first, second := testRow("kwt", "one", "/work/one"), testRow("kwt", "two", "/work/two")
+	model := currentModelWithRows(t, &fakeBackend{}, first, second)
+	model, _ = confirmDeleteRow(t, model, 0)
+	model.cursor = 1
+
+	asked, cmd := updateModel(t, model, press("c"))
+	require.Nil(t, cmd)
+	require.Equal(t, HandoffNone, asked.Handoff().Kind)
+
+	stayed, cmd := updateModel(t, asked, press("n"))
+	assert.Nil(t, cmd)
+	assert.Equal(t, HandoffNone, stayed.Handoff().Kind)
+	assert.NotNil(t, stayed.removalActive)
+
+	left, cmd := updateModel(t, asked, press("y"))
+	require.NotNil(t, cmd)
+	assert.Equal(t, tea.QuitMsg{}, cmd())
+	assert.Equal(t, HandoffShell, left.Handoff().Kind)
+
+	left, cmd = updateModel(t, asked, tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl}))
+	require.NotNil(t, cmd)
+	assert.Equal(t, tea.QuitMsg{}, cmd())
+	assert.Equal(t, HandoffNone, left.Handoff().Kind)
 }
 
 func TestModelSyncKeyDoesNotOpenShellForLocalRow(t *testing.T) {

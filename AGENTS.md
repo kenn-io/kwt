@@ -40,7 +40,7 @@ This format is required. Releases and release notes are generated from these mes
 
 Functions that run Git, tmux, SSH, HTTP, or another process take the caller's
 `context.Context` as their first parameter. Commands pass
-`commandContext(cmd)`. A `git.Git` from `git.New` carries no context, so a
+`cli.Context(cmd)`. A `git.Git` from `git.New` carries no context, so a
 function that has one uses `git.NewWithContext(ctx, path)`.
 
 Detach only work that must finish after cancellation: daemon drain and
@@ -56,6 +56,18 @@ cleanup uses `context.WithoutCancel(t.Context())`.
 `lostcancel`. `.golangci.yml` is generated: edit `.golangci.overlay.yml` and run
 `make lint-config`.
 
+## Command packages
+
+`internal/cmd` holds the root command and the tests of the whole program. Put a
+command in the package of its domain under `internal/cmd/`, and return it from
+that package's `Commands`. Domain packages do not import each other; code that
+two of them need goes in `cli`, `safeguard`, `daemonctl`, `hub`, or the package
+that owns the concept.
+
+Tests that build `./cmd/kwt` or call `Execute` stay in `internal/cmd`. The test
+cache does not see what a nested `go build` reads, so elsewhere they can pass
+from the cache after the program changed.
+
 ## Worktree lifecycle
 
 CLI, TUI, and fleet creation use `internal/worktree.Manager.Create`, which
@@ -69,11 +81,19 @@ Git hooks may re-enter inventory. Plain checkout uses the shared creation
 reservation, releasing the mutation lock while hooks run. Existing and remote
 branches use Kit's isolated checkout through a held shared scope.
 
-PR imports hold project claim, registry path lease, provenance lock, then
-repository mutation lock, in that order. Listing uses a short scope before
-import. Creation, identity finalization, and immediate rollback share the
-import scope; a failed provenance save reacquires the repository lock for
-conservative cleanup and must respect an active plain-creation reservation.
+PR imports hold project claim, registry path lease, then repository mutation
+lock, in that order. The provenance lock is machine-wide: take it only to
+reserve the import before fetching and to record it afterwards, never while
+fetching or waiting for the repository lock. The reservation carries the
+workspace's path and generation, so readers treat the checkout as protected as
+soon as it exists. A failed import withdraws it and restores the record it
+replaced only when no checkout is left on disk; otherwise it stays and protects
+the leftover. A reservation has no source repository or branch until the import
+is recorded, so every kwt version refuses to reuse it; attach refuses it too.
+Listing uses a short scope before import. Creation, identity
+finalization, and immediate rollback share the import scope; a failed
+provenance save reacquires the repository lock for conservative cleanup and
+must respect an active plain-creation reservation.
 
 Inventory, generation guards, removal, and maintenance use the public
 `worktree` package. `internal/git.WorktreeRepository` supplies application
@@ -84,13 +104,16 @@ that neither acquires the mutation lock nor initializes generation files. A
 bare repository's primary path is its bare root, or `main` beside `.bare`; it is
 never empty. A Git directory named `.git` reports its parent even when bare,
 matching `git worktree list` and kwt's project registration; this is intended
-(`internal/git/git_test.go::TestBareRepositoryInventory`). Default-base selection stays within the Git 2.20 baseline, so do
-not route it through `worktree list --expire`.
+(`internal/git/git_test.go::TestBareRepositoryInventory`). Default-base selection
+and branch listing stay within the Git 2.20 baseline, so do not route them through
+`Inspect` or `worktree list --expire`.
 
 Removal claims receive cleanup effects before committing registry changes.
 A removed registration permits registry cleanup even if checkout files remain;
 return the cleanup error afterward. Direct removal without a session guard
-leaves native dirty/submodule refusal to Git after the process check. Session
+leaves native dirty/submodule refusal to Git after the process check, unless
+the request sets `ProcessCheckLast`: the dashboard closes a session only after a
+refusal proves that nothing else is in the way. Session
 removal preflights before stopping a runtime and revalidates before cleanup.
 
 Warm claims retain Kit acquisition evidence for the consumed checkout and any
@@ -139,6 +162,18 @@ For a recorded path replaced by another repository, use the held scope's
 `InspectRegistration` and `PruneRegistration`: stale cleanup removes only that
 administrative entry, preserving replacement files and unrelated registrations.
 Symlink paths never authorize registration cleanup.
+
+`List` omits a linked registration whose path another repository verifiably
+owns, so no command can reach that checkout through this repository. `Inspect`
+reports it in `Entry.StaleGitDir`, and doctor prunes it unless
+`Entry.StaleInside` names a containing worktree: removal refuses to delete a
+nested checkout only while its registration exists. Doctor also keeps a record
+that may hold the only copy of staged changes or a detached commit, and every
+record in a reftable repository, where `HEAD.lock` does not stop Git. A `.git`
+file or symbolic link that names another repository does not prove ownership: the
+other repository must name the checkout in return. A mismatch without that proof,
+or one at the primary checkout, still fails the listing. Remove a replaced record
+with `PruneReplaced`, which probes other checkouts before it takes the lock.
 
 Use `ObserveRegistration` for advisory repository selection before acquiring a
 scope. It reads an optional marker without creating one or taking another lock;

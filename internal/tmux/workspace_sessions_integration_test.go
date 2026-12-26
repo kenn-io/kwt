@@ -3,6 +3,8 @@ package tmux
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -190,6 +192,43 @@ func TestWorkspaceSessionsKillSucceedsWhenCapturedSessionAlreadyExited(t *testin
 	err := fixture.sessions.Kill(endpoint)
 
 	require.NoError(t, err)
+}
+
+func TestCommandsThatReachAnExitingServer(t *testing.T) {
+	fixture := newRealWorkspaceSessionsFixture(t)
+	command := fixture.servers.kwtServer()
+	socket := filepath.Join(fixture.tempDir, fmt.Sprintf("tmux-%d", os.Getuid()), KWTServerSocketName)
+	require.NoError(t, os.Mkdir(filepath.Dir(socket), 0o700))
+	// Stand in for a server whose last session just ended: its socket goes
+	// away and the waiting client's connection closes without an answer.
+	exitOnNextCommand := func() {
+		var config net.ListenConfig
+		listener, err := config.Listen(fixture.ctx, "unix", socket)
+		require.NoError(t, err)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			conn, err := listener.Accept()
+			_ = listener.Close()
+			if err == nil {
+				_ = conn.Close()
+			}
+		}()
+		t.Cleanup(func() {
+			_ = listener.Close()
+			<-done
+		})
+	}
+
+	exitOnNextCommand()
+	exists, err := command.HasSessionContext(fixture.ctx, fixture.session)
+	require.NoError(t, err)
+	assert.False(t, exists)
+
+	exitOnNextCommand()
+	_, err = runSessionCreate(fixture.ctx, command, []string{"new-session", "-d", "-s", fixture.session})
+	require.NoError(t, err)
+	assert.True(t, command.HasSession(fixture.session))
 }
 
 func TestWorkspaceSessionsKillMatchingLeavesReplacementGeneration(t *testing.T) {

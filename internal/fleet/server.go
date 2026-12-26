@@ -75,6 +75,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handlePing(w, r)
 		return
 	}
+	if path == provePath {
+		s.handleProve(w, r)
+		return
+	}
 	if strings.HasPrefix(path, "/api/v1/fleet/") {
 		if !s.authorized(r) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -235,6 +239,10 @@ func (s *server) handleDeleteHost(w http.ResponseWriter, r *http.Request, hostID
 		return
 	}
 	if err := s.store.Delete(r.Context(), hostID); err != nil {
+		if errors.Is(err, ErrHostNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
 		http.Error(w, "delete fleet host", http.StatusInternalServerError)
 		return
 	}

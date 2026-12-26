@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/ui"
 )
@@ -40,11 +42,14 @@ Configuration keys follow a dot notation format (e.g., worktree.basedir).`,
   # Set naming template
   kwt config set naming.template "{{.Repository}}-{{.Branch}}"
 
-  # Enable/disable colored output
-  kwt config set ui.color true`,
-	Args:              cobra.ExactArgs(2),
+  # Hide icons
+  kwt config set ui.icons false`,
+	Args: cobra.ExactArgs(2),
+	// The command reads the file it edits itself, so it can repair one that
+	// other commands refuse to load.
+	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 	RunE:              runConfigSet,
-	ValidArgsFunction: getConfigKeyCompletions,
+	ValidArgsFunction: configKeyCompletions,
 }
 
 // configGetCmd represents the config get command.
@@ -59,7 +64,7 @@ var configGetCmd = &cobra.Command{
   kwt config get naming.template`,
 	Args:              cobra.ExactArgs(1),
 	RunE:              runConfigGet,
-	ValidArgsFunction: getConfigKeyCompletions,
+	ValidArgsFunction: configKeyCompletions,
 }
 
 var configSetLocal bool
@@ -75,15 +80,15 @@ var configTrustCmd = &cobra.Command{
 current contents.
 
 kwt ignores a .kwt.toml until you trust it, and again after the file changes.
-The path is the directory or the .kwt.toml file. It defaults to the current
-directory.`,
+The path is the directory or the .kwt.toml file. It defaults to the root of the
+current checkout, or to the current directory outside a checkout.`,
 	Example: `  # Review and trust the current repository's .kwt.toml
   kwt config trust
 
   # Trust a workspace's .kwt.toml without the review prompt
   kwt config trust ~/notes --yes`,
 	Args:              cobra.MaximumNArgs(1),
-	PersistentPreRunE: globalOnlyPreRun,
+	PersistentPreRunE: cli.GlobalOnlyPreRun,
 	RunE:              runConfigTrust,
 }
 
@@ -119,29 +124,24 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("projects is managed by kwt projects add and kwt projects remove")
 	}
 
+	if normalizedKey == "workspaces" || strings.HasPrefix(normalizedKey, "workspaces.") {
+		return fmt.Errorf("workspaces is managed by kwt workspace add and kwt workspace remove")
+	}
+
 	if normalizedKey == "pull_request" || strings.HasPrefix(normalizedKey, "pull_request.") {
 		return fmt.Errorf("to set %s, edit [pull_request] in the global config.toml", key)
 	}
 
-	// Convert string values to appropriate types
-	var typedValue any = value
-	switch value {
-	case "true":
-		typedValue = true
-	case "false":
-		typedValue = false
-	default:
-		// Try to convert to integer
-		if intVal, err := strconv.Atoi(value); err == nil {
-			typedValue = intVal
-		}
+	if section, _, _ := strings.Cut(normalizedKey, "."); configSetLocal &&
+		slices.Contains([]string{"daemon", "fleet", "ssh", "workspace"}, section) {
+		return fmt.Errorf("kwt reads %s only from the global config; run the command without --local", key)
 	}
 
 	var err error
 	if configSetLocal {
-		err = config.SetLocal(key, typedValue)
+		err = config.SetLocal(key, value)
 	} else {
-		err = config.SetGlobal(key, typedValue)
+		err = config.SetGlobal(key, value)
 	}
 
 	if err != nil {
@@ -152,12 +152,22 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	if configSetLocal {
 		target = "local (.kwt.toml)"
 	}
-	fmt.Printf("Set %s = %v (%s)\n", key, typedValue, target)
+	fmt.Printf("Set %s = %s (%s)\n", key, value, target)
+	if configSetLocal &&
+		config.TargetConfigTrust(config.DefaultTrustStorePath(), config.LocalConfigDir(".")) == config.ConfigUntrusted {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Run 'kwt config trust' for this to take effect.")
+	}
 
 	if key == "cd.launch_shell" {
 		w := cmd.ErrOrStderr()
+		if launchShell, _ := strconv.ParseBool(value); launchShell {
+			// Reloading the script does not remove a wrapper already loaded.
+			_, _ = fmt.Fprintln(w, "\nTo apply this change, restart your shell:")
+			_, _ = fmt.Fprintln(w, "  exec $SHELL")
+			return nil
+		}
 		_, _ = fmt.Fprintln(w, "\nTo apply this change, reload your shell integration:")
-		_, _ = fmt.Fprintln(w, "  source <(kwt completion bash)   # bash")
+		_, _ = fmt.Fprintln(w, "  eval \"$(kwt completion bash)\"   # bash")
 		_, _ = fmt.Fprintln(w, "  source <(kwt completion zsh)    # zsh")
 		_, _ = fmt.Fprintln(w, "  kwt completion fish | source    # fish")
 		_, _ = fmt.Fprintln(w, "Or: exec $SHELL")
@@ -170,6 +180,9 @@ func runConfigGet(cmd *cobra.Command, args []string) error {
 	key := args[0]
 	value := config.GetValue(key)
 
+	if value == nil && config.KnownSetting(key) {
+		return fmt.Errorf("%s is not set", key)
+	}
 	if value == nil {
 		return fmt.Errorf("configuration key '%s' not found - use 'kwt config list' to see available keys", key)
 	}
@@ -179,7 +192,7 @@ func runConfigGet(cmd *cobra.Command, args []string) error {
 }
 
 func runConfigTrust(cmd *cobra.Command, args []string) error {
-	path := "."
+	path := config.LocalConfigDir(".")
 	if len(args) == 1 {
 		path = args[0]
 	}
@@ -200,4 +213,38 @@ func runConfigTrust(cmd *cobra.Command, args []string) error {
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "trusted the current .kwt.toml in %s\n", path)
 	return nil
+}
+
+// configKeyCompletions returns config key names for shell completion
+func configKeyCompletions(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+
+	keys := []struct {
+		name string
+		desc string
+	}{
+		{"worktree.basedir", "Base directory for worktrees"},
+		{"worktree.auto_mkdir", "Automatically create directories"},
+		{"finder.preview", "Enable preview window"},
+		{"naming.template", "Directory name template"},
+		{"ui.icons", "Enable icon display"},
+		{"ui.tilde_home", "Display home directory as ~"},
+		{"cd.launch_shell", "Launch new shell on cd (default: true)"},
+		{"agents.codex", "Codex agent command used by layouts"},
+		{"agents.claude", "Claude agent command used by layouts"},
+		{"agents.roborev", "Roborev command used by layouts"},
+		{"layouts.default", "Default workspace layout preset; unset or 'none' means a blank session"},
+		{"layouts.auto_launch_on_add", "Launch a tmux workspace on 'kwt add' (default: true)"},
+	}
+
+	var completions []string
+	for _, key := range keys {
+		if strings.HasPrefix(key.name, toComplete) {
+			completions = append(completions, fmt.Sprintf("%s\t%s", key.name, key.desc))
+		}
+	}
+
+	return completions, cobra.ShellCompDirectiveNoFileComp
 }
