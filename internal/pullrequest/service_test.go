@@ -134,9 +134,11 @@ type fakeWorkspaceBackend struct {
 	createErr          error
 	createErrWorkspace Workspace
 	rollbackErr        error
-	importCalls        int
-	importedPR         PullRequest
-	duringImport       func()
+	// remaining answers RemainingImport. Nil means that everything is left.
+	remaining    func(Workspace) (Workspace, error)
+	importCalls  int
+	importedPR   PullRequest
+	duringImport func()
 }
 
 type guardedWorkspaceBackend struct {
@@ -229,7 +231,13 @@ func (f *fakeWorkspaceBackend) Rollback(ctx context.Context, workspace Workspace
 	return nil
 }
 
-func (f *fakeWorkspaceBackend) RemainingImport(_ context.Context, workspace Workspace) (Workspace, error) {
+func (f *fakeWorkspaceBackend) RemainingImport(ctx context.Context, workspace Workspace) (Workspace, error) {
+	if err := ctx.Err(); err != nil {
+		return workspace, err
+	}
+	if f.remaining != nil {
+		return f.remaining(workspace)
+	}
 	return workspace, nil
 }
 
@@ -1598,6 +1606,40 @@ func TestImportReportsRollbackFailureAndPreservesWorkspace(t *testing.T) {
 	require.Len(t, backend.workspaces, 1)
 	assert.Contains(t, err.Error(), backend.workspaces[0].Path)
 	assert.Contains(t, err.Error(), "branch \""+backend.workspaces[0].Branch+"\"")
+}
+
+// An interrupt can end the import and its rollback, so the leftovers decide
+// whether the record that protects their names stays.
+func TestInterruptedImportKeepsItsRecordOnlyForLeftovers(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		remaining func(Workspace) (Workspace, error)
+		records   int
+		message   string
+	}{
+		{"nothing left", func(Workspace) (Workspace, error) { return Workspace{}, nil }, 0, "rolled it back"},
+		{"branch left", func(w Workspace) (Workspace, error) { return Workspace{Branch: w.Branch}, nil }, 1, "it left branch"},
+		{"cannot check", func(w Workspace) (Workspace, error) {
+			w.leftoverUnchecked = true
+			return w, errors.New("drive does not answer")
+		}, 1, "could not check whether"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, interrupt := context.WithCancel(t.Context())
+			defer interrupt()
+			backend := newFakeBackend()
+			backend.duringImport = interrupt
+			backend.rollbackErr = errors.New("remove failed")
+			backend.remaining = tc.remaining
+			store := newMemoryStore()
+			service := newTestService(&fakeProvider{prs: []PullRequest{testPR(61, false)}}, backend, store)
+
+			_, err := service.Import(ctx, testProject(), "61")
+
+			require.ErrorContains(t, err, tc.message)
+			assert.Len(t, store.records, tc.records)
+		})
+	}
 }
 
 func assertErrorCode(t *testing.T, err error, want ErrorCode) {
