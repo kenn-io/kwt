@@ -3201,7 +3201,7 @@ func TestTUIBackendMaterializeWorktreeDeletesAutoCreatedBranchOnStaleHead(t *tes
 
 	require.Error(t, err)
 	assert.Empty(t, path)
-	assert.False(t, tuiTestBranchExists(t, repoPath, "feature/studio-only"),
+	assert.False(t, cmdtest.BranchExists(t, repoPath, "feature/studio-only"),
 		"auto-created branch must be removed when verification fails")
 	assert.NoFileExists(t, rollbackHookMarker,
 		"fleet branch rollback must not run repository hooks")
@@ -3302,7 +3302,7 @@ func TestTUIBackendMaterializeWorktreeDeletesAutoCreatedBranchOnCheckoutFailure(
 
 	require.Error(t, err)
 	assert.Empty(t, path)
-	assert.False(t, tuiTestBranchExists(t, repoPath, "feature/broken-remote"),
+	assert.False(t, cmdtest.BranchExists(t, repoPath, "feature/broken-remote"),
 		"auto-created branch must be removed when checkout fails")
 	assert.NoFileExists(t, rollbackHookMarker,
 		"fleet branch rollback must not run repository hooks")
@@ -3320,7 +3320,7 @@ func TestTUIBackendMaterializeWorktreeReportsBranchRollbackFailure(t *testing.T)
 	err = rollbackMaterialization(t.Context(), created, errors.New("materialization failed"))
 	require.ErrorContains(t, err, "materialization failed")
 	require.ErrorContains(t, err, "failed to remove rejected worktree or its auto-created branch")
-	require.True(t, tuiTestBranchExists(t, root, "topic"))
+	require.True(t, cmdtest.BranchExists(t, root, "topic"))
 }
 
 func TestTUIBackendMaterializeWorktreePreservesCheckoutWhenHeadCannotBeRead(t *testing.T) {
@@ -3359,13 +3359,6 @@ func TestFleetMaterializationPreservesReplacementOnHeadMismatch(t *testing.T) {
 	require.ErrorContains(t, err, "stale materialized head")
 	require.DirExists(t, created.Path)
 	require.Equal(t, "replacement", strings.TrimSpace(cmdtest.GitOutput(t, created.Path, "rev-parse", "--abbrev-ref", "HEAD")))
-}
-
-func tuiTestBranchExists(t *testing.T, repoPath string, branch string) bool {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
-	cmd.Dir = repoPath
-	return cmd.Run() == nil
 }
 
 func stubTUITargetConfig(backend *tuiBackend, cfg *models.Config) {
