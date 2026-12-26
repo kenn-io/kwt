@@ -71,10 +71,19 @@ func layoutChooser(f *finder.Finder) func([]models.Layout) (models.Layout, error
 // sessionPickerError lists full session names because sessions can share a
 // context/identifier label.
 func sessionPickerError(err error, sessions []*tmux.Session) error {
+	count := make(map[string]int)
+	for _, session := range sessions {
+		count[session.SessionName]++
+	}
 	var help strings.Builder
 	help.WriteString("Pass the name of one of these sessions, without -i:")
+	shared := false
 	for _, session := range sessions {
 		fmt.Fprintf(&help, "\n  %s (%s)", session.SessionName, formatTmuxSessionLabel(session))
+		shared = shared || count[session.SessionName] > 1
+	}
+	if shared {
+		help.WriteString("\nA name listed twice is on both tmux servers and always needs the picker, so run the command in a terminal.")
 	}
 	return pickerError("session", err, help.String())
 }
