@@ -64,7 +64,10 @@ workspace and run any trusted layout or pane commands.
 
 `kwt` bearer tokens, token-file locations, and credential-bearing remote URLs
 must not be exposed to repository-controlled processes, printed, persisted in
-shared state, or published to fleet. Fleet configuration is global-only, and
+shared state, or published to fleet. There is one exception: `kwt config`
+commands that the owner runs can show the token file's location, since the path
+is not the secret. They never show the token that this file or the
+`fleet.token_env` variable holds. Fleet configuration is global-only, and
 non-loopback fleet transport requires HTTPS.
 
 Only the global config can trust PR merge drivers. Git can run an allowed
@@ -226,6 +229,9 @@ tmux-server sessions are outside this authority and are neither probed as
 project endpoints nor killed.
 
 Public service descriptors never contain an unexpected error's private cause.
+They say only when that cause is a full disk or a used-up disk quota. The client
+that launches a daemon also receives its start-up error, redacted and capped like
+the log diagnostic described below.
 HTTP detail keys are selected by stable code and type-checked before
 serialization; arbitrary cause metadata is not forwarded. The owner-private
 daemon log records the route, stable code, and a diagnostic capped at 1024

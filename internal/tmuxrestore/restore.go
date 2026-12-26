@@ -12,6 +12,7 @@ import (
 	"time"
 
 	kwttmux "go.kenn.io/kwt/internal/tmux"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 // Restore outcomes.
@@ -711,7 +712,13 @@ func (r restorer) typeLaunches(ctx context.Context, entry *Entry) {
 				l.Status, l.Note = LaunchFailed, "unsafe kwt home"
 				continue
 			}
-			line = fmt.Sprintf("env KWT_HOME='%s' '%s' session exec %s %d", home, r.deps.Kwt, entry.ID, i)
+			setHome := fmt.Sprintf("KWT_HOME='%s'", home)
+			if os.Getenv("KWT_HOME") == "" && utils.PathKey(home) == utils.PathKey(utils.KWTHome()) {
+				// The agent inherits this environment. With KWT_HOME set, its
+				// kwt commands would use another registry than the user's.
+				setHome = "-u KWT_HOME"
+			}
+			line = fmt.Sprintf("env %s '%s' session exec %s %d", setHome, r.deps.Kwt, entry.ID, i)
 		}
 		if _, err := r.tm.Run(ctx, "send-keys", "-t", l.PaneID, "-l", line,
 			";", "send-keys", "-t", l.PaneID, "Enter"); err != nil {
