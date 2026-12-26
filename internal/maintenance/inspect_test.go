@@ -30,6 +30,7 @@ func TestInspectorClassifiesLocalFindings(t *testing.T) {
 		targets    map[string]string
 		exists     map[string]bool
 		want       []FindingCode
+		manual     bool // nothing is ready to fix
 	}{
 		{
 			name:     "moved main",
@@ -181,6 +182,18 @@ func TestInspectorClassifiesLocalFindings(t *testing.T) {
 			inspectErr: map[string]error{"/missing/widget": errors.New("permission denied")},
 			want:       []FindingCode{ProjectUnreachable},
 		},
+		{
+			// The repository may still have the worktree, locked or moved.
+			name:       "missing registry path while a repository does not respond",
+			projects:   []models.Project{{Name: "widget", Repository: "github.com/acme/widget", Path: "/repos/widget"}},
+			inspectErr: map[string]error{"/repos/widget": &shared.BacklinkUnreadableError{Path: "/repos/widget"}},
+			registry: []*registry.WorktreeEntry{{
+				Path: "/worktrees/locked", Repository: "github.com/acme/widget", Generation: validGeneration,
+			}},
+			exists: map[string]bool{"/worktrees/locked": false},
+			want:   []FindingCode{ProjectUnreachable, StaleRegistryEntry},
+			manual: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -191,6 +204,9 @@ func TestInspectorClassifiesLocalFindings(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, findingCodes(report))
+			if tt.manual {
+				assert.Zero(t, report.Summary.FixableFindings)
+			}
 		})
 	}
 }
