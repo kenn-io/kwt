@@ -1408,6 +1408,12 @@ for a kwt worktree session, and `state` (`pending`, `creating`, or
   that flag; without one, the Codex config decides. A Claude Code conversation
   resumes with the model of its last reply, as recorded in its transcript. So a `/model` change after launch is kept. The report names any flags it dropped, never
   their values.
+  Newer Codex versions refuse `-a untrusted`. The restored pane checks this when
+  it starts, after the report, and leaves the flag out if Codex refuses it. Codex
+  0.160 and later takes that policy from the conversation. Codex 0.149 to 0.159
+  does not, so your Codex config decides, and the agent can run commands without
+  asking if the config allows it. Check with `/permissions` before you let the
+  agent continue.
   The agent starts as the program configured in `[agents]`, or by name from
   the pane's `PATH`, so an agent update between save and restore does not
   break the resume.
