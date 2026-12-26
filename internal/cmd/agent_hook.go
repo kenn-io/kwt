@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kwt/internal/agentstate"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/tmuxrestore"
 )
 
@@ -494,8 +495,8 @@ func newHookTracker(deadline time.Time) *tmuxrestore.HookTracker {
 		Pane:       strings.TrimSpace(os.Getenv("TMUX_PANE")),
 		Store:      tmuxrestore.OpenStore(home),
 		Processes:  tmuxrestore.SystemProcesses(),
-		Protection: tmuxrestore.ProvenanceProtection(prStorePath()),
-		ClaudeDir:  claudeDir(),
+		Protection: tmuxrestore.ProvenanceProtection(pullrequest.DefaultStorePath()),
+		ClaudeDir:  tmuxrestore.DefaultClaudeDir(),
 		Deadline:   deadline,
 	}
 }

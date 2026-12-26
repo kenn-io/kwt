@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 
 	"github.com/spf13/cobra"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/pkg/models"
@@ -17,7 +19,7 @@ var (
 	listVerbose        bool
 	listJSON           bool
 	listGlobal         bool
-	queryListInventory = queryCLIInventory
+	queryListInventory = daemonctl.QueryInventory
 )
 
 // listCmd represents the list command.
@@ -47,15 +49,15 @@ Use --json flag to output in JSON format for scripting.`,
   # Show all worktrees from base directory (from anywhere)
   kwt list -g`,
 	Args: func(cmd *cobra.Command, args []string) error {
-		err := rejectArguments(cmd, args)
+		err := cli.RejectArguments(cmd, args)
 		if err == nil || !listJSON {
 			return err
 		}
-		return writeCommandFailure(cmd, service.Descriptor{
+		return cli.WriteFailure(cmd, service.Descriptor{
 			Code: service.InvalidRequest, Message: err.Error(),
 		}, 2, true, "list")
 	},
-	PersistentPreRunE: globalOnlyPreRun,
+	PersistentPreRunE: cli.GlobalOnlyPreRun,
 	RunE:              runList,
 }
 
@@ -89,7 +91,7 @@ func runList(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return writeListFailure(cmd, err, fmt.Errorf("failed to list worktrees: %w", err))
 	}
-	ctx, err := NewCommandContext()
+	ctx, err := cli.NewCommandContext()
 	if err != nil {
 		return writeListFailure(cmd, err, err)
 	}
@@ -145,7 +147,7 @@ func writeListFailure(cmd *cobra.Command, err, humanError error) error {
 	if !listJSON {
 		return humanError
 	}
-	return writeCommandFailure(
+	return cli.WriteFailure(
 		cmd,
 		service.AsError(err).Descriptor,
 		1,
