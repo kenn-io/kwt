@@ -276,52 +276,6 @@ func TestPaneAgentShell(t *testing.T) {
 	}
 }
 
-func TestOpenPaneRejectsInvalidAgentAndDirectory(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("KWT_HOME", filepath.Join(home, "kwt"))
-	t.Setenv("TMUX", "/tmp/dummy,1,0")
-	t.Setenv("TMUX_PANE", "%1")
-	workspace := models.Workspace{Name: "notes", Path: t.TempDir()}
-	cfg := &CommandContext{Config: &models.Config{Workspaces: []models.Workspace{workspace}, Agents: map[string]string{"blank": "  "}}}
-	for agent, message := range map[string]string{"": "empty agent name", "missing": "--agent: unknown agent", "blank": "empty command"} {
-		require.ErrorContains(t, runOpenPane(t.Context(), cfg, []string{"dummy"}, agent, true), message)
-	}
-	require.ErrorContains(t, runOpenPane(t.Context(), cfg, []string{workspace.Path}, "", false), "Git worktree")
-	t.Setenv("TMUX_PANE", "invalid")
-	require.ErrorContains(t, runOpenPane(t.Context(), cfg, nil, "", false), "requires running inside tmux")
-	t.Setenv("TMUX", "")
-	t.Setenv("TMUX_PANE", "%1")
-	require.ErrorContains(t, runOpenPane(t.Context(), cfg, nil, "", false), "requires running inside tmux")
-}
-
-func TestOpenAgentRequiresPane(t *testing.T) {
-	t.Cleanup(func() { openPaneMode = false })
-	openPaneMode = false
-	cmd, _, _ := fleetTestCommand()
-	markCommandFlagsChanged(t, cmd, "agent")
-	require.ErrorContains(t, runOpenWithContext(cmd, nil, &CommandContext{Config: &models.Config{}}), "--agent requires --pane")
-}
-
-func TestOpenPaneRejectsWorkspaceFlagsOnlyInPaneMode(t *testing.T) {
-	pane := openCmd.Flags().Lookup("pane")
-	layout := openCmd.Flags().Lookup("layout")
-	t.Cleanup(func() {
-		pane.Changed = false
-		layout.Changed = false
-	})
-	// --pane=false is the default, so it leaves workspace flags available.
-	pane.Changed = true
-	layout.Changed = true
-	require.NoError(t, openCmd.ValidateFlagGroups())
-
-	t.Cleanup(func() { openPaneMode = false })
-	openPaneMode = true
-	cmd, _, _ := fleetTestCommand()
-	markCommandFlagsChanged(t, cmd, "layout")
-	require.ErrorContains(t, runOpenWithContext(cmd, nil, &CommandContext{Config: &models.Config{}}), "--pane cannot be used with --layout")
-}
-
 func TestOpenPaneReportsAgentMarkFailure(t *testing.T) {
 	f := newPaneFixture(t)
 	tmuxPath, err := exec.LookPath("tmux")

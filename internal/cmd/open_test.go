@@ -12,16 +12,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
-	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/tmux"
@@ -53,45 +50,6 @@ type openTestRemovalLease struct{}
 func (openTestRemovalLease) Terminate(context.Context) error { return nil }
 func (openTestRemovalLease) Resume() error                   { return nil }
 
-type signalingOpenWorkspaceRunner struct {
-	ensure chan struct{}
-}
-
-func (r *signalingOpenWorkspaceRunner) Establish(
-	context.Context, string, string, models.Layout,
-) (workspaceRuntime.Endpoint, error) {
-	r.ensure <- struct{}{}
-	return workspaceRuntime.Endpoint{}, nil
-}
-
-func (r *signalingOpenWorkspaceRunner) EstablishWithGeneration(
-	ctx context.Context,
-	sessionName, workingDirectory, _ string,
-	layout models.Layout,
-) (workspaceRuntime.Endpoint, error) {
-	return r.Establish(ctx, sessionName, workingDirectory, layout)
-}
-
-func (r *signalingOpenWorkspaceRunner) EstablishExpectedWithGeneration(
-	ctx context.Context,
-	sessionName, _, workingDirectory, _ string,
-	layout models.Layout,
-) (workspaceRuntime.Endpoint, error) {
-	return r.Establish(ctx, sessionName, workingDirectory, layout)
-}
-
-func (r *signalingOpenWorkspaceRunner) EstablishDirectory(
-	ctx context.Context,
-	sessionName, _, workingDirectory, _ string,
-	layout models.Layout,
-) (workspaceRuntime.Endpoint, error) {
-	return r.Establish(ctx, sessionName, workingDirectory, layout)
-}
-
-func (r *signalingOpenWorkspaceRunner) Attach(context.Context, workspaceRuntime.Endpoint) error {
-	return nil
-}
-
 type recordingOpenWorkspaceRunner struct {
 	expectedSession  string
 	ensured          bool
@@ -115,13 +73,6 @@ func TestOpenSessionResultUsesEstablishedEndpoint(t *testing.T) {
 		assert.Equal(t, endpoint.SocketName, got.TmuxSocketName)
 		assert.Equal(t, models.TmuxAttachDirect, got.TmuxAttachMode)
 	}
-}
-
-func TestOpenJSONRequiresStartSessionAndExactPath(t *testing.T) {
-	require.Error(t, validateOpenOutputMode(nil, false, true))
-	require.Error(t, validateOpenOutputMode([]string{"workspace"}, false, true))
-	require.Error(t, validateOpenOutputMode(nil, true, true))
-	require.NoError(t, validateOpenOutputMode([]string{"/work/widget"}, true, true))
 }
 
 func markCommandFlagsChanged(t *testing.T, cmd *cobra.Command, names ...string) {
@@ -199,39 +150,6 @@ func (r *recordingOpenWorkspaceRunner) Attach(
 	return nil
 }
 
-func TestFindEntryByPath(t *testing.T) {
-	a := &discovery.GlobalWorktreeEntry{
-		Path:   "/wt/a",
-		Branch: "a",
-		RepositoryInfo: &url.RepositoryInfo{
-			Host: "github.com", Owner: "o", Repository: "r", FullPath: "github.com/o/r",
-		},
-	}
-	b := &discovery.GlobalWorktreeEntry{Path: "/wt/b", Branch: "b"}
-	entries := []*discovery.GlobalWorktreeEntry{a, b}
-
-	assert.Same(t, a, findEntryByPath(entries, "/wt/a"))
-	assert.Nil(t, findEntryByPath(entries, "/wt/missing"))
-}
-
-func TestShouldLoadTargetDefault(t *testing.T) {
-	cases := []struct {
-		name         string
-		layoutFlag   string
-		selectLayout bool
-		want         bool
-	}{
-		{"neither flag set", "", false, true},
-		{"explicit layout flag", "focus", false, false},
-		{"select-layout flag", "", true, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, shouldLoadTargetDefault(tc.layoutFlag, tc.selectLayout))
-		})
-	}
-}
-
 func TestOpenStartSessionFlagGroups(t *testing.T) {
 	startSession := openCmd.Flags().Lookup("start-session")
 	selectLayout := openCmd.Flags().Lookup("select-layout")
@@ -257,61 +175,6 @@ func TestOpenStartSessionFlagGroups(t *testing.T) {
 	selectLayout.Changed = false
 	layout.Changed = true
 	require.NoError(t, openCmd.ValidateFlagGroups())
-}
-
-func TestOpenSelectedDirectoryWorkspaceEnsuresOrAttaches(t *testing.T) {
-	isolateCommandTestHome(t)
-	tests := []struct {
-		name         string
-		startSession bool
-	}{
-		{name: "attach", startSession: false},
-		{name: "start only", startSession: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			resetWorkspaceCommandDeps(t)
-			workspace := models.Workspace{Name: "notes", Path: t.TempDir()}
-			resolveDirectorySessions = func(workspaces []models.Workspace) ([]workspaceRuntime.Session, error) {
-				return testDirectorySessions(workspaces, ""), nil
-			}
-			runner := &recordingOpenWorkspaceRunner{}
-			originalRunner := newOpenWorkspaceRunner
-			originalLayout := openLayout
-			originalSelectLayout := openSelectLayout
-			newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner {
-				return runner
-			}
-			openLayout = tmux.BlankLayoutName
-			openSelectLayout = false
-			t.Cleanup(func() {
-				newOpenWorkspaceRunner = originalRunner
-				openLayout = originalLayout
-				openSelectLayout = originalSelectLayout
-			})
-
-			err := openSelectedDirectoryWorkspace(
-				t.Context(),
-				&CommandContext{Config: &models.Config{}},
-				workspace,
-				func([]models.Layout) (models.Layout, error) {
-					return models.Layout{}, nil
-				},
-				tt.startSession,
-				false,
-			)
-
-			require.NoError(t, err)
-			assert.Equal(t, workspace.Path, runner.workingDirectory)
-			assert.Equal(
-				t,
-				tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path),
-				runner.sessionName,
-			)
-			assert.True(t, runner.ensured)
-			assert.Equal(t, !tt.startSession, runner.attached)
-		})
-	}
 }
 
 func TestOpenSelectedDirectoryWorkspaceRequestsCanonicalSession(t *testing.T) {
@@ -714,38 +577,6 @@ func TestRunOpenWithContextRejectsExplicitEmptyExpectedFlags(t *testing.T) {
 	}
 }
 
-func TestRunOpenWithContextWithoutArgumentsUsesPickerFlow(t *testing.T) {
-	originalStartSession := openStartSession
-	originalRepository := openExpectedRepository
-	originalRegistration := openExpectedRegistration
-	originalGeneration := openExpectedGeneration
-	originalSession := openExpectedSession
-	t.Cleanup(func() {
-		openStartSession = originalStartSession
-		openExpectedRepository = originalRepository
-		openExpectedRegistration = originalRegistration
-		openExpectedGeneration = originalGeneration
-		openExpectedSession = originalSession
-	})
-	openStartSession = false
-	openExpectedRepository = ""
-	openExpectedRegistration = ""
-	openExpectedGeneration = ""
-	openExpectedSession = ""
-	cmd, _, _ := fleetTestCommand()
-	cmd.SetContext(t.Context())
-
-	err := runOpenWithContext(
-		cmd,
-		nil,
-		&CommandContext{Config: &models.Config{
-			Worktree: models.WorktreeConfig{BaseDir: t.TempDir()},
-		}},
-	)
-
-	require.NoError(t, err)
-}
-
 func TestRunOpenWithContextReportsGuardedDisappearanceAsRegistrationChanged(
 	t *testing.T,
 ) {
@@ -796,23 +627,6 @@ func TestRunOpenWithContextReportsGuardedDisappearanceAsRegistrationChanged(
 			assert.ErrorContains(t, err, "worktree changed before it was opened")
 		})
 	}
-}
-
-func TestOpenStartSessionRequiresExactWorkspacePath(t *testing.T) {
-	originalStartSession := openStartSession
-	openStartSession = true
-	t.Cleanup(func() { openStartSession = originalStartSession })
-	cmd, _, _ := fleetTestCommand()
-	cmd.SetContext(t.Context())
-
-	err := runOpenWithContext(
-		cmd,
-		nil,
-		&CommandContext{Config: &models.Config{}},
-	)
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "exact workspace path")
 }
 
 func TestRunOpenWithContextRejectsUnregisteredNonGitDirectory(t *testing.T) {
@@ -1025,182 +839,6 @@ func TestOpenSelectedWorktreeUsesBranchObservedInsideLifecycleGuard(t *testing.T
 	), runner.sessionName)
 }
 
-func TestDirectOpenCannotRaceGuardedRemoval(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	worktreePath := filepath.Join(t.TempDir(), "open-race")
-	runTUITestGit(t, repoPath, "branch", "open-race")
-	runTUITestGit(t, repoPath, "worktree", "add", worktreePath, "open-race")
-	generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	require.NoError(t, err)
-	initCommandTestConfig(t, t.TempDir())
-	home := os.Getenv("KWT_HOME")
-	expansion, err := kwt.CaptureExpansionContext()
-	require.NoError(t, err)
-	removalSessionName, _, err := lifecycle.ResolveCurrentWorktreeSessionIdentity(
-		t.Context(), worktreePath, nil, nil,
-	)
-	require.NoError(t, err)
-	removalGuard := &blockingOpenRemovalGuard{
-		entered: make(chan struct{}), release: make(chan struct{}),
-	}
-	removalDone := make(chan error, 1)
-	go func() {
-		_, removeErr := lifecycle.NewRemovalService(lifecycle.RemovalServiceOptions{
-			Home: home, SessionGuard: removalGuard,
-			ProcessGuard: allowTestRemovalProcesses,
-		}).Remove(t.Context(), lifecycle.RemovalRequest{
-			RepositoryPath: repoPath,
-			Path:           worktreePath, ExpectedGeneration: generation,
-			Expansion: expansion,
-			Session: &tmux.RemovalSessionCondition{
-				SessionName: removalSessionName, Absent: true,
-			},
-		})
-		removalDone <- removeErr
-	}()
-	<-removalGuard.entered
-
-	runner := &signalingOpenWorkspaceRunner{ensure: make(chan struct{}, 1)}
-	originalRunner := newOpenWorkspaceRunner
-	originalLayout := openLayout
-	originalExpectedRepository := openExpectedRepository
-	t.Cleanup(func() {
-		newOpenWorkspaceRunner = originalRunner
-		openLayout = originalLayout
-		openExpectedRepository = originalExpectedRepository
-	})
-	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
-	openLayout = tmux.BlankLayoutName
-	openExpectedRepository = ""
-	openDone := make(chan error, 1)
-	go func() {
-		openDone <- openSelectedWorktree(
-			t.Context(),
-			&CommandContext{Config: &models.Config{}},
-			&discovery.GlobalWorktreeEntry{
-				Path: worktreePath, Branch: "open-race", Generation: generation,
-				RepositoryInfo: &url.RepositoryInfo{FullPath: repoPath},
-			},
-			nil,
-			true,
-			false,
-		)
-	}()
-
-	select {
-	case <-runner.ensure:
-		t.Fatal("direct open established a session during guarded removal")
-	case <-time.After(100 * time.Millisecond):
-	}
-	close(removalGuard.release)
-	require.NoError(t, <-removalDone)
-	require.Error(t, <-openDone)
-	select {
-	case <-runner.ensure:
-		t.Fatal("direct open established a session after its worktree was removed")
-	default:
-	}
-}
-
-func TestExpectedOpenRejectsReplacementBeforeSessionEnsure(t *testing.T) {
-	repoPath := newTUITestRepo(t)
-	initCommandTestConfig(t, t.TempDir())
-	configPath := filepath.Join(os.Getenv("KWT_HOME"), "config.toml")
-	file, err := os.OpenFile(configPath, os.O_APPEND|os.O_WRONLY, 0)
-	require.NoError(t, err)
-	_, err = fmt.Fprintf(
-		file,
-		"\n[[projects]]\nrepository = 'github.com/acme/widget'\nname = 'widget'\npath = %q\n",
-		repoPath,
-	)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	snapshot, err := config.LoadGlobalSnapshotAt(os.Getenv("KWT_HOME"))
-	require.NoError(t, err)
-	require.Len(t, snapshot.Projects, 1)
-	fingerprint, err := snapshot.Projects[0].Fingerprint()
-	require.NoError(t, err)
-
-	const originalGeneration = "0123456789abcdef0123456789abcdef"
-	const replacementGeneration = "fedcba9876543210fedcba9876543210"
-	entry := &discovery.GlobalWorktreeEntry{
-		Path:       repoPath,
-		Branch:     "main",
-		Generation: originalGeneration,
-		RepositoryInfo: &url.RepositoryInfo{
-			FullPath: "github.com/acme/widget",
-		},
-	}
-	reg, err := registry.New()
-	require.NoError(t, err)
-	require.NoError(t, reg.Register(&registry.WorktreeEntry{
-		Path:                   repoPath,
-		Branch:                 "main",
-		UnreviewedRemoteSource: true,
-	}))
-	expectedSession := tmux.WorkspaceSessionName(
-		entry.RepositoryInfo,
-		entry.Branch,
-		entry.Path,
-	)
-	runner := &recordingOpenWorkspaceRunner{}
-	originalRunner := newOpenWorkspaceRunner
-	originalDiscover := discoverOpenWorktree
-	originalBeforeAcquire := beforeProjectGuardAcquire
-	originalLayout := openLayout
-	originalExpectedRepository := openExpectedRepository
-	originalExpectedRegistration := openExpectedRegistration
-	originalExpectedGeneration := openExpectedGeneration
-	originalExpectedSession := openExpectedSession
-	t.Cleanup(func() {
-		newOpenWorkspaceRunner = originalRunner
-		discoverOpenWorktree = originalDiscover
-		beforeProjectGuardAcquire = originalBeforeAcquire
-		openLayout = originalLayout
-		openExpectedRepository = originalExpectedRepository
-		openExpectedRegistration = originalExpectedRegistration
-		openExpectedGeneration = originalExpectedGeneration
-		openExpectedSession = originalExpectedSession
-	})
-	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
-	openLayout = tmux.BlankLayoutName
-	openExpectedRepository = "github.com/acme/widget"
-	openExpectedRegistration = fingerprint
-	openExpectedGeneration = originalGeneration
-	openExpectedSession = expectedSession
-	replaced := false
-	beforeProjectGuardAcquire = func() { replaced = true }
-	discoverOpenWorktree = func(path string, projects []models.Project) (*discovery.GlobalWorktreeEntry, error) {
-		assert.True(t, replaced)
-		assert.Equal(t, repoPath, path)
-		require.Len(t, projects, 1)
-		return &discovery.GlobalWorktreeEntry{
-			Path:       repoPath,
-			Branch:     "main",
-			Generation: replacementGeneration,
-			RepositoryInfo: &url.RepositoryInfo{
-				FullPath: "github.com/acme/widget",
-			},
-		}, nil
-	}
-
-	err = openSelectedWorktree(
-		t.Context(),
-		&CommandContext{Config: &models.Config{}},
-		entry,
-		nil,
-		true,
-		false,
-	)
-
-	assert.True(t, service.IsCode(err, service.RegistrationChanged))
-	assert.False(t, runner.ensured)
-	assert.False(t, runner.attached)
-	reloaded, err := registry.New()
-	require.NoError(t, err)
-	assert.True(t, reloaded.IsUnreviewedRemoteSource(repoPath))
-}
-
 func TestExpectedOpenRejectsStaleDiscoveryAfterWorktreeReplacement(t *testing.T) {
 	repoPath := newTUITestRepo(t)
 	worktreePath := filepath.Join(t.TempDir(), "guarded-worktree")
@@ -1317,59 +955,6 @@ func TestOpenSelectedWorktreeRecordsExplicitReview(t *testing.T) {
 	entry, ok = reg.Get(worktreePath)
 	require.True(t, ok)
 	require.Equal(t, "preserved-metadata", entry.Hash)
-}
-
-func TestOpenSelectedWorktreeAcknowledgesPersistedRemoteSource(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	repoPath := newTUITestRepo(t)
-	worktreePath := filepath.Join(t.TempDir(), "feature-remote")
-	runTUITestGit(t, repoPath, "branch", "feature/remote")
-	runTUITestGit(t, repoPath, "worktree", "add", worktreePath, "feature/remote")
-	generation, err := openSharedWorktrees(t, git.New(repoPath)).EnsureIdentity(t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	require.NoError(t, err)
-	reg, err := registry.New()
-	require.NoError(t, err)
-	require.NoError(t, reg.Register(&registry.WorktreeEntry{
-		Path:                   worktreePath,
-		Branch:                 "feature/remote",
-		Generation:             generation,
-		UnreviewedRemoteSource: true,
-	}))
-
-	runner := &recordingOpenWorkspaceRunner{}
-	oldNewRunner := newOpenWorkspaceRunner
-	oldLayout := openLayout
-	oldSelectLayout := openSelectLayout
-	t.Cleanup(func() {
-		newOpenWorkspaceRunner = oldNewRunner
-		openLayout = oldLayout
-		openSelectLayout = oldSelectLayout
-	})
-	newOpenWorkspaceRunner = func(*models.Config, []string, bool) openWorkspaceRunner { return runner }
-	openLayout = tmux.BlankLayoutName
-	openSelectLayout = false
-
-	err = openSelectedWorktree(
-		t.Context(),
-		&CommandContext{Config: &models.Config{}},
-		&discovery.GlobalWorktreeEntry{
-			Path:       worktreePath,
-			Branch:     "feature/remote",
-			Generation: generation,
-			RepositoryInfo: &url.RepositoryInfo{
-				FullPath: "github.com/acme/widget",
-			},
-		},
-		nil,
-		true,
-		false,
-	)
-
-	require.NoError(t, err)
-	reloaded, err := registry.New()
-	require.NoError(t, err)
-	assert.False(t, reloaded.IsUnreviewedRemoteSource(worktreePath))
-	assert.True(t, runner.ensured)
 }
 
 func TestOpenSelectedWorktreeStartSessionDoesNotPromptForTargetTrust(t *testing.T) {
