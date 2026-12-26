@@ -2948,9 +2948,11 @@ func TestContainsPRWorkspaceRejectsMismatchedGeneration(t *testing.T) {
 		},
 	}
 
-	assert.False(t, containsPRWorkspace([]pullrequest.Workspace{live}, record))
+	_, found := verifiedPRWorkspace([]pullrequest.Workspace{live}, record)
+	assert.False(t, found)
 	record.Workspace.Generation = ""
-	assert.True(t, containsPRWorkspace([]pullrequest.Workspace{live}, record))
+	_, found = verifiedPRWorkspace([]pullrequest.Workspace{live}, record)
+	assert.True(t, found)
 }
 
 func TestInspectPRProjectCloneUsesLiveIdentityWithoutRegistration(
