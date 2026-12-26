@@ -276,17 +276,35 @@ func defaultServeFleetHub(ctx context.Context, cfg *models.Config) error {
 		}
 	}()
 
-	server := fleet.NewServer(fleet.ServerOptions{
+	server := newFleetHubServer(fleet.NewServer(fleet.ServerOptions{
 		Store:   fleet.NewFileStore(storePath),
 		Token:   token,
 		Service: syncServiceName,
 		Version: version,
-	})
-	if err := http.Serve(listener, server); err != nil {
+	}))
+	if err := server.Serve(listener); err != nil {
 		if ctx.Err() != nil && errors.Is(err, net.ErrClosed) {
 			return ctx.Err()
 		}
 		return err
 	}
 	return nil
+}
+
+// A manifest is at most 1 MiB, so a request that takes longer has stalled.
+var (
+	fleetHubHeaderTimeout  = 10 * time.Second
+	fleetHubRequestTimeout = time.Minute
+)
+
+// newFleetHubServer closes stalled connections. The hub runs for weeks, and
+// each one would otherwise hold a file descriptor until the hub stops.
+func newFleetHubServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: fleetHubHeaderTimeout,
+		ReadTimeout:       fleetHubRequestTimeout,
+		WriteTimeout:      fleetHubRequestTimeout,
+		IdleTimeout:       2 * fleetHubRequestTimeout,
+	}
 }

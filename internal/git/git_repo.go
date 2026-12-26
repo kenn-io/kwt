@@ -222,7 +222,7 @@ func (g *Git) GetRecentCommits(path string, limit int) ([]models.CommitInfo, err
 			Hash:    parts[0],
 			Message: parts[1],
 			Author:  parts[2],
-			Date:    date,
+			Date:    utils.JSONTime(date),
 		})
 	}
 

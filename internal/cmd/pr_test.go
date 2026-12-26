@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/tmux"
 	urlutil "go.kenn.io/kwt/internal/url"
+	"go.kenn.io/kwt/internal/utils"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
@@ -2955,6 +2956,48 @@ func TestProtectedWorkspaceOpenUsesPlatformPathIdentity(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "protected pull-request workspace")
+}
+
+func TestProtectedWorkspaceOpenCoversFoldersInsideAnImport(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	repo := newTUITestRepo(t)
+	root := utils.CanonicalPath(t.TempDir())
+	imported := filepath.Join(root, "pr-1")
+	runTUITestGit(t, repo, "worktree", "add", "-b", "pr-1", imported)
+	generation := ensureTestGeneration(t, repo, imported)
+	inside := filepath.Join(imported, "docs", "guide")
+	require.NoError(t, os.MkdirAll(inside, 0o755))
+	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
+		records["record"] = pullrequest.Provenance{Number: 1, Workspace: pullrequest.Workspace{Path: imported, Generation: generation}}
+		return nil
+	}))
+
+	require.ErrorContains(t, rejectProtectedWorkspaceOpen(t.Context(), inside, ""), "kwt pr attach "+imported)
+	require.NoError(t, rejectProtectedWorkspaceOpen(t.Context(), repo, ""), "another checkout stays ordinary")
+
+	moved := filepath.Join(root, "moved")
+	runTUITestGit(t, repo, "worktree", "move", imported, moved)
+	require.ErrorContains(t, rejectProtectedWorkspaceOpen(t.Context(), filepath.Join(moved, "docs"), ""), "kwt pr attach "+moved)
+	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), moved, ""))
+
+	// Both copies hold the contributor's files and the import's generation.
+	folderCopy, repoCopy := filepath.Join(root, "folder-copy"), filepath.Join(root, "repo-copy")
+	require.NoError(t, os.CopyFS(folderCopy, os.DirFS(moved)))
+	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), folderCopy, ""))
+	nested := filepath.Join(repo, "nested")
+	runTUITestGit(t, repo, "worktree", "move", moved, nested)
+	require.NoError(t, os.CopyFS(repoCopy, os.DirFS(repo)))
+	require.Error(t, rejectProtectedWorkspaceOpen(t.Context(), filepath.Join(repoCopy, "nested"), ""))
+	require.NoError(t, rejectProtectedWorkspaceOpen(t.Context(), repoCopy, ""))
+}
+
+func TestProtectedAncestorCheckStopsWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := importedAncestor(ctx, newTUITestRepo(t), []pullrequest.Provenance{{Workspace: pullrequest.Workspace{
+		Path: "/worktrees/elsewhere", Generation: "0123456789abcdef0123456789abcdef",
+	}}})
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestProtectedWorkspaceOpenRecognizesMovedWorkspaceByGeneration(t *testing.T) {
