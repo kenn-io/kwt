@@ -90,16 +90,23 @@ func (r *Report) Finalize() {
 	}
 }
 
-// ExitCode returns the candidate-level status. Global inspection and usage
-// errors are classified by the command before a report exists.
-func (r Report) ExitCode() int {
+// NeedAttention counts the candidates that were kept for a reason the user
+// should look at. A worktree without a merged pull request is not one.
+func (r Report) NeedAttention() int {
+	count := 0
 	for _, outcome := range r.Outcomes {
 		switch outcome.Reason {
 		case Removed, WouldRemove, WouldRequireConfirmation, ConfirmationDeclined, NoAssociatedPR, PRNotMerged, NoRemote:
 			continue
 		default:
-			return 1
+			count++
 		}
 	}
-	return 0
+	return count
+}
+
+// ExitCode returns the candidate-level status. Global inspection and usage
+// errors are classified by the command before a report exists.
+func (r Report) ExitCode() int {
+	return min(r.NeedAttention(), 1)
 }

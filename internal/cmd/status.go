@@ -64,7 +64,7 @@ func init() {
 	statusCmd.Flags().BoolVarP(&statusWatch, "watch", "w", false, "Auto-refresh mode")
 	statusCmd.Flags().IntVarP(&statusInterval, "interval", "i", 5, "Refresh interval in seconds for watch mode")
 	statusCmd.Flags().StringVarP(&statusFilter, "filter", "f", "", "Filter by status ("+statusFilterNames+")")
-	statusCmd.Flags().StringVarP(&statusSort, "sort", "s", "", "Sort by field (branch, modified, activity)")
+	statusCmd.Flags().StringVarP(&statusSort, "sort", "s", "", "Sort by field ("+statusSortNames+")")
 	statusCmd.Flags().BoolVar(&statusJSON, "json", false, "Output as JSON")
 	statusCmd.Flags().BoolVar(&statusCSV, "csv", false, "Output as CSV")
 	statusCmd.Flags().BoolVarP(&statusVerbose, "verbose", "v", false, "Show additional information")
@@ -77,6 +77,9 @@ func init() {
 
 func runStatus(cmd *cobra.Command, args []string) error {
 	if err := validateStatusFilter(statusFilter); err != nil {
+		return err
+	}
+	if err := validateStatusSort(statusSort); err != nil {
 		return err
 	}
 	if statusWatch {
@@ -160,7 +163,10 @@ func createRefreshFunction(ctx context.Context, cfg *models.Config, printer *ui.
 // displayWatchHeader displays the summary header for watch mode
 func displayWatchHeader(statuses []*models.WorktreeStatus) error {
 	summary := calculateSummary(statuses)
-	currentRepo := getCurrentRepository()
+	currentRepo := "all repositories"
+	if !statusGlobal {
+		currentRepo = getCurrentRepository()
+	}
 
 	fmt.Printf("Worktrees Status (%s) - Updated: %s\n",
 		currentRepo, time.Now().Format("15:04:05"))

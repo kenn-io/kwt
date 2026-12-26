@@ -558,7 +558,7 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 		err = attachExistingPRWorkspaceSession(cmd.Context(), record.Workspace, cfg, socketName)
 	}
 	if err != nil {
-		message := "failed to attach imported workspace session"
+		message := coreFailureMessage(err, "failed to attach imported workspace session")
 		var safetyError *tmux.SessionSafetyError
 		if errors.As(err, &safetyError) {
 			message = safetyError.Error()

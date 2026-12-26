@@ -1,11 +1,22 @@
 package cmd
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
 	"go.kenn.io/kwt/pkg/models"
 )
+
+const statusSortNames = "branch, status, modified, activity, ahead, behind"
+
+func validateStatusSort(sortBy string) error {
+	switch strings.ToLower(sortBy) {
+	case "", "branch", "name", "status", "modified", "changes", "activity", "time", "ahead", "behind":
+		return nil
+	}
+	return fmt.Errorf("unknown status sort field %q; use one of: %s", sortBy, statusSortNames)
+}
 
 // sortStatuses sorts worktree statuses based on the specified field.
 func sortStatuses(statuses []*models.WorktreeStatus, sortBy string) {
