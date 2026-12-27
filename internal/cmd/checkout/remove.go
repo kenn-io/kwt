@@ -149,6 +149,7 @@ func runRemove(cmd *cobra.Command, args []string) error {
 		}
 
 		return ctx.WithGlobalLocalSupport(
+			commandContext,
 			removeGlobal,
 			func(ctx *cli.CommandContext) error {
 				var sessions []removedWorktree

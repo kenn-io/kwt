@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/cmd/cli"
@@ -256,7 +255,7 @@ func runExec(cmd *cobra.Command, args []string) error {
 	}
 
 	if parsedArgs.temp {
-		return reportChild(cmd, runExecTemp(cli.Context(cmd), parsedArgs))
+		return cli.ReportChild(cmd, runExecTemp(cli.Context(cmd), parsedArgs))
 	}
 	if err := cli.RequireConfig(); err != nil {
 		return err
@@ -289,42 +288,9 @@ func runExec(cmd *cobra.Command, args []string) error {
 	err = executeInWorktree(cli.Context(cmd), target, parsedArgs, credentials.ProtectedNames(cfg))
 	if parsedArgs.stay {
 		// The interrupt ended the command, not the shell opened after it.
-		return silenceChildFailure(cmd, err)
+		return cli.SilenceChildFailure(cmd, err)
 	}
-	return reportChild(cmd, err)
-}
-
-// reportChild passes on how the command ended without a message from kwt. After
-// Ctrl+C, which can also end --temp before its command starts, kwt ends itself
-// by the interrupt: only then does a shell stop its loop or script.
-func reportChild(cmd *cobra.Command, err error) error {
-	err = silenceChildFailure(cmd, err)
-	interrupted, ok := errors.AsType[*cli.SignalExitError](err)
-	if !ok || interrupted.Code != 128+int(syscall.SIGINT) || signal.Ignored(os.Interrupt) {
-		return err
-	}
-	if !cmd.SilenceErrors {
-		cmd.PrintErrln(cmd.ErrPrefix(), err)
-		cmd.SilenceErrors = true
-	}
-	// Windows cannot send the interrupt, so kwt exits normally there.
-	if self, findErr := os.FindProcess(os.Getpid()); findErr == nil && self.Signal(os.Interrupt) == nil {
-		// The signal can arrive after Signal returns. Do not exit before it.
-		time.Sleep(time.Second)
-	}
-	return err
-}
-
-// silenceChildFailure leaves the command's own failure to its exit status. An
-// error from kwt, alone or joined to that failure, is still printed.
-func silenceChildFailure(cmd *cobra.Command, err error) error {
-	switch err := err.(type) {
-	case *exec.ExitError:
-		cmd.SilenceErrors = true
-	case *cli.SignalExitError:
-		cmd.SilenceErrors = err.Cause != nil
-	}
-	return err
+	return cli.ReportChild(cmd, err)
 }
 
 // execDirectory returns where a command for target starts. With relative, that
@@ -451,8 +417,11 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 		}
 		shell := cli.ShellCommand(ctx, dir, protectedNames)
 		shell.Env = cli.UpdateEnvVar(shell.Env, "PWD", dir)
-		// Run the shell regardless of the original command's exit status
-		_ = shell.Run()
+		// Run the shell regardless of the original command's exit status. The
+		// shell's own exit status does not count, but failing to start does.
+		if shellErr := shell.Run(); shell.Process == nil {
+			return errors.Join(err, fmt.Errorf("cannot open a shell: %w", shellErr))
+		}
 	}
 	return err
 }

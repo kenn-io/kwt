@@ -340,7 +340,10 @@ func runAdd(cmd *cobra.Command, args []string) error {
 				Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
 				RequireGeneration: addExpires != "" || launch,
 				Notice:            func(message string) { fmt.Fprintf(os.Stderr, "[kwt] %s\n", utils.PrintableText(message)) },
+				GitStep:           stopGitStepOnSignal,
 			})
+			// kwt caught the signal only to clean up, so it still ends by it.
+			mutationErr = cli.ReportChild(cmd, mutationErr)
 			worktreePath, worktreeGeneration = created.Path, created.IdentityValue
 			if mutationErr != nil {
 				if remoteSource == "" && errors.Is(mutationErr, managed.ErrBranchNotFound) {
@@ -429,6 +432,13 @@ func runAdd(cmd *cobra.Command, args []string) error {
 	}
 	// Attaching ignores cancellation, so it runs after signal handling ends.
 	return attach(cmd.Context())
+}
+
+// stopGitStepOnSignal lets Ctrl-C cancel step instead of ending kwt at once.
+func stopGitStepOnSignal(ctx context.Context, step func(context.Context) error) error {
+	scope := &cobra.Command{}
+	scope.SetContext(ctx)
+	return cli.WithGracefulSignals(func(cmd *cobra.Command, _ []string) error { return step(cmd.Context()) })(scope, nil)
 }
 
 func registerWorktreeExpiration(
