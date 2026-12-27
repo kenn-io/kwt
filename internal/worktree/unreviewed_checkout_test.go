@@ -182,7 +182,7 @@ func TestRestoreReviewedCheckoutKeepsAnEditSavedBeforeTheFilterFails(t *testing.
 	err := git.RestoreReviewedCheckout(t.Context(), path, nil)
 
 	require.ErrorContains(t, err, "keep your version: secrets/old name")
-	require.ErrorContains(t, err, "did not convert 1 of the files; to convert one, delete it and run git checkout -- <file>: secrets/edited:")
+	require.ErrorContains(t, err, "did not convert 1 of the files; fix the filter, then for each one delete it and run git -c filter.<name>.required=true checkout -- <file>: secrets/edited:")
 }
 
 // Without required, Git keeps the stored contents of a file whose filter fails

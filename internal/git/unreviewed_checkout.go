@@ -367,8 +367,9 @@ func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, files 
 	}
 	if len(remaining) > 0 {
 		// A small screen can cut off the end, so the names come after the advice.
+		// Without required, Git ignores a filter that still fails.
 		failure = fmt.Errorf("filters are on, but kwt did not convert %d of the files; "+
-			"to convert one, delete it and run git checkout -- <file>: %s: %w", len(remaining), strings.Join(slices.Sorted(maps.Keys(remaining)), ", "), failure)
+			"fix the filter, then for each one delete it and run git -c filter.<name>.required=true checkout -- <file>: %s: %w", len(remaining), strings.Join(slices.Sorted(maps.Keys(remaining)), ", "), failure)
 	}
 	return failure
 }
