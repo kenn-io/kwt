@@ -160,7 +160,9 @@ reserves for format expansion. kwt rejects such paths before creating or
 registering a workspace.
 
 Pane entries are shell commands. `agent:<name>` expands through the `[agents]`
-table before tmux starts, so command flags live in one local config file.
+table before tmux starts, so command flags live in one local config file. Quote
+an agent name containing a dot in TOML, for example `"gpt-4.1"`, and use
+`agents.gpt-4.1` as its key in `kwt config set` and `kwt config get`.
 
 `layouts.default` is optional. When it is unset or set to the reserved name
 `none`, workspaces launch as a blank single-pane session in the worktree
@@ -348,6 +350,7 @@ repository's Git configuration, or a database, must therefore allow that or take
 lock of its own, for example with `flock`.
 
 `copy_files` takes paths and glob patterns from the root of the primary checkout.
+A leading `./` is optional: `./.env` and `.env` match the same file.
 A matching folder is copied with everything in it, so `*` and `.*` also bring
 whole folders such as `node_modules` or `.venv`. New files and folders get no
 more access than the originals, so a private file stays private, and executable

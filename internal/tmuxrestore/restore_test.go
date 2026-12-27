@@ -496,3 +496,48 @@ func TestRestoreReportsUnknownIDs(t *testing.T) {
 	require.Len(t, reports, 1)
 	assert.Equal(t, EntryReport{ID: "nope", Outcome: OutcomeNotFound}, reports[0])
 }
+
+func TestRestoreKeepsNamesLiteral(t *testing.T) {
+	f := newRestoreFixture(t)
+	startServer(t, f.tm, "-s", "work", "-c", f.dir)
+	name := "#{session_id} #S"
+	mustRun(t, f.tm, "set-option", "-g", "allow-rename", "off")
+	mustRun(t, f.tm, "rename-window", "-t", "work:0", kwttmux.LiteralName(name))
+	mustRun(t, f.tm, "new-window", "-t", "work", "-n", kwttmux.LiteralName(name))
+	require.Equal(t, name+"\n"+name, strings.TrimSpace(mustRun(t, f.tm, "list-windows", "-t", "work", "-F", "#{window_name}")))
+	f.lose(t)
+
+	f.restore(t, f.deps())
+
+	assert.Equal(t, name+"\n"+name, strings.TrimSpace(mustRun(t, f.tm, "list-windows", "-t", "work", "-F", "#{window_name}")))
+}
+
+func TestRestoreASessionNameThatEndsInASemicolon(t *testing.T) {
+	f := newRestoreFixture(t)
+	startServer(t, f.tm, "-s", kwttmux.LiteralName("work;"), "-c", f.dir)
+	f.lose(t)
+
+	reports := f.restore(t, f.deps())
+
+	require.Len(t, reports, 1)
+	assert.Equal(t, OutcomeRestored, reports[0].Outcome, reports[0].Reason)
+	assert.Equal(t, "work;", strings.TrimSpace(mustRun(t, f.tm, "list-sessions", "-F", "#{session_name}")))
+}
+
+// kwt keeps the only record of which conversation ran in a pane, so an agent
+// that cannot come back as it was still has to come back.
+func TestRestoreResumesAnAgentWithAnUnknownFlagEachTime(t *testing.T) {
+	f := newRestoreFixture(t)
+	startServer(t, f.tm, "-s", "work", "-c", f.dir)
+	setResume(t, f.tm, "work.0", claudeRecord("c-1", "claude", "--only-read", "--dangerously-skip-permissions"))
+
+	for range 2 {
+		f.lose(t)
+		reports := f.restore(t, f.deps())
+		require.Len(t, reports[0].Panes, 1)
+		pane := reports[0].Panes[0]
+		assert.NotEqual(t, LaunchNone, pane.Status)
+		assert.Equal(t, []string{"--only-read", "--dangerously-skip-permissions"}, pane.Dropped)
+		assert.Contains(t, pane.Note, "does not know all of its launch flags")
+	}
+}

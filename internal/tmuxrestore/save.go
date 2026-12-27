@@ -101,6 +101,8 @@ func Save(ctx context.Context, deps SaveDeps) (SaveResult, error) {
 			}
 		}
 		discover(ctx, &snap, deps.Processes, deps.ClaudeDir, now())
+		// Discovery can add a conversation to a pane that was cleared above.
+		protected.apply(ctx, &snap)
 		reconcile(ctx, &snap, previous, deps.Processes, now())
 		snap.dropFinished()
 		snap.SavedAt = now().UnixMilli()

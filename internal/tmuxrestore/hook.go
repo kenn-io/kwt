@@ -99,7 +99,8 @@ func (h HookTracker) updateRecord(ctx context.Context, ev Event) (bool, *Activit
 		if h.Processes == nil {
 			return nil, nil
 		}
-		return IdentifyAgent(ctx, h.Processes, start, int32(panePID), ev.Agent)
+		ref, argv := IdentifyAgent(ctx, h.Processes, start, int32(panePID), ev.Agent)
+		return ref, launchedArgs(ctx, h.Processes, prev, ev.Agent, ev.ConversationID, ref, argv)
 	}
 	if ev.Now.IsZero() {
 		ev.Now = time.Now()

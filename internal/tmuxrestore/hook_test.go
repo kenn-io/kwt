@@ -70,6 +70,35 @@ func TestHookTrackerRecordsAndSaves(t *testing.T) {
 	assert.Nil(t, paneRecord(t, h))
 }
 
+// The handoff records Codex's launcher, and the first hook runs below the Codex
+// that the launcher started.
+func TestHookKeepsTheArgumentsOfARestoredAgent(t *testing.T) {
+	h, pane := hookFixture(t)
+	panePID, err := strconv.Atoi(strings.TrimSpace(mustRun(t, h.Tmux, "display-message", "-p", "-t", pane, "#{pane_pid}")))
+	require.NoError(t, err)
+	shell := int32(panePID)
+	h.Processes = fakeProcesses{
+		shell:   proc(shell, 1, "bash"),
+		9000001: proc(9000001, shell, "node", "node", "/usr/lib/node_modules/@openai/codex/bin/codex.js", "-s", "workspace-write"),
+		9000002: proc(9000002, 9000001, "codex", "codex", "-s", "workspace-write"),
+	}
+	h.StartPID = 9000002
+	launched := []string{"codex", "--only-read", "--yolo"}
+	setResume(t, h.Tmux, pane, Record{
+		Agent: "codex", ConversationID: "x-1", Argv: launched, RecordedAt: 1,
+		Process: &ProcessRef{PID: 9000001, StartMillis: 90000010},
+	})
+
+	h.Track(t.Context(), Event{Agent: "codex", ConversationID: "x-1"})
+
+	got := paneRecord(t, h)
+	assert.Equal(t, launched, got.Argv)
+	assert.Equal(t, int32(9000002), got.Process.PID)
+
+	h.Track(t.Context(), Event{Agent: "codex", ConversationID: "x-2"})
+	assert.Equal(t, []string{"codex", "-s", "workspace-write"}, paneRecord(t, h).Argv, "a new conversation starts over")
+}
+
 func TestHookTrackerSavesAgainWhenTheRecordChangesOrTheSnapshotAges(t *testing.T) {
 	// An agent fires a hook around every tool call, so a hook that learned
 	// nothing new leaves a snapshot saved moments ago alone.

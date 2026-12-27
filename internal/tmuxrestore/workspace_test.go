@@ -109,6 +109,17 @@ func TestOpeningAWorktreeRestoresItsSavedSession(t *testing.T) {
 	assert.Equal(t, StateLaunching, f.entryNamed(t, worktreeSession).State)
 }
 
+func TestOpeningAWorktreeWithATabInItsPathRestoresIt(t *testing.T) {
+	f := newWorktreeFixture(t)
+	f.worktree = filepath.Join(f.worktree, "a\tb")
+	require.NoError(t, os.Mkdir(f.worktree, 0o700))
+	saved := f.loseTwoPanes(t)
+
+	require.NoError(t, f.open(t, worktreeGeneration, f.restoreHook(nil)))
+
+	assert.Equal(t, saved, f.geometry(t))
+}
+
 func TestAWorktreeSavedTwiceRestoresTheNewerSessionAcrossBranches(t *testing.T) {
 	f := newWorktreeFixture(t)
 	f.loseTwoPanes(t)

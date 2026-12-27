@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -107,6 +109,56 @@ func AdoptRecord(ctx context.Context, tm Tmux, processes ProcessTable, pane stri
 	return err
 }
 
+// probeLimit bounds how long supportedArgs waits for Codex.
+const probeLimit = 10 * time.Second
+
+// supportedArgs returns the target's arguments without "-a untrusted" when its
+// Codex refuses that. Codex up to 0.148 needs the flag, since it does not take
+// the policy from the conversation. Codex from 0.160 refuses the flag and does
+// take it from there. Codex 0.149 to 0.159 refuses the flag and forgets the
+// policy, so it keeps the flag and does not start: without the limit it could
+// run commands of the conversation unasked. The pane asks its own Codex, since
+// the PATH can name another one elsewhere.
+func supportedArgs(ctx context.Context, target ExecTarget) []string {
+	i := slices.Index(target.Argv, "-a")
+	if i < 0 || i+1 >= len(target.Argv) || target.Argv[i+1] != "untrusted" {
+		return target.Argv
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeLimit)
+	defer cancel()
+	version := func(flags ...string) (string, error) {
+		args := slices.Concat(target.Argv[1:agentArgsStart(target.Argv, "codex")], flags, []string{"--version"})
+		probe := exec.CommandContext(ctx, target.Path, args...)
+		probe.Dir = target.Dir
+		output, err := probe.Output()
+		return string(output), err
+	}
+	// Codex exits with 2 for a value it does not know. Any other failure says
+	// nothing about the value, so the limit stays.
+	_, err := version("-a", "untrusted")
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 2 {
+		return target.Argv
+	}
+	if output, err := version(); err != nil || !resumesApprovalPolicy(output) {
+		return target.Argv
+	}
+	return slices.Delete(slices.Clone(target.Argv), i, i+2)
+}
+
+var codexVersion = regexp.MustCompile(`\b(\d+)\.(\d+)\.\d+`)
+
+// resumesApprovalPolicy reports whether the Codex that printed output takes the
+// approval policy from a resumed conversation, which 0.160 began to do.
+func resumesApprovalPolicy(output string) bool {
+	match := codexVersion.FindStringSubmatch(output)
+	if match == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(match[1])
+	minor, _ := strconv.Atoi(match[2])
+	return major > 0 || minor >= 160
+}
+
 // Launch claims a launch and runs its program in place of this process. A
 // program that cannot start is recorded as failed, so the restore does not
 // report a conversation that never resumed. It returns only on failure.
@@ -115,6 +167,7 @@ func Launch(ctx context.Context, store Store, sock Socket, tm Tmux, processes Pr
 	if err != nil {
 		return err
 	}
+	target.Argv = supportedArgs(ctx, target)
 	// A missed update leaves the old process in the record; the agent's
 	// first hook then records the new one.
 	_ = AdoptRecord(ctx, tm, processes, tmuxPane, int32(os.Getpid()), time.Now())
