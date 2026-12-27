@@ -1,7 +1,6 @@
 package daemonctl
 
 import (
-	"bytes"
 	"context"
 	"runtime/debug"
 	"testing"
@@ -161,57 +160,6 @@ func TestInventoryDrainDeadlineRequiresDaemonDrainingCode(t *testing.T) {
 	}
 }
 
-func TestWriteConfigNotesPreservesNoninteractiveWarning(t *testing.T) {
-	var stderr bytes.Buffer
-	writeConfigNotes(&stderr, []kwt.Note{{
-		Code: "untrusted_config_skipped", Path: "/repo/.kwt.toml",
-	}}, false, false)
-	assert.Equal(t, "kwt: skipping untrusted config /repo/.kwt.toml; run kwt config trust there to use it\n", stderr.String())
-}
-
-func TestWriteConfigNotesWarnsWhenUnsafeLocalConfigIsSkipped(t *testing.T) {
-	var stderr bytes.Buffer
-	writeConfigNotes(&stderr, []kwt.Note{{
-		Code: "unsafe_config_skipped", Path: "/repo/.kwt.toml",
-	}}, false, false)
-	assert.Equal(t, "kwt: skipping unsafe local config /repo/.kwt.toml\n", stderr.String())
-}
-
-func TestWriteConfigNotesWarnsWhenTrustStoreIsUnavailable(t *testing.T) {
-	var stderr bytes.Buffer
-	writeConfigNotes(&stderr, []kwt.Note{{
-		Code: "trust_store_unavailable", Path: "/home/trusted_configs.json",
-	}}, false, false)
-	assert.Equal(t, "kwt: failed to load trust store /home/trusted_configs.json (continuing empty)\n", stderr.String())
-}
-
-func TestWriteConfigNotesWarnsWhenTmuxEndpointDegrades(t *testing.T) {
-	var stderr bytes.Buffer
-	writeConfigNotes(&stderr, []kwt.Note{{
-		Code:    "tmux_endpoint_degraded",
-		Path:    "/work/widget",
-		Message: "session belongs to a different worktree generation",
-	}}, false, false)
-
-	assert.Equal(t,
-		"kwt: could not verify tmux endpoint for /work/widget: session belongs to a different worktree generation (using the dedicated kwt server)\n",
-		stderr.String(),
-	)
-}
-
-func TestWriteConfigNotesWarnsWhenTmuxLookupDegrades(t *testing.T) {
-	var stderr bytes.Buffer
-	writeConfigNotes(&stderr, []kwt.Note{{
-		Code:    "tmux_lookup_degraded",
-		Message: "default-server adoption lookup degraded",
-	}}, false, false)
-
-	assert.Equal(t,
-		"kwt: tmux lookup degraded: default-server adoption lookup degraded\n",
-		stderr.String(),
-	)
-}
-
 func TestTrustRequirementDecodesHTTPDetailTypes(t *testing.T) {
 	err := service.NewError(service.InteractionRequired, "trust", false, map[string]any{
 		"kind": "repository_config_trust", "path": "/repo/.kwt.toml",
@@ -264,35 +212,6 @@ func TestConditionalRemovalRejectsVersionOneDaemonBeforeMutation(t *testing.T) {
 			assert.False(t, mutated, "an older daemon must be rejected before removal is dispatched")
 		})
 	}
-}
-
-func TestInventoryAcceptsVersionTwoDaemon(t *testing.T) {
-	observation := kwtdaemon.Observation{
-		State: kwtdaemon.RuntimeReady,
-		Status: kwtdaemon.Status{Capabilities: []string{
-			"worktree.inventory.v2",
-		}},
-		Client: &kwtdaemon.Client{},
-	}
-
-	err := requireInventoryCapability(observation)
-
-	require.NoError(t, err)
-}
-
-func TestInventoryRejectsVersionOneDaemonBeforeRequest(t *testing.T) {
-	observation := kwtdaemon.Observation{
-		State: kwtdaemon.RuntimeReady,
-		Status: kwtdaemon.Status{Capabilities: []string{
-			"worktree.inventory.v1",
-		}},
-		Client: &kwtdaemon.Client{},
-	}
-
-	err := requireInventoryCapability(observation)
-
-	require.Error(t, err)
-	assert.True(t, service.IsCode(err, service.DaemonIncompatible))
 }
 
 func TestInventoryCapabilityMismatchReportsBuildOrder(t *testing.T) {

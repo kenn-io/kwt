@@ -22,7 +22,9 @@ import (
 	"go.kenn.io/kwt/internal/cmd/sessions"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/lifecycle"
+	"go.kenn.io/kwt/internal/shell"
 	internalssh "go.kenn.io/kwt/internal/ssh"
+	"go.kenn.io/kwt/internal/ui"
 )
 
 // External builds set these through -ldflags -X, so they stay in this package.
@@ -90,6 +92,7 @@ func Execute() {
 		skipConfigInit = true
 	}
 	rejectUnknownSubcommands(rootCmd)
+	ui.PrintErrorsSafely(rootCmd)
 	// Dashboard actions run under their own contexts, so this never writes over
 	// its screen.
 	ctx := lifecycle.WithWaitNotice(context.Background(), func(waitingFor string) {
@@ -117,7 +120,7 @@ func hidesConfigWarnings(args []string) bool {
 		return true
 	}
 	cmd, _, err := rootCmd.Find(args)
-	return err == nil && (cmd.Parent() == completionCmd || cmd.Parent() == agents.AgentHookCmd)
+	return err == nil && (cmd.Parent() == shell.CompletionCommand || cmd.Parent() == agents.AgentHookCmd)
 }
 
 // rejectUnknownSubcommands makes each command group fail on a word that names
@@ -149,6 +152,7 @@ func init() {
 	cobra.OnInitialize(initConfig)
 
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
+	rootCmd.AddCommand(shell.CompletionCommand)
 	for _, commands := range [][]*cobra.Command{
 		agents.Commands(),
 		checkout.Commands(),

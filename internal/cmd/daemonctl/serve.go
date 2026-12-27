@@ -8,10 +8,9 @@ import (
 )
 
 var serveDaemonChild bool
-var serveDaemonHost = kwtdaemon.Serve
 var serveFlagErr error
 
-var loadServeOptions = func() (kwtdaemon.ServeOptions, error) {
+func loadServeOptions() (kwtdaemon.ServeOptions, error) {
 	home, err := config.CanonicalHome()
 	if err != nil {
 		return kwtdaemon.ServeOptions{}, err
@@ -60,5 +59,5 @@ func runServe(cmd *cobra.Command, _ []string) (resultErr error) {
 	options.Foreground = !serveDaemonChild
 	options.Stdout = cmd.OutOrStdout()
 	options.Stderr = cmd.ErrOrStderr()
-	return serveDaemonHost(cmd.Context(), options)
+	return kwtdaemon.Serve(cmd.Context(), options)
 }

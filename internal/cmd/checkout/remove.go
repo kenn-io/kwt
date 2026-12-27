@@ -341,12 +341,12 @@ func removeLocalWorktree(
 	if removeDryRun {
 		fmt.Println("Would remove the following worktrees:")
 		for _, wt := range toRemove {
-			fmt.Printf("  %s (%s)\n", ui.BranchLabel(wt.Branch), wt.Path)
+			fmt.Printf("  %s (%s)\n", utils.Printable(ui.BranchLabel(wt.Branch)), utils.Printable(wt.Path))
 			if printRemovalRefusal(commandContext, ctx.Git, wt.Path) {
 				continue
 			}
 			if deleteBranch && wt.Branch != "HEAD" {
-				fmt.Printf("    - Would delete branch: %s\n", wt.Branch)
+				fmt.Printf("    - Would delete branch: %s\n", utils.Printable(wt.Branch))
 			}
 		}
 		return 0, nil
@@ -449,7 +449,7 @@ func printRemovalRefusal(ctx context.Context, g *git.Git, path string) bool {
 	if !errors.As(safeguard.InspectRemoval(ctx, g, path, shared.RemovalConditions{OtherWorktrees: safeguard.KnownWorktrees(ctx)}), &refusal) {
 		return false
 	}
-	fmt.Printf("    - Would be refused: %v\n", refusal)
+	fmt.Printf("    - Would be refused: %s\n", utils.PrintableText(refusal.Error()))
 	return true
 }
 
@@ -557,12 +557,12 @@ func removeGlobalWorktree(
 			if entry.RepositoryInfo != nil {
 				repoName = entry.RepositoryInfo.Repository
 			}
-			fmt.Printf("  %s:%s (%s)\n", repoName, ui.BranchLabel(entry.Branch), entry.Path)
+			fmt.Printf("  %s:%s (%s)\n", utils.Printable(repoName), utils.Printable(ui.BranchLabel(entry.Branch)), utils.Printable(entry.Path))
 			if printRemovalRefusal(commandContext, git.NewWithContext(commandContext, entry.Path), entry.Path) {
 				continue
 			}
 			if deleteBranch && entry.Branch != "HEAD" {
-				fmt.Printf("    - Would delete branch: %s\n", entry.Branch)
+				fmt.Printf("    - Would delete branch: %s\n", utils.Printable(entry.Branch))
 			}
 		}
 		return 0, nil
