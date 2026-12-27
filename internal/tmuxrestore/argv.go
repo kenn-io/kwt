@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 // LaunchArgs is the command restore runs to resume a conversation.
@@ -359,7 +361,13 @@ func (g flagGroup) permissive() bool {
 func (g flagGroup) configValue() string {
 	_, assignment, _ := strings.Cut(g.tokens[len(g.tokens)-1], g.codexSetting())
 	_, value, _ := strings.Cut(assignment, "=")
-	return strings.Trim(value, `"' `)
+	// Codex reads the value as TOML, and as plain text when it is not.
+	var parsed struct{ Value any }
+	if toml.Unmarshal([]byte("Value = "+value), &parsed) == nil {
+		text, _ := parsed.Value.(string)
+		return text
+	}
+	return strings.Trim(strings.TrimSpace(value), `"'`)
 }
 
 // codexSetting returns the key that a Codex config override sets, or "" for
@@ -397,14 +405,21 @@ func attachedShortFlag(arg string, flags map[string]flagSpec) string {
 func applyCodexTurn(groups []flagGroup, turn Turn) []flagGroup {
 	groups = applyCodexPolicy(groups, turn)
 	for i, group := range groups {
-		// supportedArgs looks for the flag in this form.
+		// supportedArgs can leave out "-a untrusted", but only in this form.
 		if value := group.values(); (group.name == "-a" || group.name == "--ask-for-approval") && len(value) == 1 {
 			ask := value[0]
 			if ask == "on-failure" {
 				// Codex no longer takes it. Every version takes this value.
 				ask = "on-request"
 			}
-			groups[i] = flagGroup{name: group.name, tokens: []string{"-a", ask}}
+			name := "-a"
+			if ask == "untrusted" && turn.Approval != ask {
+				// Only the conversation can keep this rule in a Codex that
+				// refuses the flag, and this one did not record it. The long
+				// form stays, so such a Codex does not start.
+				name = "--ask-for-approval"
+			}
+			groups[i] = flagGroup{name: group.name, tokens: []string{name, ask}}
 		}
 	}
 	if turn.Model != "" {

@@ -1565,10 +1565,10 @@ for a kwt worktree session, and `state` (`pending`, `creating`, or
   resumes with the model of its last reply, as recorded in its transcript. So a `/model` change after launch is kept. The report names any flags it dropped, never
   their values.
   Newer Codex versions refuse `-a untrusted`. The restored pane checks this when
-  it starts, after the report, and leaves the flag out if Codex refuses it and is
-  0.160 or later, which takes that policy from the conversation. Codex 0.149 to
-  0.159 does not, so there the agent stops with Codex's error instead of running
-  without the limit. Update Codex, or resume the conversation yourself.
+  it starts, after the report, and leaves the flag out if Codex refuses it, is
+  0.160 or later, and the conversation recorded that policy, because Codex then
+  takes it from there. Otherwise the agent stops with Codex's error instead of
+  running without the limit. Update Codex, or resume the conversation yourself.
   The agent starts as the program configured in `[agents]`, or by name from
   the pane's `PATH`, so an agent update between save and restore does not
   break the resume.

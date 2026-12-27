@@ -81,6 +81,7 @@ func TestLaunchLeavesOutAnApprovalValueThatCodexRefuses(t *testing.T) {
 	for _, tc := range []struct{ name, program, argv, want string }{
 		{"refused", refuses("0.160.0"), "codex -s read-only -a untrusted resume x", "codex -s read-only resume x"},
 		{"refused by a version that forgets the policy", refuses("0.159.3"), "codex -a untrusted resume x", "codex -a untrusted resume x"},
+		{"refused, and not in the conversation", refuses("0.160.1"), "codex --ask-for-approval untrusted resume x", "codex --ask-for-approval untrusted resume x"},
 		{"accepted", codex("old", "exit 0"), "codex -a untrusted resume x", "codex -a untrusted resume x"},
 		{"another failure", codex("broken", "exit 1"), "codex -a untrusted resume x", "codex -a untrusted resume x"},
 		{"current value", codex("unused", "exit 2"), "codex -a never resume x", "codex -a never resume x"},

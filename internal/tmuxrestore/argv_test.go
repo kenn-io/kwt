@@ -401,12 +401,13 @@ func TestBuildLaunchCodexTightensToTheLatestPolicy(t *testing.T) {
 		{"flags replaced in every form", "codex -sdanger-full-access --ask-for-approval=never", readOnly, "codex -s read-only -a on-request resume x"},
 		{"config overrides replaced in every form", "codex -csandbox_mode=\"danger-full-access\" -c approval_policy=never -c x=1", readOnly, "codex -c x=1 -s read-only -a on-request resume x"},
 		{"policy without a flag value", "codex --yolo", Turn{Sandbox: "workspace-write"}, "codex -s workspace-write -a on-request resume x"},
-		{"approval kept when unknown", "codex -s danger-full-access -a untrusted", Turn{Sandbox: "read-only"}, "codex -s read-only -a untrusted resume x"},
+		{"approval kept when unknown", "codex -s danger-full-access -a untrusted", Turn{Sandbox: "read-only"}, "codex -s read-only --ask-for-approval untrusted resume x"},
 		// An added -s would replace a permission profile from the Codex config.
 		{"only approvals", "codex -a never", readOnly, "codex -a on-request resume x"},
 		// In an untrusted folder Codex asks for each command. An added -a ends that.
 		{"only a sandbox", "codex -s danger-full-access", untrusted, "codex -s workspace-write resume x"},
 		{"a retired approval value", "codex -a untrusted", untrusted, "codex -a untrusted resume x"},
+		{"a retired value that the conversation lacks", "codex -a untrusted", full, "codex --ask-for-approval untrusted resume x"},
 		{"automatic review still on", "codex --approve-for-me", automatic, "codex --approve-for-me resume x"},
 		{"automatic review turned off", "codex --approve-for-me", manual, "codex -s workspace-write -a on-request -c approvals_reviewer=user resume x"},
 		{"automatic review restricted later", "codex --approve-for-me", readOnly, "codex -s read-only -a on-request resume x"},
@@ -419,5 +420,12 @@ func TestBuildLaunchCodexTightensToTheLatestPolicy(t *testing.T) {
 			got := BuildLaunch(Record{Agent: "codex", ConversationID: "x", Argv: strings.Fields(tc.argv)}, "", tc.turn)
 			assert.Equal(t, tc.want, strings.Join(got.Argv, " "))
 		})
+	}
+}
+
+func TestCodexConfigValueIsReadAsCodexReadsIt(t *testing.T) {
+	for _, value := range []string{"never", `"never"`, "\t'never' ", `"""never"""`, `"\u006eever" # note`} {
+		group := flagGroup{name: "-c", tokens: []string{"-c", "approval_policy=" + value}}
+		assert.True(t, group.permissive(), "%q", value)
 	}
 }
