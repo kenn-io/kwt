@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/duration"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
@@ -32,9 +33,9 @@ absolute path. Partial matches are refused.`,
   # Keep a worktree until you remove it
   kwt expire /path/to/worktree never`,
 	Args:              cobra.ExactArgs(2),
-	PersistentPreRunE: globalOnlyPreRun,
+	PersistentPreRunE: cli.GlobalOnlyPreRun,
 	RunE:              runExpire,
-	ValidArgsFunction: getWorktreeCompletions,
+	ValidArgsFunction: cli.WorktreeCompletions,
 }
 
 func init() {
@@ -42,7 +43,7 @@ func init() {
 }
 
 func runExpire(cmd *cobra.Command, args []string) error {
-	ctx := commandContext(cmd)
+	ctx := cli.Context(cmd)
 	var lifetime time.Duration
 	if args[1] != expireNever {
 		var err error
