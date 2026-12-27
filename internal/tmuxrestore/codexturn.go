@@ -171,6 +171,10 @@ func parseTurnLine(line []byte) (string, Turn) {
 			if json.Unmarshal(entry.Payload.Approval, &approval) == nil && (approval == "never" || approval == "untrusted") {
 				turn.Approval = approval
 			}
+			if approval == "" {
+				// The rules can deny requests that an automatic review would grant.
+				turn.Reviewer = "user"
+			}
 		}
 		var sandbox struct {
 			Type string `json:"type"`

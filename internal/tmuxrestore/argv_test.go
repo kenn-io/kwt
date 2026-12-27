@@ -360,9 +360,8 @@ func TestBuildLaunchKeepsWhatLimitsTheAgent(t *testing.T) {
 			want: "codex -s workspace-write -a on-request resume x", dropped: "--only-read --yolo", limited: true,
 		},
 		{
-			name: "unknown flag and a policy widened later", agent: "codex", argv: "codex --only-read -sread-only",
-			turn: Turn{Sandbox: "danger-full-access", Approval: "never"},
-			want: "codex -s workspace-write resume x", dropped: "--only-read -s", limited: true,
+			name: "unknown flag beside automatic edits", agent: "claude", argv: "claude --only-read --permission-mode acceptEdits",
+			want: "claude --permission-mode default --resume x", dropped: "--only-read --permission-mode", limited: true,
 		},
 		{
 			// The Codex config still sets the sandbox and the approvals.
@@ -379,15 +378,8 @@ func TestBuildLaunchKeepsWhatLimitsTheAgent(t *testing.T) {
 	}
 }
 
-func TestCodexPickerFlagsLimitNothing(t *testing.T) {
-	got := BuildLaunch(Record{
-		Agent: "codex", ConversationID: "x", Argv: strings.Fields("codex --yolo resume --all --include-non-interactive"),
-	}, "", Turn{})
-	assert.Equal(t, "codex --yolo resume x", strings.Join(got.Argv, " "))
-	assert.Empty(t, got.Dropped)
-}
-
-func TestBuildLaunchCodexUsesTheLatestPolicy(t *testing.T) {
+func TestBuildLaunchCodexTightensToTheLatestPolicy(t *testing.T) {
+	full := Turn{Sandbox: "danger-full-access", Approval: "never"}
 	readOnly := Turn{Sandbox: "read-only", Approval: "on-request"}
 	untrusted := Turn{Sandbox: "workspace-write", Approval: "untrusted"}
 	automatic := Turn{Sandbox: "workspace-write", Approval: "on-request", Reviewer: "auto_review"}
@@ -398,25 +390,30 @@ func TestBuildLaunchCodexUsesTheLatestPolicy(t *testing.T) {
 		want       string
 	}{
 		{"bypass turned off", "codex --yolo --search", readOnly, "codex --search -s read-only -a on-request resume x"},
-		{"bypass still on", "codex --yolo", Turn{Sandbox: "danger-full-access", Approval: "never"}, "codex --yolo resume x"},
+		{"bypass still on", "codex --yolo", full, "codex --yolo resume x"},
 		{"bypass replaced by rules for single actions", "codex --yolo", Turn{Sandbox: "danger-full-access", Approval: "on-request"}, "codex -s danger-full-access -a on-request resume x"},
-		{"automatic approval widened later", "codex --full-auto", Turn{Sandbox: "danger-full-access", Approval: "never"}, "codex -s danger-full-access -a never resume x"},
+		// The latest turn in the log can be from before this launch.
+		{"a turn that allows more", "codex -s read-only -a on-request", full, "codex -s read-only -a on-request resume x"},
+		{"a turn that allows more than a short form", "codex --full-auto", full, "codex -s workspace-write -a on-request resume x"},
+		{"a built-in profile replaced", `codex -cdefault_permissions=":danger-full-access"`, readOnly, "codex -s read-only resume x"},
+		{"a profile of the person's own", `codex -c default_permissions="mine"`, readOnly, `codex -c default_permissions="mine" resume x`},
+		{"a reviewer from the command line replaced", `codex -c approvals_reviewer="auto_review"`, manual, "codex -c approvals_reviewer=user resume x"},
 		{"flags replaced in every form", "codex -sdanger-full-access --ask-for-approval=never", readOnly, "codex -s read-only -a on-request resume x"},
 		{"config overrides replaced in every form", "codex -csandbox_mode=\"danger-full-access\" -c approval_policy=never -c x=1", readOnly, "codex -c x=1 -s read-only -a on-request resume x"},
 		{"policy without a flag value", "codex --yolo", Turn{Sandbox: "workspace-write"}, "codex -s workspace-write -a on-request resume x"},
-		{"approval kept when unknown", "codex -s danger-full-access -a untrusted", Turn{Sandbox: "read-only"}, "codex -a untrusted -s read-only resume x"},
+		{"approval kept when unknown", "codex -s danger-full-access -a untrusted", Turn{Sandbox: "read-only"}, "codex -s read-only -a untrusted resume x"},
 		// An added -s would replace a permission profile from the Codex config.
-		{"only approvals", "codex -a on-request", Turn{Sandbox: "workspace-write", Approval: "never"}, "codex -a never resume x"},
+		{"only approvals", "codex -a never", readOnly, "codex -a on-request resume x"},
 		// In an untrusted folder Codex asks for each command. An added -a ends that.
-		{"only a sandbox", "codex -s read-only", untrusted, "codex -s workspace-write resume x"},
+		{"only a sandbox", "codex -s danger-full-access", untrusted, "codex -s workspace-write resume x"},
 		{"a retired approval value", "codex -a untrusted", untrusted, "codex -a untrusted resume x"},
 		{"automatic review still on", "codex --approve-for-me", automatic, "codex --approve-for-me resume x"},
-		{"automatic review turned off", "codex --approve-for-me", manual, "codex -s workspace-write -a on-request resume x"},
+		{"automatic review turned off", "codex --approve-for-me", manual, "codex -s workspace-write -a on-request -c approvals_reviewer=user resume x"},
 		{"automatic review restricted later", "codex --approve-for-me", readOnly, "codex -s read-only -a on-request resume x"},
 		{"the config decides", "codex --search", readOnly, "codex --search resume x"},
 		{"a retired value in an unknown turn", "codex --ask-for-approval=on-failure", Turn{}, "codex -a on-request resume x"},
 		{"a value for one kind of failure", "codex -a on-failure", Turn{Sandbox: "read-only"}, "codex -a on-request resume x"},
-		{"unknown turn", "codex --yolo", Turn{}, "codex --yolo resume x"},
+		{"unknown turn", "codex --yolo resume --all --include-non-interactive", Turn{}, "codex --yolo resume x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := BuildLaunch(Record{Agent: "codex", ConversationID: "x", Argv: strings.Fields(tc.argv)}, "", tc.turn)

@@ -304,8 +304,8 @@ func askAgain(agent string, groups []flagGroup) ([]flagGroup, []string) {
 		case "-a", "--ask-for-approval":
 			approval = true
 		case "-c", "--config":
-			sandbox = sandbox || group.codexSetting() == "sandbox_mode"
-			approval = approval || group.codexSetting() == "approval_policy"
+			policy := group.codexPolicy()
+			sandbox, approval = sandbox || policy.sandbox != "", approval || policy.approval != ""
 		case "--dangerously-bypass-hook-trust":
 		default:
 			sandbox, approval = true, true
@@ -342,22 +342,24 @@ var bypassFlags = []string{
 // permissive reports whether the flag lets the agent act without asking.
 // --full-auto does not: it is a sandbox in which Codex asks to go further.
 func (g flagGroup) permissive() bool {
-	if slices.Contains(bypassFlags, g.name) {
+	if slices.Contains(bypassFlags, g.name) || g.name == "--dangerously-bypass-hook-trust" || g.reviewsAutomatically() {
 		return true
 	}
-	switch g.name {
-	case "--approve-for-me", "--dangerously-bypass-hook-trust":
-		return true
-	case "--permission-mode", "--ask-for-approval", "-a", "--sandbox", "-s":
-		values := g.values()
-		return len(values) == 1 && slices.Contains([]string{"bypassPermissions", "auto", "never", "danger-full-access"}, values[0])
-	case "-c", "--config":
-		_, assignment, _ := strings.Cut(g.tokens[len(g.tokens)-1], g.codexSetting())
-		_, value, _ := strings.Cut(assignment, "=")
-		return slices.Contains([]string{"sandbox_mode", "approval_policy"}, g.codexSetting()) &&
-			slices.Contains([]string{"never", "danger-full-access"}, strings.Trim(value, `"' `))
+	if g.name == "--permission-mode" {
+		return slices.ContainsFunc(g.values(), func(mode string) bool {
+			return slices.Contains([]string{"bypassPermissions", "auto", "acceptEdits"}, mode)
+		})
 	}
-	return false
+	policy := g.codexPolicy()
+	return policy.sandbox == "danger-full-access" || policy.approval == "never"
+}
+
+// configValue returns the value that a Codex config override sets, without its
+// quotes.
+func (g flagGroup) configValue() string {
+	_, assignment, _ := strings.Cut(g.tokens[len(g.tokens)-1], g.codexSetting())
+	_, value, _ := strings.Cut(assignment, "=")
+	return strings.Trim(value, `"' `)
 }
 
 // codexSetting returns the key that a Codex config override sets, or "" for
@@ -422,48 +424,119 @@ func applyCodexTurn(groups []flagGroup, turn Turn) []flagGroup {
 	return groups
 }
 
-// applyCodexPolicy replaces the launch's sandbox and approval flags with the
-// policy of the latest turn, which the person can change with /permissions. It
-// replaces only the kind of flag that the launch had. An added one would
-// override the Codex config, which can hold a stricter permission profile, and
-// the approvals that Codex uses in an untrusted folder.
+// applyCodexPolicy tightens the launch's sandbox and approval flags to the policy
+// of the latest turn, which the person can change with /permissions. It never
+// loosens them: the latest turn in the log can be older than this launch. It
+// changes only the kind of flag that the launch had, because an added one would
+// override the Codex config, which can hold a stricter permission profile.
 func applyCodexPolicy(groups []flagGroup, turn Turn) []flagGroup {
-	named := func(names ...string) func(flagGroup) bool {
-		return func(g flagGroup) bool { return slices.Contains(names, g.name) }
+	var launch codexPolicy
+	preset, automatic, retired := false, false, false
+	for _, group := range groups {
+		policy := group.codexPolicy()
+		launch.sandbox = stricter(codexSandboxes, launch.sandbox, policy.sandbox)
+		launch.approval = stricter(codexApprovals, launch.approval, policy.approval)
+		preset = preset || policy.sandbox != "" && policy.approval != ""
+		automatic = automatic || group.reviewsAutomatically()
+		// Newer Codex versions no longer take this short form of two flags.
+		retired = retired || group.name == "--full-auto"
 	}
-	bypass, review := named(bypassFlags...), named("--approve-for-me")
-	setting := func(flag func(flagGroup) bool, key string) func(flagGroup) bool {
-		return func(g flagGroup) bool { return flag(g) || g.codexSetting() == key }
+	policy := launch
+	if launch.sandbox != "" {
+		policy.sandbox = stricter(codexSandboxes, launch.sandbox, turn.Sandbox)
 	}
-	sandbox := setting(named("-s", "--sandbox"), "sandbox_mode")
-	approval := setting(named("-a", "--ask-for-approval"), "approval_policy")
-	// These set the sandbox and the approvals at once.
-	preset := func(g flagGroup) bool { return bypass(g) || review(g) || g.name == "--full-auto" }
-	both := slices.ContainsFunc(groups, preset)
-	setsSandbox := both || slices.ContainsFunc(groups, sandbox)
-	setsApproval := both || slices.ContainsFunc(groups, approval)
-	mode, ask := turn.Sandbox, turn.Approval
-	switch {
-	case mode == "":
+	if launch.approval != "" {
+		policy.approval = stricter(codexApprovals, launch.approval, turn.Approval)
+	}
+	if preset && turn.Approval == "" && policy.sandbox != launch.sandbox {
+		// An older Codex did not record the approvals.
+		policy.approval = stricter(codexApprovals, policy.approval, "on-request")
+	}
+	manual := automatic && turn.Reviewer == "user"
+	if policy == launch && !manual && !retired {
 		return groups
-	case slices.ContainsFunc(groups, bypass) && mode == "danger-full-access" && (ask == "" || ask == "never"):
-		return groups
-	case slices.ContainsFunc(groups, review) && mode == "workspace-write" && ask == "on-request" && turn.Reviewer != "user":
-		return groups
 	}
-	if ask == "" && both {
-		// An older Codex did not record the policy.
-		ask = "on-request"
+	groups = slices.DeleteFunc(groups, func(g flagGroup) bool {
+		return g.codexPolicy() != codexPolicy{} || manual && g.reviewsAutomatically()
+	})
+	if policy.sandbox != "" {
+		groups = append(groups, flagGroup{name: "-s", tokens: []string{"-s", policy.sandbox}})
 	}
-	if setsSandbox {
-		groups = slices.DeleteFunc(groups, func(g flagGroup) bool { return preset(g) || sandbox(g) })
-		groups = append(groups, flagGroup{name: "-s", tokens: []string{"-s", mode}})
+	if policy.approval != "" {
+		groups = append(groups, flagGroup{name: "-a", tokens: []string{"-a", policy.approval}})
 	}
-	if setsApproval && ask != "" {
-		groups = slices.DeleteFunc(groups, approval)
-		groups = append(groups, flagGroup{name: "-a", tokens: []string{"-a", ask}})
+	if manual {
+		groups = append(groups, flagGroup{name: "-c", tokens: []string{"-c", "approvals_reviewer=user"}})
 	}
 	return groups
+}
+
+// codexPolicy is what a Codex flag sets: a sandbox, a rule for approvals, or
+// both. A value kwt cannot compare, such as a permission profile of the
+// person's own, counts as none, and its flag stays as it is.
+type codexPolicy struct{ sandbox, approval string }
+
+// Each list starts with the strictest value.
+var (
+	codexSandboxes = []string{"read-only", "workspace-write", "danger-full-access"}
+	codexApprovals = []string{"untrusted", "on-request", "never"}
+)
+
+// codexProfiles maps Codex's built-in permission profiles to their sandbox.
+var codexProfiles = map[string]string{
+	":read-only": "read-only", ":workspace": "workspace-write", ":danger-full-access": "danger-full-access",
+}
+
+// stricter returns the value that comes first in order. An empty or unknown
+// value loses against any other.
+func stricter(order []string, a, b string) string {
+	for _, value := range order {
+		if a == value || b == value {
+			return value
+		}
+	}
+	return ""
+}
+
+func (g flagGroup) codexPolicy() codexPolicy {
+	var policy codexPolicy
+	values := g.values()
+	switch g.name {
+	case "--dangerously-bypass-approvals-and-sandbox", "--yolo":
+		return codexPolicy{"danger-full-access", "never"}
+	case "--full-auto", "--approve-for-me":
+		return codexPolicy{"workspace-write", "on-request"}
+	case "-s", "--sandbox":
+		policy.sandbox = strings.Join(values, " ")
+	case "-a", "--ask-for-approval":
+		policy.approval = strings.Join(values, " ")
+	case "-c", "--config":
+		switch g.codexSetting() {
+		case "sandbox_mode":
+			policy.sandbox = g.configValue()
+		case "default_permissions":
+			policy.sandbox = codexProfiles[g.configValue()]
+		case "approval_policy":
+			policy.approval = g.configValue()
+		}
+	}
+	if policy.approval == "on-failure" {
+		// Codex no longer takes it. Every version takes this value.
+		policy.approval = "on-request"
+	}
+	if !slices.Contains(codexSandboxes, policy.sandbox) {
+		policy.sandbox = ""
+	}
+	if !slices.Contains(codexApprovals, policy.approval) {
+		policy.approval = ""
+	}
+	return policy
+}
+
+// reviewsAutomatically reports whether the flag lets Codex answer its own
+// approval requests.
+func (g flagGroup) reviewsAutomatically() bool {
+	return g.name == "--approve-for-me" || g.codexSetting() == "approvals_reviewer" && g.configValue() != "user"
 }
 
 // applyClaudeTurn replaces the launch's model with the one the conversation

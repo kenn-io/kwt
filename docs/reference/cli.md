@@ -1558,8 +1558,10 @@ for a kwt worktree session, and `state` (`pending`, `creating`, or
   conversation with the launch settings kwt recognized, such as the model and
   permission mode. A Codex conversation resumes with the model and
   reasoning effort its last turn used, as recorded in its rollout file. If it
-  was launched with a sandbox or approval flag, the last turn's value replaces
-  that flag; without one, the Codex config decides. A Claude Code conversation
+  was launched with a sandbox or approval flag, a stricter value from the last
+  turn replaces that flag. A looser one does not, so after a restore Codex can ask
+  again for what you allowed with `/permissions`. Without such a flag, the Codex
+  config decides. A Claude Code conversation
   resumes with the model of its last reply, as recorded in its transcript. So a `/model` change after launch is kept. The report names any flags it dropped, never
   their values.
   Newer Codex versions refuse `-a untrusted`. The restored pane checks this when
