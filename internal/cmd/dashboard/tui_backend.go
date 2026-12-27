@@ -1696,7 +1696,7 @@ func (b *tuiBackend) OpenExistingResident(
 	prepare := b.prepareResidentAttach
 	protectedNames := b.protectedNames
 	b.mu.Unlock()
-	endpoint, err := resolveExistingWorkspaceEndpoint(lifecycle.WithoutSetupWait(ctx), row, protectedNames, resolveLive)
+	endpoint, err := resolveExistingWorkspaceEndpoint(lifecycle.WithoutSetupWait(ctx), row, protectedNames, b.notices, resolveLive)
 	if err != nil {
 		return nil, err
 	}
@@ -1715,7 +1715,7 @@ func (b *tuiBackend) AttachExistingOutsideTmux(ctx context.Context, row dashboar
 	attach := b.attachSession
 	protectedNames := b.protectedNames
 	b.mu.Unlock()
-	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, protectedNames, resolveLive)
+	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, protectedNames, b.notices, resolveLive)
 	if err != nil {
 		return err
 	}
@@ -1726,6 +1726,7 @@ func resolveExistingWorkspaceEndpoint(
 	ctx context.Context,
 	row dashboard.Row,
 	protectedNames []string,
+	warnings io.Writer,
 	resolveLive func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error),
 ) (workspaceRuntime.Endpoint, error) {
 	if row.Entry == nil && row.Workspace == nil {
@@ -1759,7 +1760,7 @@ func resolveExistingWorkspaceEndpoint(
 	if row.Entry != nil && generation != "" && !worktree.CanOpenWithoutLock(ctx, workspacePath, generation) {
 		err := safeguard.RunWorktreeOperation(ctx, workspacePath, func(mainPath string, _ []models.Project) error {
 			return safeguard.WithCurrentIdentity(ctx, mainPath, workspacePath, generation, func() error {
-				return safeguard.OpenReviewed(ctx, workspacePath, generation, protectedNames, func() error { return nil })
+				return safeguard.OpenReviewed(ctx, workspacePath, generation, protectedNames, warnings, func() error { return nil })
 			})
 		})
 		if err != nil {
@@ -1880,7 +1881,7 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 		row.Entry.Generation,
 		b.protectedNames,
 		func(sessionName string) error {
-			return safeguard.OpenReviewed(ctx, row.Entry.Path, row.Entry.Generation, b.protectedNames, func() (establishErr error) {
+			return safeguard.OpenReviewed(ctx, row.Entry.Path, row.Entry.Generation, b.protectedNames, b.notices, func() (establishErr error) {
 				endpoint, establishErr = b.ensureWorktree(
 					ctx, sessionName, row.Entry.Path, row.Entry.Generation, layout,
 				)

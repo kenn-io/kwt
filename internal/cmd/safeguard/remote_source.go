@@ -4,20 +4,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/internal/worktree"
 	shared "go.kenn.io/kwt/worktree"
 )
 
 // OpenReviewed turns the repository's hooks and filters on before the
 // workspace starts, since opening a checkout is the user's review, and records
-// that review afterward. Callers hold the worktree identity guard.
-func OpenReviewed(ctx context.Context, path, generation string, protectedNames []string, establish func() error) error {
-	if err := git.RestoreReviewedCheckout(ctx, path, protectedNames); err != nil {
+// that review afterward. It writes what the user still has to do to warnings.
+// Callers hold the worktree identity guard.
+func OpenReviewed(ctx context.Context, path, generation string, protectedNames []string, warnings io.Writer, establish func() error) error {
+	advice, err := git.RestoreReviewedCheckout(ctx, path, protectedNames)
+	if err != nil {
 		return fmt.Errorf("the worktree is not open yet; retry to open it: %w", err)
+	}
+	for _, line := range advice {
+		_, _ = fmt.Fprintln(warnings, "warning:", utils.Printable(line))
 	}
 	if err := establish(); err != nil {
 		return err

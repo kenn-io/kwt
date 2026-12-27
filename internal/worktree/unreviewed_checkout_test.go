@@ -4,7 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,9 +13,8 @@ import (
 	"go.kenn.io/kwt/internal/git"
 )
 
-// newFilteredCheckout creates a worktree for an existing branch in a repository
-// that stores secrets/ through a filter, as encryption tools do.
-func newFilteredCheckout(t *testing.T, attributes string, config ...string) string {
+// newFilteredRepository stores secrets/ through a filter, as encryption tools do.
+func newFilteredRepository(t *testing.T, attributes string, config ...string) *TestRepository {
 	t.Helper()
 	r := NewTestRepository(t)
 	for _, entry := range [][2]string{
@@ -41,9 +40,30 @@ func newFilteredCheckout(t *testing.T, attributes string, config ...string) stri
 		require.NoError(t, r.run("commit", "-m", "attributes"))
 	}
 	require.NoError(t, r.run("branch", "topic"))
+	return r
+}
+
+func addTopic(t *testing.T, r *TestRepository) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "topic")
 	require.NoError(t, createForTest(t, git.New(r.Path), CreateOptions{Path: path, Branch: "topic"}))
 	return path
+}
+
+func newFilteredCheckout(t *testing.T, attributes string, config ...string) string {
+	t.Helper()
+	return addTopic(t, newFilteredRepository(t, attributes, config...))
+}
+
+// assertRefusesPlainText saves a private file and checks that Git does not store it.
+func assertRefusesPlainText(t *testing.T, path string) {
+	t.Helper()
+	private := filepath.Join(path, "secrets", "private")
+	require.NoError(t, os.WriteFile(private, []byte("private\n"), 0o644))
+	output, err := tryGit(t, path, "add", "-A")
+	require.Error(t, err, "the file would be stored without its filter")
+	assert.Contains(t, output, "the crypt filter is off")
+	require.NoError(t, os.Remove(private))
 }
 
 func tryGit(t *testing.T, dir string, args ...string) (string, error) {
@@ -121,157 +141,116 @@ func TestUnreviewedCheckoutAcceptsChangesWithoutAStoringFilter(t *testing.T) {
 	}
 }
 
-func TestRestoreReviewedCheckoutTurnsFiltersBackOn(t *testing.T) {
-	path := newFilteredCheckout(t, "")
-	require.NoError(t, os.WriteFile(filepath.Join(path, "secrets", "edited"), []byte("my edit\n"), 0o644))
+// Git passes these variables to an alias that runs kwt.
+func TestUnreviewedCheckoutRefusesPlainTextWithInheritedBindings(t *testing.T) {
+	r := newFilteredRepository(t, "")
+	t.Setenv("GIT_DIR", filepath.Join(r.Path, ".git"))
+	t.Setenv("GIT_WORK_TREE", r.Path)
+	path := addTopic(t, r)
+	require.NoError(t, os.Unsetenv("GIT_DIR"))
+	require.NoError(t, os.Unsetenv("GIT_WORK_TREE"))
+	assertRefusesPlainText(t, path)
+}
 
-	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil))
+// Git copies the primary checkout's own configuration to a new worktree, and Kit
+// replaces the filter commands in the copy.
+func TestUnreviewedCheckoutRefusesPlainTextWithoutTheFilterCommands(t *testing.T) {
+	r := newFilteredRepository(t, "")
+	require.NoError(t, r.run("config", "--remove-section", "filter.crypt"))
+	require.NoError(t, r.run("config", "extensions.worktreeConfig", "true"))
+	require.NoError(t, r.run("config", "--worktree", "filter.crypt.clean", "sed s/^/ENC:/"))
+	path := addTopic(t, r)
+	assertRefusesPlainText(t, path)
 
-	contents, err := os.ReadFile(filepath.Join(path, "secrets", "old name"))
+	advice, err := git.RestoreReviewedCheckout(t.Context(), path, nil)
+
 	require.NoError(t, err)
-	assert.Equal(t, "first\n", string(contents), "unchanged files are converted")
-	contents, err = os.ReadFile(filepath.Join(path, "secrets", "edited"))
-	require.NoError(t, err)
-	assert.Equal(t, "my edit\n", string(contents), "local changes are kept")
-	assert.Equal(t, "M secrets/edited", gitOutput(t, path, "status", "--porcelain"))
-	require.NoError(t, os.WriteFile(filepath.Join(path, "secrets", "new"), []byte("private\n"), 0o644))
-	gitOutput(t, path, "add", "-A")
-	assert.Equal(t, "ENC:private", gitOutput(t, path, "show", ":secrets/new"))
-	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil), "a second open changes nothing")
+	require.Len(t, advice, 1)
+	assertRefusesPlainText(t, path)
 }
 
-// Without required, Git writes the stored contents of a file whose filter fails
-// and reports success.
-func TestRestoreReviewedCheckoutNamesTheFilesThatAFailedFilterLeavesMissing(t *testing.T) {
-	for _, required := range []string{"true", "false"} {
-		t.Run("required="+required, func(t *testing.T) {
-			path := newFilteredCheckout(t, "", "filter.crypt.required", required, "filter.crypt.smudge", "false")
-
-			err := git.RestoreReviewedCheckout(t.Context(), path, nil)
-
-			require.ErrorContains(t, err, "did not convert 2 of the files")
-			require.ErrorContains(t, err, "git -c filter.<name>.required=true checkout --ignore-skip-worktree-bits -- <file>: secrets/edited, secrets/old name:")
-			assert.NotContains(t, gitOutput(t, path, "config", "--worktree", "--list"), "filter.")
-			require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil), "the next open continues")
-
-			gitOutput(t, path, "config", "--local", "filter.crypt.smudge", "sed s/^ENC://")
-			gitOutput(t, path, "-c", "filter.crypt.required=true", "checkout", "--ignore-skip-worktree-bits", "--", "secrets/edited", "secrets/old name")
-			contents, readErr := os.ReadFile(filepath.Join(path, "secrets", "old name"))
-			require.NoError(t, readErr)
-			assert.Equal(t, "first\n", string(contents), "the advice restores the files")
-			assert.Empty(t, gitOutput(t, path, "status", "--porcelain"))
-		})
-	}
-}
-
-func TestRestoreReviewedCheckoutKeepsWhatItConvertedBeforeAFilterFails(t *testing.T) {
-	path := newFilteredCheckout(t, "")
-	gitOutput(t, path, "config", "--local", "filter.crypt.smudge", "if [ %f = secrets/edited ]; then sed s/^ENC://; else false; fi")
-
-	err := git.RestoreReviewedCheckout(t.Context(), path, nil)
-
-	require.ErrorContains(t, err, "<file>: secrets/old name:")
-	assert.Equal(t, "D \"secrets/old name\"", gitOutput(t, path, "status", "--porcelain"), "the converted file is unchanged for Git")
-}
-
-func TestRestoreReviewedCheckoutLeavesAFileWhosePermissionsChanged(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no such permissions")
-	}
-	for name, mode := range map[string]os.FileMode{"private": 0o600, "executable": 0o755} {
+func TestRestoreReviewedCheckoutKeepsRefusingUntilTheFilesAreConverted(t *testing.T) {
+	for name, older := range map[string]bool{"this version": false, "older version or interrupted": true} {
 		t.Run(name, func(t *testing.T) {
 			path := newFilteredCheckout(t, "")
-			// The result must not depend on the umask of the test run.
-			require.NoError(t, os.Chmod(filepath.Join(path, ".git"), 0o644)) //nolint:gosec // Git writes it with these permissions.
-			file := filepath.Join(path, "secrets", "old name")
-			require.NoError(t, os.Chmod(file, mode))
+			if older {
+				for variable, value := range map[string]string{"clean": "", "process": "", "smudge": "", "required": "false"} {
+					gitOutput(t, path, "config", "--worktree", "filter.crypt."+variable, value)
+				}
+			}
 
-			err := git.RestoreReviewedCheckout(t.Context(), path, nil)
+			advice, err := git.RestoreReviewedCheckout(t.Context(), path, nil)
 
-			require.ErrorContains(t, err, "<file>: secrets/old name: the permissions of secrets/old name were changed")
-			info, statErr := os.Stat(file)
-			require.NoError(t, statErr)
-			assert.Equal(t, mode, info.Mode().Perm())
-			contents, readErr := os.ReadFile(file)
-			require.NoError(t, readErr)
-			assert.Equal(t, "ENC:first\n", string(contents), "others may not read it decrypted")
-			contents, readErr = os.ReadFile(filepath.Join(path, "secrets", "edited"))
-			require.NoError(t, readErr)
-			assert.Equal(t, "second\n", string(contents), "other files are converted")
+			require.NoError(t, err)
+			require.Len(t, advice, 1)
+			unreviewed, err := git.IsUnreviewedCheckout(t.Context(), path)
+			require.NoError(t, err)
+			assert.False(t, unreviewed, "hooks are on")
+			assert.Empty(t, gitOutput(t, path, "status", "--porcelain"))
+			contents, err := os.ReadFile(filepath.Join(path, "secrets", "old name"))
+			require.NoError(t, err)
+			assert.Equal(t, "ENC:first\n", string(contents), "opening changes no files")
+			assertRefusesPlainText(t, path)
+
+			// Git runs an alias in the shell that its filters use, also on Windows.
+			_, steps, found := strings.Cut(advice[0], "run there: ")
+			require.True(t, found)
+			gitOutput(t, path, "-c", "alias.steps=!"+steps, "steps")
+			for name, want := range map[string]string{"old name": "first\n", "edited": "second\n"} {
+				contents, err := os.ReadFile(filepath.Join(path, "secrets", name))
+				require.NoError(t, err)
+				assert.Equal(t, want, string(contents))
+			}
+			assert.Empty(t, gitOutput(t, path, "status", "--porcelain"))
+			require.NoError(t, os.WriteFile(filepath.Join(path, "secrets", "new"), []byte("private\n"), 0o644))
+			gitOutput(t, path, "add", "-A")
+			assert.Equal(t, "ENC:private", gitOutput(t, path, "show", ":secrets/new"))
 		})
 	}
 }
 
-// Some file systems cannot store the executable bit, and Git ignores it there.
-func TestRestoreReviewedCheckoutIgnoresTheExecutableBitWhenGitDoes(t *testing.T) {
-	path := newFilteredCheckout(t, "", "core.fileMode", "false")
-	file := filepath.Join(path, "secrets", "old name")
-	info, err := os.Stat(file)
-	require.NoError(t, err)
-	require.NoError(t, os.Chmod(file, info.Mode().Perm()|0o100))
-	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil))
-	contents, err := os.ReadFile(file)
-	require.NoError(t, err)
-	assert.Equal(t, "first\n", string(contents))
-}
+func TestRestoreReviewedCheckoutTurnsFiltersOnThatCannotConvertTwice(t *testing.T) {
+	for name, tt := range map[string]struct {
+		config []string
+		unused bool
+		advice int
+	}{
+		"no file uses it":     {unused: true},
+		"no checkout command": {config: []string{"filter.crypt.required", "false", "filter.crypt.smudge", ""}},
+		// kwt cannot refuse changes for it, so off would mean plain text.
+		"process command": {config: []string{"filter.crypt.process", "false", "filter.crypt.required", "false"}, advice: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newFilteredRepository(t, "", tt.config...)
+			if tt.unused {
+				require.NoError(t, r.run("checkout", "topic"))
+				require.NoError(t, r.run("rm", "-r", "secrets"))
+				require.NoError(t, r.run("commit", "-m", "no files"))
+				require.NoError(t, r.run("checkout", "main"))
+			}
+			path := addTopic(t, r)
 
-func TestRestoreReviewedCheckoutConvertsAFileThatGitIsToldToSkip(t *testing.T) {
-	path := newFilteredCheckout(t, "")
-	gitOutput(t, path, "update-index", "--skip-worktree", "secrets/old name")
+			advice, err := git.RestoreReviewedCheckout(t.Context(), path, nil)
 
-	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil))
-
-	contents, err := os.ReadFile(filepath.Join(path, "secrets", "old name"))
-	require.NoError(t, err)
-	assert.Equal(t, "first\n", string(contents))
-	assert.Equal(t, "S secrets/old name", gitOutput(t, path, "ls-files", "-v", "secrets/old name"), "the mark stays")
-	assert.Empty(t, gitOutput(t, path, "status", "--porcelain"))
-}
-
-// A filter can take minutes, for example while it downloads. The smudge command
-// here saves one file while it converts another. It also stages everything, as
-// another program could do then.
-func TestRestoreReviewedCheckoutKeepsAnEditSavedDuringConversion(t *testing.T) {
-	path := newFilteredCheckout(t, "")
-	edited := filepath.Join(path, "secrets", "old name")
-	gitOutput(t, path, "config", "--local", "filter.crypt.smudge",
-		"if [ %f = secrets/edited ]; then printf 'my edit' > '"+filepath.ToSlash(edited)+"'; git add -A; fi; sed s/^ENC://")
-
-	err := git.RestoreReviewedCheckout(t.Context(), path, nil)
-
-	require.ErrorContains(t, err, "secrets/old name")
-	assert.NotContains(t, err.Error(), "delete", "deleting the file would lose the edit")
-	contents, readErr := os.ReadFile(edited)
-	require.NoError(t, readErr)
-	assert.Equal(t, "my edit", string(contents))
-	assert.Equal(t, "ENC:my edit", gitOutput(t, path, "show", ":secrets/old name"))
-	assert.Equal(t, ".gitattributes\nsecrets/old name", gitOutput(t, path, "ls-files", ".gitattributes", "secrets"), "no other contents were there to stage")
-}
-
-func TestRestoreReviewedCheckoutAcceptsAFilterWithoutACheckoutCommand(t *testing.T) {
-	path := newFilteredCheckout(t, "", "filter.crypt.required", "false", "filter.crypt.smudge", "",
-		"filter.crypt.clean", "sed '/^ENC:/!s/^/ENC:/'")
-	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil))
-	assert.Empty(t, gitOutput(t, path, "status", "--porcelain"))
-}
-
-// kwt holds its repository lock here, and a hook that runs kwt would wait for it.
-func TestRestoreReviewedCheckoutRunsNoHooks(t *testing.T) {
-	path := newFilteredCheckout(t, "")
-	hooks, marker := t.TempDir(), filepath.Join(t.TempDir(), "ran")
-	require.NoError(t, os.WriteFile(filepath.Join(hooks, "post-index-change"), []byte("#!/bin/sh\n: > '"+filepath.ToSlash(marker)+"'\n"), 0o755)) //nolint:gosec // Git runs only executable hooks.
-	gitOutput(t, path, "config", "--local", "core.hooksPath", hooks)
-
-	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil))
-
-	assert.NoFileExists(t, marker)
-	assert.Equal(t, hooks, gitOutput(t, path, "config", "core.hooksPath"), "later commands run them")
+			require.NoError(t, err)
+			assert.Len(t, advice, tt.advice)
+			assert.NotContains(t, gitOutput(t, path, "config", "--worktree", "--list"), "filter.")
+		})
+	}
 }
 
 func TestRestoreReviewedCheckoutLeavesOrdinaryWorktreesAlone(t *testing.T) {
 	r := NewTestRepository(t)
 	require.NoError(t, r.run("config", "extensions.worktreeConfig", "true"))
 	require.NoError(t, r.run("config", "--worktree", "core.fsmonitor", "false"))
-	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), r.Path, nil))
+	// Git keeps no configuration file for this one.
+	linked := filepath.Join(t.TempDir(), "linked")
+	require.NoError(t, r.run("-c", "extensions.worktreeConfig=false", "worktree", "add", "-b", "linked", linked))
+	require.NoError(t, os.RemoveAll(gitOutput(t, linked, "rev-parse", "--path-format=absolute", "--git-path", "config.worktree")))
+	for _, path := range []string{r.Path, linked} {
+		advice, err := git.RestoreReviewedCheckout(t.Context(), path, nil)
+		require.NoError(t, err)
+		assert.Empty(t, advice)
+	}
 	assert.Equal(t, "false", gitOutput(t, r.Path, "config", "--worktree", "core.fsmonitor"))
 }

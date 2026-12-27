@@ -3247,7 +3247,7 @@ func TestCachedLiveAttachLocksOnlyToRecordOrReject(t *testing.T) {
 	safeguard.BeforeAcquire = func() { locked++ }
 	open := func() error {
 		// The dashboard must stay responsive, so it does not wait for setup.
-		_, err := resolveExistingWorkspaceEndpoint(lifecycle.WithoutSetupWait(t.Context()), row, nil, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
+		_, err := resolveExistingWorkspaceEndpoint(lifecycle.WithoutSetupWait(t.Context()), row, nil, io.Discard, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
 			return endpoint, nil
 		})
 		return err

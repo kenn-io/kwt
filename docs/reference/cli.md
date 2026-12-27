@@ -667,19 +667,24 @@ creation; inspect the superproject first, then update submodules explicitly
 after acknowledgement.
 
 Hooks and filters stay off in the checkout until you open it with `kwt open`,
-`kwt open --pane`, or the dashboard. Opening turns them on and converts the
-unchanged files that skipped a filter, which can download Git LFS files. A file
-that you save during the conversion keeps your version. If a filter fails, the
-files that kwt could not convert are missing from the worktree. kwt also leaves a
-file as it was if you made it private or changed its executable bit, because
-restoring it would reset that. In both cases, kwt names the files and shows how
-to restore them. Until you open the
-worktree, Git refuses to store a changed or new file that needs a filter with a
-`clean` command, so an encrypted file cannot be committed as plain text.
-`git diff` and sometimes `git status` report the same error for such a file.
-Filters with a `process` command, such as Git LFS, do not get this protection:
-open the worktree before you commit their files. A worktree that an earlier kwt
-version created gets its hooks and filters back the next time you open it.
+`kwt open --pane`, or the dashboard. Until then, Git refuses to store a changed
+or new file that needs a filter with a `clean` command, so an encrypted file
+cannot be committed as plain text. `git diff` and sometimes `git status` report
+the same error for such a file.
+
+Opening turns hooks and filters on, but never changes your files. Files that a
+filter should have converted at checkout still have their stored contents, for
+example encrypted text. The filter would convert these a second time, so it then
+stays off and keeps refusing changes. kwt warns and prints the command that turns
+the filter on and checks the files out again. The command deletes these files
+first, so move your changes to them away before you run it. Git shows the same
+command when it refuses a file.
+
+Filters with a `process` command, such as Git LFS, cannot refuse changes: open the
+worktree before you commit their files. Opening turns such a filter on and prints
+the command that converts the files, which can download Git LFS files. A worktree
+that an earlier kwt version created gets its hooks and filters back the next time
+you open it.
 
 These checkouts use worktree-scoped Git configuration, which Git cannot enable
 while the shared config sets `core.bare=true` or `core.worktree`.

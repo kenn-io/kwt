@@ -85,7 +85,7 @@ func runOpenPane(ctx context.Context, command *cli.CommandContext, args []string
 			return nil
 		}
 		return safeguard.WithCurrentIdentity(ctx, mainPath, entry.Path, entry.Generation, func() error {
-			return safeguard.OpenReviewed(ctx, entry.Path, entry.Generation, names, openPane)
+			return safeguard.OpenReviewed(ctx, entry.Path, entry.Generation, names, os.Stderr, openPane)
 		})
 	})
 }

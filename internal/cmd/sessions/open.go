@@ -575,7 +575,7 @@ func openSelectedWorktreeWithResult(
 		entry.Generation,
 		protectedNames,
 		func(session string) error {
-			return safeguard.OpenReviewed(commandCtx, entry.Path, entry.Generation, protectedNames, func() (establishErr error) {
+			return safeguard.OpenReviewed(commandCtx, entry.Path, entry.Generation, protectedNames, os.Stderr, func() (establishErr error) {
 				endpoint, establishErr = runner.EstablishWithGeneration(
 					commandCtx, session, entry.Path, entry.Generation, layout,
 				)
@@ -650,7 +650,7 @@ func openExpectedWorktree(
 			[]models.Project{guard.Claim.Registration.Effective},
 			protectedNames,
 			func(lockedSession string) error {
-				return safeguard.OpenReviewed(ctx, current.Path, openExpectedGeneration, protectedNames, func() (establishErr error) {
+				return safeguard.OpenReviewed(ctx, current.Path, openExpectedGeneration, protectedNames, os.Stderr, func() (establishErr error) {
 					// Inventory reports the resolved endpoint. A live session
 					// keeps the name of the branch it was created on, so
 					// establishment must resolve to the expected session rather

@@ -1,6 +1,7 @@
 package safeguard
 
 import (
+	"io"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -31,7 +32,7 @@ func TestOpeningTurnsHooksOnBeforeTheWorkspaceStarts(t *testing.T) {
 	require.NoError(t, worktree.RecordOpened(t.Context(), path, created.IdentityValue))
 	require.False(t, worktree.CanOpenWithoutLock(t.Context(), path, created.IdentityValue))
 
-	err = OpenReviewed(t.Context(), path, created.IdentityValue, nil, func() error {
+	err = OpenReviewed(t.Context(), path, created.IdentityValue, nil, io.Discard, func() error {
 		require.Empty(t, hooksPath())
 		return nil
 	})

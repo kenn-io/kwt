@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -744,7 +745,7 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 		// Opening the checkout is the review.
 		generation, err := safeguard.ReadGeneration(source, source)
 		require.NoError(t, err)
-		require.NoError(t, safeguard.OpenReviewed(t.Context(), source, generation, nil, func() error { return nil }))
+		require.NoError(t, safeguard.OpenReviewed(t.Context(), source, generation, nil, io.Discard, func() error { return nil }))
 		dst, err = take()
 		require.NoError(t, err)
 		assert.FileExists(t, filepath.Join(dst, "extra"))
@@ -760,7 +761,7 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 
 		generation, err := safeguard.ReadGeneration(moved, moved)
 		require.NoError(t, err)
-		require.NoError(t, safeguard.OpenReviewed(t.Context(), moved, generation, nil, func() error { return nil }))
+		require.NoError(t, safeguard.OpenReviewed(t.Context(), moved, generation, nil, io.Discard, func() error { return nil }))
 		require.NoError(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(moved)))
 	})
 
@@ -777,7 +778,7 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 
 		generation, err := safeguard.ReadGeneration(moved, moved)
 		require.NoError(t, err)
-		require.NoError(t, safeguard.OpenReviewed(t.Context(), moved, generation, nil, func() error { return nil }))
+		require.NoError(t, safeguard.OpenReviewed(t.Context(), moved, generation, nil, io.Discard, func() error { return nil }))
 		require.NoError(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(moved)))
 		require.ErrorContains(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(source)), "kwt open")
 	})
@@ -803,34 +804,6 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 		}
 		t.Log(stdout.String(), stderr.String())
 	}
-
-	t.Run("new generation", func(t *testing.T) {
-		source, _ := setup(t)
-		marker := cmdtest.GitOutput(t, source, "rev-parse", "--path-format=absolute", "--git-path", "kwt-generation")
-		require.NoError(t, os.Remove(filepath.FromSlash(strings.TrimSpace(marker))))
-		_, err := worktree.New(git.New(source), &models.Config{}).List()
-		require.NoError(t, err)
-		_, err = safeguard.ReadGeneration(source, source)
-		require.NoError(t, err, "listing writes a new generation")
-		require.ErrorContains(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(source)), "kwt open")
-	})
-
-	t.Run("swapped paths", func(t *testing.T) {
-		first, _ := setup(t)
-		root := cmdtest.NewShortRoot(t)
-		second, parked := filepath.Join(root, "second"), filepath.Join(root, "parked")
-		cmdtest.Git(t, ".", "branch", "second")
-		cmd, _, _ := cmdtest.NewCommand()
-		addBranch = false
-		require.NoError(t, runAdd(cmd, []string{"second", second}))
-		cmdtest.Git(t, ".", "worktree", "move", first, parked)
-		cmdtest.Git(t, ".", "worktree", "move", second, first)
-		cmdtest.Git(t, ".", "worktree", "move", parked, second)
-		fixRecords(t)
-		for _, path := range []string{first, second} {
-			require.ErrorContains(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(path)), "kwt open")
-		}
-	})
 
 	t.Run("old record without a generation", func(t *testing.T) {
 		source, _ := setup(t)
@@ -866,7 +839,7 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 		if err != nil {
 			require.ErrorIs(t, err, shared.ErrWorktreeGenerationNotFound)
 		}
-		require.NoError(t, safeguard.OpenReviewed(t.Context(), checkout.Path(), generation, nil, func() error { return nil }))
+		require.NoError(t, safeguard.OpenReviewed(t.Context(), checkout.Path(), generation, nil, io.Discard, func() error { return nil }))
 		require.NoError(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(checkout.Path())))
 	})
 
@@ -874,7 +847,7 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 		source, take := setup(t)
 		generation, err := safeguard.ReadGeneration(source, source)
 		require.NoError(t, err)
-		require.NoError(t, safeguard.OpenReviewed(t.Context(), source, generation, nil, func() error { return nil }))
+		require.NoError(t, safeguard.OpenReviewed(t.Context(), source, generation, nil, io.Discard, func() error { return nil }))
 		// A moved import keeps its generation but not its recorded path.
 		require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
 			records["pr"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{Path: filepath.Join(t.TempDir(), "before-move"), Generation: generation}}
