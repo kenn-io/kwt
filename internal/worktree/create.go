@@ -260,8 +260,13 @@ func fetchFailure(err error) string {
 	if !ok {
 		return err.Error()
 	}
+	// GitError.Error hides a login stored in the remote's address, which Git
+	// repeats. The added line break keeps Git's output apart from the command.
+	masked := *gitErr
+	masked.Stderr = "\n" + gitErr.Stderr
+	_, output, _ := strings.Cut(masked.Error(), "\n")
 	previous := ""
-	for line := range strings.Lines(gitErr.Stderr) {
+	for line := range strings.Lines(output) {
 		line = strings.TrimSpace(line)
 		// Git says only this much after SSH has already printed the reason.
 		if previous != "" && line == "fatal: Could not read from remote repository." {

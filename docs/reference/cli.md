@@ -577,7 +577,7 @@ no `origin` is configured, or the fetch fails or takes longer than two minutes,
 kwt starts from local `main`, then `master`, then the branch checked out in the
 primary worktree. Kwt does not fetch a remote with another name in place of
 `origin`. After a failed fetch, `kwt add` prints one line to stderr with
-the reason and the branch it used; the dashboard shows it as a warning.
+the reason and the branch it used; the dashboard falls back without a message.
 If the branch name already exists or conflicts with an existing branch, creation
 stops before fetching.
 

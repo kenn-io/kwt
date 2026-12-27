@@ -14,7 +14,8 @@ import (
 	"go.kenn.io/kit/safefileio"
 )
 
-const cacheVersion = 3
+// cacheVersion 3 could hold the login of a remote address, so it is not read.
+const cacheVersion = 4
 
 type Cache interface {
 	Current() (Result, bool)
@@ -39,7 +40,7 @@ func NewFileCache(home string) (*FileCache, *Diagnostic, error) {
 	if err := safefileio.EnsurePrivateDir(dir); err != nil {
 		return nil, nil, fmt.Errorf("secure inventory cache directory: %w", err)
 	}
-	cache := &FileCache{path: filepath.Join(dir, "inventory-v3.json")}
+	cache := &FileCache{path: filepath.Join(dir, "inventory-v4.json")}
 	file, err := safefileio.OpenCurrentUserFile(cache.path)
 	if err != nil {
 		if os.IsNotExist(err) {
