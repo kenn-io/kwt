@@ -679,10 +679,17 @@ stays off and keeps refusing changes. kwt warns and prints the command that turn
 the filter on and checks the files out again. Git shows the same command when it
 refuses a file. Run it at the top of the worktree in a shell such as bash; on
 Windows, use Git Bash. It restores every file that uses the filter, also one that
-you changed or deleted, so first move your changed files away. If you staged
-changes to such files, unstage them with `git reset`: a file staged before kwt
-refused changes can be plain text. If the filter fails, changes stay refused, and
-you can run the command again.
+you changed or deleted or that a sparse checkout leaves out, so first move your
+changed files away. If you staged changes to such files, unstage them with
+`git reset --no-refresh`: a file staged before kwt refused changes can be plain
+text. kwt repeats the warning each time you open the worktree until you have run
+the command.
+
+Make sure that the filter works first, for example that it has its key. If it
+fails, Git stops, one file can be missing, and changes stay refused. Restore that
+file with `git -c filter.<name>.smudge=cat checkout -- <file>`, because
+`git-crypt unlock`, for example, refuses to run while a file is missing. Then run
+the command again.
 
 Filters with a `process` command, such as Git LFS, cannot refuse changes: open the
 worktree before you commit their files. Opening turns such a filter on and prints

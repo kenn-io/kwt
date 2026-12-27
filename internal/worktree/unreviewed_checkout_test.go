@@ -161,7 +161,7 @@ func TestUnreviewedCheckoutRefusesPlainTextWithoutTheFilterCommands(t *testing.T
 			require.NoError(t, r.run("config", "--remove-section", "filter.crypt"))
 			if shared {
 				require.NoError(t, r.run("config", "filter.crypt.smudge", "sed s/^ENC://"))
-				require.NoError(t, r.run("config", "filter.crypt.required", "true"))
+				require.NoError(t, r.run("config", "filter.crypt.required", "2"), "Git takes a number as true")
 			}
 			require.NoError(t, r.run("config", "extensions.worktreeConfig", "true"))
 			require.NoError(t, r.run("config", "--worktree", "filter.crypt.clean", "sed s/^/ENC:/"))
@@ -175,6 +175,27 @@ func TestUnreviewedCheckoutRefusesPlainTextWithoutTheFilterCommands(t *testing.T
 			assertRefusesPlainText(t, path)
 		})
 	}
+}
+
+// An older kwt let Git stage plain text. Nothing in the checkout shows it then.
+func TestRestoreReviewedCheckoutWarnsAboutAStagedFileThatIsMissing(t *testing.T) {
+	r := newFilteredRepository(t, "")
+	require.NoError(t, r.run("checkout", "topic"))
+	require.NoError(t, r.run("rm", "-r", "secrets"))
+	require.NoError(t, r.run("commit", "-m", "no files"))
+	require.NoError(t, r.run("checkout", "main"))
+	path := addTopic(t, r)
+	private := filepath.Join(path, "secrets", "private")
+	require.NoError(t, os.Mkdir(filepath.Dir(private), 0o755))
+	require.NoError(t, os.WriteFile(private, []byte("private\n"), 0o644))
+	gitOutput(t, path, "-c", "filter.crypt.clean=", "-c", "filter.crypt.required=false", "add", "-A")
+	require.NoError(t, os.Remove(private))
+
+	advice, err := git.RestoreReviewedCheckout(t.Context(), path, nil)
+
+	require.NoError(t, err)
+	require.Len(t, advice, 1)
+	assert.Contains(t, advice[0], "git reset --no-refresh")
 }
 
 // adviceSteps returns the command in the advice as arguments for Git. Git runs an
@@ -203,6 +224,10 @@ func TestReviewedCheckoutStaysProtectedWhenTheAdviceFails(t *testing.T) {
 	assert.Equal(t, "ENC:first\n", string(contents))
 
 	gitOutput(t, path, "config", "--local", "filter.crypt.smudge", "sed s/^ENC://")
+	gitOutput(t, path, "-c", "filter.crypt.smudge=cat", "checkout", "--", "secrets/edited")
+	assert.Empty(t, gitOutput(t, path, "status", "--porcelain"), "the guide restores the missing file this way")
+	// Both runs can fall in the same second here, so this one takes another year.
+	steps[1] = strings.Replace(steps[1], "+2000", "+2001", 1)
 	gitOutput(t, path, steps...)
 	assert.Empty(t, gitOutput(t, path, "status", "--porcelain"))
 	contents, err = os.ReadFile(filepath.Join(path, "secrets", "old name"))
@@ -254,7 +279,13 @@ func TestRestoreReviewedCheckoutKeepsRefusingUntilTheFilesAreConverted(t *testin
 			assert.Equal(t, "ENC:first\n", string(contents), "opening changes no files")
 			assertRefusesPlainText(t, path)
 
+			again, err := git.RestoreReviewedCheckout(t.Context(), path, nil)
+			require.NoError(t, err)
+			assert.Equal(t, advice, again, "each open repeats it")
 			gitOutput(t, path, adviceSteps(t, advice)...)
+			again, err = git.RestoreReviewedCheckout(t.Context(), path, nil)
+			require.NoError(t, err)
+			assert.Empty(t, again)
 			for name, want := range map[string]string{"old name": "first\n", "edited": "second\n"} {
 				contents, err := os.ReadFile(filepath.Join(path, "secrets", name))
 				require.NoError(t, err)

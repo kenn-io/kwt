@@ -352,7 +352,7 @@ Hooks and filters stay off in the imported worktree. Git refuses to store a
 changed or new file there when it needs a filter with a `clean` command, so an
 encrypted file cannot be committed as plain text. The error shows the command that
 turns the filter on. Review the import first. Then unstage your changes to files
-that use the filter and move those files out of the worktree, because the command
+that use the filter with `git reset --no-refresh` and move those files out of the worktree, because the command
 restores all of them. Run it at the top of the worktree, and add your changes again.
 
 Filters with a `process` command, such as Git LFS, do not get this protection.
