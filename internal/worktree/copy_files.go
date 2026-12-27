@@ -156,8 +156,13 @@ type fileCopier struct {
 
 // copyPattern copies everything a single glob pattern matches.
 func (c *fileCopier) copyPattern(pattern string) {
+	// Remove the optional root prefix without cleaning any glob components.
+	glob := pattern
+	if relative, ok := strings.CutPrefix(pattern, "./"); ok && relative != "" && relative != "." {
+		glob = relative
+	}
 	// matches are relative slash paths from srcRoot
-	matches, err := doublestar.Glob(c.source, pattern, doublestar.WithNoFollow())
+	matches, err := doublestar.Glob(c.source, glob, doublestar.WithNoFollow())
 	if err != nil {
 		c.errs = append(c.errs, fmt.Errorf("invalid glob pattern %q: %w", pattern, err))
 		return
@@ -168,7 +173,7 @@ func (c *fileCopier) copyPattern(pattern string) {
 	for _, match := range matches {
 		name := path.Clean(match)
 		// Both "link" and "link/**" name the link.
-		c.copyPath(name, strings.HasPrefix(pattern+"/", name+"/"))
+		c.copyPath(name, strings.HasPrefix(glob+"/", name+"/"))
 	}
 }
 

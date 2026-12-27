@@ -348,6 +348,7 @@ repository's Git configuration, or a database, must therefore allow that or take
 lock of its own, for example with `flock`.
 
 `copy_files` takes paths and glob patterns from the root of the primary checkout.
+A leading `./` is optional: `./.env` and `.env` match the same file.
 A matching folder is copied with everything in it, so `*` and `.*` also bring
 whole folders such as `node_modules` or `.venv`. New files and folders get no
 more access than the originals, so a private file stays private, and executable

@@ -35,6 +35,20 @@ func TestCopyFilesWithGlob(t *testing.T) {
 			},
 		},
 		{
+			name: "leading dot slash on files, folders, and globs",
+			dirs: []string{"templates/subfolder", "config"},
+			files: map[string]string{
+				".env":                          "local settings",
+				"templates/subfolder/page.tmpl": "page",
+				"config/local.json":             "{}",
+				"config/skip.txt":               "ignore",
+				"unrelated.txt":                 "ignore",
+			},
+			patterns:    []string{"./.env", "./templates", "./config/*.json"},
+			expected:    []string{".env", "templates/subfolder/page.tmpl", "config/local.json"},
+			notExpected: []string{"config/skip.txt", "unrelated.txt"},
+		},
+		{
 			name: "double star recursive",
 			dirs: []string{"configs", "configs/dev", "configs/dev/secrets", "other"},
 			files: map[string]string{
