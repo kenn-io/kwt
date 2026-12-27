@@ -6,6 +6,7 @@ import (
 	"runtime/debug"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/cmd/cli"
 )
 
 func init() {
@@ -22,7 +23,7 @@ var versionCmd = &cobra.Command{
 }
 
 func showVersion() {
-	build := currentBuildInfo()
+	build := cli.CurrentBuildInfo()
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		// Fallback to compile-time variables

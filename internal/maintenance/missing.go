@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/utils"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -74,8 +75,14 @@ func (i *Inspector) missingWorktreeFinding(
 
 // keptRegistryAdvice says why the registry record for an absent path must stay,
 // or returns "" when it is stale. The record holds policy that Git does not, so
-// it stays while the worktree might return.
-func (i *Inspector) keptRegistryAdvice(report *RepositoryReport, path string) string {
+// it stays while the worktree might return. unread names a repository that could
+// not be read, or is "". Git may still have the worktree there, for example
+// locked or moved, and nothing tells reliably which repository a record is from.
+func (i *Inspector) keptRegistryAdvice(report *RepositoryReport, path, unread string) string {
+	if report == nil && unread != "" {
+		return fmt.Sprintf("The repository at %s could not be read and may still have this worktree, so kwt keeps its registry record. Make that repository available, then rerun kwt doctor.",
+			utils.QuoteShellPath(filepath.FromSlash(unread)))
+	}
 	if report != nil {
 		for _, finding := range report.Findings {
 			if !finding.Fixable && pathKey(finding.Path) == pathKey(path) &&
@@ -193,7 +200,11 @@ func (i *Inspector) classifyOrphanedWorktrees(
 	var current RepositorySnapshot
 	if len(orphans) != 0 && i.CurrentPath != "" {
 		// Any other error means doctor was not started inside a usable repository.
-		current, _ = i.InspectRepositoryContext(ctx, i.CurrentPath)
+		_ = discovery.ReadRepository(ctx, i.CurrentPath, func(ctx context.Context) error {
+			var err error
+			current, err = i.InspectRepositoryContext(ctx, i.CurrentPath)
+			return err
+		})
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

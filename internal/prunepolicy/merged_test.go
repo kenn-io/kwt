@@ -80,6 +80,8 @@ func TestEvaluateMerged(t *testing.T) {
 		{name: "imported provenance workspace mismatch", candidate: importedWithWorkspaceMismatch(), provider: &fakeMergedProvider{}, want: DoctorRequired},
 		{name: "imported provenance generation mismatch", candidate: importedWithGenerationMismatch(), provider: &fakeMergedProvider{}, want: DoctorRequired},
 		{name: "imported provenance project path mismatch", candidate: importedWithProjectPathMismatch(), provider: &fakeMergedProvider{}, want: DoctorRequired},
+		{name: "imported deleted fork", candidate: importedMergedCandidate(), provider: providerForDeletedFork(mergedHead), want: EligibleMerged},
+		{name: "imported deleted fork with another head", candidate: importedMergedCandidate(), provider: providerForDeletedFork(advancedHead), want: HeadAdvancedAfterPR},
 		{name: "ordinary same repo", candidate: ordinaryCandidate(baseRepository), provider: providerForCommit(exactMergedPR(baseRepository)), want: EligibleMerged},
 		{name: "ordinary fork", candidate: ordinaryCandidate(forkRepository), provider: providerForCommit(exactMergedPR(forkRepository)), want: EligibleMerged},
 		{name: "ordinary fork origin with configured base", candidate: withForkOrigin(ordinaryCandidate(forkRepository)), provider: providerForCommit(exactMergedPR(forkRepository)), want: EligibleMerged},
@@ -572,6 +574,19 @@ func providerWithError(err error) *fakeMergedProvider {
 	return &fakeMergedProvider{byCommit: func(_ pullrequest.Repository, _ string) ([]pullrequest.PullRequest, error) {
 		return nil, err
 	}}
+}
+
+func providerForDeletedFork(head string) *fakeMergedProvider {
+	pr := exactMergedPR(forkRepository)
+	pr.Source.Repository, pr.HeadSHA = pullrequest.Repository{}, head
+	provider := providerForImported(pr)
+	provider.resolve = func(repository pullrequest.Repository) (pullrequest.Repository, error) {
+		if repository.Identity == forkRepository {
+			return pullrequest.Repository{}, pullrequest.NewError(pullrequest.CodeNotFound, "not found", false, nil)
+		}
+		return repository, nil
+	}
+	return provider
 }
 
 func exactMergedPR(sourceRepository string) pullrequest.PullRequest {

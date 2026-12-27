@@ -29,8 +29,8 @@ primary checkout and linked worktrees. Your other registered projects refresh
 in the background. Press `Escape` to view all projects together.
 
 Press `n`, type a branch name such as `feature/new-ui`, and confirm. kwt
-creates the isolated checkout and launches its tmux workspace. Press `enter` on
-any row to attach again later.
+creates the isolated checkout and selects it. Press `enter` to start its tmux
+workspace and attach, and again on any row to attach later.
 
 Essential keys:
 
@@ -45,9 +45,10 @@ Essential keys:
 | `q`     | Quit the dashboard.                        |
 
 When you are done with a branch, select it and press `d`. kwt confirms the
-exact checkout before deleting it. Primary checkouts cannot be removed from the
-dashboard. If you quit while deletions or new worktrees are unfinished, kwt
-lists them and asks first.
+exact checkout before deleting it. If its session is still running, the question
+says so, and kwt closes the session when nothing else is in the way. Primary
+checkouts cannot be removed from the dashboard. If you quit while deletions or
+new worktrees are unfinished, kwt lists them and asks first.
 
 Already inside tmux? Open another worktree in a new pane in your current window:
 
@@ -66,7 +67,7 @@ kwt get feature/new-ui
 kwt exec feature/new-ui -- make test
 kwt changes --json
 kwt list --json
-kwt tmux kill feature-new-ui
+kwt tmux kill --yes feature-new-ui
 kwt remove -b feature/new-ui
 ```
 
@@ -75,7 +76,8 @@ a script needs only the directory. `kwt get` prints the matching path, and
 `kwt exec` runs a command inside it. `kwt list --json` and `kwt changes --json`
 return structured inventory and exact changed files.
 
-`kwt tmux kill` closes the session that `kwt add` opened. `kwt remove -b`
+`kwt tmux kill` closes the session that `kwt add` opened; `--yes` skips its
+question, which a script cannot answer. `kwt remove -b`
 deletes the worktree and its local branch. It stops if the checkout is dirty,
 locked by Git, or still used by a running process. Review the reported reason
 before passing `--force`.

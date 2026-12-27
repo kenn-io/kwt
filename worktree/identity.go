@@ -177,6 +177,36 @@ func (s *Scope) WithIdentity(ctx context.Context, path string, expected Identity
 	return fn(s)
 }
 
+// ConfirmEntry verifies that a linked worktree listed before the lock was taken
+// still has the same registration, path, and generation. It reads only that
+// registration's administrative files, so a stalled sibling checkout cannot
+// block it. It does not inspect the checkout itself.
+func (s *Scope) ConfirmEntry(ctx context.Context, entry Entry) error {
+	if err := s.check(ctx); err != nil {
+		return err
+	}
+	changed := &ConditionError{Reason: ReasonGenerationChanged, Path: entry.Path}
+	if entry.GitDir == "" || entry.Generation == "" || entry.IsMain {
+		return changed
+	}
+	generation, err := s.readIdentityFromDir(ctx, entry.GitDir, generationFileName)
+	if errors.Is(err, ErrWorktreeGenerationNotFound) {
+		return changed
+	}
+	if err != nil {
+		return err
+	}
+	registered, ok, err := readWorktreeAdminBacklink(entry.GitDir)
+	if err != nil {
+		return err
+	}
+	if !ok || generation != entry.Generation ||
+		lexicalProbeKey(registered) != lexicalProbeKey(entry.Path) && pathKey(registered) != pathKey(entry.Path) {
+		return changed
+	}
+	return nil
+}
+
 // ValidateWorktreeGeneration checks the existing persisted generation format.
 func ValidateWorktreeGeneration(generation string) error {
 	decoded, err := hex.DecodeString(generation)

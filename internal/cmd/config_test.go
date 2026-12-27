@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/pkg/models"
 )
@@ -115,7 +116,7 @@ func TestConfigTrustRecordsTrustWithYes(t *testing.T) {
 	assert.Equal(t, config.ConfigUntrusted, config.TargetConfigTrust(config.DefaultTrustStorePath(), dir))
 
 	configTrustYes = true
-	cmd, stdout, _ := fleetTestCommand()
+	cmd, stdout, _ := cmdtest.NewCommand()
 	require.NoError(t, runConfigTrust(cmd, []string{dir}))
 	assert.Contains(t, stdout.String(), "trusted")
 	assert.Equal(t, config.ConfigTrusted, config.TargetConfigTrust(config.DefaultTrustStorePath(), dir))

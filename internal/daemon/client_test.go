@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,6 +165,48 @@ func TestVerifiedClientUsesBearerAfterSuccessfulProof(t *testing.T) {
 	status, err := client.Status(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, APISchemaMajor, status.SchemaMajor)
+}
+
+func TestVerifiedClientProvesEveryNewConnection(t *testing.T) {
+	token := "test-secret"
+	var replaced, bearerSeen atomic.Bool
+	mux := http.NewServeMux()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Another process that took the port cannot answer the challenge.
+		if replaced.Load() {
+			if r.Header.Get("Authorization") != "" {
+				bearerSeen.Store(true)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "service": ServiceName, "version": "v1", "pid": os.Getpid()})
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	rec := runtimeRecordForServer(t, server, token)
+	proof, err := kitdaemon.NewProof([]byte(token))
+	require.NoError(t, err)
+	ping, err := proof.NewPingHandler(rec)
+	require.NoError(t, err)
+	mux.Handle("/api/ping", ping)
+	mux.HandleFunc("/api/v1/status", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(Status{State: StateReady})
+	})
+	client, err := NewVerifiedClient(t.Context(), rec, token)
+	require.NoError(t, err)
+	_, err = client.Status(t.Context())
+	require.NoError(t, err)
+
+	replaced.Store(true)
+	server.CloseClientConnections()
+
+	_, err = client.Status(t.Context())
+	assert.True(t, service.IsCode(err, service.DaemonTransportFailed), "%v", err)
+	_, err = client.HoldSSHLease(t.Context(), "lease")
+	assert.True(t, service.IsCode(err, service.DaemonTransportFailed), "%v", err)
+	_, err = client.FollowOperation(t.Context(), "operation", 0, OperationCallbacks{})
+	require.Error(t, err)
+	assert.False(t, bearerSeen.Load(), "the token must not reach an unproven connection")
 }
 
 func TestVerifiedClientAllowsInventoryDiscoveryBeforeHeaders(t *testing.T) {
@@ -415,6 +458,7 @@ func TestVersionTwoUnguardedRemovalIncludesExpansionContext(t *testing.T) {
 		ExpectedGeneration: "0123456789abcdef0123456789abcdef",
 		ExpectedBranch:     "topic",
 		ExpectedHead:       "abc123",
+		ProcessCheckLast:   true,
 	})
 
 	require.NoError(t, err)
@@ -423,6 +467,7 @@ func TestVersionTwoUnguardedRemovalIncludesExpansionContext(t *testing.T) {
 	assert.Equal(t, "secret", received.Expansion.Environment["FLEET_TOKEN"])
 	assert.Equal(t, "topic", received.ExpectedBranch)
 	assert.Equal(t, "abc123", received.ExpectedHead)
+	assert.False(t, received.ProcessCheckLast, "this daemon refuses a request with a field that it does not know")
 }
 
 func TestGuardedRemovalRequiresExpansionCapture(t *testing.T) {
