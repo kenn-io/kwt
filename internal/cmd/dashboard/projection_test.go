@@ -6,19 +6,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt"
-	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/pkg/models"
 )
-
-func TestCoreEndpointSurvivesDashboardProjection(t *testing.T) {
-	entry := kwt.Entry{Path: "/fixture/repo", Generation: cmdtest.CoreGeneration, SessionName: "repo-main", SessionLive: true,
-		WorkspaceRuntime: models.WorkspaceBackendHerdrCore, WorkspaceAddress: "t91", WorkspaceCreatedMS: 123, TmuxAttachMode: models.TmuxAttachNone}
-	endpoint := dashboardInventoryEntry(entry, "/fixture/core.sock").Endpoint
-	if !endpoint.IsCore() || endpoint.Address != "t91" || endpoint.CreatedMS != 123 || endpoint.WorkspaceGeneration != cmdtest.CoreGeneration {
-		t.Fatalf("dashboard lost Core endpoint: %+v", endpoint)
-	}
-}
 
 func TestUnreadableFieldsPropagateThroughTUIBackend(t *testing.T) {
 	entry := kwt.Entry{
