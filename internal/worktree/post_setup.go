@@ -40,11 +40,11 @@ func (m *Manager) ReleaseProjectDuringSetup(release func()) {
 
 // leaveProjectForSetup releases the project claim once the creation lock of
 // path protects the checkout instead. Taking the lock under the claim leaves no
-// moment without protection. If the lock is not available, setup keeps the
-// claim. It returns false when another command removed the checkout first. The
-// caller runs done after setup and before it claims the project again, because
-// that claim comes first in the lock order.
-func (m *Manager) leaveProjectForSetup(path string) (done func(), present bool) {
+// moment without protection. If the lock cannot be opened, setup keeps the
+// claim. It returns false when another command removes the checkout. The caller
+// runs done after setup and before it claims the project again, because that
+// claim comes first in the lock order.
+func (m *Manager) leaveProjectForSetup(path string) (done func(), mayRun bool) {
 	if m.releaseProject == nil {
 		return func() {}, true
 	}
@@ -65,7 +65,8 @@ func (m *Manager) leaveProjectForSetup(path string) (done func(), present bool) 
 		}
 	}
 	if err != nil || !acquired {
-		return func() {}, true
+		// A lock that stays busy belongs to a removal that still runs.
+		return func() {}, err != nil
 	}
 	m.releaseProject()
 	return func() {
@@ -332,9 +333,9 @@ func (m *Manager) runRenderedSetup(ctx context.Context, executor Executor, run s
 		toRun = append(toRun, rc.Rendered)
 	}
 	if len(toRun) > 0 {
-		done, present := m.leaveProjectForSetup(run.dir)
-		if !present {
-			m.reportSetupProblem("setup commands skipped: another command removed %s", run.dir)
+		done, mayRun := m.leaveProjectForSetup(run.dir)
+		if !mayRun {
+			m.reportSetupProblem("setup commands skipped: another command is removing or has removed %s", run.dir)
 			return nil
 		}
 		defer done()

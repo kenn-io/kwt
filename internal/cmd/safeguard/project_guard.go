@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
+	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/status"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
@@ -364,7 +365,10 @@ func runOnWorktree(
 	observe func() (*ProjectOperation, error),
 	operation func(*ProjectOperation) error,
 ) error {
-	reg, registryErr := newRemoteSourceRegistry()
+	reg, err := registry.NewForLocks()
+	if err != nil {
+		return err
+	}
 	for {
 		guard, err := observe()
 		if err != nil {
@@ -372,13 +376,9 @@ func runOnWorktree(
 		}
 		active := false
 		err = guard.Run(ctx, func() error {
-			// Setup keeps the project claim when it cannot open the registry
-			// either, so the claim is enough then.
-			if registryErr == nil {
-				var err error
-				if active, err = reg.CreationActive(path); err != nil || active {
-					return err
-				}
+			var err error
+			if active, err = reg.CreationActive(path); err != nil || active {
+				return err
 			}
 			return operation(guard)
 		})
