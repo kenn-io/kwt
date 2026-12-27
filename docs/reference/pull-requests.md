@@ -355,9 +355,10 @@ encrypted file cannot be committed as plain text. After you review the import, y
 1. If you already changed files that use the filter, move them out of the
    worktree. The next steps would delete your changes.
 2. Run `git config --worktree --remove-section filter.<name>`.
-3. Delete the files that use the filter and restore them with `git checkout`.
-   They still have their stored contents, and the filter would convert those a
-   second time.
+3. Delete the files that use the filter and restore them with
+   `git -c filter.<name>.required=true checkout -- <file>`, which fails if the
+   filter fails. They still have their stored contents, and the filter would
+   convert those a second time.
 4. Add your changes again.
 
 Filters with a `process` command, such as Git LFS, do not get this protection.

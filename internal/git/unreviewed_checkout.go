@@ -30,7 +30,8 @@ func refusingCleanFilter(driver string) string {
 	message := "kwt: the " + driver + " filter is off in this checkout, so this file would be stored without it. " +
 		"Review the checkout, then turn the filter on with kwt open. In a pull request import, move your changed files away, run " +
 		"git config --worktree --remove-section filter." + driver +
-		", delete the files that use the filter, restore them with git checkout, and add your changes again."
+		", delete the files that use the filter, restore them with git -c filter." + driver +
+		".required=true checkout -- <file>, and add your changes again."
 	// Git converts line endings and encodings after this command, so it must
 	// return the file as it is in the checkout, not as it is stored.
 	command := `f() { oid=$(` + unfiltered +
