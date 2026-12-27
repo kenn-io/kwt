@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -149,12 +150,12 @@ func TestRestoreReviewedCheckoutNamesTheFilesThatAFailedFilterLeavesMissing(t *t
 			err := git.RestoreReviewedCheckout(t.Context(), path, nil)
 
 			require.ErrorContains(t, err, "did not convert 2 of the files")
-			require.ErrorContains(t, err, "git -c filter.<name>.required=true checkout -- <file>: secrets/edited, secrets/old name:")
+			require.ErrorContains(t, err, "git -c filter.<name>.required=true checkout --ignore-skip-worktree-bits -- <file>: secrets/edited, secrets/old name:")
 			assert.NotContains(t, gitOutput(t, path, "config", "--worktree", "--list"), "filter.")
 			require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil), "the next open continues")
 
 			gitOutput(t, path, "config", "--local", "filter.crypt.smudge", "sed s/^ENC://")
-			gitOutput(t, path, "-c", "filter.crypt.required=true", "checkout", "--", "secrets/edited", "secrets/old name")
+			gitOutput(t, path, "-c", "filter.crypt.required=true", "checkout", "--ignore-skip-worktree-bits", "--", "secrets/edited", "secrets/old name")
 			contents, readErr := os.ReadFile(filepath.Join(path, "secrets", "old name"))
 			require.NoError(t, readErr)
 			assert.Equal(t, "first\n", string(contents), "the advice restores the files")
@@ -171,6 +172,60 @@ func TestRestoreReviewedCheckoutKeepsWhatItConvertedBeforeAFilterFails(t *testin
 
 	require.ErrorContains(t, err, "<file>: secrets/old name:")
 	assert.Equal(t, "D \"secrets/old name\"", gitOutput(t, path, "status", "--porcelain"), "the converted file is unchanged for Git")
+}
+
+func TestRestoreReviewedCheckoutLeavesAFileWhosePermissionsChanged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no such permissions")
+	}
+	for name, mode := range map[string]os.FileMode{"private": 0o600, "executable": 0o755} {
+		t.Run(name, func(t *testing.T) {
+			path := newFilteredCheckout(t, "")
+			// The result must not depend on the umask of the test run.
+			require.NoError(t, os.Chmod(filepath.Join(path, ".git"), 0o644)) //nolint:gosec // Git writes it with these permissions.
+			file := filepath.Join(path, "secrets", "old name")
+			require.NoError(t, os.Chmod(file, mode))
+
+			err := git.RestoreReviewedCheckout(t.Context(), path, nil)
+
+			require.ErrorContains(t, err, "<file>: secrets/old name: the permissions of secrets/old name were changed")
+			info, statErr := os.Stat(file)
+			require.NoError(t, statErr)
+			assert.Equal(t, mode, info.Mode().Perm())
+			contents, readErr := os.ReadFile(file)
+			require.NoError(t, readErr)
+			assert.Equal(t, "ENC:first\n", string(contents), "others may not read it decrypted")
+			contents, readErr = os.ReadFile(filepath.Join(path, "secrets", "edited"))
+			require.NoError(t, readErr)
+			assert.Equal(t, "second\n", string(contents), "other files are converted")
+		})
+	}
+}
+
+// Some file systems cannot store the executable bit, and Git ignores it there.
+func TestRestoreReviewedCheckoutIgnoresTheExecutableBitWhenGitDoes(t *testing.T) {
+	path := newFilteredCheckout(t, "", "core.fileMode", "false")
+	file := filepath.Join(path, "secrets", "old name")
+	info, err := os.Stat(file)
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(file, info.Mode().Perm()|0o100))
+	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil))
+	contents, err := os.ReadFile(file)
+	require.NoError(t, err)
+	assert.Equal(t, "first\n", string(contents))
+}
+
+func TestRestoreReviewedCheckoutConvertsAFileThatGitIsToldToSkip(t *testing.T) {
+	path := newFilteredCheckout(t, "")
+	gitOutput(t, path, "update-index", "--skip-worktree", "secrets/old name")
+
+	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil))
+
+	contents, err := os.ReadFile(filepath.Join(path, "secrets", "old name"))
+	require.NoError(t, err)
+	assert.Equal(t, "first\n", string(contents))
+	assert.Equal(t, "S secrets/old name", gitOutput(t, path, "ls-files", "-v", "secrets/old name"), "the mark stays")
+	assert.Empty(t, gitOutput(t, path, "status", "--porcelain"))
 }
 
 // A filter can take minutes, for example while it downloads. The smudge command

@@ -656,8 +656,10 @@ Hooks and filters stay off in the checkout until you open it with `kwt open`,
 `kwt open --pane`, or the dashboard. Opening turns them on and converts the
 unchanged files that skipped a filter, which can download Git LFS files. A file
 that you save during the conversion keeps your version. If a filter fails, the
-files that kwt could not convert are missing from the worktree. kwt names them
-and shows how to restore them after you fix the filter. Until you open the
+files that kwt could not convert are missing from the worktree. kwt also leaves a
+file as it was if you made it private or changed its executable bit, because
+restoring it would reset that. In both cases, kwt names the files and shows how
+to restore them. Until you open the
 worktree, Git refuses to store a changed or new file that needs a filter with a
 `clean` command, so an encrypted file cannot be committed as plain text.
 `git diff` and sometimes `git status` report the same error for such a file.

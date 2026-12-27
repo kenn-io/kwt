@@ -253,8 +253,9 @@ func withoutFilters(runner gitcmd.Runner, drivers []string) gitcmd.Runner {
 // unconvertedFile is a tracked file that still has its stored contents, as it was
 // when kwt looked at it.
 type unconvertedFile struct {
-	name string
-	info os.FileInfo
+	name       string
+	info       os.FileInfo
+	executable bool // in the index
 }
 
 // unconvertedFiles lists unchanged tracked files that one of the drivers should
@@ -267,7 +268,7 @@ func unconvertedFiles(ctx context.Context, runner gitcmd.Runner, path string, dr
 	if err != nil {
 		return nil, err
 	}
-	oids := map[string]string{}
+	oids, executable := map[string]string{}, map[string]bool{}
 	var names bytes.Buffer
 	for record := range strings.SplitSeq(string(index), "\x00") {
 		meta, name, found := strings.Cut(record, "\t")
@@ -276,6 +277,7 @@ func unconvertedFiles(ctx context.Context, runner gitcmd.Runner, path string, dr
 			continue
 		}
 		oids[name] = fields[1]
+		executable[name] = fields[0] == "100755"
 		names.WriteString(name + "\x00")
 	}
 	attributes, _, err := runner.Run(ctx, path, &names, "check-attr", "--stdin", "-z", "filter")
@@ -289,7 +291,7 @@ func unconvertedFiles(ctx context.Context, runner gitcmd.Runner, path string, dr
 			continue
 		}
 		if info, err := os.Lstat(filepath.Join(path, filepath.FromSlash(fields[i]))); err == nil && info.Mode().IsRegular() {
-			candidates = append(candidates, unconvertedFile{fields[i], info})
+			candidates = append(candidates, unconvertedFile{fields[i], info, executable[fields[i]]})
 		}
 	}
 	plain := withoutFilters(runner, drivers)
@@ -329,11 +331,29 @@ func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, files 
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	tracksExecutable, err := runner.Output(ctx, path, "config", "--type=bool", "--default=true", "--get", "core.fileMode")
+	if err != nil {
+		return err
+	}
+	// Git wrote this file together with the others, and nobody has a reason to
+	// change its permissions.
+	untouched, err := root.Lstat(".git")
+	if err != nil {
+		return err
+	}
 	var failure error
 	var deleted, unconverted []string
 	var names bytes.Buffer
 	for _, file := range files {
-		if !unchanged(root, file) {
+		current, err := root.Lstat(filepath.FromSlash(file.name))
+		if err != nil || !os.SameFile(file.info, current) || !current.ModTime().Equal(file.info.ModTime()) || current.Size() != file.info.Size() {
+			continue
+		}
+		// Git would write a file that others may read, or drop the executable bit.
+		private := untouched.Mode()&0o444&^current.Mode() != 0
+		if private || strings.TrimSpace(string(tracksExecutable)) == "true" && file.executable != (current.Mode()&0o100 != 0) {
+			failure = errors.Join(failure, fmt.Errorf("the permissions of %s were changed, and restoring the file resets them", file.name))
+			unconverted = append(unconverted, file.name)
 			continue
 		}
 		if err := root.Remove(filepath.FromSlash(file.name)); err != nil {
@@ -344,7 +364,7 @@ func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, files 
 		deleted = append(deleted, file.name)
 		names.WriteString(file.name + "\x00")
 	}
-	_, _, err = runner.Run(ctx, path, &names, "checkout-index", "-z", "--stdin")
+	_, _, err = runner.Run(ctx, path, &names, "checkout-index", "--ignore-skip-worktree-bits", "-z", "--stdin")
 	failure = errors.Join(failure, err)
 	present := map[string]bool{}
 	for _, name := range deleted {
@@ -361,7 +381,7 @@ func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, files 
 		// this. A small screen can cut off the end, so the names come after the
 		// advice. Without required, Git ignores a filter that still fails.
 		return fmt.Errorf("filters are on, but kwt did not convert %d of the files, so they can be missing; "+
-			"fix the filter, then for each one delete it if it is still there and run git -c filter.<name>.required=true checkout -- <file>: %s: %w",
+			"fix the cause, then for each one delete it if it is still there and run git -c filter.<name>.required=true checkout --ignore-skip-worktree-bits -- <file>: %s: %w",
 			len(unconverted), strings.Join(unconverted, ", "), failure)
 	}
 	if failure != nil {
@@ -372,17 +392,19 @@ func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, files 
 
 // refreshConverted makes Git compare the converted files with the index again.
 // Git takes a file whose size changed for a modified one without reading it, so
-// their index entries are written anew, without a size.
+// their index entries are written anew, without a size. Git does not compare
+// files marked skip-worktree or assume-unchanged, and the mark would be lost.
 func refreshConverted(ctx context.Context, runner gitcmd.Runner, path string, converted map[string]bool) error {
 	// A canceled conversion has converted files as well.
 	uncanceled := context.WithoutCancel(ctx)
-	index, err := runner.Output(uncanceled, path, "ls-files", "--stage", "-z")
+	index, err := runner.Output(uncanceled, path, "ls-files", "-v", "--stage", "-z")
 	if err != nil {
 		return err
 	}
 	var entries bytes.Buffer
 	for record := range strings.SplitSeq(string(index), "\x00") {
-		if _, name, found := strings.Cut(record, "\t"); found && converted[name] {
+		record, unmarked := strings.CutPrefix(record, "H ")
+		if _, name, _ := strings.Cut(record, "\t"); unmarked && converted[name] {
 			entries.WriteString(record + "\x00")
 		}
 	}
@@ -393,10 +415,4 @@ func refreshConverted(ctx context.Context, runner gitcmd.Runner, path string, co
 	// own change.
 	_, _ = runner.Output(ctx, path, "update-index", "-q", "--refresh")
 	return nil
-}
-
-// unchanged reports whether the file is still the one that kwt looked at.
-func unchanged(root *os.Root, file unconvertedFile) bool {
-	current, err := root.Lstat(filepath.FromSlash(file.name))
-	return err == nil && os.SameFile(file.info, current) && current.ModTime().Equal(file.info.ModTime()) && current.Size() == file.info.Size()
 }
