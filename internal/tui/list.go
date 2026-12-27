@@ -927,7 +927,7 @@ func indexByPath(rows []Row, path string) int {
 // containingRowIndex returns the row whose directory contains target,
 // preferring the deepest match so a nested worktree wins over the repository
 // that holds it. Containment uses the same canonicalizing comparison the status
-// collector uses to set IsCurrent, so the cached rows without statuses resolve a
+// collector uses to set IsCurrent, so cached rows without statuses resolve a
 // launch directory exactly as the full load would.
 func containingRowIndex(rows []Row, target string) (int, bool) {
 	best := -1
