@@ -29,10 +29,14 @@ func OnlyProcessesBlockRemoval(err error) bool {
 // given tmux pane processes.
 func RunsInSession(ctx context.Context, panes []int32) bool {
 	pid := int32(os.Getpid())
-	for pid > 1 {
+	// Windows keeps the ID of a parent that has exited. Once another process
+	// reuses that ID, the parents can form a loop.
+	seen := make(map[int32]bool)
+	for pid > 1 && !seen[pid] {
 		if slices.Contains(panes, pid) {
 			return true
 		}
+		seen[pid] = true
 		current, err := process.NewProcessWithContext(ctx, pid)
 		if err != nil {
 			return false
