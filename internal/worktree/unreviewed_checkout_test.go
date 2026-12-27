@@ -155,18 +155,80 @@ func TestUnreviewedCheckoutRefusesPlainTextWithInheritedBindings(t *testing.T) {
 // Git copies the primary checkout's own configuration to a new worktree, and Kit
 // replaces the filter commands in the copy.
 func TestUnreviewedCheckoutRefusesPlainTextWithoutTheFilterCommands(t *testing.T) {
-	r := newFilteredRepository(t, "")
-	require.NoError(t, r.run("config", "--remove-section", "filter.crypt"))
-	require.NoError(t, r.run("config", "extensions.worktreeConfig", "true"))
-	require.NoError(t, r.run("config", "--worktree", "filter.crypt.clean", "sed s/^/ENC:/"))
-	path := addTopic(t, r)
-	assertRefusesPlainText(t, path)
+	for name, shared := range map[string]bool{"whole filter": false, "clean command": true} {
+		t.Run(name, func(t *testing.T) {
+			r := newFilteredRepository(t, "")
+			require.NoError(t, r.run("config", "--remove-section", "filter.crypt"))
+			if shared {
+				require.NoError(t, r.run("config", "filter.crypt.smudge", "sed s/^ENC://"))
+				require.NoError(t, r.run("config", "filter.crypt.required", "true"))
+			}
+			require.NoError(t, r.run("config", "extensions.worktreeConfig", "true"))
+			require.NoError(t, r.run("config", "--worktree", "filter.crypt.clean", "sed s/^/ENC:/"))
+			path := addTopic(t, r)
+			assertRefusesPlainText(t, path)
 
+			advice, err := git.RestoreReviewedCheckout(t.Context(), path, nil)
+
+			require.NoError(t, err)
+			require.Len(t, advice, 1)
+			assertRefusesPlainText(t, path)
+		})
+	}
+}
+
+// adviceSteps returns the command in the advice as arguments for Git. Git runs an
+// alias in the shell that its filters use, also on Windows.
+func adviceSteps(t *testing.T, advice []string) []string {
+	t.Helper()
+	require.Len(t, advice, 1)
+	_, steps, found := strings.Cut(advice[0], "such as bash: ")
+	require.True(t, found, advice[0])
+	return []string{"-c", "alias.steps=!" + steps, "steps"}
+}
+
+func TestReviewedCheckoutStaysProtectedWhenTheAdviceFails(t *testing.T) {
+	path := newFilteredCheckout(t, "")
 	advice, err := git.RestoreReviewedCheckout(t.Context(), path, nil)
+	require.NoError(t, err)
+	steps := adviceSteps(t, advice)
+	gitOutput(t, path, "config", "--local", "filter.crypt.smudge", "false")
+
+	_, err = tryGit(t, path, steps...)
+
+	require.Error(t, err)
+	assertRefusesPlainText(t, path)
+	contents, err := os.ReadFile(filepath.Join(path, "secrets", "old name"))
+	require.NoError(t, err, "Git stops at the first file")
+	assert.Equal(t, "ENC:first\n", string(contents))
+
+	gitOutput(t, path, "config", "--local", "filter.crypt.smudge", "sed s/^ENC://")
+	gitOutput(t, path, steps...)
+	assert.Empty(t, gitOutput(t, path, "status", "--porcelain"))
+	contents, err = os.ReadFile(filepath.Join(path, "secrets", "old name"))
+	require.NoError(t, err)
+	assert.Equal(t, "first\n", string(contents))
+}
+
+// Kit turns the hooks folder on before the hooks that the configuration defines.
+func TestRestoreReviewedCheckoutContinuesAnInterruptedOpen(t *testing.T) {
+	r := NewTestRepository(t)
+	require.NoError(t, r.run("config", "hook.check.command", "true"))
+	require.NoError(t, r.run("config", "hook.check.event", "pre-commit"))
+	require.NoError(t, r.run("branch", "topic"))
+	path := addTopic(t, r)
+	// The state after an interruption: the hooks path is gone, the rest is not.
+	gitOutput(t, path, "config", "--worktree", "kwt.opening", "true")
+	gitOutput(t, path, "config", "--worktree", "--unset", "core.hooksPath")
+	require.Equal(t, "false", gitOutput(t, path, "config", "--worktree", "hook.check.enabled"))
+
+	unreviewed, err := git.IsUnreviewedCheckout(t.Context(), path)
+	require.NoError(t, err)
+	assert.True(t, unreviewed)
+	_, err = git.RestoreReviewedCheckout(t.Context(), path, nil)
 
 	require.NoError(t, err)
-	require.Len(t, advice, 1)
-	assertRefusesPlainText(t, path)
+	assert.Empty(t, gitOutput(t, path, "config", "--worktree", "--list"))
 }
 
 func TestRestoreReviewedCheckoutKeepsRefusingUntilTheFilesAreConverted(t *testing.T) {
@@ -192,10 +254,7 @@ func TestRestoreReviewedCheckoutKeepsRefusingUntilTheFilesAreConverted(t *testin
 			assert.Equal(t, "ENC:first\n", string(contents), "opening changes no files")
 			assertRefusesPlainText(t, path)
 
-			// Git runs an alias in the shell that its filters use, also on Windows.
-			_, steps, found := strings.Cut(advice[0], "run there: ")
-			require.True(t, found)
-			gitOutput(t, path, "-c", "alias.steps=!"+steps, "steps")
+			gitOutput(t, path, adviceSteps(t, advice)...)
 			for name, want := range map[string]string{"old name": "first\n", "edited": "second\n"} {
 				contents, err := os.ReadFile(filepath.Join(path, "secrets", name))
 				require.NoError(t, err)

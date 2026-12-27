@@ -676,13 +676,18 @@ Opening turns hooks and filters on, but never changes your files. Files that a
 filter should have converted at checkout still have their stored contents, for
 example encrypted text. The filter would convert these a second time, so it then
 stays off and keeps refusing changes. kwt warns and prints the command that turns
-the filter on and checks the files out again. The command deletes these files
-first, so move your changes to them away before you run it. Git shows the same
-command when it refuses a file.
+the filter on and checks the files out again. Git shows the same command when it
+refuses a file. Run it at the top of the worktree in a shell such as bash; on
+Windows, use Git Bash. It restores every file that uses the filter, also one that
+you changed or deleted, so first move your changed files away. If you staged
+changes to such files, unstage them with `git reset`: a file staged before kwt
+refused changes can be plain text. If the filter fails, changes stay refused, and
+you can run the command again.
 
 Filters with a `process` command, such as Git LFS, cannot refuse changes: open the
 worktree before you commit their files. Opening turns such a filter on and prints
-the command that converts the files, which can download Git LFS files. A worktree
+the command that converts the files, which can download Git LFS files. Run it
+before you stage changes, because some filters convert a file twice. A worktree
 that an earlier kwt version created gets its hooks and filters back the next time
 you open it.
 
