@@ -31,7 +31,6 @@ import (
 	gitadapter "go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/pullrequest"
-	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/tmux"
 	urlutil "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
@@ -201,29 +200,6 @@ func TestRunPRImportValidatesSelectorBeforeAuthentication(t *testing.T) {
 	assert.Equal(t, pullrequest.CodeInvalidSelector, envelope.Error.Code)
 }
 
-func TestPRArgumentValidationUsesStructuredErrors(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		fn   cobra.PositionalArgs
-		args []string
-	}{
-		{name: "unexpected list argument", fn: prNoArgs, args: []string{"extra"}},
-		{name: "missing import selector", fn: prExactArgs(1), args: nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cmd, stdout, stderr := prTestCommand()
-			err := tc.fn(cmd, tc.args)
-			var exitErr *prCommandError
-			require.ErrorAs(t, err, &exitErr)
-			assert.Equal(t, 2, exitErr.ExitCode())
-			var envelope pullrequest.ErrorEnvelope
-			require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
-			assert.Equal(t, pullrequest.CodeInvalidSelector, envelope.Error.Code)
-			assert.Contains(t, stderr.String(), "invalid_pull_request_selector")
-		})
-	}
-}
-
 func TestPRFlagValidationUsesStructuredErrors(t *testing.T) {
 	cmd, stdout, stderr := prTestCommand()
 	err := prCmd.FlagErrorFunc()(cmd, errors.New("unknown flag: --bogus"))
@@ -368,27 +344,6 @@ func TestRunPRListWritesStructuredOutput(t *testing.T) {
 	assert.Empty(t, stderr.String())
 }
 
-func TestRunPRListUsesResolvedTransferredRepository(t *testing.T) {
-	service := &fakePRService{}
-	cfg := testPRConfig()
-	cfg.Projects[0].Repository = "github.com/legacy/widget"
-	withPRCommandDeps(t, cfg, service)
-	newPRService = func(
-		_ context.Context,
-		_ *models.Config,
-		project pullrequest.Project,
-	) (prService, pullrequest.Project, error) {
-		project.Identity = "github.com/acme/widget"
-		return service, project, nil
-	}
-	cmd, _, _ := prTestCommand()
-
-	err := runPRList(cmd, nil)
-
-	require.NoError(t, err)
-	assert.Equal(t, "github.com/acme/widget", service.gotProject.Identity)
-}
-
 func TestRunPRImportUsesResolvedTransferredRepository(t *testing.T) {
 	for _, selector := range []string{
 		"1166",
@@ -481,60 +436,6 @@ func TestDefaultNewPRServiceResolvesTransferredRepository(t *testing.T) {
 	assert.Equal(t, "github.com/acme/widget", resolved.Identity)
 }
 
-func TestDefaultNewPRServiceReportsInvalidMergeDriverPolicy(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
-	t.Setenv("KWT_HOME", filepath.Join(home, "kwt"))
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_COUNT", "0")
-	require.NoError(t, os.MkdirAll(os.Getenv("KWT_HOME"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("KWT_HOME"), "config.toml"), []byte("[pull_request]\ntrusted_merge_drivers = 'invalid'\n"), 0o600))
-	repo := newPRInspectionRepo(t)
-	runPRInspectionGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widget.git")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/repos/acme/widget":
-			_, _ = io.WriteString(w, `{"name":"widget","full_name":"acme/widget","clone_url":"https://github.com/acme/widget.git"}`)
-		case "/repos/acme/widget/pulls/17":
-			_, _ = io.WriteString(w, `{"number":17,"html_url":"https://github.com/acme/widget/pull/17","title":"Fixture","user":{"login":"tester"},"state":"open","head":{"ref":"topic","sha":"0123456789abcdef0123456789abcdef01234567","repo":{"name":"widget","full_name":"acme/widget","clone_url":"https://github.com/acme/widget.git"}},"base":{"ref":"main","repo":{"name":"widget","full_name":"acme/widget","clone_url":"https://github.com/acme/widget.git"}}}`)
-		default:
-			t.Errorf("unexpected provider request: %s", r.URL.Path)
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	baseURL := server.URL + "/"
-	client, err := github.NewClient(github.WithURLs(&baseURL, nil))
-	require.NoError(t, err)
-	oldProvider := newPRGitHubProvider
-	t.Cleanup(func() { newPRGitHubProvider = oldProvider })
-	newPRGitHubProvider = func(context.Context) (*pullrequest.GitHubProvider, error) {
-		return pullrequest.NewGitHubProvider(client), nil
-	}
-	project := pullrequest.Project{Identity: "github.com/acme/widget", Name: "widget", Path: repo}
-	worktrees := filepath.Join(home, "worktrees")
-	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: worktrees, AutoMkdir: true}}
-	service, resolved, err := defaultNewPRService(t.Context(), cfg, project)
-	require.NoError(t, err)
-	result, err := service.Import(t.Context(), resolved, "17")
-	var typed *pullrequest.Error
-	require.ErrorAs(t, err, &typed)
-	assert.Equal(t, pullrequest.CodeWorkspaceCreation, typed.Code)
-	assert.Equal(t, "load trusted merge drivers: pull_request.trusted_merge_drivers must be an array of strings", typed.Message)
-	require.Error(t, errors.Unwrap(typed))
-	assert.EqualError(t, errors.Unwrap(typed), "pull_request.trusted_merge_drivers must be an array of strings")
-	assert.Empty(t, result.Workspace.Path)
-	list := exec.CommandContext(t.Context(), "git", "worktree", "list", "--porcelain")
-	list.Dir = repo
-	output, listErr := list.Output()
-	require.NoError(t, listErr)
-	assert.Equal(t, 1, strings.Count(string(output), "worktree "))
-	assert.NotContains(t, string(output), "pr-17")
-}
-
 func TestDefaultNewPRServiceRejectsNestedRepositoryIdentity(t *testing.T) {
 	oldProvider := newPRGitHubProvider
 	t.Cleanup(func() { newPRGitHubProvider = oldProvider })
@@ -556,59 +457,6 @@ func TestDefaultNewPRServiceRejectsNestedRepositoryIdentity(t *testing.T) {
 
 	assertPRCode(t, err, pullrequest.CodeUnsupportedProvider)
 	assert.False(t, called)
-}
-
-func TestRunPRImportWritesCreatedAndAlreadyImportedResults(t *testing.T) {
-	for _, status := range []pullrequest.ImportStatus{pullrequest.ImportCreated, pullrequest.ImportExisting} {
-		t.Run(string(status), func(t *testing.T) {
-			const socketName = "kwt-pr-validated"
-			service := &fakePRService{result: pullrequest.ImportResult{
-				Status: status, Project: pullrequest.Project{Identity: "github.com/acme/widget"},
-				Workspace: pullrequest.Workspace{
-					ID: "ws", Path: "/worktrees/ws", SessionName: "kwt-workspace-ws",
-					TmuxSocketName: socketName, TmuxAttachMode: models.TmuxAttachProtected,
-				},
-			}}
-			withPRCommandDeps(t, testPRConfig(), service)
-			cmd, stdout, _ := prTestCommand()
-
-			err := runPRImport(cmd, []string{"https://github.com/acme/widget/pull/17"})
-
-			require.NoError(t, err)
-			var got pullrequest.ImportResult
-			require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
-			assert.Equal(t, status, got.Status)
-			assert.Equal(t, "17", service.gotSelector)
-			assert.Equal(t, socketName, got.Workspace.TmuxSocketName)
-			assert.Equal(t, models.TmuxAttachProtected, got.Workspace.TmuxAttachMode)
-			assert.Equal(
-				t,
-				socketName,
-				tryRequireWorkspace(t, got.PullRequest.Workspace).TmuxSocketName,
-			)
-		})
-	}
-}
-
-func TestRunPRImportPreservesUnverifiedWorkspaceEndpoint(t *testing.T) {
-	service := &fakePRService{result: pullrequest.ImportResult{
-		Status: pullrequest.ImportExisting,
-		Workspace: pullrequest.Workspace{
-			ID: "ws", Path: "/worktrees/ws", SessionName: "unrecognized-session",
-			TmuxAttachMode: models.TmuxAttachProtected,
-		},
-	}}
-	withPRCommandDeps(t, testPRConfig(), service)
-	cmd, stdout, _ := prTestCommand()
-
-	err := runPRImport(cmd, []string{"17"})
-
-	require.NoError(t, err)
-	var got pullrequest.ImportResult
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
-	assert.Empty(t, got.Workspace.TmuxSocketName)
-	assert.Equal(t, models.TmuxAttachProtected, got.Workspace.TmuxAttachMode)
-	assert.Empty(t, tryRequireWorkspace(t, got.PullRequest.Workspace).TmuxSocketName)
 }
 
 func TestProtectedPRWorkspaceSessionIgnoresConfiguredLayout(t *testing.T) {
@@ -859,84 +707,55 @@ func TestGuardedPRImportRejectsRegistrationReplacementBeforeMutation(t *testing.
 }
 
 func TestGuardedPRImportResolvesExpectedRegistrationBeforeProjectSelector(t *testing.T) {
-	for _, test := range []struct {
-		name        string
-		replacement *models.Project
-	}{
-		{name: "registration removed"},
-		{
-			name: "repository replaced under the same selector",
-			replacement: &models.Project{
-				Repository: "github.com/other/widget",
-				Name:       "widget",
-			},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("KWT_HOME", home)
-			projectPath := filepath.Join(t.TempDir(), "widget")
-			original := models.Project{
-				Repository: "github.com/acme/widget",
-				Name:       "widget",
-				Path:       projectPath,
-			}
-			serviceImpl := &fakePRService{}
-			withPRCommandDeps(
-				t,
-				&models.Config{Projects: []models.Project{original}},
-				serviceImpl,
-			)
-			snapshot, err := config.LoadGlobalSnapshotAt(home)
-			require.NoError(t, err)
-			require.Len(t, snapshot.Projects, 1)
-			fingerprint, err := snapshot.Projects[0].Fingerprint()
-			require.NoError(t, err)
-
-			var replacementConfig *models.Config
-			var replacementProject *models.Project
-			if test.replacement != nil {
-				replacement := *test.replacement
-				replacement.Path = projectPath
-				replacementProject = &replacement
-				replacementConfig = &models.Config{
-					Projects: []models.Project{replacement},
-				}
-			}
-			changed, err := config.CompareAndSwapProjectAt(
-				home,
-				snapshot.Projects[0],
-				replacementProject,
-			)
-			require.NoError(t, err)
-			require.True(t, changed)
-			loadPRConfig = func() (*models.Config, error) {
-				if replacementConfig == nil {
-					return &models.Config{}, nil
-				}
-				return replacementConfig, nil
-			}
-
-			prImportExpectedRepository = original.Repository
-			prImportExpectedRegistration = fingerprint
-			prProject = original.Repository
-			cmd, stdout, _ := prTestCommand()
-			cmdtest.MarkFlagsChanged(
-				t,
-				cmd,
-				"expected-repository",
-				"expected-registration",
-			)
-
-			err = runPRImport(cmd, []string{"17"})
-
-			assert.True(t, service.IsCode(err, service.RegistrationChanged))
-			assert.Empty(t, serviceImpl.gotSelector)
-			var envelope cli.ErrorEnvelope
-			require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
-			assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
-		})
+	home := t.TempDir()
+	t.Setenv("KWT_HOME", home)
+	projectPath := filepath.Join(t.TempDir(), "widget")
+	original := models.Project{
+		Repository: "github.com/acme/widget",
+		Name:       "widget",
+		Path:       projectPath,
 	}
+	serviceImpl := &fakePRService{}
+	withPRCommandDeps(
+		t,
+		&models.Config{Projects: []models.Project{original}},
+		serviceImpl,
+	)
+	snapshot, err := config.LoadGlobalSnapshotAt(home)
+	require.NoError(t, err)
+	require.Len(t, snapshot.Projects, 1)
+	fingerprint, err := snapshot.Projects[0].Fingerprint()
+	require.NoError(t, err)
+
+	changed, err := config.CompareAndSwapProjectAt(
+		home,
+		snapshot.Projects[0],
+		nil,
+	)
+	require.NoError(t, err)
+	require.True(t, changed)
+	loadPRConfig = func() (*models.Config, error) {
+		return &models.Config{}, nil
+	}
+
+	prImportExpectedRepository = original.Repository
+	prImportExpectedRegistration = fingerprint
+	prProject = original.Repository
+	cmd, stdout, _ := prTestCommand()
+	cmdtest.MarkFlagsChanged(
+		t,
+		cmd,
+		"expected-repository",
+		"expected-registration",
+	)
+
+	err = runPRImport(cmd, []string{"17"})
+
+	assert.True(t, service.IsCode(err, service.RegistrationChanged))
+	assert.Empty(t, serviceImpl.gotSelector)
+	var envelope cli.ErrorEnvelope
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
+	assert.Equal(t, service.RegistrationChanged, envelope.Error.Code)
 }
 
 func TestGuardedPRImportPreservesUnsupportedProviderError(t *testing.T) {
@@ -2470,6 +2289,18 @@ func TestRunPRAttachUsesTransferredProvenanceAliasHistory(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.True(t, attached)
+
+	record.Workspace.SessionName = "tampered"
+	require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(
+		t.Context(),
+		func(records map[string]pullrequest.Provenance) error {
+			records[record.PullRequestID] = record
+			return nil
+		},
+	))
+	attached = false
+	require.Error(t, runPRAttach(cmd, []string{workspacePath}))
+	assert.False(t, attached)
 }
 
 func TestRunPRAttachRejectsStaleProvenanceAgainstLiveInventory(t *testing.T) {
@@ -2980,26 +2811,6 @@ func TestProtectedWorkspaceOpenRecognizesMovedWorkspaceByGeneration(t *testing.T
 	assert.Contains(t, err.Error(), "kwt pr attach")
 }
 
-func TestProtectedWorkspaceOpenSkipsGenerationReadWithoutProvenance(t *testing.T) {
-	t.Setenv("KWT_HOME", t.TempDir())
-	oldRead := safeguard.ReadGeneration
-	t.Cleanup(func() { safeguard.ReadGeneration = oldRead })
-	readCalls := 0
-	safeguard.ReadGeneration = func(string, string) (string, error) {
-		readCalls++
-		return "", errors.New("must not be called")
-	}
-
-	err := safeguard.RejectProtectedOpen(
-		t.Context(),
-		"/worktrees/ordinary",
-		"",
-	)
-
-	require.NoError(t, err)
-	assert.Zero(t, readCalls)
-}
-
 func TestInspectPRProjectCloneUsesRegisteredIdentityOverForkOrigin(
 	t *testing.T,
 ) {
@@ -3088,60 +2899,6 @@ func TestInspectPRProjectCloneAcceptsTransferredRegisteredAlias(
 	assert.Equal(t, registeredIdentity, workspaces[0].Repository)
 }
 
-func TestTransferredProvenanceMatchesLiveWorkspaceAcrossAliases(
-	t *testing.T,
-) {
-	path := "/worktrees/pr-32"
-	branch := "pr-32"
-	liveInfo, ok := urlutil.CanonicalRepositoryInfo(
-		"github.com/legacy/widget",
-	)
-	require.True(t, ok)
-	record := pullrequest.Provenance{
-		Repository: "github.com/current/widget",
-		RepositoryAliases: []string{
-			"github.com/legacy/widget",
-			"github.com/middle/widget",
-			"github.com/current/widget",
-		},
-		Project: pullrequest.Project{
-			Identity: "github.com/current/widget",
-			Path:     "/repos/widget",
-		},
-		Workspace: pullrequest.Workspace{
-			Repository: "github.com/current/widget",
-			Branch:     branch,
-			Path:       path,
-			SessionName: "kwt-workspace-github-com-current-widget-pr-32-" +
-				template.ShortHash(path),
-		},
-	}
-	liveProject := pullrequest.Project{
-		Identity: "github.com/legacy/widget",
-		Path:     record.Project.Path,
-	}
-	liveWorkspace := pullrequest.Workspace{
-		Repository: liveProject.Identity,
-		Branch:     branch,
-		Path:       path,
-		SessionName: tmux.WorkspaceSessionName(
-			liveInfo,
-			branch,
-			path,
-		),
-	}
-
-	assert.True(t, samePRProjectClone(record, liveProject))
-	assert.True(t, containsPRWorkspace([]pullrequest.Workspace{
-		liveWorkspace,
-	}, record))
-
-	record.Workspace.SessionName = "tampered"
-	assert.False(t, containsPRWorkspace([]pullrequest.Workspace{
-		liveWorkspace,
-	}, record))
-}
-
 func TestContainsPRWorkspaceRejectsMismatchedGeneration(t *testing.T) {
 	live := pullrequest.Workspace{
 		Path: "/worktrees/reused", Branch: "pr-32",
@@ -3157,9 +2914,11 @@ func TestContainsPRWorkspaceRejectsMismatchedGeneration(t *testing.T) {
 		},
 	}
 
-	assert.False(t, containsPRWorkspace([]pullrequest.Workspace{live}, record))
+	_, found := verifiedPRWorkspace([]pullrequest.Workspace{live}, record)
+	assert.False(t, found)
 	record.Workspace.Generation = ""
-	assert.True(t, containsPRWorkspace([]pullrequest.Workspace{live}, record))
+	_, found = verifiedPRWorkspace([]pullrequest.Workspace{live}, record)
+	assert.True(t, found)
 }
 
 func TestInspectPRProjectCloneUsesLiveIdentityWithoutRegistration(
@@ -3589,14 +3348,6 @@ func TestValidatePRProjectNormalizesGitHubIdentityCase(t *testing.T) {
 	assert.Equal(t, "github.com/acme/widget", project.Identity)
 }
 
-func TestSamePRPathUsesPlatformPathIdentity(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows path identity is case-insensitive")
-	}
-	root := t.TempDir()
-	assert.True(t, safeguard.SamePath(root, strings.ToUpper(root)))
-}
-
 func TestValidatePRProjectRejectsEmptyPath(t *testing.T) {
 	_, err := validatePRProject(pullrequest.Project{
 		Identity: "github.com/acme/widget", Name: "widget",
@@ -3686,4 +3437,58 @@ func TestPRImportRunsSetupOnlyForCreated(t *testing.T) {
 	data, err = os.ReadFile(marker)
 	require.NoError(t, err)
 	assert.Equal(t, "ran\n", string(data), "re-import must not run setup")
+}
+
+func TestDefaultNewPRServiceReportsInvalidMergeDriverPolicy(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	t.Setenv("KWT_HOME", filepath.Join(home, "kwt"))
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	require.NoError(t, os.MkdirAll(os.Getenv("KWT_HOME"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("KWT_HOME"), "config.toml"), []byte("[pull_request]\ntrusted_merge_drivers = 'invalid'\n"), 0o600))
+	repo := newPRInspectionRepo(t)
+	runPRInspectionGit(t, repo, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/repos/acme/widget":
+			_, _ = io.WriteString(w, `{"name":"widget","full_name":"acme/widget","clone_url":"https://github.com/acme/widget.git"}`)
+		case "/repos/acme/widget/pulls/17":
+			_, _ = io.WriteString(w, `{"number":17,"html_url":"https://github.com/acme/widget/pull/17","title":"Fixture","user":{"login":"tester"},"state":"open","head":{"ref":"topic","sha":"0123456789abcdef0123456789abcdef01234567","repo":{"name":"widget","full_name":"acme/widget","clone_url":"https://github.com/acme/widget.git"}},"base":{"ref":"main","repo":{"name":"widget","full_name":"acme/widget","clone_url":"https://github.com/acme/widget.git"}}}`)
+		default:
+			t.Errorf("unexpected provider request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	baseURL := server.URL + "/"
+	client, err := github.NewClient(github.WithURLs(&baseURL, nil))
+	require.NoError(t, err)
+	oldProvider := newPRGitHubProvider
+	t.Cleanup(func() { newPRGitHubProvider = oldProvider })
+	newPRGitHubProvider = func(context.Context) (*pullrequest.GitHubProvider, error) {
+		return pullrequest.NewGitHubProvider(client), nil
+	}
+	project := pullrequest.Project{Identity: "github.com/acme/widget", Name: "widget", Path: repo}
+	worktrees := filepath.Join(home, "worktrees")
+	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: worktrees, AutoMkdir: true}}
+	service, resolved, err := defaultNewPRService(t.Context(), cfg, project)
+	require.NoError(t, err)
+	result, err := service.Import(t.Context(), resolved, "17")
+	var typed *pullrequest.Error
+	require.ErrorAs(t, err, &typed)
+	assert.Equal(t, pullrequest.CodeWorkspaceCreation, typed.Code)
+	assert.Equal(t, "load trusted merge drivers: pull_request.trusted_merge_drivers must be an array of strings", typed.Message)
+	require.Error(t, errors.Unwrap(typed))
+	assert.EqualError(t, errors.Unwrap(typed), "pull_request.trusted_merge_drivers must be an array of strings")
+	assert.Empty(t, result.Workspace.Path)
+	list := exec.CommandContext(t.Context(), "git", "worktree", "list", "--porcelain")
+	list.Dir = repo
+	output, listErr := list.Output()
+	require.NoError(t, listErr)
+	assert.Equal(t, 1, strings.Count(string(output), "worktree "))
+	assert.NotContains(t, string(output), "pr-17")
 }

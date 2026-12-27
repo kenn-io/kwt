@@ -952,19 +952,26 @@ func (b *tuiBackend) CreateWorktree(
 	branch string,
 	source string,
 ) (string, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	if row.Entry == nil {
 		return "", fmt.Errorf("no worktree selected")
 	}
+	// Setup can take minutes, so the rest of the dashboard must not wait for it.
+	b.mu.Lock()
 	manager, err := b.worktreeManager(row)
+	cfg := cloneTUIConfig(b.cfg)
+	b.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	guard, err := observeTUIProjectGuard(ctx, row.Entry.Path, false, nil)
 	if err != nil {
 		return "", err
 	}
 	var setupProblems []string
 	manager.QuietSetup(func(message string) { setupProblems = append(setupProblems, message) })
 	var path string
-	err = b.runProjectOperation(ctx, row.Entry.Path, false, nil, func() error {
+	err = guard.RunReleasable(ctx, func(release func()) error {
+		manager.ReleaseProjectDuringSetup(release)
 		opts := worktree.CreateOptions{Branch: branch, NewBranch: source == "", Notice: func(message string) {
 			// The dashboard shows its own progress.
 			if strings.HasPrefix(message, "warning: ") {
@@ -981,7 +988,7 @@ func (b *tuiBackend) CreateWorktree(
 	if err != nil {
 		return "", err
 	}
-	publishTUIFleetBestEffort(ctx, b.cfg)
+	publishTUIFleetBestEffort(ctx, cfg)
 	if len(setupProblems) > 0 {
 		return path, &createdWithSetupProblemsError{branch: branch, problems: setupProblems}
 	}
@@ -1672,7 +1679,8 @@ func (b *tuiBackend) OpenResident(
 ) (*exec.Cmd, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	endpoint, err := b.establishWorkspaceEndpoint(ctx, row, layoutName, false)
+	// Key handling needs b.mu too, so a setup must not be waited for under it.
+	endpoint, err := b.establishWorkspaceEndpoint(lifecycle.WithoutSetupWait(ctx), row, layoutName, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1687,7 +1695,7 @@ func (b *tuiBackend) OpenExistingResident(
 	resolveLive := b.resolveLive
 	prepare := b.prepareResidentAttach
 	b.mu.Unlock()
-	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, resolveLive)
+	endpoint, err := resolveExistingWorkspaceEndpoint(lifecycle.WithoutSetupWait(ctx), row, resolveLive)
 	if err != nil {
 		return nil, err
 	}

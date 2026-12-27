@@ -15,7 +15,8 @@ type BaseSyncRequest struct {
 	Managed                         bool
 }
 
-// SyncBase follows the supplied ref without rewriting a checked-out branch or
+// SyncBase follows the supplied ref without rewriting a branch that is checked
+// out, or that a stopped rebase or bisect in any worktree will return to, or
 // losing divergent user history. Managed clones retain rewritten tips in refs.
 func (s *Scope) SyncBase(ctx context.Context, req BaseSyncRequest) error {
 	if err := s.check(ctx); err != nil {
@@ -100,8 +101,9 @@ func (r *Repository) refOID(ctx context.Context, ref string) (string, bool, erro
 	return strings.TrimSpace(string(out)), err == nil, err
 }
 
-// branchCheckedOut reads Git's own worktree list. It needs only branch
-// names, so an unrelated worktree whose files cannot be read does not stop it.
+// branchCheckedOut also counts a branch that a stopped rebase or bisect holds.
+// It reads Git's own worktree list and needs only branch names, so an unrelated
+// worktree whose files cannot be read does not stop it.
 func (s *Scope) branchCheckedOut(ctx context.Context, branch string) (bool, error) {
 	if err := s.check(ctx); err != nil {
 		return false, err
@@ -115,5 +117,9 @@ func (s *Scope) branchCheckedOut(ctx context.Context, branch string) (bool, erro
 			return true, nil
 		}
 	}
-	return false, nil
+	held, err := s.repo.branchInOperation(branch)
+	if err != nil {
+		return false, fmt.Errorf("check for a rebase or bisect of %q: %w", branch, err)
+	}
+	return held, nil
 }

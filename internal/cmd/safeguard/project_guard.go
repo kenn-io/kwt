@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
+	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/status"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
@@ -192,15 +194,13 @@ func RunWorktreeOperation(ctx context.Context, worktreePath string, operation fu
 	if err != nil {
 		return err
 	}
-	guard, err := ObserveProject(ctx, home, mainPath, expansion)
-	if err != nil {
-		return err
-	}
-	projects := []models.Project(nil)
-	if guard.Claim != nil {
-		projects = []models.Project{guard.Claim.Registration.Effective}
-	}
-	return guard.Run(ctx, func() error {
+	return runOnWorktree(ctx, worktreePath, func() (*ProjectOperation, error) {
+		return ObserveProject(ctx, home, mainPath, expansion)
+	}, func(guard *ProjectOperation) error {
+		projects := []models.Project(nil)
+		if guard.Claim != nil {
+			projects = []models.Project{guard.Claim.Registration.Effective}
+		}
 		return operation(mainPath, projects)
 	})
 }
@@ -341,6 +341,61 @@ func ObserveProject(
 func (g *ProjectOperation) Run(
 	ctx context.Context,
 	mutation func() error,
+) error {
+	return g.RunReleasable(ctx, func(func()) error { return mutation() })
+}
+
+// RunOnWorktree is Run for a mutation of the checkout at path. It waits for a
+// running setup of that checkout, and then still requires the registration that
+// g observed.
+func (g *ProjectOperation) RunOnWorktree(ctx context.Context, path string, mutation func() error) error {
+	return runOnWorktree(ctx, path,
+		func() (*ProjectOperation, error) { return g, nil },
+		func(*ProjectOperation) error { return mutation() },
+	)
+}
+
+// runOnWorktree runs operation under the project claim once no other command is
+// setting up the checkout at path. New setups start under the claim, so none
+// can begin while operation runs. observe runs again after each wait, because
+// the registration can change in the meantime.
+func runOnWorktree(
+	ctx context.Context,
+	path string,
+	observe func() (*ProjectOperation, error),
+	operation func(*ProjectOperation) error,
+) error {
+	reg, err := registry.NewForLocks()
+	if err != nil {
+		return err
+	}
+	for {
+		guard, err := observe()
+		if err != nil {
+			return err
+		}
+		active := false
+		err = guard.Run(ctx, func() error {
+			var err error
+			if active, err = reg.CreationActive(path); err != nil || active {
+				return err
+			}
+			return operation(guard)
+		})
+		if err != nil || !active {
+			return err
+		}
+		if err := lifecycle.WaitForWorktreeSetup(ctx, path, reg.CreationActive); err != nil {
+			return err
+		}
+	}
+}
+
+// RunReleasable is Run for a mutation that may give up the project claim before
+// it ends. release does nothing after the first call.
+func (g *ProjectOperation) RunReleasable(
+	ctx context.Context,
+	mutation func(release func()) error,
 ) (err error) {
 	BeforeAcquire()
 	acquire := lifecycle.AcquireProjectClaim
@@ -351,10 +406,11 @@ func (g *ProjectOperation) Run(
 	if err != nil {
 		return err
 	}
+	releaseOnce := sync.OnceValue(release)
 	defer func() {
-		err = errors.Join(err, release())
+		err = errors.Join(err, releaseOnce())
 	}()
-	return mutation()
+	return mutation(func() { _ = releaseOnce() })
 }
 
 func RegisterProject(

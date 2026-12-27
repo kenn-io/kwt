@@ -182,6 +182,9 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			)
 		}
 
+		if cwd, err := os.Getwd(); err == nil && cli.OutsideRepository(commandContext, ctx.Git, cwd) {
+			return fmt.Errorf("%s is not in a Git repository; run kwt add in the repository that should get the worktree", cwd)
+		}
 		if len(addTakes) != 0 && !addBranch {
 			return fmt.Errorf("--take requires -b")
 		}
@@ -335,12 +338,16 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			protectedNames = credentials.ProtectedNames(ctx.Config)
 			launchRunner = newAddWorkspaceRunner(ctx.Config, protectedNames)
 		}
-		err = guard.Run(commandContext, func() error {
+		err = guard.RunReleasable(commandContext, func(release func()) error {
+			ctx.WorktreeManager.ReleaseProjectDuringSetup(release)
 			created, mutationErr := ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{
 				Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
 				RequireGeneration: addExpires != "" || launch,
 				Notice:            func(message string) { fmt.Fprintf(os.Stderr, "[kwt] %s\n", utils.PrintableText(message)) },
+				GitStep:           stopGitStepOnSignal,
 			})
+			// kwt caught the signal only to clean up, so it still ends by it.
+			mutationErr = cli.ReportChild(cmd, mutationErr)
 			worktreePath, worktreeGeneration = created.Path, created.IdentityValue
 			if mutationErr != nil {
 				if remoteSource == "" && errors.Is(mutationErr, managed.ErrBranchNotFound) {
@@ -376,39 +383,45 @@ func runAdd(cmd *cobra.Command, args []string) error {
 
 			printAddResult(os.Stdout, branch, expiresAt)
 			if unreviewedSource {
-				_, _ = fmt.Fprintln(os.Stdout, existingBranchReviewMessage())
+				_, _ = fmt.Fprintln(os.Stdout, "Review the existing-branch checkout, then run 'kwt open' to select it and start its workspace.")
 			}
 			hub.PublishForCommand(cmd, ctx.Config)
-			if launch {
-				projects := []models.Project(nil)
-				if guard.Claim != nil {
-					projects = []models.Project{guard.Claim.Registration.Effective}
-				}
-				_, mutationErr = safeguard.WithCurrentSession(
-					commandContext,
-					mainPath,
-					worktreePath,
-					worktreeGeneration,
-					projects,
-					protectedNames,
-					func(sessionName string) error {
-						var establishErr error
-						launchEndpoint, establishErr = launchRunner.EstablishWithGeneration(
-							commandContext,
-							sessionName,
-							worktreePath,
-							worktreeGeneration,
-							layout,
-						)
-						return establishErr
-					},
-				)
-				return mutationErr
-			}
 			return nil
 		})
 		if err != nil {
 			return err
+		}
+		if launch {
+			establish := func(sessionName string) error {
+				var establishErr error
+				launchEndpoint, establishErr = launchRunner.EstablishWithGeneration(
+					commandContext,
+					sessionName,
+					worktreePath,
+					worktreeGeneration,
+					layout,
+				)
+				return establishErr
+			}
+			// Setup gave up the project claim, so the registration may have
+			// changed. That matters only to a caller that named the one it expects.
+			if guardedAdd {
+				err = guard.RunOnWorktree(commandContext, worktreePath, func() error {
+					_, sessionErr := safeguard.WithCurrentSession(
+						commandContext, mainPath, worktreePath, worktreeGeneration,
+						[]models.Project{guard.Claim.Registration.Effective},
+						protectedNames, establish,
+					)
+					return sessionErr
+				})
+			} else {
+				_, err = safeguard.EstablishWorktreeSession(
+					commandContext, worktreePath, worktreeGeneration, protectedNames, establish,
+				)
+			}
+			if err != nil {
+				return err
+			}
 		}
 
 		if launch {
@@ -429,6 +442,13 @@ func runAdd(cmd *cobra.Command, args []string) error {
 	}
 	// Attaching ignores cancellation, so it runs after signal handling ends.
 	return attach(cmd.Context())
+}
+
+// stopGitStepOnSignal lets Ctrl-C cancel step instead of ending kwt at once.
+func stopGitStepOnSignal(ctx context.Context, step func(context.Context) error) error {
+	scope := &cobra.Command{}
+	scope.SetContext(ctx)
+	return cli.WithGracefulSignals(func(cmd *cobra.Command, _ []string) error { return step(cmd.Context()) })(scope, nil)
 }
 
 func registerWorktreeExpiration(
@@ -562,10 +582,6 @@ func printAddResult(w io.Writer, branch string, expiresAt *time.Time) {
 	if expiresAt != nil {
 		_, _ = fmt.Fprintf(w, "Worktree expires at %s\n", expiresAt.Format(time.RFC3339))
 	}
-}
-
-func existingBranchReviewMessage() string {
-	return "Review the existing-branch checkout, then run 'kwt open' to select it and start its workspace."
 }
 
 // shouldLaunch implements the add launch-decision rule.

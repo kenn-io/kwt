@@ -2,10 +2,12 @@ package safeguard
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,43 +19,49 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
+	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/status"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
 )
 
-func TestGuardedProjectOperationRejectsRemovedRegistration(t *testing.T) {
-	home := t.TempDir()
-	projectPath := filepath.Join(t.TempDir(), "repo")
-	require.NoError(t, os.WriteFile(
-		filepath.Join(home, "config.toml"),
-		[]byte("[[projects]]\nrepository = 'github.com/acme/widget'\nname = 'widget'\npath = '"+projectPath+"'\n"),
-		0o600,
-	))
-	expansion, err := kwt.CaptureExpansionContext()
+func TestOpeningWorktreeInSetupWaitsWithoutBlockingOthers(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	preparing := filepath.Join(t.TempDir(), "preparing")
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "preparing", preparing)
+	reg, err := registry.New()
 	require.NoError(t, err)
-	guard, err := ObserveProject(
-		t.Context(), home, projectPath, expansion,
-	)
+	finishSetup, acquired, err := reg.AcquireCreation(preparing)
 	require.NoError(t, err)
+	require.True(t, acquired)
 
-	snapshot, err := config.LoadGlobalSnapshotAt(home)
-	require.NoError(t, err)
-	changed, err := config.CompareAndSwapProjectAt(
-		home, snapshot.Projects[0], nil,
-	)
-	require.NoError(t, err)
-	require.True(t, changed)
-	called := false
+	waiting := make(chan struct{})
+	ctx := lifecycle.WithWaitNotice(t.Context(), func(string) { close(waiting) })
+	opened := make(chan error, 1)
+	var setupFinished atomic.Bool
+	go func() {
+		opened <- RunWorktreeOperation(ctx, preparing, func(string, []models.Project) error {
+			if !setupFinished.Load() {
+				return errors.New("opened during setup")
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-waiting:
+	case err := <-opened:
+		require.FailNow(t, "the open did not wait for setup", "%v", err)
+	}
 
-	err = guard.Run(t.Context(), func() error {
-		called = true
-		return nil
-	})
+	require.NoError(t, RunWorktreeOperation(t.Context(), repoPath, func(string, []models.Project) error { return nil }))
+	// Opening the dashboard does this for the project it starts in.
+	require.NoError(t, config.RegisterProject(models.Project{Repository: "github.com/acme/widget", Path: repoPath}))
 
-	assert.True(t, service.IsCode(err, service.RegistrationChanged))
-	assert.False(t, called)
+	setupFinished.Store(true)
+	require.NoError(t, finishSetup())
+	assert.NoError(t, <-opened)
 }
 
 func TestWorktreeSessionEstablishmentCancelsWhileWaitingForMutationLock(t *testing.T) {

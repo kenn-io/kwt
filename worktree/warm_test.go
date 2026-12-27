@@ -107,7 +107,7 @@ func TestWarmClaimUsesLatestRevisionAndPreservesChangedSpare(t *testing.T) {
 	_, claimed, err := repo.ClaimWarm(t.Context(), claim)
 	require.NoError(t, err)
 	require.False(t, claimed)
-	require.NoError(t, repo.PrepareWarm(t.Context(), req))
+	require.ErrorContains(t, repo.PrepareWarm(t.Context(), req), "notes")
 	data, err := os.ReadFile(notes)
 	require.NoError(t, err)
 	require.Equal(t, "user work", string(data))

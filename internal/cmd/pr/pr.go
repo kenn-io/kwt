@@ -1099,14 +1099,6 @@ func samePRProjectClone(
 	)
 }
 
-func containsPRWorkspace(
-	live []pullrequest.Workspace,
-	recorded pullrequest.Provenance,
-) bool {
-	_, ok := verifiedPRWorkspace(live, recorded)
-	return ok
-}
-
 func verifiedPRWorkspace(
 	live []pullrequest.Workspace,
 	recorded pullrequest.Provenance,

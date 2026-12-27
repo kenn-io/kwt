@@ -125,6 +125,15 @@ worktree links to its own record. A record keeps its name when the repository
 moves, so doctor compares names to check a link into the old location. Neither
 `--fix` nor the advice relinks a folder whose link names a different record.
 
+A `.git` that exists but names nothing, or names a missing folder that matches no
+record, does not prove that the folder is still the worktree: the folder can be
+reused, or two repositories can record it. The user decides. Doctor names
+`git worktree repair` only when no other worktree of the repository would change.
+Otherwise it gives the `gitdir:` line for this one file, because two such findings
+that each waited for the other could never be resolved. Any finding that rules out
+Git's repair makes the repository's other broken links manual too. A path that
+is not printable is shown escaped, without a command to paste.
+
 A linked worktree whose administrative record is confirmed gone is reported as
 `project_unreachable`, with the repository location its `.git` file names. When
 doctor runs inside a repository that still records that worktree, the repository
@@ -289,6 +298,13 @@ that may execute worktree-selected configuration—including inventory, origin
 and upstream reads, status checks, lock-time revalidation, and removal—runs
 with kwt's GitHub and fleet credentials removed from its environment.
 
+The transaction also rejects a worktree with a rebase, merge, cherry-pick,
+revert, bisect, or `git am` in progress (`operation_in_progress`), which Git's
+own removal does not check. Only an explicit `--force` relaxes that: the
+merged-prune and dashboard prompts ask about files, so they do not. `kwt exec
+--temp` discards an unfinished operation with its checkout, because everything
+written there is disposable, unless HEAD moved.
+
 Pruning also runs direct removal's live-process check immediately before each
 removal. Force and a confirmed prompt accept losing files, so they do not skip
 it.
@@ -390,8 +406,8 @@ outcomes include `removed`, `would_remove`, `missing_generation`,
 `locked_worktree`, `nested_worktree`, `hidden_changes`, `protected_session_live`,
 `protected_endpoint_inventory_incomplete`, `registration_changed`, and
 `cleanup_incomplete`. They also include `process_working_directory_live`,
-`process_working_directory_indeterminate`, `initialized_submodule`,
-`import_branch_mismatch`, and `no_remote`.
+`process_working_directory_indeterminate`, `operation_in_progress`,
+`initialized_submodule`, `import_branch_mismatch`, and `no_remote`.
 `no_associated_pr`, `pr_not_merged`, and `no_remote` are normal non-candidates and do not by
 themselves make prune exit nonzero.
 An individually discovered path that cannot be inspected becomes a

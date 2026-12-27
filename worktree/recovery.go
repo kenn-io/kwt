@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"go.kenn.io/kit/fslink"
+	gitcmd "go.kenn.io/kit/git/cmd"
 )
 
 type RecoveryMode uint8
@@ -61,12 +61,13 @@ func (s *Scope) Recover(ctx context.Context, req RecoveryRequest) (result Create
 	if pathKey(metadata) == pathKey(s.repo.commonDir) {
 		return result, errors.New("cannot adopt the primary worktree")
 	}
-	head, err := fslink.ReadFile(filepath.Join(metadata, "HEAD"))
-	if err != nil {
-		return result, err
+	// Ask Git, because the reftable format does not keep HEAD in its file.
+	head, headErr := s.repo.run(ctx, s.repo.path, "--git-dir="+metadata, "symbolic-ref", "--quiet", "HEAD")
+	if headErr != nil && !gitcmd.IsExitCode(headErr, 1) {
+		return result, headErr
 	}
-	branch := strings.TrimPrefix(strings.TrimSpace(string(head)), "ref: refs/heads/")
-	if branch == strings.TrimSpace(string(head)) {
+	branch, attached := strings.CutPrefix(strings.TrimSpace(string(head)), "refs/heads/")
+	if !attached {
 		branch = ""
 	}
 	if req.Branch != "" && branch != req.Branch {

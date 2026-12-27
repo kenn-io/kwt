@@ -106,7 +106,10 @@ func TestFixerSkipsBacklinkRepairButContinuesOtherSafeCleanup(t *testing.T) {
 	var calls []string
 	fixer := &Fixer{
 		Registry:        &fakeRegistryMutator{unregister: func(string, string) (bool, error) { calls = append(calls, "unregister"); return true, nil }},
-		RegistryEntries: []*registry.WorktreeEntry{entry},
+		RegistryEntries: []*registry.WorktreeEntry{entry, {Path: "/worktrees/fixable-backlink"}},
+		WithIdentity: func(context.Context, string, string, func(*shared.Scope) error) error {
+			return errors.New("not a git repository")
+		},
 		MaintainRepository: func(_ context.Context, _ string, request shared.MaintenanceRequest) (shared.Inventory, error) {
 			if request.Repair {
 				return shared.Inventory{}, errors.New("unexpected partial backlink repair")
@@ -122,12 +125,13 @@ func TestFixerSkipsBacklinkRepairButContinuesOtherSafeCleanup(t *testing.T) {
 	report := Report{Repositories: []RepositoryReport{{
 		Root: "/repos/widget",
 		Worktrees: []shared.Entry{
-			{Path: "/worktrees/fixable-backlink", Exists: true},
+			{Path: "/worktrees/fixable-backlink", Exists: true, Generation: generation, GenerationStatus: shared.GenerationValid},
 			{Path: "/worktrees/ambiguous-backlink", Exists: true},
 			{Path: "/worktrees/missing", Generation: generation, Exists: false},
 		},
 		Findings: []Finding{
 			{Code: BrokenWorktreeBacklink, Path: "/worktrees/fixable-backlink", Fixable: true},
+			{Code: RegistryGenerationMismatch, Path: "/worktrees/fixable-backlink", Fixable: true},
 			{Code: AmbiguousWorktreeBacklink, Path: "/worktrees/ambiguous-backlink", Fixable: false},
 			{Code: MissingWorktreeDirectory, Path: "/worktrees/missing", Fixable: true},
 			{Code: StaleRegistryEntry, Path: entry.Path, Fixable: true},

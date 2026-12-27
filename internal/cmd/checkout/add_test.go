@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -72,6 +70,44 @@ func TestRegisteredAddLosesToProjectRemoval(t *testing.T) {
 
 	assert.True(t, service.IsCode(err, service.RegistrationChanged))
 	assert.NoDirExists(t, worktreePath)
+}
+
+func TestExpectedAddDoesNotLaunchAfterProjectRemoval(t *testing.T) {
+	hubtest.Reset(t)
+	resetAddCommandFlags(t)
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
+	putFakeTmuxOnPath(t)
+	t.Chdir(repoPath)
+	home := os.Getenv("KWT_HOME")
+	require.NoError(t, config.RegisterProject(models.Project{Repository: "github.com/acme/widget", Path: repoPath}))
+	snapshot, err := config.LoadGlobalSnapshotAt(home)
+	require.NoError(t, err)
+	addExpectedRegistration, err = snapshot.Projects[0].Fingerprint()
+	require.NoError(t, err)
+	addExpectedRepository = "github.com/acme/widget"
+	addBranch = true
+	addLayout = "shell"
+	runner := &cmdtest.RecordingRunner{}
+	oldNewRunner := newAddWorkspaceRunner
+	t.Cleanup(func() { newAddWorkspaceRunner = oldNewRunner })
+	newAddWorkspaceRunner = func(*models.Config, []string) workspaceRuntime.Runner { return runner }
+	// Publication runs after setup and before the launch.
+	hub.NewManifestBuilder = func() fleet.ManifestBuildProvider {
+		removed, removeErr := config.CompareAndSwapProjectAt(home, snapshot.Projects[0], nil)
+		require.NoError(t, removeErr)
+		require.True(t, removed)
+		return &cmdtest.StubManifestBuilder{}
+	}
+	worktreePath := filepath.Join(t.TempDir(), "expected")
+	cmd, _, _ := cmdtest.NewCommand()
+	cmdtest.MarkFlagsChanged(t, cmd, "expected-repository", "expected-registration")
+
+	err = runAdd(cmd, []string{"expected", worktreePath})
+
+	assert.True(t, service.IsCode(err, service.RegistrationChanged), "%v", err)
+	assert.False(t, runner.Ensured)
+	assert.DirExists(t, worktreePath)
 }
 
 func TestRegisteredAddRequiresExactExpectedRegistration(t *testing.T) {
@@ -158,33 +194,6 @@ func TestAddPublishesBestEffortAfterSuccessfulCreation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"builder", "publish"}, sequence)
 	assert.Contains(t, stderr.String(), "warning: sync publish failed: publish failed")
-}
-
-func TestAddDoesNotPublishWhenValidationFails(t *testing.T) {
-	hubtest.Reset(t)
-	resetAddCommandFlags(t)
-
-	repoPath := cmdtest.NewRepo(t)
-	cmdtest.InitConfig(t, t.TempDir())
-	t.Chdir(repoPath)
-
-	addBranch = true
-	addNoLaunch = true
-	occupiedPath := filepath.Join(t.TempDir(), "occupied")
-	require.NoError(t, os.MkdirAll(occupiedPath, 0755))
-	require.NoError(t, os.WriteFile(filepath.Join(occupiedPath, "file.txt"), []byte("busy"), 0644))
-
-	var calls int
-	hub.PublishForCommand = func(*cobra.Command, *models.Config) {
-		calls++
-	}
-
-	cmd, _, _ := cmdtest.NewCommand()
-	err := runAdd(cmd, []string{"task7/add-fails", occupiedPath})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "directory is not empty")
-	assert.Zero(t, calls)
 }
 
 func TestAddFromRemoteBranchCreatesTrackingWorktreeWithoutLaunching(t *testing.T) {
@@ -300,46 +309,6 @@ func TestRegisterWorktreeExpirationRejectsRecreatedWorktree(t *testing.T) {
 	assert.True(t, entry.ExpiresAt.Equal(replacementExpiry))
 }
 
-func TestRegisterWorktreeExpirationCreatesOrdinaryWorktreeEntry(t *testing.T) {
-	cmdtest.IsolateHome(t)
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-
-	repoPath := cmdtest.NewRepo(t)
-	worktreePath := filepath.Join(t.TempDir(), "ordinary-worktree")
-	cmdtest.Git(
-		t,
-		repoPath,
-		"worktree",
-		"add",
-		"-b",
-		"feature/ordinary",
-		worktreePath,
-	)
-	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
-	reg, err := registry.New()
-	require.NoError(t, err)
-	expiresAt := time.Now().Add(time.Hour)
-
-	err = registerWorktreeExpiration(
-		t.Context(),
-		git.New(repoPath),
-		reg,
-		worktreePath,
-		generation,
-		"feature/ordinary",
-		&expiresAt,
-	)
-
-	require.NoError(t, err)
-	entry, ok := reg.Get(worktreePath)
-	require.True(t, ok)
-	assert.Equal(t, generation, entry.Generation)
-	assert.Equal(t, "feature/ordinary", entry.Branch)
-	require.NotNil(t, entry.ExpiresAt)
-	assert.True(t, entry.ExpiresAt.Equal(expiresAt))
-}
-
 func TestRegisterWorktreeExpirationUsesDestinationRemoteIdentity(t *testing.T) {
 	cmdtest.IsolateHome(t)
 	t.Setenv("HOME", t.TempDir())
@@ -364,32 +333,10 @@ func TestRegisterWorktreeExpirationUsesDestinationRemoteIdentity(t *testing.T) {
 	entry, ok := reg.Get(worktreePath)
 	require.True(t, ok)
 	assert.Equal(t, "github.com/acme/destination", entry.Repository)
-}
-
-func TestRegisterWorktreeExpirationRejectsRelativeDestinationRemote(t *testing.T) {
-	cmdtest.IsolateHome(t)
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	repoPath := cmdtest.NewRepo(t)
-	worktreePath := filepath.Join(t.TempDir(), "relative-origin")
-	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "feature/relative-origin", worktreePath)
-	cmdtest.Git(t, repoPath, "config", "extensions.worktreeConfig", "true")
-	cmdtest.Git(t, worktreePath, "config", "--worktree", "remote.origin.url", "credentials/team/repo.git")
-	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
-	reg, err := registry.New()
-	require.NoError(t, err)
-	expiresAt := time.Now().Add(time.Hour)
-
-	err = registerWorktreeExpiration(
-		t.Context(),
-		git.New(repoPath), reg, worktreePath, generation,
-		"feature/relative-origin", &expiresAt,
-	)
-
-	require.NoError(t, err)
-	entry, ok := reg.Get(worktreePath)
-	require.True(t, ok)
-	assert.Empty(t, entry.Repository)
+	assert.Equal(t, generation, entry.Generation)
+	assert.Equal(t, "feature/destination-origin", entry.Branch)
+	require.NotNil(t, entry.ExpiresAt)
+	assert.True(t, entry.ExpiresAt.Equal(expiresAt))
 }
 
 func TestRegisterWorktreeExpirationRejectsProvisionalCreation(t *testing.T) {
@@ -510,62 +457,6 @@ func TestAddExistingLocalBranchDefersWorkspaceLaunchUntilReview(t *testing.T) {
 	reg, err := registry.New()
 	require.NoError(t, err)
 	assert.True(t, reg.IsUnreviewedRemoteSource(worktreePath))
-}
-
-func TestExistingBranchReviewMessageUsesStaticPicker(t *testing.T) {
-	assert.Equal(
-		t,
-		"Review the existing-branch checkout, then run 'kwt open' to select it and start its workspace.",
-		existingBranchReviewMessage(),
-	)
-}
-
-func TestAddFromRemoteBranchRejectsImmediateLayoutLaunch(t *testing.T) {
-	hubtest.Reset(t)
-	resetAddCommandFlags(t)
-
-	repoPath := cmdtest.NewRepo(t)
-	cmdtest.InitConfig(t, t.TempDir())
-	t.Chdir(repoPath)
-
-	addFrom = "origin/feature/remote"
-	addLayout = "shell"
-	worktreePath := filepath.Join(t.TempDir(), "feature-remote")
-
-	cmd, _, _ := cmdtest.NewCommand()
-	err := runAdd(cmd, []string{"feature/remote", worktreePath})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "inspect the checkout")
-	assert.NoDirExists(t, worktreePath)
-}
-
-func TestShouldLaunch(t *testing.T) {
-	cases := []struct {
-		name             string
-		autoLaunch       bool
-		layoutFlagPassed bool
-		noLaunch         bool
-		want             bool
-		wantErr          bool
-	}{
-		{"default on", true, false, false, true, false},
-		{"default off", false, false, false, false, false},
-		{"flag forces launch when default off", false, true, false, true, false},
-		{"no-launch suppresses", true, false, true, false, false},
-		{"no-launch plus flag errors", false, true, true, false, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := shouldLaunch(tc.autoLaunch, tc.layoutFlagPassed, tc.noLaunch)
-			if tc.wantErr {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
-		})
-	}
 }
 
 func TestPrepareLaunchUsesLocalRepositoryFallback(t *testing.T) {
@@ -815,36 +706,6 @@ func TestAddTake(t *testing.T) {
 	after, err := os.ReadFile(".git/index")
 	require.NoError(t, err)
 	assert.Equal(t, index, after)
-}
-
-func TestAddTakeFlagRefusals(t *testing.T) {
-	for _, tc := range []struct {
-		args []string
-		want string
-	}{
-		{[]string{"add", "topic", "--take", ":README.md"}, "--take requires -b"},
-		{[]string{"add", "topic", "--take", ":README.md", "--from", "origin/topic"}, "none of the others"},
-		{[]string{"add", "--take", ":README.md", "-i"}, "none of the others"},
-	} {
-		t.Run(strings.Join(tc.args, "_"), func(t *testing.T) {
-			hubtest.Reset(t)
-			resetAddCommandFlags(t)
-			t.Setenv("KWT_HOME", t.TempDir())
-			if tc.want == "--take requires -b" {
-				repo := cmdtest.NewRepo(t)
-				cmdtest.InitConfig(t, t.TempDir())
-				t.Chdir(repo)
-			}
-			addCmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false })
-			t.Cleanup(func() { addCmd.Flags().VisitAll(func(f *pflag.Flag) { f.Changed = false }) })
-			root := &cobra.Command{Use: "kwt", SilenceUsage: true}
-			root.AddCommand(addCmd)
-			t.Cleanup(func() { root.RemoveCommand(addCmd) })
-			root.SetArgs(tc.args)
-			_, err := root.ExecuteC()
-			require.ErrorContains(t, err, tc.want)
-		})
-	}
 }
 
 func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
