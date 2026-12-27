@@ -397,7 +397,7 @@ func TestRenderRowsAlignsBodyToHeaderColumns(t *testing.T) {
 	row.Status.GitStatus.Ahead = 2
 	row.Status.GitStatus.Behind = 1
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	lines := strings.Split(stripANSI(viewContent(model)), "\n")
 	header := findLineContaining(lines, "REPO")
@@ -411,7 +411,7 @@ func TestRenderRowsAlignsBodyToHeaderColumns(t *testing.T) {
 func TestRenderRowsShowsLocalOnlyWhenPushPullIsZero(t *testing.T) {
 	row := testRow("kwt", "main", "/w/kwt/main")
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	lines := strings.Split(stripANSI(viewContent(model)), "\n")
 	body := findLineContaining(lines, "main")

@@ -309,7 +309,7 @@ func TestTUIBackendApplyInventoryConfigRewiresCleanupResolver(t *testing.T) {
 		return nil, errors.New("stale cleanup resolver")
 	}
 
-	err := backend.applyInventoryConfig(&models.Config{})
+	err := applyInventoryConfig(backend, &models.Config{})
 	require.NoError(t, err)
 	endpoints, err := backend.liveEndpoints(
 		t.Context(),
@@ -362,8 +362,7 @@ func TestTUIBackendMutationUsesLatestDaemonConfiguration(t *testing.T) {
 		}, nil
 	}
 
-	rows, _, err := backend.List(t.Context())
-	require.NoError(t, err)
+	rows := loadRows(t, backend, currentDashboard)
 	require.Len(t, rows, 1)
 	planned, err := backend.PreviewWorktree(rows[0], "feature/refreshed")
 
@@ -433,14 +432,12 @@ func TestTUIBackendDaemonInventoryUsesCacheThenCurrent(t *testing.T) {
 		}, nil
 	}
 
-	fast, _, err := backend.ListFast(t.Context())
-	require.NoError(t, err)
+	cached := loadRows(t, backend, cachedDashboard)
 	assert.Equal(t, "/live", cfg.Projects[0].Path)
 	assert.Equal(t, "/live/workspace", cfg.Workspaces[0].Path)
-	assert.Equal(t, "/cached/workspace", fast[1].Workspace.Path)
-	current, _, err := backend.List(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, "/cached", fast[0].Entry.Path)
+	assert.Equal(t, "/live/workspace", cached[1].Workspace.Path, "a stale result does not replace the configuration")
+	current := loadRows(t, backend, currentDashboard)
+	assert.Equal(t, "/cached", cached[0].Entry.Path)
 	assert.Equal(t, "/fresh", current[0].Entry.Path)
 	assert.Equal(t, "/fresh", cfg.Projects[0].Path)
 	assert.Equal(t, "/fresh/workspace", cfg.Workspaces[0].Path)
@@ -481,9 +478,7 @@ func TestTUIBackendDaemonInventoryRetainsProtectedEndpoint(t *testing.T) {
 		}}}}, nil
 	}
 
-	rows, _, err := backend.ListFast(t.Context())
-
-	require.NoError(t, err)
+	rows := loadRows(t, backend, cachedDashboard)
 	assert.True(t, request.IncludeProtectedSockets)
 	require.Len(t, rows, 1)
 	require.NotNil(t, rows[0].Entry)
@@ -517,9 +512,7 @@ func TestTUIBackendDaemonInventoryReusesPublishedDirectSession(t *testing.T) {
 		}}}}, nil
 	}
 
-	rows, _, err := backend.ListFast(t.Context())
-
-	require.NoError(t, err)
+	rows := loadRows(t, backend, cachedDashboard)
 	require.Len(t, rows, 1)
 	assert.True(t, rows[0].SessionLive)
 	assert.Empty(t, rows[0].Endpoint.SocketName)
@@ -572,11 +565,9 @@ func TestTUIBackendRegistersOnlyCurrentLaunchInventory(t *testing.T) {
 		}, nil
 	}
 
-	_, _, err := backend.ListFast(t.Context())
-	require.NoError(t, err)
+	loadRows(t, backend, cachedDashboard)
 	assert.Empty(t, registered, "stale inventory must not mutate launch registration")
-	_, _, err = backend.List(t.Context())
-	require.NoError(t, err)
+	loadRows(t, backend, currentDashboard)
 
 	require.Len(t, registered, 1)
 	assert.Equal(t, "github.com/acme/launch", registered[0].Repository)
@@ -608,11 +599,27 @@ func TestTUIBackendCurrentInventoryIncludesNewLaunchWorkspace(t *testing.T) {
 		}, nil
 	}
 
-	rows, _, err := backend.List(t.Context())
-
-	require.NoError(t, err)
+	rows := loadRows(t, backend, currentDashboard)
 	require.Len(t, rows, 1)
 	require.NotNil(t, rows[0].Workspace)
 	assert.Equal(t, "launch", rows[0].Workspace.Name)
 	assert.Equal(t, "/launch", rows[0].Workspace.Path)
+}
+
+var (
+	cachedDashboard  = dashboard.InventoryRequest{Scope: dashboard.InventoryCachedDashboard}
+	currentDashboard = dashboard.InventoryRequest{Scope: dashboard.InventoryCurrentDashboard, CollectStatuses: true}
+)
+
+func loadRows(t *testing.T, backend *tuiBackend, request dashboard.InventoryRequest) []dashboard.Row {
+	t.Helper()
+	result, err := backend.LoadInventory(t.Context(), request)
+	require.NoError(t, err)
+	return result.Rows
+}
+
+func applyInventoryConfig(backend *tuiBackend, effective *models.Config) error {
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	return backend.applyInventoryConfigLocked(effective)
 }

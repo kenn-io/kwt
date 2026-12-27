@@ -40,7 +40,6 @@ type GlobalWorktreeEntry struct {
 	UnresponsiveRepository string
 	Endpoint               workspaceRuntime.Endpoint
 	TmuxSessionLive        bool // Liveness from the same observation as TmuxEndpoint.
-	TmuxResolved           bool // Inventory supplied endpoint and liveness; do not probe again.
 	// Protected is derived from the inventory attachment policy. Socket names
 	// are addresses and must not be used to infer workspace protection.
 	Protected bool

@@ -105,12 +105,6 @@ type SessionDeletion struct {
 
 type Backend interface {
 	LoadInventory(context.Context, InventoryRequest) (InventoryResult, error)
-	// ListFast returns enough local metadata to paint dashboard rows without
-	// waiting for repository status collection.
-	ListFast(ctx context.Context) ([]Row, []string, error)
-	// List returns local dashboard rows plus non-fatal warnings that should
-	// be surfaced to the user. Fleet hub work belongs in MergeFleet.
-	List(ctx context.Context) ([]Row, []string, error)
 	// MergeFleet overlays multi-machine sync state onto rows and returns the
 	// merged rows plus hub warnings. When sync is disabled it returns rows
 	// unchanged.
