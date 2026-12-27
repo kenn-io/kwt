@@ -60,6 +60,8 @@ type InventoryResult struct {
 	Warnings   []string
 	ObservedAt time.Time
 	Current    bool
+	// Layouts lists the layout names after a reload of the configuration, or is nil.
+	Layouts []string
 }
 
 // WorkspaceInfo is the TUI-facing view of one registered directory workspace.
