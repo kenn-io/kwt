@@ -3,6 +3,7 @@ package tmuxrestore
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"slices"
 	"strconv"
@@ -108,8 +109,7 @@ type Snapshot struct {
 	Gone map[string]int64 `json:"gone,omitempty"`
 }
 
-// paneFields lists the list-panes format fields in order. The resume record
-// is last; JSON escapes tabs and newlines, so it cannot split a line.
+// paneFields lists the list-panes format fields in order, after the server ID.
 var paneFields = []string{
 	"#{session_id}", "#{session_name}", "#{session_created}", "#{session_path}",
 	"#{@kwt-workspace-id}", "#{@kwt-workspace-generation}",
@@ -124,8 +124,6 @@ var paneFields = []string{
 	"#{pane_dead}", "#{" + ResumeOption + "}",
 }
 
-var paneFormat = strings.Join(paneFields, "\t")
-
 // ReadSnapshot reads every session on the server. The server ID is read in
 // the same call as the panes so the snapshot cannot mix two servers.
 func ReadSnapshot(ctx context.Context, t Tmux) (Snapshot, error) {
@@ -136,29 +134,34 @@ func ReadSnapshot(ctx context.Context, t Tmux) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("read tmux server: %w", err)
 	}
 	if f := strings.Split(strings.TrimSpace(output), "\t"); len(f) == 3 && f[2] == "0" {
-		snap, err := parsePanes(ServerID{PID: f[0], StartTime: f[1]}, "")
+		snap, err := parsePanes(ServerID{PID: f[0], StartTime: f[1]}, nil)
 		snap.Socket = t.Socket
 		return snap, err
 	}
-	output, err = t.Run(ctx, "list-panes", "-a", "-F", "#{pid}\t#{start_time}\t"+paneFormat)
+	// Directory and window names can hold any character. A separator that
+	// nobody can guess keeps a name from posing as other fields or panes.
+	mark := rand.Text()
+	separator, end := "kwt"+mark+"f", "kwt"+mark+"e"
+	output, err = t.Run(ctx, "list-panes", "-a", "-F",
+		"#{pid}"+separator+"#{start_time}"+separator+strings.Join(paneFields, separator)+end)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("read tmux panes: %w", err)
 	}
 	var server ServerID
-	lines := strings.Split(strings.TrimSuffix(output, "\n"), "\n")
-	rest := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if line == "" {
+	var panes [][]string
+	for record := range strings.SplitSeq(output, end) {
+		record = strings.TrimPrefix(record, "\n")
+		if record == "" {
 			continue
 		}
-		fields := strings.SplitN(line, "\t", 3)
-		if len(fields) != 3 {
-			return Snapshot{}, fmt.Errorf("unexpected tmux pane line")
+		fields := strings.Split(record, separator)
+		if len(fields) != len(paneFields)+2 {
+			return Snapshot{}, fmt.Errorf("unexpected tmux pane with %d fields", len(fields))
 		}
 		server = ServerID{PID: fields[0], StartTime: fields[1]}
-		rest = append(rest, fields[2])
+		panes = append(panes, fields[2:])
 	}
-	snap, err := parsePanes(server, strings.Join(rest, "\n"))
+	snap, err := parsePanes(server, panes)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -166,18 +169,14 @@ func ReadSnapshot(ctx context.Context, t Tmux) (Snapshot, error) {
 	return snap, nil
 }
 
-func parsePanes(server ServerID, output string) (Snapshot, error) {
+func parsePanes(server ServerID, panes [][]string) (Snapshot, error) {
 	snap := Snapshot{Server: server, Windows: map[string]Window{}}
 	sessionIndex := map[string]int{}
 	seenRef := map[string]bool{}
 	seenPane := map[string]bool{}
-	for line := range strings.SplitSeq(strings.TrimSuffix(output, "\n"), "\n") {
-		if line == "" {
-			continue
-		}
-		f := strings.SplitN(line, "\t", len(paneFields))
+	for _, f := range panes {
 		if len(f) != len(paneFields) {
-			return Snapshot{}, fmt.Errorf("unexpected tmux pane line with %d fields", len(f))
+			return Snapshot{}, fmt.Errorf("unexpected tmux pane with %d fields", len(f))
 		}
 		ints, err := atois(f[7], f[10], f[11], f[15], f[16], f[17], f[18], f[19])
 		if err != nil {

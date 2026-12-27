@@ -1556,16 +1556,28 @@ for a kwt worktree session, and `state` (`pending`, `creating`, or
   reported as `directory missing`.
 - **Conversations:** a pane that ran Claude Code, Codex, or `agy` resumes that
   conversation with the launch settings kwt recognized, such as the model and
-  permission mode. A Codex conversation resumes with the model and reasoning
-  effort its last turn used, as recorded in its rollout file, and a Claude
-  Code conversation with the model of its last reply, as recorded in its
-  transcript. So a `/model` change after launch is kept. The report names any flags it dropped, never
+  permission mode. A Codex conversation resumes with the model and
+  reasoning effort its last turn used, as recorded in its rollout file. If it
+  was launched with a sandbox or approval flag, a stricter value from the last
+  turn replaces that flag. A looser one does not, so after a restore Codex can ask
+  again for what you allowed with `/permissions`. Without such a flag, the Codex
+  config decides. A Claude Code conversation
+  resumes with the model of its last reply, as recorded in its transcript. So a `/model` change after launch is kept. The report names any flags it dropped, never
   their values.
+  Newer Codex versions refuse `-a untrusted`. The restored pane checks this when
+  it starts, after the report, and leaves the flag out if Codex refuses it, is
+  0.160 or later, and the conversation recorded that policy, because Codex then
+  takes it from there. Otherwise the agent stops with Codex's error instead of
+  running without the limit. Update Codex, or resume the conversation yourself.
   The agent starts as the program configured in `[agents]`, or by name from
   the pane's `PATH`, so an agent update between save and restore does not
   break the resume.
   A pane whose conversation file is gone runs nothing and is reported as
   `conversation not found`.
+  When kwt does not know all of an agent's launch flags, it also leaves out
+  those that let the agent act without asking, since an unknown flag can be what
+  limited it. The agent then asks, unless its own configuration says otherwise.
+  The report says so and names those flags.
 - **Continuing interrupted turns:** with `--continue`, a conversation that was
   in the middle of a turn when its server was lost resumes with a message
   telling the agent the machine restarted, that its processes and temporary

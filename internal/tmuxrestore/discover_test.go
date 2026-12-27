@@ -138,6 +138,46 @@ func TestDiscoverReadsConversationFromRunningAgent(t *testing.T) {
 	}
 }
 
+// A restored agent runs with other arguments than the person gave it. The next
+// restore must still know about a flag that this one left out.
+func TestDiscoverKeepsTheArgumentsOfARestoredAgent(t *testing.T) {
+	launched := []string{"codex", "--only-read", "--yolo"}
+	running := []string{"codex", "-s", "workspace-write"}
+	table := processesWithFiles{
+		fakeProcesses: fakeProcesses{
+			10: proc(10, 1, "bash"),
+			20: proc(20, 10, "node", "node", "/usr/lib/node_modules/@openai/codex/bin/codex.js", "-s", "workspace-write"),
+			30: proc(30, 20, "codex", "codex", "-s", "workspace-write"),
+		},
+		files: map[int32][]string{30: {codexRollout}},
+	}
+	for name, tc := range map[string]struct {
+		process ProcessRef
+		saved   []string
+		want    []string
+	}{
+		"the same process":      {ProcessRef{PID: 30, StartMillis: 300}, launched, launched},
+		"its launcher":          {ProcessRef{PID: 20, StartMillis: 200}, launched, launched},
+		"nothing saved earlier": {ProcessRef{PID: 30, StartMillis: 300}, nil, running},
+		"an earlier process":    {ProcessRef{PID: 20, StartMillis: 1}, launched, running},
+		"a process that ended":  {ProcessRef{PID: 25, StartMillis: 250}, launched, running},
+	} {
+		t.Run(name, func(t *testing.T) {
+			snap := paneSnapshot(Pane{ID: "%1", PID: 10, Command: "node", Resume: &Record{
+				Agent: "codex", ConversationID: "01a1f94f-b341-7d21-ba7d-6a7055f5baae",
+				Process: &tc.process, Argv: tc.saved, Discovered: true,
+			}})
+			// The first save moves the record from the launcher to the agent.
+			for range 2 {
+				discover(t.Context(), snap, table, "", time.Now())
+				got := snap.Windows["w"].Panes[0].Resume
+				assert.Equal(t, tc.want, got.Argv)
+				assert.Equal(t, int32(30), got.Process.PID)
+			}
+		})
+	}
+}
+
 func TestDiscoverLeavesHookRecordsAndIdlePanesAlone(t *testing.T) {
 	claudeDir := t.TempDir()
 	writeClaudeSession(t, claudeDir, 30, `{"pid":30,"sessionId":"c-live"}`)

@@ -49,3 +49,18 @@ func TestTmuxRefusesASymlinkedSocket(t *testing.T) {
 
 	require.ErrorContains(t, err, "symbolic link")
 }
+
+func TestTmuxRefusesALinkedSocketDirectoryOfAnotherAccount(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "tmux-1")
+	require.NoError(t, os.Symlink("/", link))
+	path := filepath.Join(link, "default")
+	require.NoError(t, checkSocketOwner(path), "a link that the user made is fine")
+	if os.Geteuid() == 0 {
+		return
+	}
+	real := currentUID
+	t.Cleanup(func() { currentUID = real })
+	currentUID = func() uint32 { return real() + 1 }
+
+	require.ErrorContains(t, checkSocketOwner(path), "link that belongs to another account")
+}

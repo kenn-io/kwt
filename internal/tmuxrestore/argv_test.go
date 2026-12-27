@@ -137,6 +137,12 @@ func TestBuildLaunchCodex(t *testing.T) {
 			want:    []string{"codex", "-s", "read-only", "resume", "x-1"},
 			dropped: []string{"--telemetry"},
 		},
+		{
+			name:    "a config override that allows more is left out next to an unknown flag",
+			argv:    []string{"codex", "--telemetry", "-c", "approval_policy = 'never'"},
+			want:    []string{"codex", "-a", "on-request", "resume", "x-1"},
+			dropped: []string{"--telemetry", "-c"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,9 +178,14 @@ func TestBuildLaunchAgy(t *testing.T) {
 			want: []string{"agy", "--effort", "high", "--conversation", "g-1"},
 		},
 		{
+			name: "bypass kept",
+			argv: []string{"agy", "--dangerously-skip-permissions"},
+			want: []string{"agy", "--dangerously-skip-permissions", "--conversation", "g-1"},
+		},
+		{
 			name:    "unknown flag dropped",
-			argv:    []string{"agy", "--telemetry", "--dangerously-skip-permissions"},
-			want:    []string{"agy", "--dangerously-skip-permissions", "--conversation", "g-1"},
+			argv:    []string{"agy", "--telemetry", "--sandbox"},
+			want:    []string{"agy", "--sandbox", "--conversation", "g-1"},
 			dropped: []string{"--telemetry"},
 		},
 	}
@@ -297,4 +308,125 @@ func TestCodexValueFlagsMatchTheAgentHookList(t *testing.T) {
 	}
 
 	assert.Equal(t, takingValue, agentstate.CodexFlagsTakingValue())
+}
+
+func TestBuildLaunchKeepsWhatLimitsTheAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, argv, want string
+		mode                    string
+		turn                    Turn
+		dropped                 string
+		limited                 bool
+	}{
+		{name: "attached value", agent: "codex", argv: "codex -sread-only -mgpt-5 -ca=b", want: "codex -sread-only -mgpt-5 -ca=b resume x"},
+		{name: "tool limits", agent: "claude", argv: "claude --tools Read Grep --restricted hi", want: "claude --tools Read Grep --restricted --resume x"},
+		{name: "optional value left out", agent: "claude", argv: "claude --from-pr --tools Read", want: "claude --tools Read --resume x"},
+		{
+			name: "unknown flag beside automatic mode", agent: "claude", argv: "claude --only-read --permission-mode auto",
+			want: "claude --permission-mode default --resume x", dropped: "--only-read --permission-mode", limited: true,
+		},
+		{name: "unknown flag on an agent that asks", agent: "claude", argv: "claude --only-read", want: "claude --resume x", dropped: "--only-read"},
+		{
+			name: "unknown flag beside a bypass", agent: "claude", argv: "claude --only-read --dangerously-skip-permissions",
+			want: "claude --permission-mode default --resume x", dropped: "--only-read --dangerously-skip-permissions", limited: true,
+		},
+		{
+			name: "unknown flag beside bypass mode", agent: "claude", argv: "claude --only-read --permission-mode=bypassPermissions",
+			want: "claude --permission-mode default --resume x", dropped: "--only-read --permission-mode", limited: true,
+		},
+		{
+			name: "unknown flag and a bypass turned on later", agent: "claude", argv: "claude --only-read", mode: "bypassPermissions",
+			want: "claude --permission-mode default --resume x", dropped: "--only-read --permission-mode", limited: true,
+		},
+		{
+			name: "unknown flag and a bypass turned off later", agent: "claude", argv: "claude --only-read --dangerously-skip-permissions", mode: "plan",
+			want: "claude --permission-mode plan --resume x", dropped: "--only-read --allow-dangerously-skip-permissions", limited: true,
+		},
+		{
+			name: "unknown flag beside agy's bypass", agent: "agy", argv: "agy --only-read --dangerously-skip-permissions",
+			want: "agy --conversation x", dropped: "--only-read --dangerously-skip-permissions", limited: true,
+		},
+		{
+			name: "unknown flag beside a sandbox that asks", agent: "codex", argv: "codex --only-read --full-auto",
+			turn: Turn{Sandbox: "workspace-write", Approval: "on-request"},
+			want: "codex -s workspace-write -a on-request resume x", dropped: "--only-read",
+		},
+		{
+			name: "unknown flag beside no approvals", agent: "codex", argv: "codex --only-read -sread-only -anever",
+			want: "codex -sread-only -a on-request resume x", dropped: "--only-read -a", limited: true,
+		},
+		{
+			name: "unknown flag beside no sandbox", agent: "codex", argv: "codex --only-read --yolo",
+			want: "codex -s workspace-write -a on-request resume x", dropped: "--only-read --yolo", limited: true,
+		},
+		{
+			name: "unknown flag beside automatic edits", agent: "claude", argv: "claude --only-read --permission-mode acceptEdits",
+			want: "claude --permission-mode default --resume x", dropped: "--only-read --permission-mode", limited: true,
+		},
+		{
+			// The Codex config still sets the sandbox and the approvals.
+			name: "unknown flag beside trusted hooks", agent: "codex", argv: "codex --only-read --dangerously-bypass-hook-trust",
+			want: "codex resume x", dropped: "--only-read --dangerously-bypass-hook-trust", limited: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := BuildLaunch(Record{Agent: tc.agent, ConversationID: "x", PermissionMode: tc.mode, Argv: strings.Fields(tc.argv)}, "", tc.turn)
+			assert.Equal(t, tc.want, strings.Join(got.Argv, " "))
+			assert.Equal(t, tc.dropped, strings.Join(got.Dropped, " "))
+			assert.Equal(t, tc.limited, got.Limited)
+		})
+	}
+}
+
+func TestBuildLaunchCodexTightensToTheLatestPolicy(t *testing.T) {
+	full := Turn{Sandbox: "danger-full-access", Approval: "never"}
+	readOnly := Turn{Sandbox: "read-only", Approval: "on-request"}
+	untrusted := Turn{Sandbox: "workspace-write", Approval: "untrusted"}
+	automatic := Turn{Sandbox: "workspace-write", Approval: "on-request", Reviewer: "auto_review"}
+	manual := Turn{Sandbox: "workspace-write", Approval: "on-request", Reviewer: "user"}
+	for _, tc := range []struct {
+		name, argv string
+		turn       Turn
+		want       string
+	}{
+		{"bypass turned off", "codex --yolo --search", readOnly, "codex --search -s read-only -a on-request resume x"},
+		{"bypass still on", "codex --yolo", full, "codex --yolo resume x"},
+		{"bypass replaced by rules for single actions", "codex --yolo", Turn{Sandbox: "danger-full-access", Approval: "on-request"}, "codex -s danger-full-access -a on-request resume x"},
+		// The latest turn in the log can be from before this launch.
+		{"a turn that allows more", "codex -s read-only -a on-request", full, "codex -s read-only -a on-request resume x"},
+		{"a turn that allows more than a short form", "codex --full-auto", full, "codex -s workspace-write -a on-request resume x"},
+		{"a built-in profile replaced", `codex -cdefault_permissions=":danger-full-access"`, readOnly, "codex -s read-only resume x"},
+		{"a profile of the person's own", `codex -c default_permissions="mine"`, readOnly, `codex -c default_permissions="mine" resume x`},
+		{"a reviewer from the command line replaced", `codex -c approvals_reviewer="auto_review"`, manual, "codex -c approvals_reviewer=user resume x"},
+		{"flags replaced in every form", "codex -sdanger-full-access --ask-for-approval=never", readOnly, "codex -s read-only -a on-request resume x"},
+		{"config overrides replaced in every form", "codex -csandbox_mode=\"danger-full-access\" -c approval_policy=never -c x=1", readOnly, "codex -c x=1 -s read-only -a on-request resume x"},
+		{"policy without a flag value", "codex --yolo", Turn{Sandbox: "workspace-write"}, "codex -s workspace-write -a on-request resume x"},
+		{"approval kept when unknown", "codex -s danger-full-access -a untrusted", Turn{Sandbox: "read-only"}, "codex -s read-only --ask-for-approval untrusted resume x"},
+		// An added -s would replace a permission profile from the Codex config.
+		{"only approvals", "codex -a never", readOnly, "codex -a on-request resume x"},
+		// In an untrusted folder Codex asks for each command. An added -a ends that.
+		{"only a sandbox", "codex -s danger-full-access", untrusted, "codex -s workspace-write resume x"},
+		{"a retired approval value", "codex -a untrusted", untrusted, "codex -a untrusted resume x"},
+		{"a retired value that the conversation lacks", "codex -a untrusted", full, "codex --ask-for-approval untrusted resume x"},
+		{"automatic review still on", "codex --approve-for-me", automatic, "codex --approve-for-me resume x"},
+		{"automatic review turned off", "codex --approve-for-me", manual, "codex -s workspace-write -a on-request -c approvals_reviewer=user resume x"},
+		{"automatic review restricted later", "codex --approve-for-me", readOnly, "codex -s read-only -a on-request resume x"},
+		{"the config decides", "codex --search", readOnly, "codex --search resume x"},
+		{"a retired value in an unknown turn", "codex --ask-for-approval=on-failure", Turn{}, "codex -a on-request resume x"},
+		{"a value for one kind of failure", "codex -a on-failure", Turn{Sandbox: "read-only"}, "codex -a on-request resume x"},
+		{"a looser value after the strict one", "codex -c sandbox_mode=read-only -c approval_policy=on-request -c sandbox_mode=danger-full-access -a never", readOnly, "codex -s read-only -a on-request resume x"},
+		{"unknown turn", "codex --yolo resume --all --include-non-interactive", Turn{}, "codex --yolo resume x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := BuildLaunch(Record{Agent: "codex", ConversationID: "x", Argv: strings.Fields(tc.argv)}, "", tc.turn)
+			assert.Equal(t, tc.want, strings.Join(got.Argv, " "))
+		})
+	}
+}
+
+func TestCodexConfigValueIsReadAsCodexReadsIt(t *testing.T) {
+	for _, value := range []string{"never", `"never"`, "\t'never' ", `"""never"""`, `"\u006eever" # note`} {
+		group := flagGroup{name: "-c", tokens: []string{"-c", "approval_policy=" + value}}
+		assert.True(t, group.permissive(), "%q", value)
+	}
 }
