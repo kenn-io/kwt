@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 const (
@@ -73,7 +74,7 @@ func ShellCommand(ctx context.Context, dir string, protectedNames []string) *exe
 		fmt.Fprintf(os.Stderr, "         To avoid nesting, use: cd $(kwt get <pattern>)\n")
 	}
 
-	fmt.Printf("Launching shell in: %s\n", dir)
+	fmt.Printf("Launching shell in: %s\n", utils.Printable(dir))
 	fmt.Println("Type 'exit' to return to the previous directory")
 
 	shellCmd := exec.CommandContext(ctx, shell)

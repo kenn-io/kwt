@@ -187,7 +187,7 @@ func copyProtection(ctx context.Context, repoRoot, worktreePath string) (CopyPro
 // setupEnvironment leaves out kwt's tokens: setup commands such as package
 // installs run programs that the user did not write.
 func (m *Manager) setupEnvironment() []string {
-	return credentials.StripEnvironment(os.Environ(), credentials.ProtectedNames(m.config))
+	return credentials.StripEnvironment(m.git.Environment(), credentials.ProtectedNames(m.config))
 }
 
 func (m *Manager) runSetupCommands(ctx context.Context, executor Executor, branch, worktreePath string, commands []string) []SetupResult {

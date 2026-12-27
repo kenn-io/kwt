@@ -35,3 +35,15 @@ func TestBranchesJSONListsAvailableCandidates(t *testing.T) {
 	assert.Equal(t, "feature/ready", branches[0].Name)
 	assert.Equal(t, "refs/heads/feature/ready", branches[0].Source)
 }
+
+func TestBranchesPrintsSafeNames(t *testing.T) {
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
+	t.Chdir(repoPath)
+	cmdtest.Git(t, repoPath, "branch", cmdtest.DeceptiveName)
+
+	cmd, stdout, _ := cmdtest.NewCommand()
+	require.NoError(t, runBranches(cmd, nil))
+
+	assert.Equal(t, `topic\x9b2J\u202egnp`+"\n", stdout.String())
+}

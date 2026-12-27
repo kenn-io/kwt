@@ -35,6 +35,7 @@ type GitInterface interface {
 	GetCommonDir() (string, error)
 	IsCommittedSymlink(link string) (bool, error)
 	GetRepositoryPath() (string, error)
+	Environment() []string
 }
 
 type bareContainerGit interface {

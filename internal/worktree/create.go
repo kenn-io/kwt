@@ -25,8 +25,8 @@ type CreateOptions struct {
 	Takes                                   []string
 	baseRef                                 string
 	NewBranch, RequireGeneration, SkipSetup bool
-	// Notice receives progress and warnings about the default-branch fetch. Nil
-	// keeps it silent for callers that own the terminal, such as the dashboard.
+	// Notice receives progress and warnings about the default-branch fetch. A
+	// warning starts with "warning: ". Nil keeps the fetch silent.
 	Notice func(message string)
 }
 
@@ -192,7 +192,7 @@ func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution
 		return "", "", fmt.Errorf("could not resolve default worktree base: remote default unavailable (%w); no local main, master, or primary worktree branch (%w)", remoteErr, localErr)
 	}
 	if remoteErr != nil {
-		notice(fmt.Sprintf("warning: could not fetch origin's default branch (%s); starting from local %s", fetchFailure(remoteErr), strings.TrimPrefix(local, "refs/heads/")))
+		notice(fmt.Sprintf("warning: starting from local %s, because origin's default branch could not be fetched (%s)", strings.TrimPrefix(local, "refs/heads/"), fetchFailure(remoteErr)))
 	}
 	return local, "", nil
 }
@@ -260,8 +260,10 @@ func fetchFailure(err error) string {
 	if !ok {
 		return err.Error()
 	}
+	// Stderr can repeat a login from the address of origin. Error hides it.
+	_, output, _ := strings.Cut(gitErr.Error(), gitErr.Err.Error()+": ")
 	previous := ""
-	for line := range strings.Lines(gitErr.Stderr) {
+	for line := range strings.Lines(output) {
 		line = strings.TrimSpace(line)
 		// Git says only this much after SSH has already printed the reason.
 		if previous != "" && line == "fatal: Could not read from remote repository." {

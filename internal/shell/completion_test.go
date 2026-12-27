@@ -1,4 +1,4 @@
-package cmd
+package shell
 
 import (
 	"bytes"
@@ -7,12 +7,12 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-	"go.kenn.io/kwt/internal/cmd/cmdtest"
 )
 
 func TestCompletionScripts(t *testing.T) {
-	cmdtest.IsolateHome(t)
-
+	root := &cobra.Command{Use: "kwt"}
+	root.AddCommand(CompletionCommand)
+	t.Cleanup(func() { root.RemoveCommand(CompletionCommand) })
 	tests := []struct {
 		name          string
 		shell         string
@@ -83,11 +83,11 @@ func TestCompletionScripts(t *testing.T) {
 			viper.Set("cd.launch_shell", tt.launchShell)
 
 			var buf bytes.Buffer
-			rootCmd.SetOut(&buf)
+			root.SetOut(&buf)
 			tt.cmd.SetOut(&buf)
-			rootCmd.SetArgs([]string{"completion", tt.shell})
+			root.SetArgs([]string{"completion", tt.shell})
 
-			if err := rootCmd.Execute(); err != nil {
+			if err := root.Execute(); err != nil {
 				t.Fatalf("Execute() error = %v", err)
 			}
 

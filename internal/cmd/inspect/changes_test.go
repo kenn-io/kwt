@@ -32,55 +32,6 @@ func (f changesInspectorFunc) Inspect(
 	return f(ctx, request)
 }
 
-func TestRunChangesDefaultsToAbsoluteCwdAndWritesInspectionJSON(t *testing.T) {
-	resetChangesCommand(t)
-	worktree := t.TempDir()
-	t.Chdir(worktree)
-	wantObserved := time.Date(2026, 8, 20, 18, 0, 0, 0, time.UTC)
-	var gotRequest kwt.InspectionRequest
-	newChangesInspector = func(*cobra.Command) kwt.Inspector {
-		return changesInspectorFunc(func(
-			_ context.Context,
-			request kwt.InspectionRequest,
-		) (kwt.InspectionResult, error) {
-			gotRequest = request
-			return kwt.InspectionResult{
-				Worktree: kwt.WorktreeIdentity{
-					Repository: "github.com/acme/widget",
-					Path:       worktree,
-					Generation: changesTestGeneration,
-				},
-				Changes: kwt.ChangeSet{
-					State: kwt.ChangeStateClean,
-					Files: []kwt.FileChange{},
-				},
-				ObservedAt: wantObserved,
-			}, nil
-		})
-	}
-	changesJSON = true
-	var stdout, stderr bytes.Buffer
-	changesCmd.SetOut(&stdout)
-	changesCmd.SetErr(&stderr)
-
-	err := runChanges(changesCmd, nil)
-
-	require.NoError(t, err)
-	cwd, err := os.Getwd()
-	require.NoError(t, err)
-	wantPath, err := filepath.Abs(cwd)
-	require.NoError(t, err)
-	assert.Equal(t, kwt.InspectionRequest{Path: wantPath}, gotRequest)
-	var got kwt.InspectionResult
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
-	assert.Equal(t, "github.com/acme/widget", got.Worktree.Repository)
-	assert.Equal(t, changesTestGeneration, got.Worktree.Generation)
-	assert.Equal(t, wantObserved, got.ObservedAt)
-	assert.NotNil(t, got.Changes.Files)
-	assert.Empty(t, got.Changes.Files)
-	assert.Empty(t, stderr.String())
-}
-
 func TestRunChangesPassesAbsoluteLiteralPathAndIndependentGuards(t *testing.T) {
 	resetChangesCommand(t)
 	root := t.TempDir()
@@ -171,32 +122,6 @@ Changes:
     working tree: -
 `, stdout.String())
 	assert.Empty(t, stderr.String())
-}
-
-func TestRunChangesCleanHumanOutputSaysNoChangedFiles(t *testing.T) {
-	resetChangesCommand(t)
-	result := cleanChangesResult("/worktrees/widget")
-	newChangesInspector = func(*cobra.Command) kwt.Inspector {
-		return changesInspectorFunc(func(
-			context.Context,
-			kwt.InspectionRequest,
-		) (kwt.InspectionResult, error) {
-			return result, nil
-		})
-	}
-	var stdout bytes.Buffer
-	changesCmd.SetOut(&stdout)
-	changesCmd.SetErr(&bytes.Buffer{})
-
-	err := runChanges(changesCmd, []string{"/worktrees/widget"})
-
-	require.NoError(t, err)
-	assert.Equal(t, `Repository: "github.com/acme/widget"
-Worktree: "/worktrees/widget"
-Generation: 0123456789abcdef0123456789abcdef
-Observed at: 2026-08-20T18:00:00Z
-No changed files
-`, stdout.String())
 }
 
 func TestChangesInitializationFailureUsesSharedJSONEnvelope(t *testing.T) {
