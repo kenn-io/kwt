@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -43,15 +42,6 @@ type worktreeRemovedError struct {
 
 type refreshRequiredError struct {
 	err error
-}
-
-type removalRequestV1 struct {
-	RepositoryPath     string `json:"repository_path"`
-	Path               string `json:"path"`
-	ExpectedGeneration string `json:"expected_generation"`
-	Force              bool   `json:"force,omitempty"`
-	DeleteBranch       bool   `json:"delete_branch,omitempty"`
-	ForceDeleteBranch  bool   `json:"force_delete_branch,omitempty"`
 }
 
 func (e *worktreeRemovedError) Error() string {
@@ -433,35 +423,23 @@ func (c *Client) RemoveWorktree(
 	ctx context.Context,
 	request kwt.RemovalRequest,
 ) (kwt.RemovalResult, error) {
-	payload := any(removalRequestV1{
-		RepositoryPath:     request.RepositoryPath,
-		Path:               request.Path,
-		ExpectedGeneration: request.ExpectedGeneration,
-		Force:              request.Force,
-		DeleteBranch:       request.DeleteBranch,
-		ForceDeleteBranch:  request.ForceDeleteBranch,
-	})
-	if request.Session != nil || slices.Contains(c.capabilities, CapabilityGuardedRemoval) {
-		expansion, expansionErr := captureRemovalExpansionContext()
-		if expansionErr != nil && request.Session != nil {
-			return kwt.RemovalResult{}, expansionErr
-		}
-		if expansionErr == nil {
-			request.Expansion = expansion
-		}
-		// A daemon refuses the whole request if it does not know a field.
-		request.ProcessCheckLast = request.ProcessCheckLast &&
-			slices.Contains(c.capabilities, CapabilityProcessCheckLast)
-		payload = request
+	expansion, err := captureRemovalExpansionContext()
+	if err == nil {
+		request.Expansion = expansion
+	} else if request.Session != nil {
+		return kwt.RemovalResult{}, err
 	}
+	// A daemon refuses the whole request if it does not know a field.
+	request.ProcessCheckLast = request.ProcessCheckLast &&
+		slices.Contains(c.capabilities, CapabilityProcessCheckLast)
 	var result kwt.RemovalResult
-	err := c.doWith(
+	err = c.doWith(
 		ctx,
 		c.mutationHTTP,
 		controlResponseLimit,
 		http.MethodPost,
 		"/api/v1/worktrees/remove",
-		payload,
+		request,
 		&result,
 	)
 	if err != nil {
@@ -778,17 +756,9 @@ func decodeProblem(status int, body io.Reader) error {
 	if code == service.Internal && message != diskFullMessage {
 		message = "internal failure"
 	}
-	details := problem.Details
-	if _, validDeadline := drainDeadlineDetail(details); problem.DrainDeadline != nil && !validDeadline {
-		details = maps.Clone(details)
-		if details == nil {
-			details = make(map[string]any)
-		}
-		details["drain_deadline"] = *problem.DrainDeadline
-	}
 	return service.NewDescriptorError(service.Descriptor{
 		Code: code, Message: message, Retryable: problem.Retryable,
-		Details: details,
+		Details: problem.Details,
 	}, nil)
 }
 

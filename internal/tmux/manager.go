@@ -18,8 +18,10 @@ var (
 	legacySessionRe       = regexp.MustCompile(`^kwt-([^-]+)-(.+)-(\d{14})$`)
 )
 
+// sessionHistoryLimit is the number of lines tmux keeps for each pane.
+const sessionHistoryLimit = 50000
+
 type SessionManager struct {
-	config        *SessionConfig
 	kwtServer     sessionManagerCommand
 	defaultServer sessionManagerCommand
 	// stripNames also drive session removal markers; filtering the tmux
@@ -45,19 +47,11 @@ type sessionManagerCommand interface {
 	ServerPIDContext(context.Context) (string, error)
 }
 
-func NewSessionManager(
-	config *SessionConfig,
-	stripNames ...string,
-) *SessionManager {
-	if config == nil {
-		config = DefaultSessionConfig()
-	}
-
+func NewSessionManager(stripNames ...string) *SessionManager {
 	servers := newServerCommands(WorkspaceSessionsOptions{
-		Command: config.TmuxCommand, StripNames: stripNames,
+		Command: "tmux", StripNames: stripNames,
 	})
 	return newSessionManagerWithCommands(
-		config,
 		servers.kwtServer(),
 		servers.defaultServer(),
 		stripNames...,
@@ -68,21 +62,16 @@ func NewSessionManager(
 // tmux servers are rooted in tempDir. It is intended for isolated integration
 // tests that exercise both server endpoints.
 func NewSessionManagerWithTempDir(
-	config *SessionConfig,
 	tempDir string,
 	stripNames ...string,
 ) *SessionManager {
-	if config == nil {
-		config = DefaultSessionConfig()
-	}
 	servers := newServerCommands(WorkspaceSessionsOptions{
-		Command:              config.TmuxCommand,
+		Command:              "tmux",
 		KWTServerTempDir:     tempDir,
 		DefaultServerTempDir: tempDir,
 		StripNames:           stripNames,
 	})
 	return newSessionManagerWithCommands(
-		config,
 		servers.kwtServer(),
 		servers.defaultServer(),
 		stripNames...,
@@ -90,13 +79,12 @@ func NewSessionManagerWithTempDir(
 }
 
 func newSessionManagerWithCommands(
-	config *SessionConfig,
 	kwtServer sessionManagerCommand,
 	defaultServer sessionManagerCommand,
 	stripNames ...string,
 ) *SessionManager {
 	return &SessionManager{
-		config: config, kwtServer: kwtServer, defaultServer: defaultServer,
+		kwtServer: kwtServer, defaultServer: defaultServer,
 		stripNames:      cleanNames(stripNames),
 		attachEndpoint:  attachWorkspaceEndpoint,
 		tmuxEnvironment: func() string { return os.Getenv("TMUX") },
@@ -164,7 +152,7 @@ func (sm *SessionManager) CreateSession(ctx context.Context, opts SessionOptions
 		return nil, sm.abortCreate(sessionName, bootstrapCmd, err)
 	}
 	if err := sm.kwtServer.SetOptionContext(
-		ctx, sessionName, "history-limit", sm.config.HistoryLimit,
+		ctx, sessionName, "history-limit", sessionHistoryLimit,
 	); err != nil {
 		return nil, sm.abortCreate(
 			sessionName,
@@ -201,7 +189,7 @@ func (sm *SessionManager) CreateSession(ctx context.Context, opts SessionOptions
 		WorkingDir:  opts.WorkingDir,
 		Command:     opts.Command,
 		StartTime:   time.Now(),
-		HistorySize: sm.config.HistoryLimit,
+		HistorySize: sessionHistoryLimit,
 		Metadata:    opts.Metadata,
 	}
 
@@ -332,7 +320,7 @@ func (sm *SessionManager) parseSessionFromEndpoint(
 			WorkingDir:  info.WorkingDir,
 			Command:     command,
 			StartTime:   parseCreated(info.Created),
-			HistorySize: sm.config.HistoryLimit,
+			HistorySize: sessionHistoryLimit,
 			Metadata:    map[string]string{},
 			Finished:    info.FirstPaneDead,
 			ExitStatus:  exitStatus,
@@ -355,7 +343,7 @@ func (sm *SessionManager) parseSessionFromEndpoint(
 			WorkingDir:  info.WorkingDir,
 			Command:     info.CurrentCommand,
 			StartTime:   parseCreated(info.Created),
-			HistorySize: sm.config.HistoryLimit,
+			HistorySize: sessionHistoryLimit,
 			Metadata:    map[string]string{},
 		}
 	}
@@ -372,34 +360,6 @@ func parseCreated(created string) time.Time {
 	return time.Unix(secs, 0)
 }
 
-func (sm *SessionManager) GetSession(id string) (*Session, error) {
-	sessions, err := sm.ListSessions()
-	if err != nil {
-		return nil, err
-	}
-
-	for _, session := range sessions {
-		if session.ID == id ||
-			strings.Contains(session.SessionName, id) ||
-			session.Identifier == id ||
-			strings.Contains(session.Identifier, id) ||
-			strings.Contains(session.Context, id) {
-			return session, nil
-		}
-	}
-
-	return nil, fmt.Errorf("session not found: %s", id)
-}
-
-func (sm *SessionManager) KillSession(id string) error {
-	session, err := sm.GetSession(id)
-	if err != nil {
-		return err
-	}
-
-	return sm.KillSessionDirect(session)
-}
-
 func (sm *SessionManager) KillSessionDirect(session *Session) error {
 	command, err := sm.commandForSession(session)
 	if err != nil {
@@ -410,15 +370,6 @@ func (sm *SessionManager) KillSessionDirect(session *Session) error {
 	}
 
 	return nil
-}
-
-func (sm *SessionManager) AttachSession(id string) error {
-	session, err := sm.GetSession(id)
-	if err != nil {
-		return err
-	}
-
-	return sm.AttachSessionDirect(session)
 }
 
 func (sm *SessionManager) AttachSessionDirect(session *Session) error {
@@ -435,12 +386,6 @@ func (sm *SessionManager) AttachSessionDirect(session *Session) error {
 		command,
 		sm.tmuxEnvironment(),
 	)
-}
-
-// HasSession checks if a session exists
-func (sm *SessionManager) HasSession(sessionName string) bool {
-	// compat(kag1): default-server adoption
-	return sm.kwtServer.HasSession(sessionName) || sm.defaultServer.HasSession(sessionName)
 }
 
 func (sm *SessionManager) commandForSession(

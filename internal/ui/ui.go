@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"go.kenn.io/kwt/internal/table"
@@ -36,6 +37,15 @@ func New(config *models.UIConfig) *Printer {
 	}
 }
 
+// BranchLabel returns the name to show for a worktree's branch. Inventory calls
+// a worktree without one HEAD, or <repository>:HEAD in global lists.
+func BranchLabel(branch string) string {
+	if branch == "HEAD" || strings.HasSuffix(branch, ":HEAD") {
+		return strings.TrimSuffix(branch, "HEAD") + "detached"
+	}
+	return branch
+}
+
 // PrintWorktrees displays worktrees in a formatted table.
 func (p *Printer) PrintWorktrees(worktrees []models.Worktree, verbose bool) {
 	if len(worktrees) == 0 {
@@ -45,7 +55,7 @@ func (p *Printer) PrintWorktrees(worktrees []models.Worktree, verbose bool) {
 
 	var t *table.Builder
 	if verbose {
-		t = table.New().Headers("BRANCH", "PATH", "COMMIT", "CREATED", "TYPE")
+		t = table.New().Headers("BRANCH", "PATH", "COMMIT", "FOLDER CHANGED", "TYPE")
 		for _, wt := range worktrees {
 			wtType := models.WorktreeTypeWorktree
 			if wt.IsMain {
@@ -58,9 +68,9 @@ func (p *Printer) PrintWorktrees(worktrees []models.Worktree, verbose bool) {
 			// Apply marker with consistent spacing
 			var branchWithMarker string
 			if wt.IsMain && p.useIcons {
-				branchWithMarker = "● " + wt.Branch
+				branchWithMarker = "● " + BranchLabel(wt.Branch)
 			} else {
-				branchWithMarker = "  " + wt.Branch // Two spaces to match "● " width
+				branchWithMarker = "  " + BranchLabel(wt.Branch) // Two spaces to match "● " width
 			}
 
 			path := wt.Path
@@ -81,9 +91,9 @@ func (p *Printer) PrintWorktrees(worktrees []models.Worktree, verbose bool) {
 			// Apply marker with consistent spacing
 			var branchWithMarker string
 			if wt.IsMain && p.useIcons {
-				branchWithMarker = "● " + wt.Branch
+				branchWithMarker = "● " + BranchLabel(wt.Branch)
 			} else {
-				branchWithMarker = "  " + wt.Branch // Two spaces to match "● " width
+				branchWithMarker = "  " + BranchLabel(wt.Branch) // Two spaces to match "● " width
 			}
 
 			path := wt.Path

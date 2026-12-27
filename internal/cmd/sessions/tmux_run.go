@@ -91,12 +91,12 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 	// Modify command for auto-cleanup if requested
 	finalCommand := command
 	if tmuxRunAutoCleanup {
-		// Add a hook to kill the session when the command completes
-		finalCommand = fmt.Sprintf("(%s); tmux kill-session -t $TMUX_PANE", command)
+		// Add a hook to kill the session when the command completes. The line
+		// break ends a comment in the command.
+		finalCommand = fmt.Sprintf("(%s\n); tmux kill-session -t $TMUX_PANE", command)
 	}
 
 	sessionManager := newTmuxRunSessionManager(
-		nil,
 		credentials.ProtectedNames(cfg)...,
 	)
 

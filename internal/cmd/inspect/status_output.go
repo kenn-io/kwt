@@ -91,9 +91,9 @@ func outputTable(statuses []*models.WorktreeStatus, printer *ui.Printer, tildeHo
 		// Apply marker for current worktree, with consistent spacing
 		var branchWithMarker string
 		if s.IsCurrent && printer != nil && printer.UseIcons() {
-			branchWithMarker = "● " + s.Branch
+			branchWithMarker = "● " + ui.BranchLabel(s.Branch)
 		} else {
-			branchWithMarker = "  " + s.Branch // Two spaces to match "● " width
+			branchWithMarker = "  " + ui.BranchLabel(s.Branch) // Two spaces to match "● " width
 		}
 
 		row := []string{branchWithMarker, formatStatusNoColor(s.Status), formatChanges(s.GitStatus)}

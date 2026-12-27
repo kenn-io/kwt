@@ -80,7 +80,7 @@ func TestCoreResolveLiveReportsNotLive(t *testing.T) {
 
 func TestCoreRejectsMultipaneLayout(t *testing.T) {
 	fake := herdrcore.StartFakeCore(t)
-	_, err := coreSessions(fake.Socket()).Establish(t.Context(), "fixture", t.TempDir(), models.Layout{Panes: []string{"a", "b"}})
+	_, err := coreSessions(fake.Socket()).EstablishWithGeneration(t.Context(), "fixture", t.TempDir(), "", models.Layout{Panes: []string{"a", "b"}})
 	if err == nil || fake.Calls("terminal.run") != 0 {
 		t.Fatalf("multi-pane layout: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestCoreKillMatchingStopsProtectedTerminalWithoutIdentifier(t *testing.T) {
 func TestCoreAttachRefusesEndpointFromAnotherRoute(t *testing.T) {
 	fake := herdrcore.StartFakeCore(t)
 	sessions := coreSessions(fake.Socket())
-	endpoint, err := sessions.Establish(t.Context(), "fixture", t.TempDir(), tmux.BlankLayout())
+	endpoint, err := sessions.EstablishWithGeneration(t.Context(), "fixture", t.TempDir(), "", tmux.BlankLayout())
 	if err != nil {
 		t.Fatal(err)
 	}

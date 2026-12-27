@@ -238,6 +238,7 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 		repositoryProtectedNames = credentials.ProtectedNames(result.Snapshot.Config)
 	}
 
+	var layouts []string
 	b.mu.Lock()
 	if request.Scope == dashboard.InventoryCurrentDashboard && result.Freshness == kwt.Fresh {
 		if err := b.applyInventoryConfigLocked(result.Snapshot.Config); err != nil {
@@ -250,6 +251,7 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 		}
 		b.registerLaunchProject(ctx, launchEntries)
 		b.registerLaunchWorkspace(launchEntries)
+		layouts = b.layoutNamesLocked()
 	}
 	baseDir := ""
 	var workspaces []models.Workspace
@@ -300,6 +302,7 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 		Warnings:   append(b.notices.Take(), warnings...),
 		ObservedAt: result.ObservedAt,
 		Current:    result.Freshness == kwt.Fresh,
+		Layouts:    layouts,
 	}, nil
 }
 
@@ -1256,7 +1259,9 @@ func collectTUIStatuses(
 		})
 	}
 
-	collector := status.NewStatusCollectorWithOptions(tuiStatusCollectorOptions(baseDir, protectedNames))
+	collector := status.NewStatusCollectorWithOptions(status.StatusCollectorOptions{
+		FetchRemote: true, BaseDir: baseDir, ProtectedNames: protectedNames,
+	})
 	collection, err := collector.CollectAll(ctx, worktrees)
 	if err != nil {
 		return nil, nil, err
@@ -1273,14 +1278,6 @@ func collectTUIStatuses(
 		warnings = append(warnings, fmt.Sprintf("status unavailable for %d more worktrees", len(collection.Diagnostics)-len(warnings)))
 	}
 	return statusByPath, warnings, nil
-}
-
-func tuiStatusCollectorOptions(baseDir string, protectedNames []string) status.StatusCollectorOptions {
-	return status.StatusCollectorOptions{
-		FetchRemote:    true,
-		BaseDir:        baseDir,
-		ProtectedNames: append([]string(nil), protectedNames...),
-	}
 }
 
 func buildTUIRow(
@@ -1416,19 +1413,26 @@ func (b *tuiBackend) CreateWorktree(
 	branch string,
 	source string,
 ) (string, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	if row.Entry == nil {
 		return "", fmt.Errorf("no worktree selected")
 	}
+	// Setup can take minutes, so the rest of the dashboard must not wait for it.
+	b.mu.Lock()
 	manager, err := b.worktreeManager(row)
+	cfg := cloneTUIConfig(b.cfg)
+	b.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	guard, err := observeTUIProjectGuard(ctx, row.Entry.Path, false, nil)
 	if err != nil {
 		return "", err
 	}
 	var setupProblems []string
 	manager.QuietSetup(func(message string) { setupProblems = append(setupProblems, message) })
 	var path string
-	err = b.runProjectOperation(ctx, row.Entry.Path, false, nil, func() error {
+	err = guard.RunReleasable(ctx, func(release func()) error {
+		manager.ReleaseProjectDuringSetup(release)
 		opts := worktree.CreateOptions{Branch: branch, NewBranch: source == "", Notice: func(message string) {
 			// The dashboard shows its own progress.
 			if strings.HasPrefix(message, "warning: ") {
@@ -1445,7 +1449,7 @@ func (b *tuiBackend) CreateWorktree(
 	if err != nil {
 		return "", err
 	}
-	publishTUIFleetBestEffort(ctx, b.cfg)
+	publishTUIFleetBestEffort(ctx, cfg)
 	if len(setupProblems) > 0 {
 		return path, &createdWithSetupProblemsError{branch: branch, problems: setupProblems}
 	}
@@ -2136,7 +2140,8 @@ func (b *tuiBackend) OpenResident(
 ) (*exec.Cmd, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	endpoint, err := b.establishWorkspaceEndpoint(ctx, row, layoutName, false)
+	// Key handling needs b.mu too, so a setup must not be waited for under it.
+	endpoint, err := b.establishWorkspaceEndpoint(lifecycle.WithoutSetupWait(ctx), row, layoutName, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2152,7 +2157,7 @@ func (b *tuiBackend) OpenExistingResident(
 	prepare := b.prepareResidentAttach
 	protectedNames := b.protectedNames
 	b.mu.Unlock()
-	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, protectedNames, resolveLive)
+	endpoint, err := resolveExistingWorkspaceEndpoint(lifecycle.WithoutSetupWait(ctx), row, protectedNames, resolveLive)
 	if err != nil {
 		return nil, err
 	}
@@ -2231,6 +2236,10 @@ func resolveExistingWorkspaceEndpoint(
 func (b *tuiBackend) LayoutNames() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.layoutNamesLocked()
+}
+
+func (b *tuiBackend) layoutNamesLocked() []string {
 	names := make([]string, 0, len(b.cfg.Layouts.Presets)+1)
 	names = append(names, tmux.BlankLayoutName)
 	for _, layout := range b.cfg.Layouts.Presets {
@@ -2282,10 +2291,7 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 		return workspaceRuntime.Endpoint{}, err
 	}
 	if row.Entry == nil {
-		sessionName, err := b.sessionName(row)
-		if err != nil {
-			return workspaceRuntime.Endpoint{}, err
-		}
+		sessionName := tmux.DirWorkspaceSessionName(row.Workspace.Name, row.Workspace.Path)
 		var endpoint workspaceRuntime.Endpoint
 		existing, err := workspaceRuntime.OpenWithoutDirectory(rowPaneRoot(row), func() (*workspaceRuntime.Endpoint, error) {
 			request := workspaceRuntime.Request{SessionName: sessionName, WorkspacePath: rowPaneRoot(row)}
@@ -2399,19 +2405,6 @@ func (b *tuiBackend) resolveLayout(row dashboard.Row, layoutName string, interac
 		return models.Layout{}, err
 	}
 	return tmux.ResolvePaneCommands(layout, b.cfg.Agents)
-}
-
-func (b *tuiBackend) sessionName(row dashboard.Row) (string, error) {
-	if row.Workspace != nil {
-		return tmux.DirWorkspaceSessionName(row.Workspace.Name, row.Workspace.Path), nil
-	}
-	if row.SessionName != "" {
-		return row.SessionName, nil
-	}
-	if row.Entry == nil || row.Entry.RepositoryInfo == nil {
-		return "", fmt.Errorf("could not resolve repository info for %s", rowPathForHandoff(row))
-	}
-	return tmux.WorkspaceSessionName(row.Entry.RepositoryInfo, row.Entry.Branch, row.Entry.Path), nil
 }
 
 func (b *tuiBackend) UnregisterWorkspace(row dashboard.Row) error {

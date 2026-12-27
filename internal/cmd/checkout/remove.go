@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/finder"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/ui"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -149,6 +150,7 @@ func runRemove(cmd *cobra.Command, args []string) error {
 		}
 
 		return ctx.WithGlobalLocalSupport(
+			commandContext,
 			removeGlobal,
 			func(ctx *cli.CommandContext) error {
 				var sessions []removedWorktree
@@ -340,11 +342,11 @@ func removeLocalWorktree(
 	if removeDryRun {
 		fmt.Println("Would remove the following worktrees:")
 		for _, wt := range toRemove {
-			fmt.Printf("  %s (%s)\n", utils.Printable(wt.Branch), utils.Printable(wt.Path))
+			fmt.Printf("  %s (%s)\n", utils.Printable(ui.BranchLabel(wt.Branch)), utils.Printable(wt.Path))
 			if printRemovalRefusal(commandContext, ctx.Git, wt.Path) {
 				continue
 			}
-			if deleteBranch {
+			if deleteBranch && wt.Branch != "HEAD" {
 				fmt.Printf("    - Would delete branch: %s\n", utils.Printable(wt.Branch))
 			}
 		}
@@ -389,10 +391,10 @@ func removeLocalWorktree(
 			if conditions.generation.specified {
 				return removed, removalErr
 			}
-			failures.add(ctx, fmt.Errorf("failed to remove %s: %w", wt.Branch, removalErr))
+			failures.add(ctx, fmt.Errorf("failed to remove %s: %w", removalLabel("", wt.Branch, wt.Path), removalErr))
 			continue
 		}
-		ctx.Printer.PrintSuccess(fmt.Sprintf("Removed worktree: %s", wt.Branch))
+		ctx.Printer.PrintSuccess(fmt.Sprintf("Removed worktree: %s", removalLabel("", wt.Branch, wt.Path)))
 		if result.BranchDeleted {
 			ctx.Printer.PrintSuccess(fmt.Sprintf("Deleted branch: %s", result.Branch))
 		}
@@ -441,11 +443,12 @@ func primaryCheckoutRemovalError(pattern, path string) error {
 	return fmt.Errorf("%q matches only the primary checkout at %s, which cannot be removed", pattern, path)
 }
 
-// printRemovalRefusal reports whether removal would refuse the worktree even
-// with --force, such as when Git has it locked, and prints the reason.
+// printRemovalRefusal reports whether removal would refuse the worktree and
+// prints the reason. It leaves out local changes and running processes.
 func printRemovalRefusal(ctx context.Context, g *git.Git, path string) bool {
 	var refusal *shared.ConditionError
-	if !errors.As(safeguard.InspectRemoval(ctx, g, path, shared.RemovalConditions{OtherWorktrees: safeguard.KnownWorktrees(ctx)}), &refusal) {
+	conditions := shared.RemovalConditions{RequireNoOperation: !removeForce, OtherWorktrees: safeguard.KnownWorktrees(ctx)}
+	if !errors.As(safeguard.InspectRemoval(ctx, g, path, conditions), &refusal) {
 		return false
 	}
 	fmt.Printf("    - Would be refused: %s\n", utils.PrintableText(refusal.Error()))
@@ -556,11 +559,11 @@ func removeGlobalWorktree(
 			if entry.RepositoryInfo != nil {
 				repoName = entry.RepositoryInfo.Repository
 			}
-			fmt.Printf("  %s:%s (%s)\n", utils.Printable(repoName), utils.Printable(entry.Branch), utils.Printable(entry.Path))
+			fmt.Printf("  %s:%s (%s)\n", utils.Printable(repoName), utils.Printable(ui.BranchLabel(entry.Branch)), utils.Printable(entry.Path))
 			if printRemovalRefusal(commandContext, git.NewWithContext(commandContext, entry.Path), entry.Path) {
 				continue
 			}
-			if deleteBranch {
+			if deleteBranch && entry.Branch != "HEAD" {
 				fmt.Printf("    - Would delete branch: %s\n", utils.Printable(entry.Branch))
 			}
 		}
@@ -615,16 +618,24 @@ func removeGlobalWorktree(
 			if conditions.generation.specified {
 				return removed, removalErr
 			}
-			failures.add(ctx, fmt.Errorf("failed to remove %s:%s: %w", repoName, entry.Branch, removalErr))
+			failures.add(ctx, fmt.Errorf("failed to remove %s: %w", removalLabel(repoName+":", entry.Branch, entry.Path), removalErr))
 			continue
 		}
-		ctx.Printer.PrintSuccess(fmt.Sprintf("Removed worktree: %s:%s", repoName, entry.Branch))
+		ctx.Printer.PrintSuccess(fmt.Sprintf("Removed worktree: %s", removalLabel(repoName+":", entry.Branch, entry.Path)))
 		if result.BranchDeleted {
 			ctx.Printer.PrintSuccess(fmt.Sprintf("Deleted branch: %s", result.Branch))
 		}
 	}
 
 	return removed, failures.result()
+}
+
+// removalLabel names a worktree in messages. One without a branch goes by its path.
+func removalLabel(project, branch, path string) string {
+	if branch == "HEAD" {
+		return path + " (detached)"
+	}
+	return project + branch
 }
 
 // isExactRemovalTarget reports whether pattern names the worktree itself.
