@@ -1593,50 +1593,54 @@ func TestManagerReturnsMasterlessLeaseWhenPersistenceIsUnsupported(t *testing.T)
 }
 
 func TestManagerMasterlessProbeTimesOutAndReleasesRouteLock(t *testing.T) {
-	persistent := &fakePersistentManager{connectErr: openssh.ErrPersistentUnsupported}
-	privateDirectory := filepath.Join(t.TempDir(), "private")
-	var attempts atomic.Int32
-	var firstLogPath string
-	manager := NewManager(ManagerOptions{
-		Persistent:        persistent,
-		PrivateDirectory:  privateDirectory,
-		ProbeTimeout:      40 * time.Millisecond,
-		ProbePollInterval: 5 * time.Millisecond,
-		Runner: func(LeaseRequest, ResolvedTarget) (openssh.RunSSH, error) {
-			return func(ctx context.Context, args []string) (int, error) {
-				logPath := masterlessProbeLogPath(t, args)
-				if attempts.Add(1) == 1 {
-					firstLogPath = logPath
-					<-ctx.Done()
-					return 255, ctx.Err()
-				}
-				require.NoError(t, os.WriteFile(
-					logPath,
-					[]byte("Authenticated to deploy@build.internal ([192.0.2.1]:22) using \"publickey\".\n"),
-					0o600,
-				))
-				if slices.Contains(args, "-N") {
-					<-ctx.Done()
-					return 255, ctx.Err()
-				}
-				return 0, nil
-			}, nil
-		},
+	// Keep the deadline and authentication polling on a virtual clock so host
+	// scheduling cannot make the successful follow-up connection time out.
+	synctest.Test(t, func(t *testing.T) {
+		persistent := &fakePersistentManager{connectErr: openssh.ErrPersistentUnsupported}
+		privateDirectory := filepath.Join(t.TempDir(), "private")
+		var attempts atomic.Int32
+		var firstLogPath string
+		manager := NewManager(ManagerOptions{
+			Persistent:        persistent,
+			PrivateDirectory:  privateDirectory,
+			ProbeTimeout:      40 * time.Millisecond,
+			ProbePollInterval: 5 * time.Millisecond,
+			Runner: func(LeaseRequest, ResolvedTarget) (openssh.RunSSH, error) {
+				return func(ctx context.Context, args []string) (int, error) {
+					logPath := masterlessProbeLogPath(t, args)
+					if attempts.Add(1) == 1 {
+						firstLogPath = logPath
+						<-ctx.Done()
+						return 255, ctx.Err()
+					}
+					require.NoError(t, os.WriteFile(
+						logPath,
+						[]byte("Authenticated to deploy@build.internal ([192.0.2.1]:22) using \"publickey\".\n"),
+						0o600,
+					))
+					if slices.Contains(args, "-N") {
+						<-ctx.Done()
+						return 255, ctx.Err()
+					}
+					return 0, nil
+				}, nil
+			},
+		})
+		snapshot := directSnapshot("route-masterless-timeout")
+		resolve := func(context.Context) (RouteSnapshot, error) { return snapshot, nil }
+
+		lease, err := manager.Acquire(t.Context(), LeaseRequest{Snapshot: snapshot}, resolve)
+		require.Error(t, err)
+		assert.Nil(t, lease)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.True(t, service.IsCode(err, service.SSHConnectionFailed))
+		assert.NoFileExists(t, firstLogPath)
+
+		// The route lock must be released so a follow-up request succeeds.
+		second, err := manager.Acquire(t.Context(), LeaseRequest{Snapshot: snapshot}, resolve)
+		require.NoError(t, err)
+		require.NoError(t, second.Release(t.Context()))
 	})
-	snapshot := directSnapshot("route-masterless-timeout")
-	resolve := func(context.Context) (RouteSnapshot, error) { return snapshot, nil }
-
-	lease, err := manager.Acquire(t.Context(), LeaseRequest{Snapshot: snapshot}, resolve)
-	require.Error(t, err)
-	assert.Nil(t, lease)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.True(t, service.IsCode(err, service.SSHConnectionFailed))
-	assert.NoFileExists(t, firstLogPath)
-
-	// The route lock must be released so a follow-up request succeeds.
-	second, err := manager.Acquire(t.Context(), LeaseRequest{Snapshot: snapshot}, resolve)
-	require.NoError(t, err)
-	require.NoError(t, second.Release(t.Context()))
 }
 
 func TestManagerMasterlessProbeCancellationReleasesRouteLock(t *testing.T) {
