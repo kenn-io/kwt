@@ -544,7 +544,7 @@ func validateWorkspaceIdentity(
 		}
 		return false, errors.New("malformed workspace identity marker")
 	}
-	if identity != WorkspacePathIdentity(request.WorkspacePath) {
+	if !matchesWorkspaceIdentity(identity, request.SessionName, request.WorkspacePath) {
 		if canonical {
 			return false, &SessionSafetyError{Reason: fmt.Sprintf(
 				"tmux session %q belongs to a different workspace identity",
