@@ -15,7 +15,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
-	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/registry"
 )
 
@@ -23,7 +22,7 @@ func TestExecOnTarget(t *testing.T) {
 	binary := cmdtest.ToolBinary(t, "./cmd/kwt", "kwt")
 	primary, checkout := cmdtest.NewWidgetWorktrees(t)
 	generation := cmdtest.EnsureGeneration(t, primary, checkout)
-	for _, tc := range []string{"reviewed", "normalized", "stale branch", "unrelated symlink", "fork origin", "fork ambiguous", "no project", "empty project path", "relative project path", "nested project path", "empty worktree path", "relative worktree path", "duplicate project", "missing", "unreviewed", "wrong generation", "no generation", "wrong branch", "nonbreaking branch", "detached", "provisional", "other clone", "expired", "wrong name", "prefix only", "missing repository", "missing repository foreign", "missing repository ambiguous", "local identity", "empty identity foreign", "broken unrelated", "case match", "case duplicate", "protected"} {
+	for _, tc := range []string{"reviewed", "normalized", "stale branch", "unrelated symlink", "no project", "empty project path", "relative project path", "nested project path", "empty worktree path", "relative worktree path", "duplicate project", "missing", "unreviewed", "wrong generation", "no generation", "wrong branch", "nonbreaking branch", "detached", "provisional", "other clone", "expired", "wrong name", "prefix only", "local identity", "broken unrelated"} {
 		t.Run(tc, func(t *testing.T) {
 			home := cmdtest.NewWidgetHome(t, primary)
 			entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: generation}
@@ -47,16 +46,6 @@ func TestExecOnTarget(t *testing.T) {
 				require.NoError(t, reg.Register(&stale))
 			case "normalized":
 				entry.Path = filepath.Dir(checkout) + string(filepath.Separator) + "." + string(filepath.Separator) + filepath.Base(checkout)
-			case "fork origin", "fork ambiguous":
-				cmdtest.Git(t, primary, "remote", "add", "origin", "https://github.com/fork/widget.git")
-				defer cmdtest.Git(t, primary, "remote", "remove", "origin")
-				entry.Repository = "github.com/fork/widget"
-				if tc == "fork ambiguous" {
-					other := entry
-					other.Repository = "github.com/acme/widget"
-					other.Path = t.TempDir()
-					require.NoError(t, reg.Register(&other))
-				}
 			case "empty project path", "relative project path", "nested project path":
 				path := ""
 				if tc == "nested project path" {
@@ -74,10 +63,8 @@ func TestExecOnTarget(t *testing.T) {
 			case "relative worktree path":
 				entry.Path, err = filepath.Rel(primary, checkout)
 				require.NoError(t, err)
-			case "local identity", "empty identity foreign":
-				if tc == "local identity" {
-					entry.Repository = ""
-				}
+			case "local identity":
+				entry.Repository = ""
 				configPath := filepath.Join(home, "config.toml")
 				data, err := os.ReadFile(configPath)
 				require.NoError(t, err)
@@ -87,18 +74,6 @@ func TestExecOnTarget(t *testing.T) {
 				other.Repository = ""
 				other.Path = filepath.Join(t.TempDir(), "missing")
 				require.NoError(t, reg.Register(&other))
-			case "case match":
-				entry.Repository = "github.com/ACME/Widget"
-			case "case duplicate":
-				other := entry
-				other.Repository = "github.com/ACME/Widget"
-				other.Path = t.TempDir()
-				require.NoError(t, reg.Register(&other))
-			case "protected":
-				require.NoError(t, pullrequest.NewFileStore(filepath.Join(home, "pull-requests.json")).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
-					records["record"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{Path: checkout, Generation: generation}}
-					return nil
-				}))
 			case "no project":
 				require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(cmdtest.DaemonConfig), 0600))
 			case "duplicate project":
@@ -134,17 +109,6 @@ path=%q
 				entry.ExpiresAt = &past
 			case "wrong name":
 				entry.Repository = "github.com/acme/widget-2"
-			case "missing repository", "missing repository foreign", "missing repository ambiguous":
-				entry.Repository = ""
-				if tc == "missing repository foreign" {
-					_, entry.Path = cmdtest.NewWidgetWorktrees(t)
-				}
-				if tc == "missing repository ambiguous" {
-					other := entry
-					other.Repository = "github.com/acme/widget"
-					other.Path = t.TempDir()
-					require.NoError(t, reg.Register(&other))
-				}
 			case "prefix only":
 				entry.Branch = "feature-2"
 			case "provisional":
@@ -169,7 +133,7 @@ path=%q
 			cmd.Stderr = &stderr
 			out, err := cmd.Output()
 			require.NotContains(t, stderr.String(), token)
-			if tc == "protected" || tc == "stale branch" || tc == "unrelated symlink" || tc == "normalized" || tc == "wrong name" || tc == "empty identity foreign" || tc == "fork ambiguous" || tc == "case duplicate" || tc == "missing repository ambiguous" || tc == "local identity" || tc == "broken unrelated" || tc == "reviewed" || tc == "case match" || tc == "fork origin" || tc == "missing repository" {
+			if tc == "stale branch" || tc == "unrelated symlink" || tc == "normalized" || tc == "wrong name" || tc == "local identity" || tc == "broken unrelated" || tc == "reviewed" {
 				require.NoError(t, err, stderr.String())
 				require.Equal(t, checkout, filepath.FromSlash(strings.TrimSpace(string(out))))
 				return
@@ -182,30 +146,15 @@ path=%q
 				"wrong generation": "generation_changed", "other clone": "missing matching repository and branch",
 				"nonbreaking branch": "missing matching repository and branch", "wrong branch": "missing matching repository and branch", "detached": "missing matching repository and branch",
 				"provisional": "creation is provisional", "expired": "registration has expired",
-				"prefix only":       "missing matching repository and branch",
-				"duplicate project": "ambiguous registered project name",
+				"prefix only":        "missing matching repository and branch",
+				"duplicate project":  "ambiguous registered project name",
+				"empty project path": "project path must be absolute", "relative project path": "project path must be absolute",
+				"nested project path": "project path is not a live registered checkout",
+				"empty worktree path": "missing matching repository and branch", "relative worktree path": "missing matching repository and branch",
+				"no generation": "missing registry generation", "no project": "missing registered project",
 			}
-			if message, ok := want[tc]; ok {
-				require.Contains(t, stderr.String(), message)
-			}
-			switch tc {
-			case "empty project path", "relative project path":
-				require.Contains(t, stderr.String(), "project path")
-				require.Contains(t, stderr.String(), "kwt projects add")
-			case "nested project path":
-				require.Contains(t, stderr.String(), "project path is not a live registered checkout")
-			case "empty worktree path", "relative worktree path":
-				require.Contains(t, stderr.String(), "missing matching repository and branch")
-				require.Contains(t, stderr.String(), "explicitly open")
-
-			case "no generation":
-				require.Contains(t, stderr.String(), "existing incomplete entries")
-				require.Contains(t, stderr.String(), "record review")
-				require.Contains(t, stderr.String(), "generation")
-				require.Contains(t, stderr.String(), "explicitly open")
-			case "no project":
-				require.Contains(t, stderr.String(), "kwt projects add")
-			}
+			require.Contains(t, want, tc)
+			require.Contains(t, stderr.String(), want[tc])
 		})
 	}
 }

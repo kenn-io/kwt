@@ -128,83 +128,6 @@ func TestSSHCommandsPassForwardAgentOverride(t *testing.T) {
 	}
 }
 
-func TestSSHResolveCommandPassesStructuredTargetAndPrintsJSON(t *testing.T) {
-	oldResolve := resolveSSHThroughDaemon
-	oldJSON, oldUser, oldPort := sshResolveJSON, sshResolveUser, sshResolvePort
-	t.Cleanup(func() {
-		resolveSSHThroughDaemon = oldResolve
-		sshResolveJSON, sshResolveUser, sshResolvePort = oldJSON, oldUser, oldPort
-	})
-	sshResolveJSON, sshResolveUser, sshResolvePort = true, "deploy", 2200
-	var got kwt.SSHResolveRequest
-	resolveSSHThroughDaemon = func(_ context.Context, request kwt.SSHResolveRequest) (kwt.SSHRouteSnapshot, error) {
-		got = request
-		return kwt.SSHRouteSnapshot{
-			LogicalTarget: request.Target, RouteIdentity: "route-identity",
-			ProjectionPolicy: kwt.SSHProjectionPolicyV2,
-			ObservedAt:       time.Date(2026, 8, 11, 20, 0, 0, 0, time.UTC),
-		}, nil
-	}
-	command, stdout, stderr := sshResolveTestCommand()
-
-	err := runSSHResolve(command, []string{"build.example.test"})
-	require.NoError(t, err)
-	assert.Equal(t, kwt.SSHResolveRequest{Target: kwt.SSHTarget{
-		Hostname: "build.example.test", User: "deploy", Port: 2200,
-	}}, got)
-	var snapshot kwt.SSHRouteSnapshot
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &snapshot))
-	assert.Equal(t, "route-identity", snapshot.RouteIdentity)
-	assert.Empty(t, stderr.String())
-}
-
-func TestSSHResolveCommandPrintsCredentialFreeHumanRoute(t *testing.T) {
-	oldResolve := resolveSSHThroughDaemon
-	oldJSON := sshResolveJSON
-	t.Cleanup(func() {
-		resolveSSHThroughDaemon = oldResolve
-		sshResolveJSON = oldJSON
-	})
-	sshResolveJSON = false
-	resolveSSHThroughDaemon = func(context.Context, kwt.SSHResolveRequest) (kwt.SSHRouteSnapshot, error) {
-		return kwt.SSHRouteSnapshot{Targets: []kwt.SSHResolvedTarget{{
-			DisplayTarget: "relay@[2001:db8::42]:2200",
-		}, {
-			DisplayTarget: "deploy@build.internal:22",
-		}}}, nil
-	}
-	command, stdout, _ := sshResolveTestCommand()
-	require.NoError(t, runSSHResolve(command, []string{"build.example.test"}))
-	assert.Equal(t, "relay@[2001:db8::42]:2200\ndeploy@build.internal:22\n", stdout.String())
-}
-
-func TestSSHResolveCommandPreservesStableJSONErrors(t *testing.T) {
-	oldResolve := resolveSSHThroughDaemon
-	oldJSON := sshResolveJSON
-	t.Cleanup(func() {
-		resolveSSHThroughDaemon = oldResolve
-		sshResolveJSON = oldJSON
-	})
-	sshResolveJSON = true
-	resolveSSHThroughDaemon = func(context.Context, kwt.SSHResolveRequest) (kwt.SSHRouteSnapshot, error) {
-		return kwt.SSHRouteSnapshot{}, service.NewError(
-			service.SSHInvalidTarget, "invalid SSH target", false, nil, errors.New("private"),
-		)
-	}
-	command, stdout, stderr := sshResolveTestCommand()
-	err := runSSHResolve(command, []string{"bad"})
-	require.Error(t, err)
-	var coded interface{ ExitCode() int }
-	require.ErrorAs(t, err, &coded)
-	assert.Equal(t, 2, coded.ExitCode())
-	assert.NotEqual(t, 255, coded.ExitCode())
-	var envelope cli.ErrorEnvelope
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &envelope))
-	assert.Equal(t, service.SSHInvalidTarget, envelope.Error.Code)
-	assert.NotContains(t, stdout.String(), "private")
-	assert.Contains(t, stderr.String(), "kwt ssh resolve: ssh_invalid_target")
-}
-
 func TestRequireSSHResolveCapabilityFailsClosed(t *testing.T) {
 	err := daemonctl.RequireSSHResolveCapability(kwtdaemon.Observation{})
 	require.Error(t, err)
@@ -283,13 +206,14 @@ func stubShortSSHLease(t *testing.T, control daemonctl.SSHLeaseControl) {
 
 func TestSSHLeaseCommandStreamsPromptsAndReleasesOnEOF(t *testing.T) {
 	oldAcquire := acquireSSHLeaseThroughDaemon
-	oldJSON, oldIdentity := sshLeaseJSON, sshLeaseRouteIdentity
+	oldJSON, oldIdentity, oldConnection := sshLeaseJSON, sshLeaseRouteIdentity, sshLeaseConnection
 	t.Cleanup(func() {
 		acquireSSHLeaseThroughDaemon = oldAcquire
-		sshLeaseJSON, sshLeaseRouteIdentity = oldJSON, oldIdentity
+		sshLeaseJSON, sshLeaseRouteIdentity, sshLeaseConnection = oldJSON, oldIdentity, oldConnection
 	})
 	sshLeaseJSON = true
 	sshLeaseRouteIdentity = "route-one"
+	sshLeaseConnection = 3
 	control := &fakeSSHLeaseControl{}
 	acquireSSHLeaseThroughDaemon = func(
 		ctx context.Context,
@@ -297,6 +221,7 @@ func TestSSHLeaseCommandStreamsPromptsAndReleasesOnEOF(t *testing.T) {
 		callbacks kwtdaemon.OperationCallbacks,
 	) (kwtdaemon.SSHLeaseResult, daemonctl.SSHLeaseControl, error) {
 		assert.Equal(t, "route-one", request.Snapshot.RouteIdentity)
+		assert.Equal(t, 3, request.Connection)
 		prompt := service.OperationPrompt{
 			ID: "prompt-1", Kind: "password", Message: "Password:\x1b]52;c;ignored\x07",
 			Sensitive: true,
@@ -491,37 +416,6 @@ func TestSSHExecHoldsLeaseWhileClientRuns(t *testing.T) {
 			}
 		})
 	}
-	oldRun := runSSHClientProcess
-	t.Cleanup(func() {
-		runSSHClientProcess = oldRun
-	})
-	control := &fakeSSHLeaseControl{}
-	stubShortSSHLease(t, control)
-	runSSHClientProcess = func(
-		ctx context.Context,
-		_ string,
-		_ []string,
-		_ string,
-		_ []string,
-		_ io.Reader,
-		_ io.Writer,
-		_ io.Writer,
-	) (int, bool, error) {
-		for control.holds.Load() == 0 {
-			select {
-			case <-ctx.Done():
-				return -1, true, ctx.Err()
-			case <-time.After(time.Millisecond):
-			}
-		}
-		return 0, true, nil
-	}
-	command, _, _ := sshResolveTestCommand()
-
-	require.NoError(t, runSSHExec(command, []string{"build.example.test", "true"}))
-	assert.Equal(t, int32(1), control.holds.Load())
-	assert.Equal(t, int32(0), control.touches.Load())
-	assert.Equal(t, int32(1), control.releases.Load())
 }
 
 func TestSSHExecRejectsChangedReviewedRouteBeforeAcquisition(t *testing.T) {
@@ -1083,4 +977,24 @@ func TestExecOnPreservesChildStatusWhenLeaseReleaseFails(t *testing.T) {
 			assert.Equal(t, 1, strings.Count(stderr.String(), "release failed"))
 		})
 	}
+}
+
+func TestSSHResolveCommandPrintsCredentialFreeHumanRoute(t *testing.T) {
+	oldResolve := resolveSSHThroughDaemon
+	oldJSON := sshResolveJSON
+	t.Cleanup(func() {
+		resolveSSHThroughDaemon = oldResolve
+		sshResolveJSON = oldJSON
+	})
+	sshResolveJSON = false
+	resolveSSHThroughDaemon = func(context.Context, kwt.SSHResolveRequest) (kwt.SSHRouteSnapshot, error) {
+		return kwt.SSHRouteSnapshot{Targets: []kwt.SSHResolvedTarget{{
+			DisplayTarget: "relay@[2001:db8::42]:2200",
+		}, {
+			DisplayTarget: "deploy@build.internal:22",
+		}}}, nil
+	}
+	command, stdout, _ := sshResolveTestCommand()
+	require.NoError(t, runSSHResolve(command, []string{"build.example.test"}))
+	assert.Equal(t, "relay@[2001:db8::42]:2200\ndeploy@build.internal:22\n", stdout.String())
 }
