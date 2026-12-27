@@ -575,14 +575,12 @@ func openSelectedWorktreeWithResult(
 		entry.Generation,
 		protectedNames,
 		func(session string) error {
-			var establishErr error
-			endpoint, establishErr = runner.EstablishWithGeneration(
-				commandCtx, session, entry.Path, entry.Generation, layout,
-			)
-			if establishErr == nil {
-				establishErr = safeguard.RecordOpened(commandCtx, entry.Path, entry.Generation)
-			}
-			return establishErr
+			return safeguard.OpenReviewed(commandCtx, entry.Path, entry.Generation, protectedNames, os.Stderr, func() (establishErr error) {
+				endpoint, establishErr = runner.EstablishWithGeneration(
+					commandCtx, session, entry.Path, entry.Generation, layout,
+				)
+				return establishErr
+			})
 		},
 	)
 	if err != nil {
@@ -652,26 +650,24 @@ func openExpectedWorktree(
 			[]models.Project{guard.Claim.Registration.Effective},
 			protectedNames,
 			func(lockedSession string) error {
-				// Inventory reports the resolved endpoint. A live session
-				// keeps the name of the branch it was created on, so
-				// establishment must resolve to the expected session rather
-				// than to the name derived from the current branch.
-				var establishErr error
-				endpoint, establishErr = runner.EstablishExpectedWithGeneration(
-					ctx,
-					lockedSession,
-					openExpectedSession,
-					current.Path,
-					openExpectedGeneration,
-					layout,
-				)
-				if errors.Is(establishErr, workspaceRuntime.ErrSessionChanged) {
-					return registrationChangedOpenError(establishErr)
-				}
-				if establishErr != nil {
+				return safeguard.OpenReviewed(ctx, current.Path, openExpectedGeneration, protectedNames, os.Stderr, func() (establishErr error) {
+					// Inventory reports the resolved endpoint. A live session
+					// keeps the name of the branch it was created on, so
+					// establishment must resolve to the expected session rather
+					// than to the name derived from the current branch.
+					endpoint, establishErr = runner.EstablishExpectedWithGeneration(
+						ctx,
+						lockedSession,
+						openExpectedSession,
+						current.Path,
+						openExpectedGeneration,
+						layout,
+					)
+					if errors.Is(establishErr, workspaceRuntime.ErrSessionChanged) {
+						return registrationChangedOpenError(establishErr)
+					}
 					return establishErr
-				}
-				return safeguard.RecordOpened(ctx, current.Path, openExpectedGeneration)
+				})
 			},
 		)
 		var conditionErr *shared.ConditionError

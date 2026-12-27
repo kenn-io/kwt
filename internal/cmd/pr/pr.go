@@ -77,7 +77,7 @@ var (
 	attachExistingPRWorkspaceSession = defaultAttachExistingPRWorkspaceSession
 
 	withPRWorkspaceGeneration     = defaultWithPRWorkspaceGeneration
-	recordPRWorkspaceReview       = safeguard.RecordOpened
+	recordPRWorkspaceReview       = worktree.RecordOpened
 	errImportedPRWorkspaceChanged = errors.New(
 		"imported pull-request workspace changed",
 	)

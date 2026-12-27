@@ -225,6 +225,24 @@ func TestGitBackendImportedWorktreePreservesMergeConflictContents(t *testing.T) 
 	assert.Contains(t, string(contents), mainContent)
 }
 
+func TestGitBackendImportedWorktreeRefusesToStoreFilteredFilesRaw(t *testing.T) {
+	repo, backend, pr := newRealBackendImport(t)
+	runGit(t, repo, "config", "filter.crypt.clean", "sed s/^/ENC:/")
+	runGit(t, repo, "config", "filter.crypt.required", "true")
+	workspace, err := importTestPR(t, backend, pr)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(workspace.Path, ".gitattributes"), []byte("secret filter=crypt\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(workspace.Path, "secret"), []byte("private\n"), 0o644))
+	add := exec.CommandContext(t.Context(), "git", "add", "-A")
+	add.Dir = workspace.Path
+	output, err := add.CombinedOutput()
+	require.Error(t, err, "the file would be stored without its filter")
+	assert.Contains(t, string(output), "filter.crypt")
+	runGit(t, workspace.Path, "config", "--worktree", "--remove-section", "filter.crypt")
+	runGit(t, workspace.Path, "add", "-A")
+	assert.Equal(t, "ENC:private", runGit(t, workspace.Path, "show", ":secret"))
+}
+
 func TestGitBackendImportedWorktreeTrustedMergeDriver(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

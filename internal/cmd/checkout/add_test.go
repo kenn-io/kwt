@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +21,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/cmd/hub"
 	"go.kenn.io/kwt/internal/cmd/hub/hubtest"
+	"go.kenn.io/kwt/internal/cmd/maintain"
 	"go.kenn.io/kwt/internal/cmd/safeguard"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/fleet"
@@ -30,6 +33,7 @@ import (
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 func TestRegisteredAddLosesToProjectRemoval(t *testing.T) {
@@ -738,10 +742,10 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 		assert.NoDirExists(t, dst)
 		assert.Empty(t, cmdtest.GitOutput(t, source, "branch", "--list", "spike"))
 
-		// Opening the checkout records that it was reviewed.
+		// Opening the checkout is the review.
 		generation, err := safeguard.ReadGeneration(source, source)
 		require.NoError(t, err)
-		require.NoError(t, safeguard.RecordOpened(t.Context(), source, generation))
+		require.NoError(t, safeguard.OpenReviewed(t.Context(), source, generation, nil, io.Discard, func() error { return nil }))
 		dst, err = take()
 		require.NoError(t, err)
 		assert.FileExists(t, filepath.Join(dst, "extra"))
@@ -757,15 +761,93 @@ func TestAddTakeRefusesUnreviewedSource(t *testing.T) {
 
 		generation, err := safeguard.ReadGeneration(moved, moved)
 		require.NoError(t, err)
-		require.NoError(t, safeguard.RecordOpened(t.Context(), moved, generation))
+		require.NoError(t, safeguard.OpenReviewed(t.Context(), moved, generation, nil, io.Discard, func() error { return nil }))
 		require.NoError(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(moved)))
+	})
+
+	t.Run("record lost after a move", func(t *testing.T) {
+		source, _ := setup(t)
+		moved := filepath.Join(cmdtest.NewShortRoot(t), "moved")
+		// Windows cannot move the folder that Git runs in.
+		cmdtest.Git(t, ".", "worktree", "move", source, moved)
+		cmdtest.Git(t, ".", "branch", "second")
+		cmd, _, _ := cmdtest.NewCommand()
+		addBranch = false
+		require.NoError(t, runAdd(cmd, []string{"second", source}), "a new worktree at the old path takes over the record")
+		require.ErrorContains(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(moved)), "kwt open")
+
+		generation, err := safeguard.ReadGeneration(moved, moved)
+		require.NoError(t, err)
+		require.NoError(t, safeguard.OpenReviewed(t.Context(), moved, generation, nil, io.Discard, func() error { return nil }))
+		require.NoError(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(moved)))
+		require.ErrorContains(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(source)), "kwt open")
+	})
+
+	fixRecords := func(t *testing.T) {
+		t.Helper()
+		root := &cobra.Command{Use: "kwt", SilenceUsage: true, SilenceErrors: true}
+		commands := maintain.Commands()
+		root.AddCommand(commands...)
+		t.Cleanup(func() { root.RemoveCommand(commands...) })
+		doctor, _, err := root.Find([]string{"doctor"})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, doctor.Flags().Set("fix", "false")) })
+		var stdout, stderr bytes.Buffer
+		root.SetOut(&stdout)
+		root.SetErr(&stderr)
+		root.SetArgs([]string{"doctor", "--fix"})
+		// Cobra keeps the context of an earlier run.
+		doctor.SetContext(t.Context())
+		// Findings that remain do not matter here, only the records it changed.
+		if err := root.ExecuteContext(t.Context()); err != nil {
+			cmdtest.AssertExitCode(t, err, 1)
+		}
+		t.Log(stdout.String(), stderr.String())
+	}
+
+	t.Run("old record without a generation", func(t *testing.T) {
+		source, _ := setup(t)
+		reg, err := registry.New()
+		require.NoError(t, err)
+		entry, ok := reg.Get(source)
+		require.True(t, ok)
+		old := *entry
+		old.Generation, old.UnreviewedRemoteSource = "", false
+		replaced, err := reg.CompareAndSwap(source, entry, &old)
+		require.NoError(t, err)
+		require.True(t, replaced)
+		fixRecords(t)
+		reg, err = registry.New()
+		require.NoError(t, err)
+		entry, ok = reg.Get(source)
+		require.True(t, ok)
+		require.NotEmpty(t, entry.Generation, "doctor adopts the record")
+		require.ErrorContains(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(source)), "kwt open")
+	})
+
+	t.Run("kept temporary checkout", func(t *testing.T) {
+		setup(t)
+		root := cmdtest.NewShortRoot(t)
+		for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+			t.Setenv(name, root)
+		}
+		checkout, err := worktree.CreateTemporary(t.Context(), git.New("."), "contributor", nil)
+		require.NoError(t, err)
+		require.ErrorContains(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(checkout.Path())), "kwt open")
+
+		generation, err := safeguard.ReadGeneration(checkout.Path(), checkout.Path())
+		if err != nil {
+			require.ErrorIs(t, err, shared.ErrWorktreeGenerationNotFound)
+		}
+		require.NoError(t, safeguard.OpenReviewed(t.Context(), checkout.Path(), generation, nil, io.Discard, func() error { return nil }))
+		require.NoError(t, safeguard.RejectUnreviewedTake(t.Context(), git.New(checkout.Path())))
 	})
 
 	t.Run("pull request", func(t *testing.T) {
 		source, take := setup(t)
 		generation, err := safeguard.ReadGeneration(source, source)
 		require.NoError(t, err)
-		require.NoError(t, safeguard.RecordOpened(t.Context(), source, generation))
+		require.NoError(t, safeguard.OpenReviewed(t.Context(), source, generation, nil, io.Discard, func() error { return nil }))
 		// A moved import keeps its generation but not its recorded path.
 		require.NoError(t, pullrequest.NewFileStore(pullrequest.DefaultStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
 			records["pr"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{Path: filepath.Join(t.TempDir(), "before-move"), Generation: generation}}

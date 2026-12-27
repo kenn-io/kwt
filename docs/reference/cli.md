@@ -634,8 +634,9 @@ Submodule changes are not supported. Disk selections skip untracked nested
 repositories, such as an agent's worktree inside the checkout, and name each one
 on stderr. You cannot combine `--take` with `--from`
 or `-i`. kwt refuses `--take` in an imported pull request, and in a branch
-checkout that you have not opened yet with `kwt open`, because setup commands and
-layouts would run code you have not reviewed. If kwt cannot establish checkout identity, it keeps the worktree
+checkout or a checkout kept with `kwt exec --temp --keep` until you open it with
+`kwt open`, because setup commands and layouts would run code you have not
+reviewed. If kwt cannot establish checkout identity, it keeps the worktree
 without applying the selection or running setup.
 
 Commands that create, open, or register worktrees take turns within one project.
@@ -664,6 +665,38 @@ Environment references in the source-derived branch name remain literal when
 kwt builds the destination path. Submodules are not recursively updated during
 creation; inspect the superproject first, then update submodules explicitly
 after acknowledgement.
+
+Hooks and filters stay off in the checkout until you open it with `kwt open`,
+`kwt open --pane`, or the dashboard. Until then, Git refuses to store a changed
+or new file that needs a filter with a `clean` command, so an encrypted file
+cannot be committed as plain text. `git diff` and sometimes `git status` report
+the same error for such a file.
+
+Opening turns hooks and filters on, but never changes your files. Files that a
+filter should have converted at checkout still have their stored contents, for
+example encrypted text. The filter would convert these a second time, so it then
+stays off and keeps refusing changes. kwt warns and prints the command that turns
+the filter on and checks the files out again. Git shows the same command when it
+refuses a file. Run it at the top of the worktree in a shell such as bash; on
+Windows, use Git Bash. It restores every file that uses the filter, also one that
+you changed or deleted or that a sparse checkout leaves out, so first move your
+changed files away. If you staged changes to such files, unstage them with
+`git reset --no-refresh`: a file staged before kwt refused changes can be plain
+text. kwt repeats the warning each time you open the worktree until you have run
+the command.
+
+Make sure that the filter works first, for example that it has its key. If it
+fails, Git stops, one file can be missing, and changes stay refused. Restore that
+file with `git -c filter.<name>.smudge=cat checkout -- <file>`, because
+`git-crypt unlock`, for example, refuses to run while a file is missing. Then run
+the command again.
+
+Filters with a `process` command, such as Git LFS, cannot refuse changes: open the
+worktree before you commit their files. Opening turns such a filter on and prints
+the command that converts the files, which can download Git LFS files. Run it
+before you stage changes, because some filters convert a file twice. A worktree
+that an earlier kwt version created gets its hooks and filters back the next time
+you open it.
 
 These checkouts use worktree-scoped Git configuration, which Git cannot enable
 while the shared config sets `core.bare=true` or `core.worktree`.

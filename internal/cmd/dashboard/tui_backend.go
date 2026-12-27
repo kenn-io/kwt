@@ -1694,8 +1694,9 @@ func (b *tuiBackend) OpenExistingResident(
 	b.mu.Lock()
 	resolveLive := b.resolveLive
 	prepare := b.prepareResidentAttach
+	protectedNames := b.protectedNames
 	b.mu.Unlock()
-	endpoint, err := resolveExistingWorkspaceEndpoint(lifecycle.WithoutSetupWait(ctx), row, resolveLive)
+	endpoint, err := resolveExistingWorkspaceEndpoint(lifecycle.WithoutSetupWait(ctx), row, protectedNames, b.notices, resolveLive)
 	if err != nil {
 		return nil, err
 	}
@@ -1712,8 +1713,9 @@ func (b *tuiBackend) AttachExistingOutsideTmux(ctx context.Context, row dashboar
 	b.mu.Lock()
 	resolveLive := b.resolveLive
 	attach := b.attachSession
+	protectedNames := b.protectedNames
 	b.mu.Unlock()
-	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, resolveLive)
+	endpoint, err := resolveExistingWorkspaceEndpoint(ctx, row, protectedNames, b.notices, resolveLive)
 	if err != nil {
 		return err
 	}
@@ -1723,6 +1725,8 @@ func (b *tuiBackend) AttachExistingOutsideTmux(ctx context.Context, row dashboar
 func resolveExistingWorkspaceEndpoint(
 	ctx context.Context,
 	row dashboard.Row,
+	protectedNames []string,
+	warnings io.Writer,
 	resolveLive func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error),
 ) (workspaceRuntime.Endpoint, error) {
 	if row.Entry == nil && row.Workspace == nil {
@@ -1753,10 +1757,10 @@ func resolveExistingWorkspaceEndpoint(
 	if row.Endpoint.IsCore() && (!endpoint.IsCore() || endpoint.Address != row.Endpoint.Address || endpoint.CreatedMS != row.Endpoint.CreatedMS) {
 		return workspaceRuntime.Endpoint{}, fmt.Errorf("cached Core workspace was replaced; refresh before attaching")
 	}
-	if row.Entry != nil && generation != "" && !safeguard.CanOpenWithoutLock(ctx, workspacePath, generation) {
+	if row.Entry != nil && generation != "" && !worktree.CanOpenWithoutLock(ctx, workspacePath, generation) {
 		err := safeguard.RunWorktreeOperation(ctx, workspacePath, func(mainPath string, _ []models.Project) error {
 			return safeguard.WithCurrentIdentity(ctx, mainPath, workspacePath, generation, func() error {
-				return safeguard.RecordOpened(ctx, workspacePath, generation)
+				return safeguard.OpenReviewed(ctx, workspacePath, generation, protectedNames, warnings, func() error { return nil })
 			})
 		})
 		if err != nil {
@@ -1860,7 +1864,7 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 		}
 		return endpoint, nil
 	}
-	if row.SessionLive && generation != "" && safeguard.CanOpenWithoutLock(ctx, row.Entry.Path, generation) {
+	if row.SessionLive && generation != "" && worktree.CanOpenWithoutLock(ctx, row.Entry.Path, generation) {
 		// Removing another worktree can hold the project lock for a long time, and
 		// a running session needs it only when there is something to record.
 		live, err := b.repairLive(ctx, workspaceRuntime.Request{
@@ -1877,14 +1881,12 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 		row.Entry.Generation,
 		b.protectedNames,
 		func(sessionName string) error {
-			var establishErr error
-			endpoint, establishErr = b.ensureWorktree(
-				ctx, sessionName, row.Entry.Path, row.Entry.Generation, layout,
-			)
-			if establishErr == nil {
-				establishErr = safeguard.RecordOpened(ctx, row.Entry.Path, row.Entry.Generation)
-			}
-			return establishErr
+			return safeguard.OpenReviewed(ctx, row.Entry.Path, row.Entry.Generation, b.protectedNames, b.notices, func() (establishErr error) {
+				endpoint, establishErr = b.ensureWorktree(
+					ctx, sessionName, row.Entry.Path, row.Entry.Generation, layout,
+				)
+				return establishErr
+			})
 		},
 	)
 	if err != nil {

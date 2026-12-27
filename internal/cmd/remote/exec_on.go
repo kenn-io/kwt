@@ -336,7 +336,7 @@ func selectExecOnLive(ctx context.Context, reg *registry.Registry, repo *shared.
 		if entry.Branch != branch || !filepath.IsAbs(entry.Path) || !listed || !execOnRegistered(ctx, repo, scope, primary, common, entry.Path) {
 			continue
 		}
-		actualBranch, err := safeguard.ExactBranch(ctx, entry.Path)
+		actualBranch, err := git.ExactBranch(ctx, entry.Path)
 		if err != nil || actualBranch != branch {
 			continue
 		}
