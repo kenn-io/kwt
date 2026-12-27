@@ -3,6 +3,7 @@ package registry
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,8 @@ import (
 	"github.com/gofrs/flock"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 // WorktreeEntry represents a registered worktree.
@@ -95,19 +98,41 @@ const (
 
 // New creates a new registry instance.
 func New() (*Registry, error) {
+	return NewAt(currentDir())
+}
+
+// NewForLocks opens the registry only for its creation locks, which do not
+// depend on registry.json. It works when that file cannot be read.
+func NewForLocks() (*Registry, error) {
+	return openDir(currentDir())
+}
+
+func currentDir() string {
 	registryDir := os.Getenv("KWT_HOME")
 	if registryDir != "" {
 		if expanded, err := utils.ExpandPath(registryDir); err == nil {
 			registryDir = expanded
 		}
 	} else {
-		registryDir = platformRegistryDir()
+		userHome, _ := os.UserHomeDir()
+		registryDir = platformRegistryDir(userHome, os.Getenv)
 	}
-	return NewAt(registryDir)
+	return registryDir
 }
 
 // NewAt opens the registry rooted at an explicit kwt home.
 func NewAt(registryDir string) (*Registry, error) {
+	r, err := openDir(registryDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.load(); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func openDir(registryDir string) (*Registry, error) {
 	if registryDir == "" {
 		return nil, fmt.Errorf("registry home is empty")
 	}
@@ -118,24 +143,38 @@ func NewAt(registryDir string) (*Registry, error) {
 		return nil, fmt.Errorf("failed to create registry directory: %w", err)
 	}
 
-	registryPath := filepath.Join(registryDir, "registry.json")
-	r := &Registry{
+	return &Registry{
 		entries: make(map[string]*WorktreeEntry),
-		path:    registryPath,
-	}
-
-	if err := r.load(); err != nil {
-		return nil, err
-	}
-
-	return r, nil
+		path:    filepath.Join(registryDir, "registry.json"),
+	}, nil
 }
 
-func platformRegistryDir() string {
-	configDir, err := os.UserConfigDir()
-	if err != nil {
-		home, _ := os.UserHomeDir()
-		configDir = filepath.Join(home, ".config")
+// DirFor returns the registry folder of a process that uses the kwt home. The
+// user's home folder and the environment are that process's, so the daemon
+// finds the folder its caller uses. Without KWT_HOME, the registry is in the
+// platform's config folder, unlike everything else in the kwt home.
+func DirFor(home, userHome string, getenv func(string) string) string {
+	if getenv("KWT_HOME") != "" ||
+		PathKey(home) != PathKey(filepath.Join(userHome, ".config", "kwt")) {
+		return home
+	}
+	return platformRegistryDir(userHome, getenv)
+}
+
+// platformRegistryDir follows os.UserConfigDir for another process's
+// environment.
+func platformRegistryDir(userHome string, getenv func(string) string) string {
+	var configDir string
+	switch runtime.GOOS {
+	case "darwin":
+		configDir = filepath.Join(userHome, "Library", "Application Support")
+	case "windows":
+		configDir = getenv("AppData")
+	default:
+		configDir = getenv("XDG_CONFIG_HOME")
+	}
+	if !filepath.IsAbs(configDir) {
+		configDir = filepath.Join(userHome, ".config")
 	}
 	return filepath.Join(configDir, "kwt")
 }
@@ -491,13 +530,7 @@ func (r *Registry) AcquireCreation(
 			err,
 		)
 	}
-	// Creation makes the path exist while the lock is held, so the lock name
-	// must not depend on the spelling that the volume reports afterward.
-	pathHash := sha256.Sum256([]byte(utils.RecordedPathKey(resolveExistingAncestor(path))))
-	lockPath := filepath.Join(
-		filepath.Dir(r.path),
-		fmt.Sprintf("%s%x%s", creationLockPrefix, pathHash, creationLockSuffix),
-	)
+	lockPath := r.creationLockPath(path)
 	lock, acquired, err := acquireCreationLock(lockPath)
 	if err != nil {
 		return nil, false, fmt.Errorf("lock worktree creation: %w", err)
@@ -506,6 +539,25 @@ func (r *Registry) AcquireCreation(
 		return nil, false, nil
 	}
 	return func() error { return releaseCreationLock(lock, lockPath) }, true, nil
+}
+
+func (r *Registry) creationLockPath(path string) string {
+	// Creation makes the path exist while the lock is held, so the lock name
+	// must not depend on the spelling that the volume reports afterward.
+	pathHash := sha256.Sum256([]byte(utils.RecordedPathKey(resolveExistingAncestor(path))))
+	return filepath.Join(
+		filepath.Dir(r.path),
+		fmt.Sprintf("%s%x%s", creationLockPrefix, pathHash, creationLockSuffix),
+	)
+}
+
+// MayBeLocked reports whether a creation or removal may own path. Unlike
+// CreationActive it only looks for the lock file, because a removal tries the
+// lock once and would fail if this check held it. A file that a crash left
+// behind, or that Windows keeps, also counts.
+func (r *Registry) MayBeLocked(path string) bool {
+	_, err := os.Lstat(r.creationLockPath(path))
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 func acquireCreationLock(lockPath string) (*flock.Flock, bool, error) {
@@ -624,6 +676,11 @@ func creationLockName(name string) bool {
 // CreationActive reports whether another process currently owns path's
 // creation lock. A persisted token without a lock is abandoned state.
 func (r *Registry) CreationActive(path string) (bool, error) {
+	// Taking the lock would create its file, which Windows then keeps, and
+	// MayBeLocked would report the path as locked from then on.
+	if !r.MayBeLocked(path) {
+		return false, nil
+	}
 	release, acquired, err := r.AcquireCreation(path)
 	if err != nil {
 		return false, err
@@ -822,6 +879,34 @@ func (r *Registry) List() []*WorktreeEntry {
 	}
 
 	return entries
+}
+
+// KnownWorktrees returns a function that lists the linked worktree folders of
+// every repository kwt knows: those in this registry and those that Git records
+// for projects. Each call reads both again, without the registry lock, so that
+// removal can call it while holding that lock. What cannot be read is left out, and
+// a nil registry lists only what Git records.
+func (r *Registry) KnownWorktrees(ctx context.Context, projects []models.Project) func(context.Context) []string {
+	roots := make([]string, len(projects))
+	for i, project := range projects {
+		roots[i] = project.Path
+	}
+	// Wait for a project that does not answer here, before the caller holds any
+	// locks. Later calls skip it.
+	shared.RegisteredPaths(ctx, roots)
+	return func(ctx context.Context) []string {
+		paths := shared.RegisteredPaths(ctx, roots)
+		if r == nil {
+			return paths
+		}
+		entries, _ := loadEntries(r.path)
+		for _, entry := range entries {
+			if !entry.IsMain {
+				paths = append(paths, entry.Path)
+			}
+		}
+		return paths
+	}
 }
 
 // ListByRepository returns worktrees for a specific repository.

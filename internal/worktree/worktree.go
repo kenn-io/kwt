@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
+	"golang.org/x/text/unicode/norm"
 )
 
 // GitInterface defines the git operations used by Manager.
@@ -34,6 +35,7 @@ type GitInterface interface {
 	GetCommonDir() (string, error)
 	IsCommittedSymlink(link string) (bool, error)
 	GetRepositoryPath() (string, error)
+	Environment() []string
 }
 
 type bareContainerGit interface {
@@ -49,6 +51,7 @@ type Manager struct {
 	createGit             func(context.Context, CreateOptions) (shared.CreateResult, error)
 	openRemoteSourceState func() (remoteSourceState, error)
 	setupProblem          func(message string)
+	releaseProject        func()
 }
 
 type remoteSourceState interface {
@@ -326,7 +329,8 @@ func ExactMatches[T any](
 	colon := strings.LastIndex(pattern, ":")
 	exactOnly = colon >= 0
 	wantBranch := pattern[colon+1:]
-	var exactBranch, folded []T
+	var exactBranch, equivalent, folded, foldedEquivalent []T
+	normalized := norm.NFC.String(wantBranch)
 	for _, item := range items {
 		project, branch, _ := identify(item)
 		// Inventory labels a detached worktree HEAD. That names no branch.
@@ -341,28 +345,59 @@ func ExactMatches[T any](
 			matches = append(matches, item)
 		case branch == wantBranch:
 			exactBranch = append(exactBranch, item)
+		case norm.NFC.String(branch) == normalized:
+			equivalent = append(equivalent, item)
 		case strings.EqualFold(branch, wantBranch):
 			folded = append(folded, item)
+		case strings.EqualFold(norm.NFC.String(branch), normalized):
+			foldedEquivalent = append(foldedEquivalent, item)
 		}
 	}
 	if len(matches) == 0 {
 		matches = exactBranch
 	}
 	if len(matches) == 0 {
+		matches = equivalent
+	}
+	if len(matches) == 0 {
 		matches = folded
+	}
+	if len(matches) == 0 {
+		matches = foldedEquivalent
 	}
 	return matches, exactOnly
 }
 
 // FindWorktrees resolves a name given to a command that acts on a worktree:
-// first by ExactMatches, then by the partial rules of GetMatchingWorktrees.
+// first by exact name, then by branch substring, then by path.
 func (m *Manager) FindWorktrees(ctx context.Context, pattern string) ([]models.Worktree, error) {
 	worktrees, err := m.ListContext(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return m.matchWorktrees(worktrees, pattern)
+}
+
+// MatchRemovalWorktrees offers all case variants of a literal branch and includes detached HEAD.
+func (m *Manager) MatchRemovalWorktrees(worktrees []models.Worktree, pattern string) ([]models.Worktree, error) {
+	var matches []models.Worktree
+	exact := false
+	upperPattern := strings.ToUpper(pattern)
+	for _, wt := range worktrees {
+		if strings.ToUpper(wt.Branch) == upperPattern {
+			matches = append(matches, wt)
+			exact = exact || wt.Branch == pattern || wt.Branch == "HEAD"
+		}
+	}
+	if exact {
+		return matches, nil
+	}
+	return m.matchWorktrees(worktrees, pattern)
+}
+
+func (m *Manager) matchWorktrees(worktrees []models.Worktree, pattern string) ([]models.Worktree, error) {
 	project := ""
-	if strings.Contains(pattern, ":") {
+	if !filepath.IsAbs(pattern) && strings.Contains(pattern, ":") {
 		info, err := RepositoryInfoWithProjects(m.git, m.config.Projects)
 		if err != nil {
 			return nil, err
@@ -375,64 +410,17 @@ func (m *Manager) FindWorktrees(ctx context.Context, pattern string) ([]models.W
 	if exactOnly || len(matches) > 0 {
 		return matches, nil
 	}
-	if strings.EqualFold(pattern, "HEAD") {
-		// GetMatchingWorktrees would let detached worktrees hide branches.
-		for _, wt := range worktrees {
-			if strings.Contains(strings.ToLower(wt.Branch), "head") {
-				matches = append(matches, wt)
-			}
-		}
-		if len(matches) > 0 {
-			return matches, nil
-		}
-	}
-	// Reuse this listing: GetMatchingWorktrees takes no context.
-	listed := *m
-	listed.listGit = func(context.Context) ([]models.Worktree, error) { return worktrees, nil }
-	return listed.GetMatchingWorktrees(pattern)
-}
 
-// GetMatchingWorktrees returns all worktrees matching the given pattern.
-func (m *Manager) GetMatchingWorktrees(pattern string) ([]models.Worktree, error) {
-	worktrees, err := m.List()
-	if err != nil {
-		return nil, err
-	}
-
-	var exactBranchMatches []models.Worktree
-	for _, wt := range worktrees {
-		if strings.EqualFold(wt.Branch, pattern) {
-			exactBranchMatches = append(exactBranchMatches, wt)
-		}
-	}
-	if len(exactBranchMatches) > 0 {
-		return exactBranchMatches, nil
-	}
-
-	if filepath.IsAbs(pattern) {
-		canonicalPattern := utils.PathKey(pattern)
-		var exactPathMatches []models.Worktree
-		for _, wt := range worktrees {
-			if utils.PathKey(wt.Path) == canonicalPattern {
-				exactPathMatches = append(exactPathMatches, wt)
-			}
-		}
-		if len(exactPathMatches) > 0 {
-			return exactPathMatches, nil
-		}
-	}
-
+	// Composition can erase a prefix ending just before a combining mark.
 	lowerPattern := strings.ToLower(pattern)
-	var branchMatches []models.Worktree
 	for _, wt := range worktrees {
 		if strings.Contains(strings.ToLower(wt.Branch), lowerPattern) {
-			branchMatches = append(branchMatches, wt)
+			matches = append(matches, wt)
 		}
 	}
-	if len(branchMatches) > 0 {
-		return branchMatches, nil
+	if len(matches) > 0 {
+		return matches, nil
 	}
-
 	pathPattern := strings.ToLower(filepath.ToSlash(pattern))
 	var pathMatches []models.Worktree
 	for _, wt := range worktrees {
@@ -518,7 +506,8 @@ func (m *Manager) preparePath(
 		if err != nil {
 			return "", fmt.Errorf("failed to expand path: %w", err)
 		}
-		path = expandedPath
+		// With a trailing slash, filepath.Dir would name the destination itself.
+		path = filepath.Clean(expandedPath)
 	}
 
 	if err := tmux.ValidateStartDirectory(path); err != nil {
@@ -528,11 +517,31 @@ func (m *Manager) preparePath(
 	if m.config.Worktree.AutoMkdir {
 		dir := filepath.Dir(path)
 		if err := os.MkdirAll(dir, 0755); err != nil {
+			if pathErr, ok := errors.AsType[*os.PathError](err); ok && errors.Is(err, os.ErrExist) {
+				if target, linkErr := os.Readlink(pathErr.Path); linkErr == nil {
+					return "", fmt.Errorf("%s is a link to %s, which does not exist", pathErr.Path, target)
+				}
+			}
 			return "", fmt.Errorf("failed to create directory: %w", err)
+		}
+	} else if !generated {
+		if err := requireFolder(filepath.Dir(filepath.Clean(path))); err != nil {
+			return "", err
 		}
 	}
 
 	return path, nil
+}
+
+// requireFolder refuses a missing folder that worktree.auto_mkdir = false keeps
+// kwt from creating. Git would create it.
+func requireFolder(folder string) error {
+	if _, err := os.Stat(folder); errors.Is(err, os.ErrNotExist) {
+		return &RefusedPathError{message: fmt.Sprintf(
+			"the folder %s does not exist, and worktree.auto_mkdir is false; create it, or set worktree.auto_mkdir to true", folder,
+		)}
+	}
+	return nil
 }
 
 // generateWorktreePath generates a path for a new worktree using template configuration.
@@ -581,12 +590,14 @@ func (m *Manager) generateWorktreePathForRepository(
 	if err != nil {
 		return "", fmt.Errorf("failed to expand worktree base: %w", err)
 	}
+	unsetBaseDir := m.config.Worktree.UnsetBaseDir
 	if len(m.config.RepositorySettings) > 0 {
 		repoRoot, err := m.git.GetMainRepositoryPath()
 		if err != nil {
 			return "", fmt.Errorf("failed to get repository path: %w", err)
 		}
 		if setting := findRepoSetting(m.config.RepositorySettings, repoRoot); setting != nil && setting.BaseDir != "" {
+			unsetBaseDir = ""
 			baseDir, err = utils.ExpandPathReferences(setting.BaseDir)
 			if err != nil {
 				return "", fmt.Errorf("failed to expand repository basedir: %w", err)
@@ -596,6 +607,16 @@ func (m *Manager) generateWorktreePathForRepository(
 			if !filepath.IsAbs(baseDir) {
 				baseDir = filepath.Join(repoRoot, baseDir)
 			}
+		}
+	}
+	if unsetBaseDir != "" {
+		return "", &RefusedPathError{message: fmt.Sprintf(
+			"worktree.basedir is %q, but the variable is empty or not set", unsetBaseDir,
+		)}
+	}
+	if !m.config.Worktree.AutoMkdir {
+		if err := requireFolder(baseDir); err != nil {
+			return "", err
 		}
 	}
 	namingTemplate := m.config.Naming.Template

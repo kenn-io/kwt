@@ -107,6 +107,14 @@ func TestTakeSetup(t *testing.T) {
 	require.NoError(t, os.Symlink("run", filepath.Join(r.Path, "link")))
 	write("ignored", "secret")
 	write("extra", "new")
+	write("private", "token")
+	write(".gitattributes", "*.txt text eol=crlf\n")
+	write("rules.txt", "line\n")
+	require.NoError(t, os.Chmod(filepath.Join(r.Path, ".gitattributes"), 0600))
+	require.NoError(t, os.Chmod(filepath.Join(r.Path, "rules.txt"), 0666))
+	// One private file is new and one is tracked.
+	require.NoError(t, os.Chmod(filepath.Join(r.Path, "private"), 0600))
+	require.NoError(t, os.Chmod(filepath.Join(r.Path, "binary"), 0640))
 	dst := filepath.Join(t.TempDir(), "dst")
 	m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{
 		Repository: "**", SetupCommands: []string{"test ! -e README.md && test -x run && test -L link && test -f extra && test ! -e ignored && cp binary observed"},
@@ -116,6 +124,14 @@ func TestTakeSetup(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dst, "observed"))
 	require.NoError(t, err)
 	require.Equal(t, []byte("new\x00data"), got)
+	for file, want := range map[string]os.FileMode{"private": 0600, "binary": 0640, ".gitattributes": 0600} {
+		info, err := os.Stat(filepath.Join(dst, file))
+		require.NoError(t, err)
+		require.Equal(t, want, info.Mode().Perm(), file)
+	}
+	got, err = os.ReadFile(filepath.Join(dst, "rules.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "line\r\n", string(got), "a private .gitattributes still applies")
 }
 
 func TestTakeInvalid(t *testing.T) {
@@ -576,6 +592,17 @@ func TestTakeIndexFlagsAndSubmodules(t *testing.T) {
 		dir := t.TempDir()
 		_, err := captureTakes(t.Context(), r.Path, dir, []take{{path: "", disk: true}}, filepath.Join(dir, "patch"), nil)
 		require.ErrorContains(t, err, "submodule")
+	})
+	t.Run("untracked nested repository", func(t *testing.T) {
+		r := NewTestRepository(t)
+		require.NoError(t, r.run("worktree", "add", "-b", "agent", "nested"))
+		require.NoError(t, os.WriteFile(filepath.Join(r.Path, "nested-notes"), []byte("mine"), 0644))
+		dst := filepath.Join(t.TempDir(), "dst")
+		m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{})
+		_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{".:"}})
+		require.NoError(t, err)
+		require.NoDirExists(t, filepath.Join(dst, "nested"))
+		require.FileExists(t, filepath.Join(dst, "nested-notes"))
 	})
 	t.Run("raw filename", func(t *testing.T) {
 		if runtime.GOOS == "windows" {

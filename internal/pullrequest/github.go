@@ -33,7 +33,9 @@ func ResolveGitHubToken(ctx context.Context, getenv func(string) string, run com
 			return exec.CommandContext(ctx, name, args...).Output()
 		}
 	}
-	output, err := run(ctx, "gh", "auth", "token")
+	// Without a host, gh returns the token of its default host, which can be a
+	// company's own GitHub server.
+	output, err := run(ctx, "gh", "auth", "token", "--hostname", "github.com")
 	if err != nil {
 		return "", NewError(CodeAuthentication,
 			"GitHub authentication is unavailable; set KWT_GITHUB_TOKEN or run gh auth login", false, err)
@@ -98,10 +100,6 @@ func (p *GitHubProvider) List(ctx context.Context, repository Repository, state 
 		for _, githubPR := range prs {
 			pr, mapErr := mapGitHubPullRequest(githubPR)
 			if mapErr != nil {
-				var typed *Error
-				if errors.As(mapErr, &typed) && typed.Code == CodeInaccessibleHead {
-					continue
-				}
 				return nil, mapErr
 			}
 			if validateErr := validateGitHubPullRequest(pr, repository, 0); validateErr != nil {
@@ -183,11 +181,10 @@ func appendGitHubPullRequests(
 	for _, value := range values {
 		pr, err := mapGitHubPullRequest(value)
 		if err != nil {
-			var typed *Error
-			if errors.As(err, &typed) && typed.Code == CodeInaccessibleHead {
-				continue
-			}
 			return nil, err
+		}
+		if pr.Source.Repository.Identity == "" {
+			continue
 		}
 		if err := validateGitHubPullRequest(pr, repository, 0); err != nil {
 			return nil, err
@@ -241,6 +238,8 @@ func validateGitHubPullRequest(
 	return nil
 }
 
+// mapGitHubPullRequest leaves Source.Repository empty when GitHub reports no head
+// repository, which is how it describes a pull request from a deleted fork.
 func mapGitHubPullRequest(value *github.PullRequest) (PullRequest, error) {
 	if value == nil || value.Number == nil || value.HTMLURL == nil || value.Title == nil ||
 		value.User == nil || value.User.Login == nil || value.State == nil || value.Head == nil ||
@@ -256,17 +255,16 @@ func mapGitHubPullRequest(value *github.PullRequest) (PullRequest, error) {
 		return PullRequest{}, NewError(CodeMalformedResponse,
 			"GitHub returned a pull request with invalid required fields", false, nil)
 	}
-	if value.Head.Repo == nil {
-		return PullRequest{}, NewError(CodeInaccessibleHead,
-			fmt.Sprintf("pull request #%d has no accessible head repository", value.GetNumber()), false, nil)
-	}
 	base, err := mapGitHubRepository(value.Base.Repo)
 	if err != nil {
 		return PullRequest{}, err
 	}
-	head, err := mapGitHubRepository(value.Head.Repo)
-	if err != nil {
-		return PullRequest{}, err
+	var head Repository
+	if value.Head.Repo != nil {
+		head, err = mapGitHubRepository(value.Head.Repo)
+		if err != nil {
+			return PullRequest{}, err
+		}
 	}
 	if value.Head.Ref == nil || value.Head.SHA == nil || value.Base.Ref == nil ||
 		strings.TrimSpace(value.Head.GetRef()) == "" ||

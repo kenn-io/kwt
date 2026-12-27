@@ -31,8 +31,6 @@ type MergedCandidate struct {
 	LiveRepository     string
 	SourceRepository   string
 	SourceBranch       string
-	Dirty              bool
-	IsMain             bool
 	Provenance         *pullrequest.Provenance
 }
 
@@ -51,8 +49,6 @@ func evaluateMergedCandidate(
 	ctx context.Context, provider MergedProvider, candidate MergedCandidate,
 ) Outcome {
 	switch {
-	case candidate.IsMain:
-		return mergedOutcome(candidate, MainWorktree, "main worktree is never pruned")
 	case shared.ValidateWorktreeGeneration(candidate.Generation) != nil:
 		return mergedOutcome(candidate, MissingGeneration, "worktree has no valid generation")
 	case strings.TrimSpace(candidate.LiveRepository) == "":
@@ -89,6 +85,12 @@ func evaluateMergedCandidate(
 		return mergedOutcome(candidate, RepositoryChanged, "resolved project repository identity is unavailable")
 	}
 	resolvedSource, err := provider.ResolveRepository(ctx, requestedSource)
+	var typed *pullrequest.Error
+	if candidate.Provenance != nil && errors.As(err, &typed) && typed.Code == pullrequest.CodeNotFound {
+		// The contributor deleted the fork. The import record still identifies the
+		// pull request by number and head commit.
+		resolvedSource, err = requestedSource, nil
+	}
 	if err != nil {
 		return providerFailure(candidate, err)
 	}
@@ -173,7 +175,9 @@ func evaluateImportedMerged(
 	if !strings.EqualFold(pr.Provider, record.Provider) {
 		return mergedOutcome(candidate, DoctorRequired, "provider pull request does not match recorded provenance")
 	}
-	if !pullrequest.EqualRepositoryIdentity(
+	// GitHub omits the head repository after its fork is deleted. The number and
+	// head commit checks still prove that this pull request merged this commit.
+	if pr.Source.Repository.Identity != "" && !pullrequest.EqualRepositoryIdentity(
 		candidate.SourceRepository,
 		pr.Source.Repository.Identity,
 	) {

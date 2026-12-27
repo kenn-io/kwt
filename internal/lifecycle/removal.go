@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	managed "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
+	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/herdrcore"
 	"go.kenn.io/kwt/internal/registry"
@@ -36,10 +38,14 @@ type RemovalRequest struct {
 	ExpectedHead       string                   `json:"expected_head,omitempty"`
 	Expansion          ExpansionContext         `json:"expansion,omitempty"`
 	Force              bool                     `json:"force,omitempty"`           // Skips the uncommitted-changes and live-process checks
-	DiscardChanges     bool                     `json:"discard_changes,omitempty"` // Skips only the uncommitted-changes check
+	DiscardChanges     bool                     `json:"discard_changes,omitempty"` // Skips only the uncommitted-changes check, and only for changes Git reports
 	DeleteBranch       bool                     `json:"delete_branch,omitempty"`
 	ForceDeleteBranch  bool                     `json:"force_delete_branch,omitempty"`
 	Session            *RemovalSessionCondition `json:"session,omitempty"`
+	// ProcessCheckLast runs the uncommitted-changes and submodule checks before
+	// the live-process check instead of leaving them to Git. OnlyProcessesBlockRemoval
+	// then recognizes a refusal that ends when those processes do.
+	ProcessCheckLast bool `json:"process_check_last,omitempty"`
 }
 
 type RemovalResult struct {
@@ -150,7 +156,7 @@ func (s *removalService) Remove(
 		}
 	}
 
-	reg, err := registry.NewAt(s.home)
+	reg, err := registry.NewAt(s.registryDir(request.Expansion))
 	if err != nil {
 		return result, classifyRemovalError(err, result)
 	}
@@ -183,16 +189,31 @@ func (s *removalService) Remove(
 
 	record, registered := reg.Get(request.Path)
 	var mutationErr error
+	blockedByProcesses := false
 	repo, err := newRemovalInventoryGit(ctx, root, protectedNames).WorktreeRepository(ctx, nil)
 	if err != nil {
 		return result, classifyRemovalError(err, result)
 	}
+	conditions := &shared.RemovalConditions{Generation: request.ExpectedGeneration, Branch: request.ExpectedBranch, Head: request.ExpectedHead, OtherWorktrees: reg.KnownWorktrees(ctx, configSnapshot.Config.Projects)}
+	forceBranch := request.ForceDeleteBranch
+	// The dashboard asks only about changed files.
+	conditions.RequireNoOperation = !request.Force
+	if request.DeleteBranch && !forceBranch {
+		// Git compares a branch with the local default branch, which is often
+		// behind the fetched commit where kwt started it. The conditions refuse
+		// a branch that moves after this check.
+		check, checkErr := repo.InspectRemoval(ctx, shared.RemovalRequest{Path: request.Path, Force: true, Conditions: conditions})
+		if checkErr == nil && isUnusedNewBranch(ctx, newRemovalInventoryGit(ctx, root, protectedNames), check.Entry) {
+			forceBranch = true
+			conditions.Branch, conditions.Head = check.Entry.Branch, check.Entry.Head
+		}
+	}
 	transaction, err := repo.Remove(ctx, shared.RemovalRequest{
-		Path: request.Path, Authority: shared.MatchingIdentity,
+		Path: request.Path, Authority: shared.MatchingIdentity, ProtectHiddenChanges: !request.Force,
 		Identity:             shared.IdentityPolicy{FileName: "kwt-generation", Value: request.ExpectedGeneration},
-		Conditions:           &shared.RemovalConditions{Generation: request.ExpectedGeneration, Branch: request.ExpectedBranch, Head: request.ExpectedHead},
-		DeferNativePreflight: request.Session == nil,
-		Force:                request.Force || request.DiscardChanges, DeleteObservedBranch: request.DeleteBranch, ForceObservedBranch: request.ForceDeleteBranch,
+		Conditions:           conditions,
+		DeferNativePreflight: request.Session == nil && !request.ProcessCheckLast,
+		Force:                request.Force || request.DiscardChanges, DeleteObservedBranch: request.DeleteBranch, ForceObservedBranch: forceBranch,
 		Claim: func(_ context.Context, preflight func() error, remove func() (shared.RemovalResult, error)) (bool, error) {
 			return reg.RemoveIfMatchAfter(request.Path, record, func() error {
 				cleanupCore, err := PrepareCoreWorkspaceRemoval(ctx, configSnapshot.Config, request.Path, request.ExpectedGeneration)
@@ -236,6 +257,7 @@ func (s *removalService) Remove(
 					}
 				} else if !request.Force {
 					if err := s.processGuard(ctx, request.Path); err != nil {
+						blockedByProcesses = true
 						return err
 					}
 				}
@@ -256,7 +278,12 @@ func (s *removalService) Remove(
 	result.WorktreeRemoved = transaction.RegistrationRemoved
 	result.BranchDeleted = len(transaction.BranchesRemoved) > 0
 	if err != nil {
-		return result, classifyRemovalError(err, result)
+		refusal := classifyRemovalError(err, result)
+		if details := service.AsError(refusal).Details; request.ProcessCheckLast && blockedByProcesses &&
+			service.IsCode(refusal, service.Conflict) && details != nil {
+			details[onlyProcessesDetail] = true
+		}
+		return result, refusal
 	}
 	if !transaction.Claimed {
 		return result, service.NewError(
@@ -272,6 +299,24 @@ func (s *removalService) Remove(
 		return result, classifyRemovalError(mutationErr, result)
 	}
 	return result, nil
+}
+
+// registryDir returns the registry folder that the caller uses. The entries and
+// creation locks there are the ones that kwt add and kwt pr import write.
+func (s *removalService) registryDir(caller ExpansionContext) string {
+	if caller.Environment != nil {
+		return registry.DirFor(s.home, caller.HomeDirectory, func(name string) string {
+			return caller.Environment[normalizedEnvironmentName(name)]
+		})
+	}
+	userHome, _ := os.UserHomeDir()
+	return registry.DirFor(s.home, userHome, func(name string) string {
+		if name == "KWT_HOME" {
+			// The daemon always runs with KWT_HOME, also when the user has not set it.
+			return ""
+		}
+		return os.Getenv(name)
+	})
 }
 
 func quiescePreflightAndTerminate(
@@ -346,6 +391,9 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		if condition.Reason == shared.ReasonInitializedSubmodule {
 			message = submoduleRemovalMessage(result)
 		}
+		if condition.Reason == shared.ReasonHiddenChanges {
+			message += "; delete them with: kwt remove --force"
+		}
 		return service.NewError(service.Conflict, message, true, details, err)
 	}
 	var sessionCondition *RemovalSessionConditionError
@@ -383,7 +431,7 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		waitErr, waitDetails := lockWaitDetails(err, details)
 		return service.NewError(
 			service.Busy,
-			formatLockWaitMessage(prefix, waitErr),
+			discovery.LockWaitMessage(prefix, waitErr),
 			true,
 			waitDetails,
 			err,
@@ -395,6 +443,12 @@ func classifyRemovalError(err error, result RemovalResult) error {
 	var commandError *gitcmd.GitError
 	isRemovalCommand := false
 	if errors.As(err, &commandError) {
+		if result.WorktreeRemoved && result.Branch != "" && strings.Contains(err.Error(), "is not fully merged") {
+			// With -g the caller's own repository can have a branch of this name.
+			message := fmt.Sprintf("worktree removed but failed to delete branch %s: it has commits that are not merged; delete it with: git -C %s branch -D %s",
+				result.Branch, shellWord(commandError.Dir), shellWord(result.Branch))
+			return service.NewError(service.RemovalFailed, message, false, details, err)
+		}
 		args := commandError.Args
 		if len(args) > 2 && args[0] == "-c" {
 			args = args[2:]
@@ -402,7 +456,8 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		isRemovalCommand = len(args) >= 2 &&
 			(args[0] == "worktree" && args[1] == "remove" || args[0] == "branch" && (args[1] == "-d" || args[1] == "-D"))
 	}
-	if isRemovalCommand || errors.Is(err, managed.ErrWorktreeCleanupIncomplete) {
+	dirtyRefusal := strings.Contains(err.Error(), "contains modified or untracked files")
+	if isRemovalCommand || dirtyRefusal || errors.Is(err, managed.ErrWorktreeCleanupIncomplete) || errors.Is(err, shared.ErrHiddenChangesUnknown) {
 		message := boundedDiagnostic(err)
 		// Plain "git status" can hide the files that made Git refuse.
 		if strings.Contains(err.Error(), "contains modified or untracked files") {
@@ -472,4 +527,15 @@ func coreWorkspaceInCheckout(t herdrcore.Terminal, path, generation string) bool
 		return true
 	}
 	return utils.IsSameOrChildPath(t.Directory, path) || utils.IsSameOrChildPathLexical(t.Directory, path)
+}
+
+// isUnusedNewBranch reports whether the entry's branch is still at the fetched
+// commit where kwt started it. Only kwt's own record counts: Git cannot tell
+// such a branch from one that a user made to keep a commit.
+func isUnusedNewBranch(ctx context.Context, g *git.Git, entry shared.Entry) bool {
+	if entry.Detached || entry.Branch == "" || entry.Head == "" {
+		return false
+	}
+	start, err := g.RunWithContext(ctx, "config", "--local", "--get", git.StartCommitKey(entry.Branch))
+	return err == nil && strings.TrimSpace(start) == entry.Head
 }

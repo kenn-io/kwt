@@ -64,26 +64,24 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 		var repairBacklinksBlocked bool
 		var pruneMissing bool
 		replaced := make(map[string]bool)
+		brokenLinks := make(map[string]bool)
 		for _, finding := range repositoryReport.Findings {
 			key := pathKey(finding.Path)
+			repairBacklinksBlocked = repairBacklinksBlocked || blocksRepair(finding)
 			switch finding.Code {
 			case ReplacedWorktreeRegistration:
 				if finding.Fixable {
 					replaced[key] = true
-				} else {
-					repairBacklinksBlocked = true
 				}
 			case AmbiguousWorktreeBacklink:
 				blocked[key] = true
-				repairBacklinksBlocked = true
 			case RepositoryIdentityMismatch:
 				blocked[key] = true
 			case BrokenWorktreeBacklink:
+				brokenLinks[key] = true
 				if finding.Fixable {
 					repairBacklinks = true
 					structural[key] = finding.Code
-				} else {
-					repairBacklinksBlocked = true
 				}
 			case MissingWorktreeDirectory:
 				if finding.Fixable {
@@ -195,6 +193,10 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 			if finding.Code != RegistryGenerationMismatch || !finding.Fixable || blocked[key] {
 				continue
 			}
+			if repairBacklinksBlocked && brokenLinks[key] {
+				// Git cannot open the checkout until its link is repaired.
+				continue
+			}
 			entry := entries[key]
 			inspection, ok := inspections[key]
 			if entry == nil || !ok || f.Registry == nil ||
@@ -216,7 +218,7 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 					replacement.ExpiresAt = nil
 					if entry.Generation != "" {
 						current, err := scope.Inspect(ctx)
-						if err != nil {
+						if err != nil && !shared.IsIncompleteInventory(err) {
 							return fmt.Errorf("recheck replaced worktree %s: %w", entry.Path, err)
 						}
 						live, gone := worktreeAfter(current.Entries, entry.Path, entry.Generation)
@@ -289,6 +291,18 @@ func (f *Fixer) Fix(ctx context.Context, report Report) error {
 		}
 	}
 	return nil
+}
+
+// blocksRepair reports whether the finding rules out Git's repair. That command
+// rewrites every link in the repository that does not name its own record.
+func blocksRepair(finding Finding) bool {
+	switch finding.Code {
+	case AmbiguousWorktreeBacklink:
+		return true
+	case BrokenWorktreeBacklink, ReplacedWorktreeRegistration:
+		return !finding.Fixable
+	}
+	return false
 }
 
 // pruneReplacedRegistration removes the reviewed stale record unless it changed,

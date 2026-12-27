@@ -58,18 +58,7 @@ func (f *Finder) SelectWorktree(worktrees []models.Worktree) (*models.Worktree, 
 
 	idx, err := fuzzyfinder.Find(
 		worktrees,
-		func(i int) string {
-			wt := worktrees[i]
-			marker := ""
-			if wt.IsMain {
-				marker = "[main] "
-			}
-			path := wt.Path
-			if f.useTildeHome {
-				path = utils.TildePath(path)
-			}
-			return fmt.Sprintf("%s%s (%s)", marker, wt.Branch, path)
-		},
+		f.formatWorktreeForDisplay(worktrees),
 		opts...,
 	)
 
@@ -112,6 +101,21 @@ func (f *Finder) SelectBranch(branches []models.Branch) (*models.Branch, error) 
 	return &branches[idx], nil
 }
 
+func (f *Finder) formatWorktreeForDisplay(worktrees []models.Worktree) func(int) string {
+	return func(i int) string {
+		wt := worktrees[i]
+		marker := ""
+		if wt.IsMain {
+			marker = "[main] "
+		}
+		path := wt.Path
+		if f.useTildeHome {
+			path = utils.TildePath(path)
+		}
+		return utils.Printable(fmt.Sprintf("%s%s (%s)", marker, wt.Branch, path))
+	}
+}
+
 func (f *Finder) formatBranchForDisplay(
 	branches []models.Branch,
 ) func(int) string {
@@ -123,22 +127,30 @@ func (f *Finder) formatBranchForDisplay(
 		} else if branch.IsRemote {
 			marker = "→ "
 		}
-		label := strings.TrimSpace(branch.Label)
-		if label == "" {
+		label := branch.Label
+		if strings.TrimSpace(label) == "" {
 			label = branch.Name
 		}
-		return marker + label
+		return utils.Printable(marker + label)
 	}
 }
 
-// SelectMultipleWorktrees displays a fuzzy finder for multiple worktree selection.
-func (f *Finder) SelectMultipleWorktrees(worktrees []models.Worktree) ([]models.Worktree, error) {
+// SelectMultipleWorktrees displays a fuzzy finder for multiple worktree
+// selection, with a header line above the prompt. The preview covers the right
+// half of the prompt line, so keep the prompt short enough to type a filter
+// after it on an 80-column terminal. Pass an empty header for lists that can
+// exceed the screen, because the highlighted row can scroll out of view above a
+// header.
+func (f *Finder) SelectMultipleWorktrees(
+	worktrees []models.Worktree, prompt, header string,
+) ([]models.Worktree, error) {
 	if len(worktrees) == 0 {
 		return nil, fmt.Errorf("no worktrees available for multiple selection")
 	}
 
 	opts := []fuzzyfinder.Option{
-		fuzzyfinder.WithPromptString("Select worktrees (Tab to select multiple)> "),
+		fuzzyfinder.WithPromptString(prompt),
+		fuzzyfinder.WithHeader(header),
 	}
 
 	if f.config.Preview {
@@ -152,18 +164,7 @@ func (f *Finder) SelectMultipleWorktrees(worktrees []models.Worktree) ([]models.
 
 	indices, err := fuzzyfinder.FindMulti(
 		worktrees,
-		func(i int) string {
-			wt := worktrees[i]
-			marker := ""
-			if wt.IsMain {
-				marker = "[main] "
-			}
-			path := wt.Path
-			if f.useTildeHome {
-				path = utils.TildePath(path)
-			}
-			return fmt.Sprintf("%s%s (%s)", marker, wt.Branch, path)
-		},
+		f.formatWorktreeForDisplay(worktrees),
 		opts...,
 	)
 
@@ -268,7 +269,17 @@ func (f *Finder) generateSessionPreview(session *tmux.Session, maxLines int) str
 		preview = preview[:maxLines]
 	}
 
-	return strings.Join(preview, "\n")
+	return printableLines(preview)
+}
+
+// printableLines joins a preview. A line break in a name is escaped, so it
+// cannot look like another field.
+func printableLines(lines []string) string {
+	printable := make([]string, len(lines))
+	for i, line := range lines {
+		printable[i] = utils.Printable(line)
+	}
+	return strings.Join(printable, "\n")
 }
 
 func formatDuration(d time.Duration) string {
@@ -335,7 +346,7 @@ func (f *Finder) generateWorktreePreview(wt models.Worktree, maxLines int) strin
 		}
 	}
 
-	return strings.Join(preview, "\n")
+	return printableLines(preview)
 }
 
 // generateBranchPreview generates preview content for a branch.
@@ -362,7 +373,7 @@ func (f *Finder) generateBranchPreview(branch models.Branch, maxLines int) strin
 		fmt.Sprintf("Hash: %s", truncateHash(branch.LastCommit.Hash)),
 	)
 
-	return strings.Join(preview[:min(len(preview), maxLines)], "\n")
+	return printableLines(preview[:min(len(preview), maxLines)])
 }
 
 // truncateHash truncates a commit hash to 8 characters.
@@ -403,12 +414,12 @@ func (f *Finder) buildSessionFinderOptions(sessions []*tmux.Session) []fuzzyfind
 func (f *Finder) formatSessionForDisplay(sessions []*tmux.Session) func(int) string {
 	return func(i int) string {
 		session := sessions[i]
-		return fmt.Sprintf(
+		return utils.Printable(fmt.Sprintf(
 			"%s/%s [%s] - %s",
 			session.Context,
 			session.Identifier,
 			tmux.SessionEndpointLabel(session),
 			session.Command,
-		)
+		))
 	}
 }

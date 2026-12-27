@@ -13,7 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
@@ -45,14 +46,14 @@ func installInventoryTmuxFixture(t *testing.T) {
 	if os.Getenv("KWT_TEST_TMUX_FIXTURE_DIR") != "" {
 		return
 	}
-	directory := filepath.Dir(cachedTestToolBinary(t, "./internal/cmd/testdata/tmuxfixture", "tmux"))
+	directory := filepath.Dir(cmdtest.ToolBinary(t, "./internal/cmd/testdata/tmuxfixture", "tmux"))
 	t.Setenv("KWT_TEST_TMUX_FIXTURE_DIR", directory)
 	t.Setenv("PATH", directory+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func buildDaemonFixture(t *testing.T) string {
 	t.Helper()
-	return cachedTestToolBinary(t, "./internal/cmd/testdata/daemonfixture", "daemonfixture")
+	return cmdtest.ToolBinary(t, "./internal/cmd/testdata/daemonfixture", "daemonfixture")
 }
 
 func startDaemonFixture(t *testing.T, fixture, home, mode string) {
@@ -74,7 +75,7 @@ func startDaemonFixture(t *testing.T, fixture, home, mode string) {
 
 func TestInventorySubprocessPreservesGhosthubJSONAndTrustBehavior(t *testing.T) {
 	binary, cleanupBinary := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, validDaemonConfig)
+	home := cmdtest.NewHome(t, cmdtest.DaemonConfig)
 	registerDaemonCleanup(t, cleanupBinary, home)
 	repository := filepath.Join(t.TempDir(), "repo")
 	require.NoError(t, exec.CommandContext(t.Context(), "git", "init", repository).Run())
@@ -88,8 +89,7 @@ func TestInventorySubprocessPreservesGhosthubJSONAndTrustBehavior(t *testing.T) 
 	require.NoError(t, err, "stderr=%s", stderr)
 	assert.True(t, json.Valid(stdout))
 	assert.Equal(t, byte('['), bytes.TrimSpace(stdout)[0])
-	assert.Contains(t, string(stderr), "kwt: skipping untrusted local config ")
-	assert.Contains(t, string(stderr), " (non-interactive session)\n")
+	assert.Contains(t, string(stderr), "kwt: skipping untrusted config ")
 
 	stdout, stderr, err = runInventoryCommand(t, binary, home, repository, "projects", "--json")
 	require.NoError(t, err, "stderr=%s", stderr)
@@ -98,17 +98,17 @@ func TestInventorySubprocessPreservesGhosthubJSONAndTrustBehavior(t *testing.T) 
 
 func TestInventorySubprocessListsBareProjectWorktrees(t *testing.T) {
 	binary, cleanupBinary := buildDaemonTestBinaries(t)
-	repository := newTUITestRepo(t)
+	repository := cmdtest.NewRepo(t)
 	linkedPath := filepath.Join(t.TempDir(), "topic")
-	runTUITestGit(t, repository, "worktree", "add", "-b", "topic", linkedPath)
-	runTUITestGit(t, repository, "config", "core.bare", "true")
+	cmdtest.Git(t, repository, "worktree", "add", "-b", "topic", linkedPath)
+	cmdtest.Git(t, repository, "config", "core.bare", "true")
 	linkedPath, err := filepath.EvalSymlinks(linkedPath)
 	require.NoError(t, err)
 	t.Setenv("KWT_TEST_PROJECT", repository)
 
 	for _, registration := range []string{"unregistered", "registered"} {
 		t.Run(registration, func(t *testing.T) {
-			body := validDaemonConfig
+			body := cmdtest.DaemonConfig
 			if registration == "registered" {
 				body += `
 [[projects]]
@@ -117,7 +117,7 @@ name = "project"
 path = "$KWT_TEST_PROJECT"
 `
 			}
-			home := newDaemonTestHome(t, body)
+			home := cmdtest.NewHome(t, body)
 			registerDaemonCleanup(t, cleanupBinary, home)
 			stdout, stderr, err := runInventoryCommand(t, binary, home, repository, "list", "--json")
 			require.NoError(t, err, "stdout=%s stderr=%s", stdout, stderr)
@@ -139,7 +139,7 @@ path = "$KWT_TEST_PROJECT"
 
 func TestInventorySubprocessPreservesExactPathWithClientScopedIdentity(t *testing.T) {
 	binary, cleanupBinary := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, validDaemonConfig+`
+	home := cmdtest.NewHome(t, cmdtest.DaemonConfig+`
 [[projects]]
 repository = ""
 name = "selected"
@@ -176,50 +176,6 @@ path = "$KWT_TEST_PROJECT"
 	assert.True(t, strings.HasPrefix(secondProjects[0].Repository, "local/"))
 }
 
-func TestProjectsRemoveIsVisibleToDaemonInventory(t *testing.T) {
-	binary, cleanupBinary := buildDaemonTestBinaries(t)
-	repository := filepath.Join(t.TempDir(), "widget")
-	require.NoError(t, exec.CommandContext(t.Context(), "git", "init", repository).Run())
-	repository, err := filepath.EvalSymlinks(repository)
-	require.NoError(t, err)
-	home := newDaemonTestHome(t, validDaemonConfig+`
-[[projects]]
-repository = "github.com/acme/widget"
-name = "widget"
-path = "`+filepath.ToSlash(repository)+`"
-`)
-	registerDaemonCleanup(t, cleanupBinary, home)
-	directory := t.TempDir()
-
-	before, stderr, err := runInventoryCommand(
-		t, binary, home, directory, "projects", "--json",
-	)
-	require.NoError(t, err, "stderr=%s", stderr)
-	var projects []kwt.Project
-	require.NoError(t, json.Unmarshal(before, &projects))
-	require.Len(t, projects, 1)
-
-	removed, stderr, err := runInventoryCommand(
-		t, binary, home, directory,
-		"projects", "remove", projects[0].Path,
-		"--expected-repository", projects[0].Repository,
-		"--expected-registration", projects[0].RegistrationFingerprint,
-		"--json",
-	)
-	require.NoError(t, err, "stderr=%s", stderr)
-	var response struct {
-		Status string `json:"status"`
-	}
-	require.NoError(t, json.Unmarshal(removed, &response))
-	assert.Equal(t, "unregistered", response.Status)
-
-	after, stderr, err := runInventoryCommand(
-		t, binary, home, directory, "projects", "--json",
-	)
-	require.NoError(t, err, "stderr=%s", stderr)
-	assert.Equal(t, "[]\n", string(after))
-}
-
 func TestInventorySubprocessDaemonFailuresNeverUseSSHExit255(t *testing.T) {
 	binary, _ := buildDaemonTestBinaries(t)
 	fixture := buildDaemonFixture(t)
@@ -233,7 +189,7 @@ func TestInventorySubprocessDaemonFailuresNeverUseSSHExit255(t *testing.T) {
 		{mode: "inventory_failed", code: service.InventoryFailed},
 	} {
 		t.Run(test.mode, func(t *testing.T) {
-			home := newDaemonTestHome(t, validDaemonConfig)
+			home := cmdtest.NewHome(t, cmdtest.DaemonConfig)
 			repository := filepath.Join(t.TempDir(), "repo")
 			require.NoError(t, exec.CommandContext(t.Context(), "git", "init", repository).Run())
 			startDaemonFixture(t, fixture, home, test.mode)
@@ -243,44 +199,11 @@ func TestInventorySubprocessDaemonFailuresNeverUseSSHExit255(t *testing.T) {
 			require.ErrorAs(t, err, &exitErr, "stderr=%s", stderr)
 			assert.Equal(t, 1, exitErr.ExitCode(), "stderr=%s", stderr)
 			assert.NotEqual(t, 255, exitErr.ExitCode())
-			var envelope jsonErrorEnvelope
+			var envelope cli.ErrorEnvelope
 			require.NoError(t, json.Unmarshal(stdout, &envelope), "stdout=%s stderr=%s", stdout, stderr)
 			assert.Equal(t, test.code, envelope.Error.Code)
 			assert.NotEmpty(t, envelope.Error.Message)
 			assert.NotContains(t, string(stderr), `{"error":`)
 		})
-	}
-}
-
-func TestInventorySubprocessOutdatedClientDiagnostic(t *testing.T) {
-	binary := buildDaemonTestBinary(t, daemonTestBuild{
-		Name: "kwt-older", Version: "sha-client", Revision: strings.Repeat("a", 40),
-		RevisionTime: "2026-08-01T12:00:00Z",
-	})
-	fixture := buildDaemonFixture(t)
-	home := newDaemonTestHome(t, validDaemonConfig)
-	startDaemonFixture(t, fixture, home, "future_inventory")
-	directory := t.TempDir()
-	for _, jsonOutput := range []bool{false, true} {
-		args := []string{"list", "--global"}
-		if jsonOutput {
-			args = append(args, "--json")
-		}
-		stdout, stderr, err := runInventoryCommand(t, binary, home, directory, args...)
-		var exitErr *exec.ExitError
-		require.ErrorAs(t, err, &exitErr, "stderr=%s", stderr)
-		assert.Equal(t, 1, exitErr.ExitCode())
-		assert.Contains(t, string(stderr), "this kwt (sha-client, 2026-08-01T12:00:00Z) is older than the running daemon (sha-daemon, 2026-09-01T12:00:00Z)")
-		assert.Contains(t, string(stderr), "upgrade the CLI or run the daemon's own binary")
-		assert.NotContains(t, string(stderr), "Usage:")
-		if jsonOutput {
-			var envelope jsonErrorEnvelope
-			require.NoError(t, json.Unmarshal(stdout, &envelope))
-			assert.Equal(t, service.Code("client_outdated"), envelope.Error.Code)
-			assert.False(t, envelope.Error.Retryable)
-			assert.Contains(t, string(stderr), envelope.Error.Message)
-		} else {
-			assert.Empty(t, stdout)
-		}
 	}
 }

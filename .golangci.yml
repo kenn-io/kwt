@@ -125,6 +125,7 @@ linters:
             enabled: true
           errtext:
             include-tests: false
+          enable: [packagesize]
           # Backlog from adopting the shared policy.
           disable: [sleeptest, deadlinetest, nohttpmux, errtext]
   exclusions:

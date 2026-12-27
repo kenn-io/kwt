@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,6 +24,7 @@ type sessionEnvironmentReader interface {
 type workspaceTmux interface {
 	sessionEnvironmentReader
 	HasSessionContext(context.Context, string) (bool, error)
+	InspectSessionContext(context.Context, string) (SessionInstance, error)
 	RunCommandContext(ctx context.Context, args ...string) error
 	RunCommandOutputContext(ctx context.Context, args ...string) (string, error)
 	SwitchClient(target string) error
@@ -201,6 +203,21 @@ func (r *WorkspaceRunner) RepairExistingWithGeneration(
 	return r.repairExisting(ctx, session, worktreeDir, generation)
 }
 
+// RepairLive repairs the running session and returns its ID. The caller holds no
+// lock, so the session can end, or another can take its name, at any time. Every
+// check and write uses the ID, which tmux does not give to another session while
+// the server runs.
+func (r *WorkspaceRunner) RepairLive(
+	ctx context.Context,
+	session, worktreeDir, generation string,
+) (string, error) {
+	instance, err := r.tmux.InspectSessionContext(ctx, session)
+	if err != nil {
+		return "", err
+	}
+	return instance.SessionID, r.repairExisting(ctx, instance.SessionID, worktreeDir, generation)
+}
+
 func (r *WorkspaceRunner) repairExisting(
 	ctx context.Context,
 	session, worktreeDir, generation string,
@@ -215,13 +232,13 @@ func (r *WorkspaceRunner) repairExisting(
 	if !exists {
 		return errWorkspaceSessionAbsent
 	}
-	if err := r.validateExistingWorkspaceIdentity(ctx, session, worktreeDir); err != nil {
-		return err
+	if generation == "" {
+		err = r.validateExistingWorkspaceIdentity(ctx, session, worktreeDir)
+	} else {
+		err = r.validateExistingWorktreeIdentity(ctx, session, worktreeDir, generation)
 	}
-	if generation != "" {
-		if err := r.validateExistingWorktreeGeneration(ctx, session, generation); err != nil {
-			return err
-		}
+	if err != nil {
+		return err
 	}
 	return r.repairBootstrap(ctx, session, worktreeDir, generation)
 }
@@ -287,10 +304,28 @@ func (r *WorkspaceRunner) validateExistingWorktreeIdentity(
 	worktreeDir string,
 	generation string,
 ) error {
-	if err := r.validateExistingWorkspaceIdentity(ctx, session, worktreeDir); err != nil {
-		return err
+	identityErr := r.validateExistingWorkspaceIdentity(ctx, session, worktreeDir)
+	if _, unsafe := errors.AsType[*SessionSafetyError](identityErr); identityErr != nil && !unsafe {
+		return identityErr
 	}
-	return r.validateExistingWorktreeGeneration(ctx, session, generation)
+	if err := r.validateExistingWorktreeGeneration(ctx, session, generation); err != nil {
+		if _, unsafe := errors.AsType[*SessionSafetyError](err); !unsafe {
+			return err
+		}
+		return cmp.Or(identityErr, err)
+	}
+	if identityErr == nil {
+		return nil
+	}
+	// The generation proves the worktree; its path differs after a move.
+	recorded, err := r.tmux.sessionUserOption(ctx, session, workspacePathOption)
+	if err != nil {
+		return fmt.Errorf("cannot inspect tmux workspace path: %w", err)
+	}
+	if !worktreeLeft(ctx, trimTmuxField(recorded), worktreeDir, generation) {
+		return identityErr
+	}
+	return nil
 }
 
 func (r *WorkspaceRunner) validateExistingWorkspaceIdentity(
@@ -313,7 +348,7 @@ func (r *WorkspaceRunner) validateExistingWorkspaceIdentity(
 			session,
 		)}
 	}
-	if workspaceIdentity != WorkspacePathIdentity(worktreeDir) {
+	if !matchesWorkspaceIdentity(workspaceIdentity, session, worktreeDir) {
 		return &SessionSafetyError{Reason: fmt.Sprintf(
 			"tmux session %q belongs to a different workspace identity",
 			session,
@@ -623,7 +658,7 @@ func (r *WorkspaceRunner) create(
 		func(ctx context.Context, firstPane string) error {
 			paneIDs := make([]string, 0, len(layout.Panes))
 			paneIDs = append(paneIDs, firstPane)
-			for _, args := range BuildRemainingPaneSequence(session, worktreeDir, layout) {
+			for _, args := range BuildRemainingPaneSequence(session, LiteralDirectory(worktreeDir), layout) {
 				out, err := r.tmux.RunCommandOutputContext(ctx, args...)
 				if err != nil {
 					return wrapTmuxErr(args, err)
@@ -643,6 +678,25 @@ func (r *WorkspaceRunner) create(
 			}
 			return nil
 		})
+}
+
+// runSessionCreate runs a command batch that starts with new-session. It runs
+// the batch again when an exiting server closed the connection, because that
+// server never read it.
+func runSessionCreate(
+	ctx context.Context,
+	command interface {
+		RunCommandOutputContext(context.Context, ...string) (string, error)
+	},
+	args []string,
+) (string, error) {
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		output, err := command.RunCommandOutputContext(ctx, args...)
+		if attempt == attempts || !errors.Is(err, errServerExited) {
+			return output, err
+		}
+	}
 }
 
 // CreateFromSkeleton creates a worktree session the way create does — the
@@ -687,7 +741,7 @@ func (r *WorkspaceRunner) createWith(
 	}
 	// The token marks the session as this call's, so a failed batch removes
 	// only a session it created, even when cancellation hides that outcome.
-	createCmd := append(BuildSessionCreateCommand(session, worktreeDir),
+	createCmd := append(BuildSessionCreateCommand(session, LiteralDirectory(worktreeDir)),
 		";", "set-option", "-t", "="+session+":", CreationTokenOption, token)
 	createCmd = append(createCmd, holdWorkspaceLifetime(session, executable)...)
 	// tmux starts a session in the home directory when its folder is
@@ -698,7 +752,7 @@ func (r *WorkspaceRunner) createWith(
 	} else if !info.IsDir() {
 		return fmt.Errorf("workspace path %s is not a folder", worktreeDir)
 	}
-	firstPane, err := r.tmux.RunCommandOutputContext(ctx, createCmd...)
+	firstPane, err := runSessionCreate(ctx, r.tmux, createCmd)
 	if err != nil {
 		return r.removeOwnedSession(ctx, session, token, wrapTmuxErr(createCmd, err))
 	}
@@ -750,7 +804,7 @@ func (r *WorkspaceRunner) createWith(
 	if defaultShell == "" {
 		return fail(wrapTmuxErr(defaultShellCmd, fmt.Errorf("tmux returned an empty default-shell")))
 	}
-	respawnCmd := BuildFirstPaneRespawnCommand(firstPane, worktreeDir, defaultShell)
+	respawnCmd := BuildFirstPaneRespawnCommand(firstPane, LiteralDirectory(worktreeDir), defaultShell)
 	if err := r.tmux.RunCommandContext(ctx, respawnCmd...); err != nil {
 		return fail(wrapTmuxErr(respawnCmd, err))
 	}

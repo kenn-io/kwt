@@ -239,6 +239,29 @@ func TestBuildManifestGlobalFallbackPreservesRegisteredIdentity(t *testing.T) {
 	assert.Equal(t, "github.com/kenn-io/kwt", manifest.Worktrees[0].ProjectIdentity)
 }
 
+func TestBuildManifestFailsOnlyWhenRepositoryDoesNotRespond(t *testing.T) {
+	for _, unresponsive := range []string{"", "stalled-repository"} {
+		manifest, err := NewManifestBuilder(ManifestBuilderOptions{
+			DiscoverGlobalWorktrees: func(string, []models.Project) ([]*discovery.GlobalWorktreeEntry, error) {
+				return []*discovery.GlobalWorktreeEntry{{
+					Path: t.TempDir(), Unreadable: true, UnresponsiveRepository: unresponsive,
+				}}, nil
+			},
+		}).Build(t.Context(), &models.Config{
+			Fleet:    models.FleetConfig{HostID: "host-a"},
+			Worktree: models.WorktreeConfig{BaseDir: t.TempDir()},
+		})
+
+		if unresponsive == "" {
+			// A folder that stays unreadable must not stop publishing for good.
+			require.NoError(t, err)
+			continue
+		}
+		require.ErrorContains(t, err, unresponsive)
+		assert.Nil(t, manifest)
+	}
+}
+
 func TestBuildManifestReturnsCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -532,6 +555,33 @@ func TestBuildManifestSkipsConfiguredProjectWithFileURLRemote(t *testing.T) {
 	assert.Empty(t, manifest.Worktrees)
 }
 
+func TestBuildManifestReadsOnlyRepositoriesThatStartAtTheProjectPath(t *testing.T) {
+	outer := initFleetTestRepo(t, "https://github.com/kenn-io/outer.git")
+	left := filepath.Join(outer, "app")
+	require.NoError(t, os.Mkdir(left, 0o755))
+	// The inventory never lists a bare repository itself.
+	bare := filepath.Join(t.TempDir(), "bare.git")
+	runGit(t, outer, "clone", "--bare", outer, bare)
+	runGit(t, bare, "worktree", "add", "-b", "topic", filepath.Join(t.TempDir(), "topic"), "main")
+
+	manifest, err := NewManifestBuilder(ManifestBuilderOptions{
+		Now:      func() time.Time { return fixedTime },
+		Hostname: func() (string, error) { return "Host-A", nil },
+	}).Build(t.Context(), &models.Config{
+		Fleet: models.FleetConfig{HostID: "host-a"},
+		Projects: []models.Project{
+			{Repository: "github.com/kenn-io/app", Name: "app", Path: left},
+			{Repository: "github.com/kenn-io/bare", Name: "bare", Path: bare},
+		},
+	})
+
+	require.NoError(t, err)
+	require.Len(t, manifest.Projects, 1)
+	assert.Equal(t, "bare", manifest.Projects[0].Name)
+	assert.Equal(t, []string{"branch:topic"}, worktreeRefs(manifest))
+	assert.NoFileExists(t, filepath.Join(outer, ".git", "kwt-generation"), "the repository around it stays untouched")
+}
+
 func TestBuildManifestIncludesGlobalBaseDirWorktrees(t *testing.T) {
 	baseDir := t.TempDir()
 	repo := initFleetTestRepoAt(t, filepath.Join(baseDir, "github.com", "kenn-io", "kwt", "main"), "https://github.com/kenn-io/kwt.git")
@@ -678,4 +728,26 @@ func findBranch(t *testing.T, manifest *Manifest, branch string) WorktreeManifes
 	}
 	require.Failf(t, "worktree not found", "branch %q not found in %#v", branch, manifest.Worktrees)
 	return WorktreeManifest{}
+}
+
+// Git accepts these commits, and one of them must not stop the whole report.
+func TestBuildManifestWithImpossibleCommitDate(t *testing.T) {
+	for _, date := range []string{"1700000000 +2400", "1700000000 +9900", "99999999999999 +0000"} {
+		t.Run(date, func(t *testing.T) {
+			repo := initFleetTestRepo(t, "https://github.com/kenn-io/kwt.git")
+			tree := strings.TrimSpace(runGitOutput(t, repo, "rev-parse", "HEAD^{tree}"))
+			object := filepath.Join(t.TempDir(), "commit")
+			identity := "Test User <test@example.com> " + date
+			require.NoError(t, os.WriteFile(object, []byte("tree "+tree+"\nauthor "+identity+"\ncommitter "+identity+"\n\nodd date\n"), 0o600))
+			commit := strings.TrimSpace(runGitOutput(t, repo, "hash-object", "-t", "commit", "--literally", "-w", object))
+			runGit(t, repo, "reset", "--hard", commit)
+
+			manifest, err := buildTestManifestForRepo(t, repo)
+
+			require.NoError(t, err)
+			assert.Equal(t, commit, findBranch(t, manifest, "main").Head)
+			_, err = json.Marshal(manifest)
+			require.NoError(t, err)
+		})
+	}
 }

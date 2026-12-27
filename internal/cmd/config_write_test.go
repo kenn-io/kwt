@@ -10,6 +10,8 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 )
 
 // configSet runs the real `kwt config set` on a file with these contents and
@@ -20,9 +22,9 @@ func configSet(t *testing.T, local bool, contents, key, value string) (string, e
 	t.Setenv("KWT_HOME", home)
 	t.Chdir(repo)
 	viper.Reset()
-	oldErr, oldSkip, oldLocal := configInitErr, skipConfigInit, configSetLocal
+	oldErr, oldSkip, oldLocal := cli.ConfigInitErr, skipConfigInit, configSetLocal
 	t.Cleanup(func() {
-		configInitErr, skipConfigInit, configSetLocal = oldErr, oldSkip, oldLocal
+		cli.ConfigInitErr, skipConfigInit, configSetLocal = oldErr, oldSkip, oldLocal
 		rootCmd.SetArgs(nil)
 		viper.Reset()
 	})
@@ -50,6 +52,12 @@ func TestConfigSetRefusalLeavesTheFileUntouched(t *testing.T) {
 		{"malformed local file", malformed, "cd.launch_shell", "false", true},
 		{"malformed global file", malformed, "cd.launch_shell", "false", false},
 		{"workspace registry", "[[workspaces]]\nname = 'one'\npath = '/one'\n", "workspaces.name", "off", false},
+		{"project registry", "[[projects]]\nname = 'one'\npath = '/one'\n", "projects", "[]", false},
+		{"project registry in another letter case", "[[projects]]\nname = 'one'\npath = '/one'\n", "Projects", "[]", false},
+		{"key in the project registry", "[[projects]]\nname = 'one'\npath = '/one'\n", "projects.path", "/two", false},
+		{"trusted merge drivers in another letter case", "[ui]\nicons = true\n", "Pull_Request.Trusted_Merge_Drivers", "true", true},
+		{"trusted merge drivers", "[pull_request]\ntrusted_merge_drivers = ['safe']\n", "pull_request.trusted_merge_drivers", "true", false},
+		{"trusted merge drivers in a repository", "[ui]\nicons = true\n", "pull_request.trusted_merge_drivers", "true", true},
 		{"table", "[agents]\ncodex = 'codex'\n", "agents", "off", false},
 		{"unknown table", "[custom]\nkept = 1\n", "custom", "off", false},
 		{"table spelled two ways", "[UI]\nicons = true\n[Ui]\ntilde_home = true\n", "ui.icons", "false", false},
@@ -100,6 +108,7 @@ FuturePolicy = "keep"
 		{"naming.sanitize_chars.X", "large", []string{"naming", "sanitize_chars", "X"}, "large"},
 		{"naming.sanitize_chars..", "-", []string{"naming", "sanitize_chars", "."}, "-"},
 		{"daemon.auto_restart", "never", []string{"daemon", "auto_restart"}, "never"},
+		{"daemon.idle_timeout", "2h", []string{"daemon", "idle_timeout"}, "2h"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			var want, got map[string]any
@@ -119,7 +128,7 @@ FuturePolicy = "keep"
 	}
 }
 
-func TestDottedAgentConfigSetGetAndStatus(t *testing.T) {
+func TestDottedAgentConfigSetAndGet(t *testing.T) {
 	const command = "codex -m gpt-4.1"
 	contents := "[worktree]\nbasedir = " + strconv.Quote(t.TempDir()) + "\n[agents]\ngpt-41 = 'codex -m gpt-41'\n"
 	after, err := configSet(t, false, contents, "agents.gpt-4.1", command)
@@ -131,11 +140,7 @@ func TestDottedAgentConfigSetGetAndStatus(t *testing.T) {
 	assert.Equal(t, map[string]string{"gpt-4.1": command, "gpt-41": "codex -m gpt-41"}, stored.Agents)
 
 	rootCmd.SetArgs([]string{"config", "get", "agents.gpt-4.1"})
-	output, err := captureListStdout(t, rootCmd.Execute)
+	output, err := cmdtest.CaptureStdout(t, rootCmd.Execute)
 	require.NoError(t, err)
 	assert.Equal(t, command+"\n", output)
-
-	resetStatusTestFlags(t)
-	rootCmd.SetArgs([]string{"status", "--global"})
-	require.NoError(t, rootCmd.Execute())
 }

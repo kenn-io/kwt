@@ -30,6 +30,7 @@ func TestInspectorClassifiesLocalFindings(t *testing.T) {
 		targets    map[string]string
 		exists     map[string]bool
 		want       []FindingCode
+		manual     bool // nothing is ready to fix
 	}{
 		{
 			name:     "moved main",
@@ -45,6 +46,28 @@ func TestInspectorClassifiesLocalFindings(t *testing.T) {
 			targets: map[string]string{"/worktrees/topic": "/old/widget/.git/worktrees/topic"},
 			exists:  map[string]bool{"/worktrees/topic": true},
 			want:    []FindingCode{BrokenWorktreeBacklink},
+		},
+		{
+			name:     "unusable .git file blocks the repair of another link",
+			projects: []models.Project{{Name: "widget", Repository: "github.com/acme/widget", Path: "/repos/widget"}},
+			snapshots: map[string]RepositorySnapshot{
+				"/repos/widget": repositorySnapshot("/repos/widget", shared.Entry{
+					Path: "/worktrees/topic", GitDir: "/repos/widget/.git/worktrees/topic", Exists: true,
+					Generation: validGeneration, GenerationStatus: shared.GenerationValid,
+				}, shared.Entry{
+					Path: "/worktrees/outdated", GitDir: "/repos/widget/.git/worktrees/outdated",
+					DotGitTarget: "/old/widget/.git/worktrees/outdated", Exists: true,
+					Generation: validGeneration, GenerationStatus: shared.GenerationValid,
+				}),
+			},
+			registry: []*registry.WorktreeEntry{{
+				Path: "/worktrees/topic", Repository: "github.com/acme/widget", Generation: validGeneration,
+			}},
+			global:  []string{"/worktrees/topic"},
+			targets: map[string]string{"/worktrees/topic": ""},
+			exists:  map[string]bool{"/worktrees/topic": true},
+			want:    []FindingCode{BrokenWorktreeBacklink, BrokenWorktreeBacklink},
+			manual:  true,
 		},
 		{
 			name:     "copied claimant",
@@ -181,6 +204,18 @@ func TestInspectorClassifiesLocalFindings(t *testing.T) {
 			inspectErr: map[string]error{"/missing/widget": errors.New("permission denied")},
 			want:       []FindingCode{ProjectUnreachable},
 		},
+		{
+			// The repository may still have the worktree, locked or moved.
+			name:       "missing registry path while a repository does not respond",
+			projects:   []models.Project{{Name: "widget", Repository: "github.com/acme/widget", Path: "/repos/widget"}},
+			inspectErr: map[string]error{"/repos/widget": &shared.BacklinkUnreadableError{Path: "/repos/widget"}},
+			registry: []*registry.WorktreeEntry{{
+				Path: "/worktrees/locked", Repository: "github.com/acme/widget", Generation: validGeneration,
+			}},
+			exists: map[string]bool{"/worktrees/locked": false},
+			want:   []FindingCode{ProjectUnreachable, StaleRegistryEntry},
+			manual: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -191,6 +226,9 @@ func TestInspectorClassifiesLocalFindings(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, findingCodes(report))
+			if tt.manual {
+				assert.Zero(t, report.Summary.FixableFindings)
+			}
 		})
 	}
 }
@@ -717,6 +755,7 @@ func TestInspectorRedactsUnparseableRegistryRepository(t *testing.T) {
 			map[string]RepositorySnapshot{
 				"/repos/widget": repositorySnapshot("/repos/widget", shared.Entry{
 					Path: "/worktrees/topic", Exists: true, Generation: generation,
+					GitDir: "/repos/widget/.git/worktrees/topic", DotGitTarget: "/repos/widget/.git/worktrees/topic",
 					GenerationStatus: shared.GenerationValid,
 				}),
 			},
