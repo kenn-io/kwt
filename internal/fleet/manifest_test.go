@@ -239,6 +239,29 @@ func TestBuildManifestGlobalFallbackPreservesRegisteredIdentity(t *testing.T) {
 	assert.Equal(t, "github.com/kenn-io/kwt", manifest.Worktrees[0].ProjectIdentity)
 }
 
+func TestBuildManifestFailsOnlyWhenRepositoryDoesNotRespond(t *testing.T) {
+	for _, unresponsive := range []string{"", "stalled-repository"} {
+		manifest, err := NewManifestBuilder(ManifestBuilderOptions{
+			DiscoverGlobalWorktrees: func(string, []models.Project) ([]*discovery.GlobalWorktreeEntry, error) {
+				return []*discovery.GlobalWorktreeEntry{{
+					Path: t.TempDir(), Unreadable: true, UnresponsiveRepository: unresponsive,
+				}}, nil
+			},
+		}).Build(t.Context(), &models.Config{
+			Fleet:    models.FleetConfig{HostID: "host-a"},
+			Worktree: models.WorktreeConfig{BaseDir: t.TempDir()},
+		})
+
+		if unresponsive == "" {
+			// A folder that stays unreadable must not stop publishing for good.
+			require.NoError(t, err)
+			continue
+		}
+		require.ErrorContains(t, err, unresponsive)
+		assert.Nil(t, manifest)
+	}
+}
+
 func TestBuildManifestReturnsCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

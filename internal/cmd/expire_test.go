@@ -6,17 +6,18 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/registry"
 )
 
 func TestExpireChangesOnlyTheNamedCheckout(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	repo := newTUITestRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
+	repo := cmdtest.NewRepo(t)
 	path := filepath.Join(t.TempDir(), "checkout")
-	runTUITestGit(t, repo, "worktree", "add", "-b", "feature", path)
+	cmdtest.Git(t, repo, "worktree", "add", "-b", "feature", path)
 	t.Chdir(repo)
 	expire := func(name, lifetime string) error {
-		cmd, _, _ := fleetTestCommand()
+		cmd, _, _ := cmdtest.NewCommand()
 		return runExpire(cmd, []string{name, lifetime})
 	}
 	entries := func() []*registry.WorktreeEntry {
@@ -34,7 +35,7 @@ func TestExpireChangesOnlyTheNamedCheckout(t *testing.T) {
 	require.NotNil(t, recorded[0].ExpiresAt)
 	assert.True(t, recorded[0].UnreviewedRemoteSource, "setting an expiration is not a review")
 
-	runTUITestGit(t, repo, "worktree", "add", "--force", filepath.Join(t.TempDir(), "second"), "feature")
+	cmdtest.Git(t, repo, "worktree", "add", "--force", filepath.Join(t.TempDir(), "second"), "feature")
 	require.Error(t, expire("feature", "2d"))
 	assert.Equal(t, recorded, entries(), "a branch checked out twice is ambiguous")
 
@@ -45,4 +46,17 @@ func TestExpireChangesOnlyTheNamedCheckout(t *testing.T) {
 	recorded = entries()
 	require.Error(t, expire(path, "2d"))
 	assert.Equal(t, recorded, entries(), "an entry for another checkout must stay unchanged")
+}
+
+func TestExpirePrintsASafePath(t *testing.T) {
+	cmdtest.InitConfig(t, t.TempDir())
+	repo := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repo, "worktree", "add", "-b", "feature", filepath.Join(cmdtest.NewShortRoot(t), cmdtest.DeceptiveName))
+	t.Chdir(repo)
+	for _, lifetime := range []string{"1d", expireNever} {
+		cmd, stdout, _ := cmdtest.NewCommand()
+		require.NoError(t, runExpire(cmd, []string{"feature", lifetime}))
+		assert.Contains(t, stdout.String(), `topic\x9b2J\u202egnp`)
+		assert.NotContains(t, stdout.String(), "\u202e")
+	}
 }

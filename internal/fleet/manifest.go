@@ -268,6 +268,10 @@ func (b *ManifestBuilder) addGlobalWorktrees(
 		if !ok || hasSeenPath(seenWorktreePaths, path) {
 			continue
 		}
+		// The hub drops what a manifest leaves out, so keep the last one.
+		if entry.UnresponsiveRepository != "" {
+			return fmt.Errorf("read %s: %s", entry.UnresponsiveRepository, entry.UnreadableReason)
+		}
 
 		identity, ok := globalProjectIdentity(entry)
 		if !ok {
