@@ -47,7 +47,7 @@ func (f filterDefinition) checkoutSteps() string {
 	if attributeValue.MatchString(f.driver) {
 		files = shellSingleQuote(":(attr:filter=" + f.driver + ")")
 	}
-	return "git ls-files -z -- " + files + " | xargs -0 touch -c -t \"$(date +2000%m%d%H%M.%S)\" -- && " +
+	return "git ls-files -z -- " + files + " | xargs -0 touch -c -h -t \"$(date +2000%m%d%H%M.%S)\" -- && " +
 		"git -c " + shellWord("filter."+f.driver+".required=true") + " checkout --ignore-skip-worktree-bits -- " + files
 }
 
