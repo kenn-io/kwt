@@ -260,11 +260,8 @@ func fetchFailure(err error) string {
 	if !ok {
 		return err.Error()
 	}
-	// GitError.Error hides a login stored in the remote's address, which Git
-	// repeats. The added line break keeps Git's output apart from the command.
-	masked := *gitErr
-	masked.Stderr = "\n" + gitErr.Stderr
-	_, output, _ := strings.Cut(masked.Error(), "\n")
+	// Stderr can repeat a login from the address of origin. Error hides it.
+	_, output, _ := strings.Cut(gitErr.Error(), gitErr.Err.Error()+": ")
 	previous := ""
 	for line := range strings.Lines(output) {
 		line = strings.TrimSpace(line)
