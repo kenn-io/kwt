@@ -520,12 +520,12 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 			_, _ = fmt.Fprintf(
 				cmd.ErrOrStderr(),
 				"kwt prune: candidates_skipped: %d candidate(s) require attention\n",
-				report.Summary.Skipped,
+				report.NeedAttention(),
 			)
 		}
 		return &maintenanceCommandError{
 			code: exitCode,
-			err:  fmt.Errorf("%d prune candidate(s) require attention", report.Summary.Skipped),
+			err:  fmt.Errorf("%d prune candidate(s) require attention", report.NeedAttention()),
 		}
 	}
 	return nil
