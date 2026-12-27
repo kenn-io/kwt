@@ -139,28 +139,48 @@ func TestRestoreReviewedCheckoutTurnsFiltersBackOn(t *testing.T) {
 	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil), "a second open changes nothing")
 }
 
-func TestRestoreReviewedCheckoutKeepsFilesWhenTheFilterFails(t *testing.T) {
+// Without required, Git writes the stored contents of a file whose filter fails
+// and reports success.
+func TestRestoreReviewedCheckoutNamesTheFilesThatAFailedFilterLeavesMissing(t *testing.T) {
+	for _, required := range []string{"true", "false"} {
+		t.Run("required="+required, func(t *testing.T) {
+			path := newFilteredCheckout(t, "", "filter.crypt.required", required, "filter.crypt.smudge", "false")
+
+			err := git.RestoreReviewedCheckout(t.Context(), path, nil)
+
+			require.ErrorContains(t, err, "did not convert 2 of the files")
+			require.ErrorContains(t, err, "git -c filter.<name>.required=true checkout -- <file>: secrets/edited, secrets/old name:")
+			assert.NotContains(t, gitOutput(t, path, "config", "--worktree", "--list"), "filter.")
+			require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil), "the next open continues")
+
+			gitOutput(t, path, "config", "--local", "filter.crypt.smudge", "sed s/^ENC://")
+			gitOutput(t, path, "-c", "filter.crypt.required=true", "checkout", "--", "secrets/edited", "secrets/old name")
+			contents, readErr := os.ReadFile(filepath.Join(path, "secrets", "old name"))
+			require.NoError(t, readErr)
+			assert.Equal(t, "first\n", string(contents), "the advice restores the files")
+			assert.Empty(t, gitOutput(t, path, "status", "--porcelain"))
+		})
+	}
+}
+
+func TestRestoreReviewedCheckoutKeepsWhatItConvertedBeforeAFilterFails(t *testing.T) {
 	path := newFilteredCheckout(t, "")
-	gitOutput(t, path, "config", "--local", "filter.crypt.smudge", "false")
+	gitOutput(t, path, "config", "--local", "filter.crypt.smudge", "if [ %f = secrets/edited ]; then sed s/^ENC://; else false; fi")
 
 	err := git.RestoreReviewedCheckout(t.Context(), path, nil)
 
-	require.ErrorContains(t, err, "crypt")
-	require.ErrorContains(t, err, "secrets/old name", "the user must know which files to restore")
-	contents, readErr := os.ReadFile(filepath.Join(path, "secrets", "old name"))
-	require.NoError(t, readErr, "a failed filter must not leave the file missing")
-	assert.Equal(t, "ENC:first\n", string(contents))
-	assert.NotContains(t, gitOutput(t, path, "config", "--worktree", "--list"), "filter.")
-	require.NoError(t, git.RestoreReviewedCheckout(t.Context(), path, nil), "the next open continues")
+	require.ErrorContains(t, err, "<file>: secrets/old name:")
+	assert.Equal(t, "D \"secrets/old name\"", gitOutput(t, path, "status", "--porcelain"), "the converted file is unchanged for Git")
 }
 
 // A filter can take minutes, for example while it downloads. The smudge command
-// here saves an edit to one file while it converts another.
+// here saves one file while it converts another. It also stages everything, as
+// another program could do then.
 func TestRestoreReviewedCheckoutKeepsAnEditSavedDuringConversion(t *testing.T) {
 	path := newFilteredCheckout(t, "")
 	edited := filepath.Join(path, "secrets", "old name")
 	gitOutput(t, path, "config", "--local", "filter.crypt.smudge",
-		"if [ %f = secrets/edited ]; then printf 'my edit' > '"+filepath.ToSlash(edited)+"'; fi; sed s/^ENC://")
+		"if [ %f = secrets/edited ]; then printf 'my edit' > '"+filepath.ToSlash(edited)+"'; git add -A; fi; sed s/^ENC://")
 
 	err := git.RestoreReviewedCheckout(t.Context(), path, nil)
 
@@ -169,33 +189,8 @@ func TestRestoreReviewedCheckoutKeepsAnEditSavedDuringConversion(t *testing.T) {
 	contents, readErr := os.ReadFile(edited)
 	require.NoError(t, readErr)
 	assert.Equal(t, "my edit", string(contents))
-	leftovers, globErr := filepath.Glob(filepath.Join(path, ".merge_file*"))
-	require.NoError(t, globErr)
-	assert.Empty(t, leftovers)
-}
-
-func TestRestoreReviewedCheckoutKeepsAnEditSavedBeforeTheFilterFails(t *testing.T) {
-	path := newFilteredCheckout(t, "")
-	edited := filepath.Join(path, "secrets", "old name")
-	gitOutput(t, path, "config", "--local", "filter.crypt.smudge", "printf 'my edit' > '"+filepath.ToSlash(edited)+"'; false")
-
-	err := git.RestoreReviewedCheckout(t.Context(), path, nil)
-
-	require.ErrorContains(t, err, "keep your version: secrets/old name")
-	require.ErrorContains(t, err, "did not convert 1 of the files; fix the filter, then for each one delete it and run git -c filter.<name>.required=true checkout -- <file>: secrets/edited:")
-}
-
-// Without required, Git keeps the stored contents of a file whose filter fails
-// and reports success.
-func TestRestoreReviewedCheckoutReportsAnOptionalFilterThatFails(t *testing.T) {
-	path := newFilteredCheckout(t, "", "filter.crypt.required", "false", "filter.crypt.smudge", "false")
-
-	err := git.RestoreReviewedCheckout(t.Context(), path, nil)
-
-	require.ErrorContains(t, err, "<file>: secrets/edited, secrets/old name:")
-	contents, readErr := os.ReadFile(filepath.Join(path, "secrets", "old name"))
-	require.NoError(t, readErr)
-	assert.Equal(t, "ENC:first\n", string(contents))
+	assert.Equal(t, "ENC:my edit", gitOutput(t, path, "show", ":secrets/old name"))
+	assert.Equal(t, ".gitattributes\nsecrets/old name", gitOutput(t, path, "ls-files", ".gitattributes", "secrets"), "no other contents were there to stage")
 }
 
 func TestRestoreReviewedCheckoutAcceptsAFilterWithoutACheckoutCommand(t *testing.T) {

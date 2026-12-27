@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -313,9 +312,10 @@ func unconvertedFiles(ctx context.Context, runner gitcmd.Runner, path string, dr
 	return files, nil
 }
 
-// convertFiles replaces the files with their filtered contents. A filter can
-// take minutes or fail, so Git writes the contents to temporary files first, and
-// a file that changed in the meantime keeps its new contents.
+// convertFiles deletes the files and lets Git check them out again through their
+// filters. Git writes only filtered contents and never replaces a file that
+// exists, so a file that is saved during the conversion keeps its new contents.
+// If a filter fails, files stay missing, which git status shows.
 func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, files []unconvertedFile) error {
 	if len(files) == 0 {
 		return nil
@@ -323,63 +323,60 @@ func convertFiles(ctx context.Context, runner gitcmd.Runner, path string, files 
 	// The caller holds the repository lock, and a hook that runs kwt would wait
 	// for it.
 	runner = runner.WithConfig("core.hooksPath", os.DevNull)
-	var edited []string
-	remaining, converted := map[string]os.FileInfo{}, map[string]bool{}
+	// Root does not follow a symbolic link that leads out of the checkout.
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	var failure error
+	var deleted, unconverted []string
 	var names bytes.Buffer
 	for _, file := range files {
-		remaining[file.name] = file.info
+		if !unchanged(root, file) {
+			continue
+		}
+		if err := root.Remove(filepath.FromSlash(file.name)); err != nil {
+			failure = errors.Join(failure, err)
+			unconverted = append(unconverted, file.name)
+			continue
+		}
+		deleted = append(deleted, file.name)
 		names.WriteString(file.name + "\x00")
 	}
-	// The output pairs each temporary file with its name, also after a failure.
-	output, _, failure := runner.Run(ctx, path, &names, "checkout-index", "--temp", "-z", "--stdin")
-	for record := range strings.SplitSeq(string(output), "\x00") {
-		temporary, name, found := strings.Cut(record, "\t")
-		if !found || temporary == "." {
-			continue
-		}
-		temporary = filepath.Join(path, temporary)
-		if err := replaceUnchanged(temporary, filepath.Join(path, filepath.FromSlash(name)), remaining[name]); err != nil {
-			failure = errors.Join(failure, os.Remove(temporary))
-			if errors.Is(err, errChangedMeanwhile) {
-				edited = append(edited, name)
-				delete(remaining, name)
-			} else {
-				failure = errors.Join(failure, err)
-			}
-			continue
-		}
-		delete(remaining, name)
-		converted[name] = true
-	}
-	failure = errors.Join(failure, refreshConverted(ctx, runner, path, converted))
-	for name, info := range remaining {
-		// A failed filter can leave time for an edit as well.
-		if unchanged(filepath.Join(path, filepath.FromSlash(name)), info) != nil {
-			edited = append(edited, name)
-			delete(remaining, name)
+	_, _, err = runner.Run(ctx, path, &names, "checkout-index", "-z", "--stdin")
+	failure = errors.Join(failure, err)
+	present := map[string]bool{}
+	for _, name := range deleted {
+		if _, err := root.Lstat(filepath.FromSlash(name)); err != nil {
+			unconverted = append(unconverted, name)
+		} else {
+			present[name] = true
 		}
 	}
-	// The errors name every file. The filters are on now, so no later command can
-	// tell which files still have their stored contents.
-	if len(edited) > 0 {
-		slices.Sort(edited)
-		failure = errors.Join(failure, fmt.Errorf("filters are on, but these files changed during the conversion and keep your version: %s; "+
-			"check that they do not mix it with stored contents before you commit them", strings.Join(edited, ", ")))
+	failure = errors.Join(failure, refreshConverted(ctx, runner, path, present))
+	if len(unconverted) > 0 {
+		slices.Sort(unconverted)
+		// The filters are on now, so no later command can tell which files need
+		// this. A small screen can cut off the end, so the names come after the
+		// advice. Without required, Git ignores a filter that still fails.
+		return fmt.Errorf("filters are on, but kwt did not convert %d of the files, so they can be missing; "+
+			"fix the filter, then for each one delete it if it is still there and run git -c filter.<name>.required=true checkout -- <file>: %s: %w",
+			len(unconverted), strings.Join(unconverted, ", "), failure)
 	}
-	if len(remaining) > 0 {
-		// A small screen can cut off the end, so the names come after the advice.
-		// Without required, Git ignores a filter that still fails.
-		failure = fmt.Errorf("filters are on, but kwt did not convert %d of the files; "+
-			"fix the filter, then for each one delete it and run git -c filter.<name>.required=true checkout -- <file>: %s: %w", len(remaining), strings.Join(slices.Sorted(maps.Keys(remaining)), ", "), failure)
+	if failure != nil {
+		return fmt.Errorf("filters are on, but Git reported a problem while it converted files: %w", failure)
 	}
-	return failure
+	return nil
 }
 
 // refreshConverted makes Git compare the converted files with the index again.
 // Git takes a file whose size changed for a modified one without reading it, so
 // their index entries are written anew, without a size.
 func refreshConverted(ctx context.Context, runner gitcmd.Runner, path string, converted map[string]bool) error {
-	index, err := runner.Output(ctx, path, "ls-files", "--stage", "-z")
+	// A canceled conversion has converted files as well.
+	uncanceled := context.WithoutCancel(ctx)
+	index, err := runner.Output(uncanceled, path, "ls-files", "--stage", "-z")
 	if err != nil {
 		return err
 	}
@@ -389,7 +386,7 @@ func refreshConverted(ctx context.Context, runner gitcmd.Runner, path string, co
 			entries.WriteString(record + "\x00")
 		}
 	}
-	if _, _, err := runner.Run(ctx, path, &entries, "update-index", "-z", "--index-info"); err != nil {
+	if _, _, err := runner.Run(uncanceled, path, &entries, "update-index", "-z", "--index-info"); err != nil {
 		return err
 	}
 	// This fails when any file differs from the index, which can be the user's
@@ -398,27 +395,8 @@ func refreshConverted(ctx context.Context, runner gitcmd.Runner, path string, co
 	return nil
 }
 
-var errChangedMeanwhile = errors.New("the file changed during the conversion")
-
-// replaceUnchanged moves the converted file into place unless the destination
-// is no longer the file that was converted.
-func replaceUnchanged(converted, destination string, expected os.FileInfo) error {
-	if err := unchanged(destination, expected); err != nil {
-		return err
-	}
-	if err := os.Chmod(converted, expected.Mode().Perm()); err != nil {
-		return err
-	}
-	return os.Rename(converted, destination)
-}
-
-func unchanged(path string, expected os.FileInfo) error {
-	current, err := os.Lstat(path)
-	if err != nil {
-		return errors.Join(errChangedMeanwhile, err)
-	}
-	if expected == nil || !os.SameFile(expected, current) || !current.ModTime().Equal(expected.ModTime()) || current.Size() != expected.Size() {
-		return errChangedMeanwhile
-	}
-	return nil
+// unchanged reports whether the file is still the one that kwt looked at.
+func unchanged(root *os.Root, file unconvertedFile) bool {
+	current, err := root.Lstat(filepath.FromSlash(file.name))
+	return err == nil && os.SameFile(file.info, current) && current.ModTime().Equal(file.info.ModTime()) && current.Size() == file.info.Size()
 }
