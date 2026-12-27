@@ -407,8 +407,30 @@ func TestResolveExactAddressWinsAndAmbiguityFails(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	for _, patternOnly := range []bool{false, true} {
-		if _, err := Resolve(terminals, "auth", patternOnly); err == nil || err.Error() != "multiple Core terminals match \"auth\"; narrow the pattern or use an exact address from 'kwt herdr list' without --pattern" {
+		if _, err := Resolve(terminals, "aut", patternOnly); err == nil || !strings.HasPrefix(err.Error(), "multiple Core terminals match") {
 			t.Errorf("ambiguous pattern (patternOnly=%t): %v", patternOnly, err)
+		}
+	}
+	live, finished, pending := Terminal{Name: "dev", State: "live"}, Terminal{Name: "dev", State: "finished"}, Terminal{Name: "dev", State: "finished", Reason: "spawn_pending"}
+	for _, tc := range []struct {
+		name    string
+		matches []Terminal
+		want    string
+	}{
+		{"only one live", []Terminal{finished, live, finished}, "t2"},
+		{"two live", []Terminal{live, finished, live}, ""},
+		{"pending may still start", []Terminal{live, pending}, ""},
+		{"none live", []Terminal{finished, finished}, ""},
+		{"exact finished over partial live", []Terminal{finished, {Name: "dev-server", State: "live"}}, "t1"},
+		{"live context beside partial finished", []Terminal{{Name: "web", State: "live", Labels: map[string]string{labelContext: "dev"}}, {Name: "dev-server", State: "finished"}}, ""},
+		{"exact name over shared context", []Terminal{finished, {Name: "web", State: "live", Labels: map[string]string{labelContext: "dev"}}}, "t1"},
+	} {
+		for i := range tc.matches {
+			tc.matches[i].Address = fmt.Sprintf("t%d", i+1)
+		}
+		got, err := Resolve(tc.matches, "dev", false)
+		if (err == nil) != (tc.want != "") || (err == nil && got.Address != tc.want) {
+			t.Errorf("%s: %+v, %v", tc.name, got, err)
 		}
 	}
 	if got, err := Resolve(terminals, "TESTS", false); err != nil || got.Address != "t2" {

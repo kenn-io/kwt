@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kwt/internal/status"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/ui"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -63,7 +64,7 @@ func init() {
 	statusCmd.Flags().BoolVarP(&statusWatch, "watch", "w", false, "Auto-refresh mode")
 	statusCmd.Flags().IntVarP(&statusInterval, "interval", "i", 5, "Refresh interval in seconds for watch mode")
 	statusCmd.Flags().StringVarP(&statusFilter, "filter", "f", "", "Filter by status ("+statusFilterNames+")")
-	statusCmd.Flags().StringVarP(&statusSort, "sort", "s", "", "Sort by field (branch, modified, activity)")
+	statusCmd.Flags().StringVarP(&statusSort, "sort", "s", "", "Sort by field ("+statusSortNames+")")
 	statusCmd.Flags().BoolVar(&statusJSON, "json", false, "Output as JSON")
 	statusCmd.Flags().BoolVar(&statusCSV, "csv", false, "Output as CSV")
 	statusCmd.Flags().BoolVarP(&statusVerbose, "verbose", "v", false, "Show additional information")
@@ -76,6 +77,9 @@ func init() {
 
 func runStatus(cmd *cobra.Command, args []string) error {
 	if err := validateStatusFilter(statusFilter); err != nil {
+		return err
+	}
+	if err := validateStatusSort(statusSort); err != nil {
 		return err
 	}
 	if statusWatch {
@@ -159,10 +163,13 @@ func createRefreshFunction(ctx context.Context, cfg *models.Config, printer *ui.
 // displayWatchHeader displays the summary header for watch mode
 func displayWatchHeader(statuses []*models.WorktreeStatus) error {
 	summary := calculateSummary(statuses)
-	currentRepo := getCurrentRepository()
+	currentRepo := "all repositories"
+	if !statusGlobal {
+		currentRepo = getCurrentRepository()
+	}
 
 	fmt.Printf("Worktrees Status (%s) - Updated: %s\n",
-		currentRepo, time.Now().Format("15:04:05"))
+		utils.Printable(currentRepo), time.Now().Format("15:04:05"))
 	fmt.Printf("Total: %d | Changed: %d | Staged: %d | Conflicted: %d | Clean: %d | Inactive: %d\n\n",
 		summary.Total, summary.Modified, summary.Staged, summary.Conflicted, summary.Clean, summary.Stale)
 
@@ -215,11 +222,11 @@ func collectWorktreeStatuses(ctx context.Context, cfg *models.Config, printer *u
 		diagnostics := make([]error, 0, len(collection.Diagnostics))
 		for _, diagnostic := range collection.Diagnostics {
 			if shared.IsBacklinkUnreadable(diagnostic.Err) {
-				_, _ = fmt.Fprintf(os.Stderr, "warning: status unavailable for %s: %v\n", diagnostic.Path, diagnostic.Err)
+				_, _ = fmt.Fprintf(os.Stderr, "warning: status unavailable for %s: %s\n", utils.Printable(diagnostic.Path), utils.PrintableText(diagnostic.Err.Error()))
 				continue
 			}
 			if errors.Is(diagnostic.Err, status.ErrWorktreeMissing) {
-				_, _ = fmt.Fprintf(os.Stderr, "warning: worktree folder %s is missing or has no valid .git file; reconnect its drive, or run kwt doctor\n", diagnostic.Path)
+				_, _ = fmt.Fprintf(os.Stderr, "warning: worktree folder %s is missing or has no valid .git file; reconnect its drive, or run kwt doctor\n", utils.Printable(diagnostic.Path))
 				continue
 			}
 			diagnostics = append(diagnostics, fmt.Errorf("status unavailable for %s: %w", diagnostic.Path, diagnostic.Err))

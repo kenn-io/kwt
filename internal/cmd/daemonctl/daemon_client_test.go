@@ -1,7 +1,6 @@
 package daemonctl
 
 import (
-	"bytes"
 	"context"
 	"runtime/debug"
 	"testing"
@@ -13,7 +12,6 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
-	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/service"
 )
 
@@ -71,7 +69,7 @@ func TestAcquireSSHLeaseDoesNotRetryDrainAfterExposingOperation(t *testing.T) {
 					service.DaemonDraining,
 					"daemon is draining",
 					true,
-					map[string]any{"drain_deadline": time.Now().Add(5 * time.Millisecond)},
+					map[string]any{"drain_deadline": time.Now().Add(5 * time.Millisecond).Format(time.RFC3339Nano)},
 					nil,
 				)
 			}
@@ -134,14 +132,7 @@ func TestInventoryDrainDeadlineRequiresDaemonDrainingCode(t *testing.T) {
 			want: &deadline,
 		},
 		{
-			name: "legacy daemon drain",
-			err: service.NewError(service.Busy, "daemon is draining", true, map[string]any{
-				"drain_deadline": deadline,
-			}, nil),
-			want: &deadline,
-		},
-		{
-			name: "legacy busy without deadline",
+			name: "busy",
 			err:  service.NewError(service.Busy, "inventory is busy", true, nil, nil),
 		},
 	}
@@ -151,65 +142,12 @@ func TestInventoryDrainDeadlineRequiresDaemonDrainingCode(t *testing.T) {
 			got, ok := inventoryDrainDeadline(tt.err)
 			if tt.want == nil {
 				assert.False(t, ok)
-				assert.Nil(t, got)
 				return
 			}
 			require.True(t, ok)
-			require.NotNil(t, got)
-			assert.Equal(t, *tt.want, *got)
+			assert.Equal(t, *tt.want, got)
 		})
 	}
-}
-
-func TestWriteConfigNotesPreservesNoninteractiveWarning(t *testing.T) {
-	var stderr bytes.Buffer
-	writeConfigNotes(&stderr, []kwt.Note{{
-		Code: "untrusted_config_skipped", Path: "/repo/.kwt.toml",
-	}}, false, false)
-	assert.Equal(t, "kwt: skipping untrusted config /repo/.kwt.toml; run kwt config trust there to use it\n", stderr.String())
-}
-
-func TestWriteConfigNotesWarnsWhenUnsafeLocalConfigIsSkipped(t *testing.T) {
-	var stderr bytes.Buffer
-	writeConfigNotes(&stderr, []kwt.Note{{
-		Code: "unsafe_config_skipped", Path: "/repo/.kwt.toml",
-	}}, false, false)
-	assert.Equal(t, "kwt: skipping unsafe local config /repo/.kwt.toml\n", stderr.String())
-}
-
-func TestWriteConfigNotesWarnsWhenTrustStoreIsUnavailable(t *testing.T) {
-	var stderr bytes.Buffer
-	writeConfigNotes(&stderr, []kwt.Note{{
-		Code: "trust_store_unavailable", Path: "/home/trusted_configs.json",
-	}}, false, false)
-	assert.Equal(t, "kwt: failed to load trust store /home/trusted_configs.json (continuing empty)\n", stderr.String())
-}
-
-func TestWriteConfigNotesWarnsWhenTmuxEndpointDegrades(t *testing.T) {
-	var stderr bytes.Buffer
-	writeConfigNotes(&stderr, []kwt.Note{{
-		Code:    "tmux_endpoint_degraded",
-		Path:    "/work/widget",
-		Message: "session belongs to a different worktree generation",
-	}}, false, false)
-
-	assert.Equal(t,
-		"kwt: could not verify tmux endpoint for /work/widget: session belongs to a different worktree generation (using the dedicated kwt server)\n",
-		stderr.String(),
-	)
-}
-
-func TestWriteConfigNotesWarnsWhenTmuxLookupDegrades(t *testing.T) {
-	var stderr bytes.Buffer
-	writeConfigNotes(&stderr, []kwt.Note{{
-		Code:    "tmux_lookup_degraded",
-		Message: "default-server adoption lookup degraded",
-	}}, false, false)
-
-	assert.Equal(t,
-		"kwt: tmux lookup degraded: default-server adoption lookup degraded\n",
-		stderr.String(),
-	)
 }
 
 func TestTrustRequirementDecodesHTTPDetailTypes(t *testing.T) {
@@ -221,78 +159,6 @@ func TestTrustRequirementDecodesHTTPDetailTypes(t *testing.T) {
 	require.NoError(t, decodeErr)
 	assert.Equal(t, 42, requirement.Size)
 	assert.True(t, requirement.Truncated)
-}
-
-func TestConditionalRemovalRejectsVersionOneDaemonBeforeMutation(t *testing.T) {
-	oldFactory := NewController
-	oldRemove := removeWorktreeWithDaemonClient
-	t.Cleanup(func() {
-		NewController = oldFactory
-		removeWorktreeWithDaemonClient = oldRemove
-	})
-
-	NewController = func() (Controller, error) {
-		return &cmdtest.FakeController{Observation: kwtdaemon.Observation{
-			State: kwtdaemon.RuntimeReady,
-			Status: kwtdaemon.Status{
-				Capabilities: []string{kwtdaemon.CapabilityRemoval},
-			},
-			Client: &kwtdaemon.Client{},
-		}}, nil
-	}
-	mutated := false
-	removeWorktreeWithDaemonClient = func(
-		context.Context,
-		*kwtdaemon.Client,
-		kwt.RemovalRequest,
-	) (kwt.RemovalResult, error) {
-		mutated = true
-		return kwt.RemovalResult{}, nil
-	}
-
-	requests := map[string]kwt.RemovalRequest{
-		"session condition":  {Session: &tmux.RemovalSessionCondition{}},
-		"checkout condition": {ExpectedBranch: "topic", ExpectedHead: "abc123"},
-	}
-	for name, request := range requests {
-		t.Run(name, func(t *testing.T) {
-			mutated = false
-			_, err := removeWorktreeThroughDaemon(t.Context(), request)
-
-			require.Error(t, err)
-			assert.True(t, service.IsCode(err, service.DaemonIncompatible))
-			assert.False(t, mutated, "an older daemon must be rejected before removal is dispatched")
-		})
-	}
-}
-
-func TestInventoryAcceptsVersionTwoDaemon(t *testing.T) {
-	observation := kwtdaemon.Observation{
-		State: kwtdaemon.RuntimeReady,
-		Status: kwtdaemon.Status{Capabilities: []string{
-			"worktree.inventory.v2",
-		}},
-		Client: &kwtdaemon.Client{},
-	}
-
-	err := requireInventoryCapability(observation)
-
-	require.NoError(t, err)
-}
-
-func TestInventoryRejectsVersionOneDaemonBeforeRequest(t *testing.T) {
-	observation := kwtdaemon.Observation{
-		State: kwtdaemon.RuntimeReady,
-		Status: kwtdaemon.Status{Capabilities: []string{
-			"worktree.inventory.v1",
-		}},
-		Client: &kwtdaemon.Client{},
-	}
-
-	err := requireInventoryCapability(observation)
-
-	require.Error(t, err)
-	assert.True(t, service.IsCode(err, service.DaemonIncompatible))
 }
 
 func TestInventoryCapabilityMismatchReportsBuildOrder(t *testing.T) {

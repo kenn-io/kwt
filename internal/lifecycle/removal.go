@@ -441,6 +441,12 @@ func classifyRemovalError(err error, result RemovalResult) error {
 	var commandError *gitcmd.GitError
 	isRemovalCommand := false
 	if errors.As(err, &commandError) {
+		if result.WorktreeRemoved && result.Branch != "" && strings.Contains(err.Error(), "is not fully merged") {
+			// With -g the caller's own repository can have a branch of this name.
+			message := fmt.Sprintf("worktree removed but failed to delete branch %s: it has commits that are not merged; delete it with: git -C %s branch -D %s",
+				result.Branch, shellWord(commandError.Dir), shellWord(result.Branch))
+			return service.NewError(service.RemovalFailed, message, false, details, err)
+		}
 		args := commandError.Args
 		if len(args) > 2 && args[0] == "-c" {
 			args = args[2:]
@@ -448,7 +454,8 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		isRemovalCommand = len(args) >= 2 &&
 			(args[0] == "worktree" && args[1] == "remove" || args[0] == "branch" && (args[1] == "-d" || args[1] == "-D"))
 	}
-	if isRemovalCommand || errors.Is(err, managed.ErrWorktreeCleanupIncomplete) || errors.Is(err, shared.ErrHiddenChangesUnknown) {
+	dirtyRefusal := strings.Contains(err.Error(), "contains modified or untracked files")
+	if isRemovalCommand || dirtyRefusal || errors.Is(err, managed.ErrWorktreeCleanupIncomplete) || errors.Is(err, shared.ErrHiddenChangesUnknown) {
 		message := boundedDiagnostic(err)
 		// Plain "git status" can hide the files that made Git refuse.
 		if strings.Contains(err.Error(), "contains modified or untracked files") {

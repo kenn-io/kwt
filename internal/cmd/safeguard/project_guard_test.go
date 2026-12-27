@@ -2,10 +2,12 @@ package safeguard
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,13 +16,53 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
+	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
+	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/status"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
 )
+
+func TestOpeningWorktreeInSetupWaitsWithoutBlockingOthers(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	repoPath := cmdtest.NewRepo(t)
+	preparing := filepath.Join(t.TempDir(), "preparing")
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "preparing", preparing)
+	reg, err := registry.New()
+	require.NoError(t, err)
+	finishSetup, acquired, err := reg.AcquireCreation(preparing)
+	require.NoError(t, err)
+	require.True(t, acquired)
+
+	waiting := make(chan struct{})
+	ctx := lifecycle.WithWaitNotice(t.Context(), func(string) { close(waiting) })
+	opened := make(chan error, 1)
+	var setupFinished atomic.Bool
+	go func() {
+		opened <- RunWorktreeOperation(ctx, preparing, func(string, []models.Project) error {
+			if !setupFinished.Load() {
+				return errors.New("opened during setup")
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-waiting:
+	case err := <-opened:
+		require.FailNow(t, "the open did not wait for setup", "%v", err)
+	}
+
+	require.NoError(t, RunWorktreeOperation(t.Context(), repoPath, func(string, []models.Project) error { return nil }))
+	// Opening the dashboard does this for the project it starts in.
+	require.NoError(t, config.RegisterProject(models.Project{Repository: "github.com/acme/widget", Path: repoPath}))
+
+	setupFinished.Store(true)
+	require.NoError(t, finishSetup())
+	assert.NoError(t, <-opened)
+}
 
 func TestWorktreeSessionEstablishmentCancelsWhileWaitingForMutationLock(t *testing.T) {
 	assert := assert.New(t)

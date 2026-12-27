@@ -26,7 +26,7 @@ func TestTmuxRunAutoCleanupUsesPaneServer(t *testing.T) {
 	}
 	tempDir, err := os.MkdirTemp("/tmp", "kwt-run-")
 	require.NoError(t, err)
-	manager := tmux.NewSessionManagerWithTempDir(nil, tempDir)
+	manager := tmux.NewSessionManagerWithTempDir(tempDir)
 	kwtServer := tmux.NewTmuxCommandForSocketInTempDirWithStripNames(
 		"tmux", tmux.KWTServerSocketName, tempDir, nil,
 	)
@@ -53,7 +53,6 @@ func TestTmuxRunAutoCleanupUsesPaneServer(t *testing.T) {
 	})
 	var protectedNames []string
 	newTmuxRunSessionManager = func(
-		_ *tmux.SessionConfig,
 		names ...string,
 	) *tmux.SessionManager {
 		protectedNames = append([]string(nil), names...)
@@ -74,7 +73,7 @@ func TestTmuxRunAutoCleanupUsesPaneServer(t *testing.T) {
 
 	command := &cobra.Command{}
 	command.SetContext(t.Context())
-	require.NoError(t, runTmuxRun(command, []string{"touch made-here; sleep 0.5"}))
+	require.NoError(t, runTmuxRun(command, []string{"touch made-here; sleep 0.5 # comment"}))
 	assert.ElementsMatch(t, []string{
 		"KWT_GITHUB_TOKEN",
 		"KWT_FLEET_TOKEN",

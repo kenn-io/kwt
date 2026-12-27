@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/tmux"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -90,12 +91,12 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 	// Modify command for auto-cleanup if requested
 	finalCommand := command
 	if tmuxRunAutoCleanup {
-		// Add a hook to kill the session when the command completes
-		finalCommand = fmt.Sprintf("(%s); tmux kill-session -t $TMUX_PANE", command)
+		// Add a hook to kill the session when the command completes. The line
+		// break ends a comment in the command.
+		finalCommand = fmt.Sprintf("(%s\n); tmux kill-session -t $TMUX_PANE", command)
 	}
 
 	sessionManager := newTmuxRunSessionManager(
-		nil,
 		credentials.ProtectedNames(cfg)...,
 	)
 
@@ -117,10 +118,10 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to create tmux session: %w", err)
 	}
 
-	fmt.Printf("Created tmux session: %s\n", session.SessionName)
+	fmt.Printf("Created tmux session: %s\n", utils.Printable(session.SessionName))
 	fmt.Printf("Session ID: %s\n", session.ID)
-	fmt.Printf("Command: %s\n", command)
-	fmt.Printf("Working Directory: %s\n", session.WorkingDir)
+	fmt.Printf("Command: %s\n", utils.PrintableText(command))
+	fmt.Printf("Working Directory: %s\n", utils.Printable(session.WorkingDir))
 
 	if tmuxRunAutoCleanup {
 		fmt.Printf("Auto-cleanup: Session will be deleted when command completes\n")
@@ -135,7 +136,11 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("\nSession created and running in background.\n")
 	quotedName := "'" + strings.ReplaceAll(session.SessionName, "'", `'\''`) + "'"
-	fmt.Printf("Attach with: kwt tmux attach %s\n", quotedName)
+	if utils.Printable(quotedName) != quotedName {
+		// The shown name would not be the real one. Without a name, kwt asks.
+		quotedName = ""
+	}
+	fmt.Println(strings.TrimSpace("Attach with: kwt tmux attach " + quotedName))
 	fmt.Printf("Use 'kwt tmux list' to see all sessions.\n")
 
 	return nil

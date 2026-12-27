@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/mattn/go-runewidth"
 	"go.kenn.io/kwt/internal/maintenance"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 type doctorRenderOptions struct {
@@ -369,7 +370,7 @@ func doctorDisplayPath(path string, width int, options doctorRenderOptions) stri
 	if width > 0 {
 		display = middleElide(display, width)
 	}
-	return display
+	return utils.Printable(display)
 }
 
 func shortenDoctorPath(path, prefix, replacement string) string {
@@ -457,6 +458,7 @@ func newDoctorStyles() doctorStyles {
 }
 
 func doctorStyled(enabled bool, style lipgloss.Style, value string) string {
+	value = utils.PrintableText(value)
 	if !enabled {
 		return value
 	}

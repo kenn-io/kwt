@@ -41,12 +41,6 @@ type SessionOptions struct {
 	Metadata   map[string]string
 }
 
-type SessionConfig struct {
-	Enabled      bool   `toml:"enabled" json:"enabled"`
-	TmuxCommand  string `toml:"tmux_command" json:"tmux_command"`
-	HistoryLimit int    `toml:"history_limit" json:"history_limit"`
-}
-
 // SessionEndpointLabel returns the human-readable server identity for a KWT
 // tmux session.
 func SessionEndpointLabel(session *Session) string {
@@ -54,14 +48,6 @@ func SessionEndpointLabel(session *Session) string {
 		return "default"
 	}
 	return session.SocketName
-}
-
-func DefaultSessionConfig() *SessionConfig {
-	return &SessionConfig{
-		Enabled:      true,
-		TmuxCommand:  "tmux",
-		HistoryLimit: 50000,
-	}
 }
 
 // WorkspaceSessionName returns a stable, collision-resistant, tmux-safe session

@@ -88,8 +88,8 @@ func TestPrintWorktreesVerbose(t *testing.T) {
 	if !strings.Contains(output, "COMMIT") {
 		t.Error("Verbose output should contain COMMIT header")
 	}
-	if !strings.Contains(output, "CREATED") {
-		t.Error("Verbose output should contain CREATED header")
+	if !strings.Contains(output, "FOLDER CHANGED") {
+		t.Error("Verbose output should contain FOLDER CHANGED header")
 	}
 	if !strings.Contains(output, "TYPE") {
 		t.Error("Verbose output should contain TYPE header")

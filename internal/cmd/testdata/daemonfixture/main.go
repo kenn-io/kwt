@@ -57,38 +57,17 @@ func main() {
 		log.Fatal(err)
 	}
 	build := kwtdaemon.Build{Version: "v1.0.0", Revision: strings.Repeat("a", 40)}
-	if *mode == "future_inventory" {
-		build = kwtdaemon.Build{
-			Version: "sha-daemon", Revision: strings.Repeat("b", 40),
-			RevisionTime: "2026-09-01T12:00:00Z",
-		}
-	}
 	record, token, err := kwtdaemon.NewRuntimeRecord(*home, build, endpoint)
 	if err != nil {
 		log.Fatal(err)
 	}
 	schemaMajor := kwtdaemon.APISchemaMajor
 	schemaVersion := kwtdaemon.APISchemaVersion
-	if *mode == "future_inventory" {
-		record.Metadata["capabilities"] = strings.ReplaceAll(
-			record.Metadata["capabilities"], kwtdaemon.CapabilityInventory, "worktree.inventory.v3",
-		)
-	} else if *mode == "incompatible" {
+	if *mode == "incompatible" {
 		schemaMajor = 2
 		schemaVersion = "2.0.0"
 		record.Metadata["schema_major"] = strconv.Itoa(schemaMajor)
 		record.Metadata["schema_version"] = schemaVersion
-	} else if *mode == "legacy_inventory" {
-		schemaVersion = "1.11.0"
-		record.Metadata["schema_version"] = schemaVersion
-		capabilities := strings.Split(record.Metadata["capabilities"], ",")
-		kept := capabilities[:0]
-		for _, capability := range capabilities {
-			if capability != "worktree.inventory.config.v1" {
-				kept = append(kept, capability)
-			}
-		}
-		record.Metadata["capabilities"] = strings.Join(kept, ",")
 	}
 	if _, err := kwtdaemon.RuntimeStore(*home).Write(record); err != nil {
 		log.Fatal(err)

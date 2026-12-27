@@ -54,9 +54,9 @@ func Run(cmd *cobra.Command, args []string) error {
 	backend.queryInventory = daemonctl.QueryInventory
 	model := newTUIModel(cmd.Context(), backend)
 	config.Warnings = backend.notices
-	backend.notices.hold(true)
+	backend.notices.Hold(true)
 	final, err := tea.NewProgram(model).Run()
-	backend.notices.hold(false)
+	backend.notices.Hold(false)
 	if err != nil {
 		return err
 	}

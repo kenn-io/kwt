@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/registry"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
@@ -32,7 +33,7 @@ var listCmd = &cobra.Command{
 When run inside a git repository, shows worktrees for the current repository.
 When run outside a git repository, shows all worktrees in the configured base directory.
 Use -g flag to always show all worktrees from the base directory.
-Use -v flag for detailed information including commit hashes and creation times.
+Use -v flag for detailed information including commit hashes and when each folder last changed.
 Use --json flag to output in JSON format for scripting.`,
 	Example: `  # Simple list
   kwt list
@@ -70,6 +71,12 @@ func init() {
 
 func runList(cmd *cobra.Command, args []string) error {
 	workingDirectory, err := os.Getwd()
+	if err != nil && listGlobal {
+		// A global list does not depend on the current folder, which can be deleted.
+		if err = os.Chdir(string(filepath.Separator)); err == nil {
+			workingDirectory, err = os.Getwd()
+		}
+	}
 	if err != nil {
 		return writeListFailure(cmd, err, err)
 	}
@@ -104,7 +111,7 @@ func runList(cmd *cobra.Command, args []string) error {
 	}
 	if listJSON {
 		if err := addWorktreeExpirations(worktrees); err != nil {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "kwt list: expirations are missing: %v\n", err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "kwt list: expirations are missing: %s\n", utils.PrintableText(err.Error()))
 		}
 		return ctx.Printer.PrintWorktreesJSON(worktrees)
 	}
