@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -206,7 +209,9 @@ func NewServer(opts ServerOptions) http.Handler {
 				defer release()
 				result, err := opts.SSHResolver.Resolve(ctx, input.Body)
 				if err != nil {
-					return nil, reportProblem(opts, "/api/v1/ssh/resolve", err)
+					return nil, reportProblemWithExpansion(
+						opts, "/api/v1/ssh/resolve", err, sshInvocation(input.Body),
+					)
 				}
 				if err := validateSSHSnapshotSize(result); err != nil {
 					return nil, reportProblem(opts, "/api/v1/ssh/resolve", err)
@@ -234,6 +239,19 @@ func NewServer(opts ServerOptions) http.Handler {
 		mux.Handle("/api/ping", opts.Ping)
 	}
 	return secureLocalHandler(mux, opts)
+}
+
+// sshInvocation gives the error log the environment whose secrets it hides.
+func sshInvocation(request kwt.SSHResolveRequest) kwt.ExpansionContext {
+	invocation := kwt.ExpansionContext{
+		WorkingDirectory: request.WorkingDirectory, Environment: make(map[string]string, len(request.Environment)),
+	}
+	for _, entry := range request.Environment {
+		if name, value, ok := strings.Cut(entry, "="); ok {
+			invocation.Environment[name] = value
+		}
+	}
+	return invocation
 }
 
 func validateSSHSnapshotSize(snapshot kwt.SSHRouteSnapshot) error {
@@ -443,12 +461,30 @@ func problemFromError(err error) *Problem {
 	return &problem
 }
 
+// diskFullMessage is the one cause of an internal failure that clients show.
+const diskFullMessage = "no space left on device, or the disk quota is used up"
+
+func isDiskFull(err error) bool {
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		return true
+	}
+	// ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL, and ERROR_DISK_QUOTA_EXCEEDED.
+	return runtime.GOOS == "windows" && (errors.Is(err, syscall.Errno(39)) ||
+		errors.Is(err, syscall.Errno(112)) || errors.Is(err, syscall.Errno(1295)))
+}
+
 func publicErrorDescriptor(err error) service.Descriptor {
 	typed := service.AsError(err)
 	message := typed.Message
 	retryable := typed.Retryable
-	if typed.Code == service.Internal {
+	diskFull := isDiskFull(err)
+	switch {
+	case typed.Code == service.Internal && diskFull:
+		message = diskFullMessage
+	case typed.Code == service.Internal:
 		message = "internal failure"
+	case diskFull:
+		message += ": " + diskFullMessage
 	}
 	if typed.Code == service.OperationOutcomeUnknown {
 		retryable = false
@@ -495,7 +531,7 @@ var allowedProblemDetailTypes = map[service.Code]map[string]problemDetailType{
 	service.Conflict: {
 		"path": detailString, "branch": detailString, "reason": detailString,
 		"worktree_removed": detailBool, "branch_deleted": detailBool,
-		"registry_unregistered": detailBool,
+		"registry_unregistered": detailBool, "only_processes": detailBool,
 	},
 	service.ConnectionChanged: {
 		"path": detailString, "branch": detailString, "reason": detailString,

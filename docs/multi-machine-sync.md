@@ -64,7 +64,9 @@ store_path = "~/.local/share/kwt/fleet/state.json"
 ```
 
 Provide the bearer token through `token_file` or `token_env`; do not put it
-directly in `config.toml`. A hub URL must use HTTPS unless it names a loopback
+directly in `config.toml`. Anyone who has the token can read and change the
+synced state, so generate it instead of choosing one, for example with
+`openssl rand -hex 32`, and keep the file readable only by you. A hub URL must use HTTPS unless it names a loopback
 host. The hub itself accepts only a loopback listen address, so expose it
 through a private TLS endpoint that forwards to the listener.
 
@@ -86,7 +88,9 @@ kwt sync publish
 Successful local worktree mutations also publish best-effort when sync is
 enabled. Reading the worktrees can take up to 5 seconds and sending the list up
 to 2 seconds. A publication failure produces a warning but does not turn a
-completed local mutation into a failure.
+completed local mutation into a failure. If a repository under
+`worktree.basedir` does not respond, kwt publishes nothing, so the hub keeps the
+rows from the last publication.
 
 ## Understand freshness and differences
 
