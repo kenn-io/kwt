@@ -47,3 +47,16 @@ func TestExpireChangesOnlyTheNamedCheckout(t *testing.T) {
 	require.Error(t, expire(path, "2d"))
 	assert.Equal(t, recorded, entries(), "an entry for another checkout must stay unchanged")
 }
+
+func TestExpirePrintsASafePath(t *testing.T) {
+	cmdtest.InitConfig(t, t.TempDir())
+	repo := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repo, "worktree", "add", "-b", "feature", filepath.Join(cmdtest.NewShortRoot(t), cmdtest.DeceptiveName))
+	t.Chdir(repo)
+	for _, lifetime := range []string{"1d", expireNever} {
+		cmd, stdout, _ := cmdtest.NewCommand()
+		require.NoError(t, runExpire(cmd, []string{"feature", lifetime}))
+		assert.Contains(t, stdout.String(), `topic\x9b2J\u202egnp`)
+		assert.NotContains(t, stdout.String(), "\u202e")
+	}
+}

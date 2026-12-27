@@ -149,17 +149,17 @@ func (p *Printer) PrintConfig(settings map[string]any) {
 
 // PrintError displays an error message.
 func (p *Printer) PrintError(err error) {
-	fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+	fmt.Fprintf(os.Stderr, "Error: %s\n", utils.PrintableText(err.Error()))
 }
 
 // PrintSuccess displays a success message.
 func (p *Printer) PrintSuccess(message string) {
-	fmt.Println(message)
+	fmt.Println(utils.PrintableText(message))
 }
 
 // PrintInfo displays an informational message.
 func (p *Printer) PrintInfo(message string) {
-	fmt.Println(message)
+	fmt.Println(utils.PrintableText(message))
 }
 
 // PrintWorktreePath prints only the worktree path (for cd command).

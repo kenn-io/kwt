@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/ui"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 // configCmd represents the config command.
@@ -211,7 +212,7 @@ func runConfigTrust(cmd *cobra.Command, args []string) error {
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "kwt: left the file untrusted")
 		return nil
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "trusted the current .kwt.toml in %s\n", path)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "trusted the current .kwt.toml in %s\n", utils.Printable(path))
 	return nil
 }
 
