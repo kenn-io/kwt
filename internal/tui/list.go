@@ -156,12 +156,6 @@ func FleetKeyForRow(row Row) string {
 	return FleetKey(identity, "branch", branch)
 }
 
-// isRemoteOnly reports whether a row exists only as hub state, with nothing on
-// this machine behind it.
-func isRemoteOnly(row Row) bool {
-	return row.Entry == nil && row.Workspace == nil && row.Fleet != nil
-}
-
 func rowPath(row Row) string {
 	if row.Workspace != nil {
 		return row.Workspace.Path
@@ -933,7 +927,7 @@ func indexByPath(rows []Row, path string) int {
 // containingRowIndex returns the row whose directory contains target,
 // preferring the deepest match so a nested worktree wins over the repository
 // that holds it. Containment uses the same canonicalizing comparison the status
-// collector uses to set IsCurrent, so the statusless fast load resolves a
+// collector uses to set IsCurrent, so cached rows without statuses resolve a
 // launch directory exactly as the full load would.
 func containingRowIndex(rows []Row, target string) (int, bool) {
 	best := -1

@@ -460,7 +460,7 @@ func TestInventoryWaitMessageReplacesPreviousActionMessage(t *testing.T) {
 			row := testRow("widget", "topic", "/work/widget")
 			backend := &fakeBackend{rows: []Row{row}}
 			model := NewModel(backend, "/work")
-			model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+			model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 			model, _ = updateModel(t, model, actionDoneMsg{message: "workspace stopped", refresh: true})
 			model, _ = updateModel(t, model, press(key))
 			assert.Contains(t, viewContent(model), "project inventory is refreshing")
@@ -878,6 +878,17 @@ func (b *fakeBackend) UnregisterWorkspace(row Row) error {
 	return nil
 }
 
+var currentDashboard = InventoryRequest{Scope: InventoryCurrentDashboard, CollectStatuses: true}
+
+func currentRows(m Model, result InventoryResult) inventoryMsg {
+	result.Current = true
+	return inventoryMsg{request: currentDashboard, result: result, seq: m.inventorySeq}
+}
+
+func cachedRows(m Model, rows []Row) inventoryMsg {
+	return inventoryMsg{request: InventoryRequest{Scope: InventoryCachedDashboard}, result: InventoryResult{Rows: rows}, seq: m.inventorySeq}
+}
+
 func (b *fakeBackend) LayoutNames() []string { return append([]string(nil), b.layoutNames...) }
 
 func (b *fakeBackend) AttachesResident() bool { return b.attachesResident }
@@ -944,7 +955,7 @@ func TestWorkspaceRowActions(t *testing.T) {
 	}
 	backend := &fakeBackend{}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	// Open: workspace rows hand off to attach outside tmux.
 	next, _ := model.openSelected()
@@ -982,13 +993,13 @@ func TestCachedRowsBlockMutationsUntilCurrentRowsArrive(t *testing.T) {
 	row := Row{Workspace: &WorkspaceInfo{Name: "notes", Path: "/stale/notes"}}
 	model := NewModel(&fakeBackend{}, "/worktrees")
 
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, cachedRows(model, []Row{row}))
 	blocked, _ := updateModel(t, model, press("d"))
 
 	assert.Equal(t, confirmNone, blocked.confirm.kind)
 	assert.Contains(t, viewContent(blocked), "refresh")
 
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 	current, _ := updateModel(t, model, press("d"))
 	assert.Equal(t, confirmUnregister, current.confirm.kind)
 }
@@ -999,27 +1010,21 @@ func TestCachedRowsPreserveUnresolvedInitialAnchor(t *testing.T) {
 	cached := Row{Workspace: &WorkspaceInfo{Name: "cached", Path: "/cached"}}
 	current := Row{Workspace: &WorkspaceInfo{Name: "launch", Path: "/launch"}}
 
-	model, _ = updateModel(t, model, inventoryMsg{
-		request: InventoryRequest{Scope: InventoryCachedDashboard},
-		result:  InventoryResult{Rows: []Row{cached}}, seq: model.inventorySeq,
-	})
+	model, _ = updateModel(t, model, cachedRows(model, []Row{cached}))
 	assert.Equal(t, "/launch", model.anchorPath)
 
-	model, _ = updateModel(t, model, inventoryMsg{
-		request: InventoryRequest{Scope: InventoryCurrentDashboard, CollectStatuses: true},
-		result:  InventoryResult{Rows: []Row{current}, Current: true}, seq: model.inventorySeq,
-	})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{current}}))
 	assert.Empty(t, model.anchorPath)
 	assert.Equal(t, "/launch", rowPath(model.selectedRow()))
 }
 
 func TestModelRowsMessageSortsRendersAndUsesAltScreen(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "zeta", "/w/kwt/zeta"),
 		testRow("kata", "main", "/w/kata/main"),
 		testRow("kwt", "alpha", "/w/kwt/alpha"),
-	}})
+	}}))
 
 	content := viewContent(model)
 	assert.Contains(t, content, "kwt · 3 worktrees · 2 repos")
@@ -1032,17 +1037,17 @@ func TestModelRowsMessageSortsRendersAndUsesAltScreen(t *testing.T) {
 
 func TestModelRendersBackendWarnings(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{
-		rows:     []Row{testRow("kwt", "main", "/w/kwt/main")},
-		warnings: []string{`multiple machines are publishing as host ID "same" (host same)`},
-	})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{
+		Rows:     []Row{testRow("kwt", "main", "/w/kwt/main")},
+		Warnings: []string{`multiple machines are publishing as host ID "same" (host same)`},
+	}))
 
 	content := viewContent(model)
 	assert.Contains(t, content, `warning: multiple machines are publishing as host ID "same" (host same)`)
 
-	model, _ = updateModel(t, model, rowsMsg{
-		rows: []Row{testRow("kwt", "main", "/w/kwt/main")},
-	})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{
+		Rows: []Row{testRow("kwt", "main", "/w/kwt/main")},
+	}))
 	assert.NotContains(t, viewContent(model), "warning:",
 		"warnings must clear once the hub state is healthy again")
 }
@@ -1062,9 +1067,9 @@ func TestRenderHelpTableReflowsToFitWidth(t *testing.T) {
 func TestModelFooterUsesAdaptiveHelpTable(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
 	model, _ = updateModel(t, model, tea.WindowSizeMsg{Width: 70, Height: 12})
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 
 	content := stripANSI(viewContent(model))
 
@@ -1073,24 +1078,11 @@ func TestModelFooterUsesAdaptiveHelpTable(t *testing.T) {
 	assert.NotContains(t, content, "K kill-ws  p project")
 }
 
-func TestModelSelectsCurrentWorktreeOnInitialRows(t *testing.T) {
-	current := testRow("zzz-other", "main", "/repos/other")
-	current.Status.IsCurrent = true
-	model := NewModel(&fakeBackend{}, "/worktrees")
-
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
-		testRow("kwt", "main", "/w/kwt/main"),
-		current,
-	}})
-
-	assert.Equal(t, "/repos/other", rowPath(model.selectedRow()))
-}
-
 func TestModelPolishesSingleRowDashboard(t *testing.T) {
 	row := testRow("kwt", "test/layouts", "/worktrees/github.com/example/kwt/test-layouts")
 	row.SessionLive = true
 	model := NewModel(&fakeBackend{layoutNames: []string{"quad", "focus"}}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	content := viewContent(model)
 
@@ -1113,7 +1105,7 @@ func TestModelRendersPrimaryAndDetachedDisplayLabels(t *testing.T) {
 	detached.Entry.CommitHash = "be094b1bdf4471ea60db4656f06d8fb2551ffd3d"
 
 	model := NewModel(&fakeBackend{}, "/worktrees").WithInitialAnchor(primary.Entry.Path)
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{primary, detached}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{primary, detached}}))
 
 	content := stripANSI(viewContent(model))
 	assert.Contains(t, content, "main [primary]")
@@ -1142,7 +1134,7 @@ func TestModelRendersRemoteOnlyFleetRows(t *testing.T) {
 		MaterializeLabel: "feature/studio-only",
 	}}
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	content := stripANSI(viewContent(model))
 
@@ -1177,7 +1169,7 @@ func TestModelDashboardFitsHundredColumnTerminal(t *testing.T) {
 	}
 	model := NewModel(&fakeBackend{}, "/worktrees")
 	model, _ = updateModel(t, model, tea.WindowSizeMsg{Width: 100, Height: 12})
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	lines := strings.Split(stripANSI(viewContent(model)), "\n")
 	header := findLineContaining(lines, "REPO")
@@ -1229,7 +1221,7 @@ func TestModelDashboardPreservesPrimaryMarkerWhenBranchTruncated(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			model := NewModel(&fakeBackend{}, "/worktrees")
 			model, _ = updateModel(t, model, tea.WindowSizeMsg{Width: tt.width, Height: 12})
-			model, _ = updateModel(t, model, rowsMsg{rows: []Row{tt.row}})
+			model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{tt.row}}))
 
 			lines := strings.Split(stripANSI(viewContent(model)), "\n")
 			headerIndex := lineIndexContaining(lines, "REPO")
@@ -1254,7 +1246,7 @@ func TestModelSummarizesRemoteChangesInTableAndDetailsNameHost(t *testing.T) {
 		Freshness:   "5m",
 	}
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	lines := strings.Split(stripANSI(viewContent(model)), "\n")
 	body := findLineContaining(lines, "feature/remote-dirty")
@@ -1270,7 +1262,7 @@ func TestModelSummarizesRemoteChangesInTableAndDetailsNameHost(t *testing.T) {
 
 func TestModelCyclesLayoutSelection(t *testing.T) {
 	model := NewModel(&fakeBackend{layoutNames: []string{"quad", "focus"}}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{testRow("kwt", "main", "/w/kwt/main")}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{testRow("kwt", "main", "/w/kwt/main")}}))
 
 	assert.Contains(t, stripANSI(viewContent(model)), "layout default")
 	footerLine := lineIndexContaining(strings.Split(stripANSI(viewContent(model)), "\n"), "q quit")
@@ -1298,10 +1290,7 @@ func TestModelRefreshesLayoutsAfterCurrentInventoryLoad(t *testing.T) {
 	model := NewModel(backend, "/worktrees")
 	model.selectedLayout = "quad"
 
-	model, _ = updateModel(t, model, inventoryMsg{
-		request: InventoryRequest{Scope: InventoryCurrentDashboard, CollectStatuses: true},
-		result:  InventoryResult{Rows: []Row{testRow("kwt", "main", "/w/kwt/main")}, Current: true, Layouts: []string{"focus"}}, seq: model.inventorySeq,
-	})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{testRow("kwt", "main", "/w/kwt/main")}, Layouts: []string{"focus"}}))
 
 	assert.Equal(t, []string{"focus"}, model.layouts)
 	assert.Empty(t, model.selectedLayout)
@@ -1309,10 +1298,10 @@ func TestModelRefreshesLayoutsAfterCurrentInventoryLoad(t *testing.T) {
 
 func TestModelCursorFilterAndEscape(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
 		testRow("kata", "feature", "/w/kata/feature"),
-	}})
+	}}))
 
 	model, _ = updateModel(t, model, press("j"))
 	assert.Equal(t, "/w/kwt/main", rowPath(model.selectedRow()))
@@ -1332,10 +1321,10 @@ func TestModelCursorFilterAndEscape(t *testing.T) {
 
 func TestModelTextFilterAcceptsPaste(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
 		testRow("kata", "feature", "/w/kata/feature"),
-	}})
+	}}))
 
 	model, _ = updateModel(t, model, press("/"))
 	model, _ = updateModel(t, model, paste("kata"))
@@ -1347,10 +1336,10 @@ func TestModelTextFilterAcceptsPaste(t *testing.T) {
 
 func TestModelProjectFilterNarrowsRows(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "feature", "/w/kwt/feature"),
 		testRow("kata", "main", "/w/kata/main"),
-	}})
+	}}))
 
 	model, _ = updateModel(t, model, press("p"))
 	model, _ = updateModel(t, model, press("k"))
@@ -1368,11 +1357,11 @@ func TestModelProjectFilterNarrowsRows(t *testing.T) {
 
 func TestModelProjectFilterCombinesWithTextFilter(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
 		testRow("kwt", "feature", "/w/kwt/feature"),
 		testRow("kata", "feature", "/w/kata/feature"),
-	}})
+	}}))
 
 	model, _ = updateModel(t, model, press("p"))
 	model, _ = updateModel(t, model, press("k"))
@@ -1394,10 +1383,10 @@ func TestModelProjectFilterCombinesWithTextFilter(t *testing.T) {
 
 func TestModelEscapeClearsProjectFilterWhenTextFilterEmpty(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
 		testRow("kata", "main", "/w/kata/main"),
-	}})
+	}}))
 
 	model, _ = updateModel(t, model, press("p"))
 	model, _ = updateModel(t, model, press("k"))
@@ -1413,10 +1402,10 @@ func TestModelEscapeClearsProjectFilterWhenTextFilterEmpty(t *testing.T) {
 
 func TestModelProjectPerspectiveSwitcherNarrowsRows(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kata", "main", "/w/kata/main"),
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	model, _ = updateModel(t, model, press("j"))
 	require.Equal(t, "/w/kwt/main", rowPath(model.selectedRow()))
 
@@ -1436,10 +1425,10 @@ func TestModelProjectPerspectiveSwitcherNarrowsRows(t *testing.T) {
 
 func TestModelProjectPerspectivePickerAcceptsPaste(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kata", "main", "/w/kata/main"),
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 
 	model, _ = updateModel(t, model, press("P"))
 	model, _ = updateModel(t, model, paste("kat"))
@@ -1451,10 +1440,10 @@ func TestModelProjectPerspectivePickerAcceptsPaste(t *testing.T) {
 
 func TestModelProjectPerspectivePickerUsesArrowKeys(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kata", "main", "/w/kata/main"),
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 
 	model, _ = updateModel(t, model, press("P"))
 	model, _ = updateModel(t, model, press("down"))
@@ -1468,11 +1457,11 @@ func TestModelProjectPerspectivePickerUsesArrowKeys(t *testing.T) {
 func TestModelProjectPerspectivePickerRendersModalList(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
 	model, _ = updateModel(t, model, tea.WindowSizeMsg{Width: 80, Height: 12})
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kata", "main", "/w/kata/main"),
 		testRow("kwt", "feature", "/w/kwt/feature"),
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 
 	model, _ = updateModel(t, model, press("P"))
 
@@ -1499,7 +1488,7 @@ func TestModelProjectPerspectivePickerDisambiguatesDuplicateRepoNames(t *testing
 	right.Status.Repository = "github.com/org-two/service"
 
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{left, right}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{left, right}}))
 	model, _ = updateModel(t, model, press("P"))
 
 	content := stripANSI(viewContent(model))
@@ -1516,21 +1505,21 @@ func TestModelProjectPerspectivePickerDisambiguatesDuplicateRepoNames(t *testing
 
 func TestModelProjectPerspectivePickerShowsErrors(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	model, _ = updateModel(t, model, press("P"))
-	model, _ = updateModel(t, model, rowsMsg{err: errors.New("refresh exploded")})
+	model, _ = updateModel(t, model, actionDoneMsg{err: errors.New("refresh exploded")})
 
 	assert.Contains(t, stripANSI(viewContent(model)), "refresh exploded")
 }
 
 func TestModelProjectPerspectiveCancelKeepsCurrentProject(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kata", "main", "/w/kata/main"),
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	model.projectPerspective = "kwt"
 
 	model, _ = updateModel(t, model, press("P"))
@@ -1546,10 +1535,10 @@ func TestModelProjectPerspectiveCancelKeepsCurrentProject(t *testing.T) {
 func TestModelNewBranchUsesProjectPerspective(t *testing.T) {
 	backend := &fakeBackend{createPath: "/w/kata/new-work"}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kata", "main", "/w/kata/main"),
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	model, _ = updateModel(t, model, press("j"))
 	require.Equal(t, "/w/kwt/main", rowPath(model.selectedRow()))
 
@@ -1575,9 +1564,9 @@ func TestModelNewBranchUsesProjectPerspective(t *testing.T) {
 func TestModelNewBranchAcceptsPaste(t *testing.T) {
 	backend := &fakeBackend{createPath: "/w/kwt/pasted"}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 
 	model, _ = updateModel(t, model, press("n"))
 	model, _ = updateModel(t, model, paste("feature/pasted"))
@@ -1665,9 +1654,9 @@ func TestModelExistingBranchPickerCreatesSelectedRemote(t *testing.T) {
 		},
 	}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 
 	model, loadCmd := updateModel(t, model, press("b"))
 	require.NotNil(t, loadCmd)
@@ -1711,9 +1700,9 @@ func TestModelExistingBranchPickerPreviewsDuplicateRemoteSource(t *testing.T) {
 		},
 	}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 
 	model, loadCmd := updateModel(t, model, press("b"))
 	require.NotNil(t, loadCmd)
@@ -1741,9 +1730,9 @@ func TestModelExistingLocalBranchRequiresReviewBeforeAttaching(t *testing.T) {
 		}},
 	}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 
 	model, loadCmd := updateModel(t, model, press("b"))
 	require.NotNil(t, loadCmd)
@@ -1759,9 +1748,9 @@ func TestModelExistingLocalBranchRequiresReviewBeforeAttaching(t *testing.T) {
 func TestModelShowsNewWorktreeWhileCreateIsInFlight(t *testing.T) {
 	backend := &fakeBackend{createPath: "/w/kwt/feature-fast"}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	model, _ = updateModel(t, model, press("n"))
 	model, _ = updateModel(t, model, paste("feature-fast"))
 
@@ -1779,9 +1768,9 @@ func TestModelShowsNewWorktreeWhileCreateIsInFlight(t *testing.T) {
 func TestModelRemovesOptimisticWorktreeWhenCreateFails(t *testing.T) {
 	backend := &fakeBackend{createPath: "/w/kwt/feature-broken"}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	model, _ = updateModel(t, model, press("n"))
 	model, _ = updateModel(t, model, paste("feature-broken"))
 	model, createCmd := updateModel(t, model, press("enter"))
@@ -1798,9 +1787,9 @@ func TestModelDropsFailedCreationFromInFlightFleetMerge(t *testing.T) {
 	pendingPath := "/w/kwt/feature-broken"
 	backend := &fakeBackend{createPath: pendingPath}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	model, _ = updateModel(t, model, press("n"))
 	model, _ = updateModel(t, model, paste("feature-broken"))
 	model, createCmd := updateModel(t, model, press("enter"))
@@ -1808,9 +1797,9 @@ func TestModelDropsFailedCreationFromInFlightFleetMerge(t *testing.T) {
 
 	// A load lands while the creation is still running, so the fleet merge it
 	// dispatches snapshots the placeholder.
-	model, fleetCmd := updateModel(t, model, rowsMsg{rows: []Row{
+	model, fleetCmd := updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	require.NotNil(t, fleetCmd)
 	staleFleetMsg := fleetCmd()
 
@@ -1829,9 +1818,9 @@ func TestModelDropsFailedCreationFromInFlightFleetMerge(t *testing.T) {
 func TestModelKeepsCreatingWorktreeAcrossFleetRefresh(t *testing.T) {
 	backend := &fakeBackend{createPath: "/w/kwt/feature-pending"}
 	model := NewModel(backend, "/worktrees")
-	model, fleetCmd := updateModel(t, model, rowsMsg{rows: []Row{
+	model, fleetCmd := updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	require.NotNil(t, fleetCmd)
 
 	model, _ = updateModel(t, model, press("n"))
@@ -1852,7 +1841,7 @@ func TestModelKeepsCreatedWorktreeUntilRefreshFindsIt(t *testing.T) {
 		createPath: "/w/kwt/feature-created",
 	}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: backend.rows})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: backend.rows}))
 
 	model, _ = updateModel(t, model, press("n"))
 	model, _ = updateModel(t, model, paste("feature-created"))
@@ -1872,9 +1861,9 @@ func TestModelKeepsCreatingFlagWhenDiscoveryFindsPendingWorktree(t *testing.T) {
 	pendingPath := "/w/kwt/feature-discovered"
 	backend := &fakeBackend{createPath: pendingPath}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	model, _ = updateModel(t, model, press("n"))
 	model, _ = updateModel(t, model, paste("feature-discovered"))
 	model, createCmd := updateModel(t, model, press("enter"))
@@ -1882,10 +1871,10 @@ func TestModelKeepsCreatingFlagWhenDiscoveryFindsPendingWorktree(t *testing.T) {
 
 	// Git publishes the worktree before copy and setup commands finish, so a
 	// listing can discover it while creation is still running.
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
 		testRow("kwt", "feature-discovered", pendingPath),
-	}})
+	}}))
 
 	require.Equal(t, pendingPath, rowPath(model.selectedRow()))
 	assert.True(t, model.selectedRow().Creating,
@@ -1896,10 +1885,10 @@ func TestModelKeepsCreatingFlagWhenDiscoveryFindsPendingWorktree(t *testing.T) {
 	assert.Empty(t, backend.openCalls)
 
 	model, _ = updateModel(t, model, createCmd())
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
 		testRow("kwt", "feature-discovered", pendingPath),
-	}})
+	}}))
 	assert.False(t, model.selectedRow().Creating,
 		"the flag clears once the creation command returns")
 }
@@ -1908,10 +1897,10 @@ func TestModelRejectsCreateAtAnExistingWorktreePath(t *testing.T) {
 	existing := "/w/kwt/feature"
 	backend := &fakeBackend{createPath: existing}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
 		testRow("kwt", "feature", existing),
-	}})
+	}}))
 
 	model, _ = updateModel(t, model, press("n"))
 	model, _ = updateModel(t, model, paste("feature"))
@@ -1929,10 +1918,10 @@ func TestModelRejectsCreateAtAnExistingWorktreePath(t *testing.T) {
 func TestModelRejectsSecondCreateAtAPendingPath(t *testing.T) {
 	backend := &fakeBackend{createPath: "/w/kwt/feature-pending"}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
 		testRow("kata", "main", "/w/kata/main"),
-	}})
+	}}))
 	model, _ = updateModel(t, model, press("n"))
 	model, _ = updateModel(t, model, paste("feature-pending"))
 	model, _ = updateModel(t, model, press("enter"))
@@ -1972,9 +1961,9 @@ func TestModelMatchesPendingCreationAcrossSymlinkedPaths(t *testing.T) {
 
 	backend := &fakeBackend{createPath: previewPath}
 	model := NewModel(backend, realBase)
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	model, _ = updateModel(t, model, press("n"))
 	model, _ = updateModel(t, model, paste("feature"))
 	model, createCmd := updateModel(t, model, press("enter"))
@@ -1984,10 +1973,10 @@ func TestModelMatchesPendingCreationAcrossSymlinkedPaths(t *testing.T) {
 	// Git publishes the worktree and the next listing reports its resolved path
 	// while copy and setup commands are still running.
 	require.NoError(t, os.MkdirAll(discoveredPath, 0o755))
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
 		testRow("kwt", "feature", discoveredPath),
-	}})
+	}}))
 
 	require.Len(t, model.rows, 2,
 		"the placeholder and the worktree it stands for must not both be listed")
@@ -2004,10 +1993,10 @@ func TestModelRejectsCreateAtASymlinkEquivalentPath(t *testing.T) {
 
 	backend := &fakeBackend{createPath: filepath.Join(linkBase, "feature")}
 	model := NewModel(backend, realBase)
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
 		testRow("kwt", "feature", existingPath),
-	}})
+	}}))
 
 	model, _ = updateModel(t, model, press("n"))
 	model, _ = updateModel(t, model, paste("feature"))
@@ -2021,9 +2010,9 @@ func TestModelRejectsCreateAtASymlinkEquivalentPath(t *testing.T) {
 func TestModelRejectsDeleteWhileWorktreeIsBeingCreated(t *testing.T) {
 	backend := &fakeBackend{createPath: "/w/kwt/feature-pending"}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	model, _ = updateModel(t, model, press("n"))
 	model, _ = updateModel(t, model, paste("feature-pending"))
 	model, _ = updateModel(t, model, press("enter"))
@@ -2040,9 +2029,9 @@ func TestModelRejectsDeleteWhileWorktreeIsBeingCreated(t *testing.T) {
 func TestModelRejectsNewBranchWhileWorktreeIsBeingCreated(t *testing.T) {
 	backend := &fakeBackend{createPath: "/w/kwt/feature-pending"}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	model, _ = updateModel(t, model, press("n"))
 	model, _ = updateModel(t, model, paste("feature-pending"))
 	model, _ = updateModel(t, model, press("enter"))
@@ -2067,7 +2056,7 @@ func TestModelMaterializeRemoteOnlyFleetRow(t *testing.T) {
 	}}
 	backend := &fakeBackend{materializePath: "/worktrees/github.com/example/kwt/feature-studio-only"}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 	model.projectPerspective = rowProjectKey(row)
 
 	model, cmd := updateModel(t, model, press("s"))
@@ -2091,10 +2080,10 @@ func TestModelMaterializeRemoteOnlyFleetRow(t *testing.T) {
 
 func TestModelCancelNewBranchInputKeepsExistingFilter(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
 		testRow("kata", "feature", "/w/kata/feature"),
-	}})
+	}}))
 	model, _ = updateModel(t, model, press("/"))
 	model, _ = updateModel(t, model, press("k"))
 	model, _ = updateModel(t, model, press("w"))
@@ -2117,7 +2106,7 @@ func TestModelDeleteRefusesPrimaryCheckout(t *testing.T) {
 	row.Entry.IsMain = true
 	backend := &fakeBackend{}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	model, cmd := updateModel(t, model, press("d"))
 
@@ -2133,7 +2122,7 @@ func TestModelDeleteLiveWorktreeConfirmsAndCallsRemove(t *testing.T) {
 	row.SessionName = "kwt-workspace-kwt-feature"
 	backend := &fakeBackend{deletion: SessionDeletion{Closes: true, WorkingAgents: []string{"claude"}}}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	model, _ = updateModel(t, model, press("d"))
 	assert.Contains(t, viewContent(model), "delete kwt:feature and close its running session, where claude is at work? [y/N]")
@@ -2150,7 +2139,7 @@ func TestModelDeleteOfflineWorktreeDoesNotMentionASession(t *testing.T) {
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	row.SessionLive = false
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	model, _ = updateModel(t, model, press("d"))
 
@@ -2166,7 +2155,7 @@ func TestModelRefreshesAfterPartialRemovalWarning(t *testing.T) {
 		},
 	}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: backend.rows})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: backend.rows}))
 	done, ok := model.removeWorktreeCmd(removalJob{row: row, key: removalKey(row)})().(removalDoneMsg)
 	require.True(t, ok)
 
@@ -2195,7 +2184,7 @@ func TestModelRefreshesAfterIndeterminateRemoval(t *testing.T) {
 		},
 	}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: backend.rows})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: backend.rows}))
 	done, ok := model.removeWorktreeCmd(removalJob{row: row, key: removalKey(row)})().(removalDoneMsg)
 	require.True(t, ok)
 
@@ -2209,7 +2198,7 @@ func TestModelDeleteDirtyWorktreeConfirmsDiscardAndForcesRemove(t *testing.T) {
 	row.Status.GitStatus.Modified = 1
 	backend := &fakeBackend{}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	model, _ = updateModel(t, model, press("d"))
 	content := stripANSI(viewContent(model))
@@ -2231,7 +2220,7 @@ func TestModelDeleteDirtyLiveWorktreeNamesTheSessionItCloses(t *testing.T) {
 	row.Status.Status = models.WorktreeStatusModified
 	row.Status.GitStatus.Untracked = 1
 	model := NewModel(&fakeBackend{deletion: SessionDeletion{Closes: true}}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	model, _ = updateModel(t, model, press("d"))
 
@@ -2244,7 +2233,7 @@ func TestModelKillWorkspaceConfirm(t *testing.T) {
 	row.SessionName = "kwt-workspace-kwt-feature"
 	backend := &fakeBackend{}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	model, _ = updateModel(t, model, press("K"))
 	assert.Contains(t, viewContent(model), "kill workspace for kwt:feature? [y/N]")
@@ -2354,14 +2343,14 @@ func TestModelShellAndAttachHandoffsQuitFirst(t *testing.T) {
 	t.Cleanup(func() { validateShellDirectory = oldValidate })
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	model := NewModel(&fakeBackend{layoutNames: []string{"quad", "focus"}}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	model, _ = updateModel(t, model, press("c"))
 	assert.Equal(t, HandoffShell, model.Handoff().Kind)
 	assert.Equal(t, "/w/kwt/feature", rowPath(model.Handoff().Row))
 
 	model = NewModel(&fakeBackend{layoutNames: []string{"quad", "focus"}}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 	model, _ = updateModel(t, model, press("L"))
 	model, _ = updateModel(t, model, press("L"))
 	model, _ = updateModel(t, model, press("enter"))
@@ -2402,7 +2391,7 @@ func TestLeavingDuringADeletionAsksFirst(t *testing.T) {
 func TestModelSyncKeyDoesNotOpenShellForLocalRow(t *testing.T) {
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	model, cmd := updateModel(t, model, press("s"))
 
@@ -2415,7 +2404,7 @@ func TestModelResidentAttachRunsResidentAction(t *testing.T) {
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	backend := &fakeBackend{attachesResident: true, layoutNames: []string{"quad"}}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	model, _ = updateModel(t, model, press("L"))
 	model, cmd := updateModel(t, model, press("enter"))
@@ -2433,7 +2422,7 @@ func TestModelCrossServerAttachUsesBubbleTeaManagedProcess(t *testing.T) {
 	process := exec.CommandContext(t.Context(), "tmux", "attach-session", "-t", "workspace")
 	backend := &fakeBackend{attachesResident: true, openProcess: process}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	model, openCmd := updateModel(t, model, press("enter"))
 	require.NotNil(t, openCmd)
@@ -2451,7 +2440,7 @@ func TestModelActionErrorDisplaysAndClearsOnNextKey(t *testing.T) {
 	row.SessionLive = true
 	backend := &fakeBackend{killErr: errors.New("tmux exploded")}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 	model, _ = updateModel(t, model, press("K"))
 	model, cmd := updateModel(t, model, press("y"))
 
@@ -2468,7 +2457,7 @@ func TestModelQueuesActionRefreshWhileFetchInFlight(t *testing.T) {
 		rows: []Row{testRow("kwt", "feature", "/w/kwt/feature")},
 	}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: backend.rows})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: backend.rows}))
 
 	model, refreshCmd := updateModel(t, model, press("r"))
 	require.NotNil(t, refreshCmd)
@@ -2491,199 +2480,6 @@ func TestModelQueuesActionRefreshWhileFetchInFlight(t *testing.T) {
 	assert.IsType(t, inventoryMsg{}, msg)
 }
 
-func TestFastRefreshKeepsEnrichmentWhenFullLoadFails(t *testing.T) {
-	enriched := testRow("kwt", "feature", "/w/kwt/feature")
-	enriched.Status.GitStatus.Modified = 3
-	enriched.Status.LastActivity = time.Now()
-	enriched.Fleet = &FleetInfo{
-		ProjectIdentity: "github.com/example/kwt",
-		Kind:            "branch",
-		Ref:             "feature",
-		Branch:          "feature",
-		Hosts:           []string{"host-b"},
-	}
-	remoteOnly := Row{Fleet: &FleetInfo{
-		ProjectIdentity: "github.com/example/kwt",
-		ProjectName:     "kwt",
-		Kind:            "branch",
-		Ref:             "feature/remote",
-		Branch:          "feature/remote",
-		CanMaterialize:  true,
-	}}
-	backend := &fakeBackend{}
-	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{enriched}})
-	model, _ = updateModel(t, model, fleetRowsMsg{seq: model.loadSeq, rows: []Row{enriched, remoteOnly}})
-	require.Len(t, model.rows, 2)
-
-	// A refresh repaints from the fast load, which reports the worktree with no
-	// status and no hub state at all.
-	bare := testRow("kwt", "feature", "/w/kwt/feature")
-	bare.Status.GitStatus = models.GitStatus{}
-	bare.Status.LastActivity = time.Time{}
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{bare}})
-	model, _ = updateModel(t, model, rowsMsg{err: errors.New("status collection failed")})
-
-	require.Len(t, model.rows, 2, "the remote-only row must outlive a failed full load")
-	index, ok := indexByPathOK(model.rows, "/w/kwt/feature")
-	require.True(t, ok)
-	assert.Equal(t, 3, model.rows[index].Status.GitStatus.Modified,
-		"the last collected status is better than none while the load is broken")
-	assert.NotNil(t, model.rows[index].Fleet, "fleet metadata must survive the fast repaint")
-	assert.Contains(t, stripANSI(viewContent(model)), "status collection failed")
-}
-
-func TestFastRefreshKeepsRemoteRowsWithNoLocalWorktrees(t *testing.T) {
-	remoteOnly := Row{Fleet: &FleetInfo{
-		ProjectIdentity: "github.com/example/kwt",
-		ProjectName:     "kwt",
-		Kind:            "branch",
-		Ref:             "feature/remote",
-		Branch:          "feature/remote",
-		CanMaterialize:  true,
-	}}
-	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{remoteOnly}})
-	require.Len(t, model.rows, 1)
-
-	// Nothing is checked out on this machine, so the fast load reports no rows.
-	model, _ = updateModel(t, model, fastRowsMsg{rows: nil})
-	require.Len(t, model.rows, 1,
-		"an empty local snapshot says nothing about worktrees on other hosts")
-
-	// The full load then fails, so no fleet merge follows to put them back.
-	model, _ = updateModel(t, model, rowsMsg{err: errors.New("discovery failed")})
-
-	require.Len(t, model.rows, 1)
-	assert.True(t, isRemoteOnly(model.rows[0]))
-	assert.Equal(t, "feature/remote", model.rows[0].Fleet.Branch)
-}
-
-func TestFastRefreshKeepsRemotePrimaryLabelAfterLocalWorktreeDisappears(t *testing.T) {
-	local := testRow("kwt", "main", "/w/kwt/main-linked")
-	local.Entry.RepositoryInfo.FullPath = "github.com/example/kwt"
-	local.Fleet = &FleetInfo{
-		ProjectIdentity: "github.com/example/kwt",
-		ProjectName:     "kwt",
-		Kind:            "branch",
-		Ref:             "main",
-		Branch:          "main",
-		Local:           true,
-		Hosts:           []string{"host-b", "local"},
-		AllPrimary:      true,
-	}
-
-	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{local}})
-
-	model, _ = updateModel(t, model, fastRowsMsg{rows: nil})
-
-	require.Len(t, model.rows, 1)
-	assert.True(t, isRemoteOnly(model.rows[0]))
-	assert.Equal(t, []string{"host-b"}, model.rows[0].Fleet.Hosts)
-	assert.True(t, model.rows[0].Fleet.AllPrimary)
-	assert.Equal(t, "main [primary]", rowDisplayBranch(model.rows[0]))
-}
-
-func TestFastRefreshDropsRemoteRowThatBecameLocal(t *testing.T) {
-	remoteOnly := Row{Fleet: &FleetInfo{
-		ProjectIdentity: "github.com/example/kwt",
-		ProjectName:     "kwt",
-		Kind:            "branch",
-		Ref:             "feature/remote",
-		Branch:          "feature/remote",
-		CanMaterialize:  true,
-	}}
-	local := testRow("kwt", "feature/remote", "/w/kwt/feature-remote")
-	local.Entry.RepositoryInfo.FullPath = "github.com/example/kwt"
-
-	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{remoteOnly}})
-	require.Len(t, model.rows, 1)
-
-	// Materializing it makes the next fast load report it as a local worktree.
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{local}})
-
-	require.Len(t, model.rows, 1,
-		"a materialized worktree must not appear as both a local and a remote row")
-	assert.NotNil(t, model.rows[0].Entry)
-}
-
-// A hub manifest and a local clone can spell one forge identity differently;
-// only the branch half of the key is case-sensitive.
-func TestFastRefreshDropsRemoteRowDifferingOnlyInIdentityCase(t *testing.T) {
-	remoteOnly := Row{Fleet: &FleetInfo{
-		ProjectIdentity: "github.com/Example/KWT",
-		ProjectName:     "kwt",
-		Kind:            "branch",
-		Ref:             "feature/remote",
-		Branch:          "feature/remote",
-		CanMaterialize:  true,
-	}}
-	local := testRow("kwt", "feature/remote", "/w/kwt/feature-remote")
-	local.Entry.RepositoryInfo.FullPath = "github.com/example/kwt"
-
-	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{remoteOnly}})
-	require.Len(t, model.rows, 1)
-
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{local}})
-
-	require.Len(t, model.rows, 1,
-		"owner and repository casing must not split one worktree into two rows")
-	assert.NotNil(t, model.rows[0].Entry)
-}
-
-// A detached worktree is keyed by commit, not by the literal branch "HEAD",
-// so its local and remote-only shapes have to agree.
-func TestFastRefreshDropsDetachedRemoteRowThatBecameLocal(t *testing.T) {
-	const commit = "0f1e2d3c4b5a69788796a5b4c3d2e1f0a1b2c3d4"
-	remoteOnly := Row{Fleet: &FleetInfo{
-		ProjectIdentity: "github.com/example/kwt",
-		ProjectName:     "kwt",
-		Kind:            "detached",
-		Ref:             commit,
-	}}
-	local := testRow("kwt", "HEAD", "/w/kwt/detached")
-	local.Entry.RepositoryInfo.FullPath = "github.com/example/kwt"
-	local.Entry.CommitHash = commit
-
-	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{remoteOnly}})
-	require.Len(t, model.rows, 1)
-
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{local}})
-
-	require.Len(t, model.rows, 1,
-		"a detached worktree must not appear as both a local and a remote row")
-	assert.NotNil(t, model.rows[0].Entry)
-}
-
-func TestFastRefreshDropsEnrichmentWhenTheWorktreeSwitchedBranches(t *testing.T) {
-	before := testRow("kwt", "feature", "/w/kwt/feature")
-	before.Status.GitStatus.Modified = 4
-	before.Fleet = &FleetInfo{
-		ProjectIdentity: "github.com/example/kwt",
-		Kind:            "branch",
-		Ref:             "feature",
-		Branch:          "feature",
-		Hosts:           []string{"host-b"},
-	}
-	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{before}})
-
-	// git switch inside the worktree: same path, different branch.
-	switched := testRow("kwt", "other", "/w/kwt/feature")
-	switched.Status.GitStatus = models.GitStatus{}
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{switched}})
-
-	require.Len(t, model.rows, 1)
-	assert.Zero(t, model.rows[0].Status.GitStatus.Modified,
-		"another branch's uncommitted changes must not be attributed to this one")
-	assert.Nil(t, model.rows[0].Fleet,
-		"hub state belongs to the branch it was collected for")
-}
-
 func TestModelRemovesFailedCreationDiscoveredAtItsResolvedPath(t *testing.T) {
 	realBase, linkBase := symlinkedWorktreeBase(t)
 	previewPath := filepath.Join(linkBase, "feature")
@@ -2691,9 +2487,9 @@ func TestModelRemovesFailedCreationDiscoveredAtItsResolvedPath(t *testing.T) {
 
 	backend := &fakeBackend{createPath: previewPath}
 	model := NewModel(backend, realBase)
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	model, _ = updateModel(t, model, press("n"))
 	model, _ = updateModel(t, model, paste("feature"))
 	model, createCmd := updateModel(t, model, press("enter"))
@@ -2702,10 +2498,10 @@ func TestModelRemovesFailedCreationDiscoveredAtItsResolvedPath(t *testing.T) {
 	// Git published the worktree, so discovery replaces the placeholder's link
 	// spelling with the resolved one before setup fails and rolls it back.
 	require.NoError(t, os.MkdirAll(discoveredPath, 0o755))
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "main", "/w/kwt/main"),
 		testRow("kwt", "feature", discoveredPath),
-	}})
+	}}))
 	require.Len(t, model.rows, 2)
 
 	backend.createErr = errors.New("setup command failed")
@@ -2717,111 +2513,12 @@ func TestModelRemovesFailedCreationDiscoveredAtItsResolvedPath(t *testing.T) {
 	assert.False(t, ok, "a row left here would stay marked creating forever")
 }
 
-func TestFastRefreshProjectsDeletedLocalWorktreeStillHeldElsewhere(t *testing.T) {
-	shared := testRow("kwt", "feature", "/w/kwt/feature")
-	shared.Fleet = &FleetInfo{
-		ProjectIdentity: "github.com/example/kwt",
-		ProjectName:     "kwt",
-		Kind:            "branch",
-		Ref:             "feature",
-		Branch:          "feature",
-		Hosts:           []string{"local", "host-b"},
-		Local:           true,
-	}
-	other := testRow("kata", "main", "/w/kata/main")
-
-	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{shared, other}})
-	require.Len(t, model.rows, 2)
-
-	// The worktree is deleted locally but still exists on host-b, and the full
-	// load that would refresh hub state then fails.
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{other}})
-	model, _ = updateModel(t, model, rowsMsg{err: errors.New("discovery failed")})
-
-	require.Len(t, model.rows, 2,
-		"deleting the local copy must not hide the hosts that still have it")
-	index, ok := indexByPathOK(model.rows, "")
-	require.True(t, ok, "the surviving row is remote-only, so it has no local path")
-	projected := model.rows[index]
-	assert.Nil(t, projected.Entry, "no local entry survives a worktree that is gone")
-	assert.Nil(t, projected.Status)
-	require.NotNil(t, projected.Fleet)
-	assert.Equal(t, []string{"host-b"}, projected.Fleet.Hosts)
-	assert.False(t, projected.Fleet.Local)
-	assert.False(t, projected.Fleet.CanMaterialize,
-		"syncing from a reading this stale needs a fresh merge to confirm it first")
-}
-
-func TestFastRefreshDropsDeletedWorktreeHeldNowhereElse(t *testing.T) {
-	onlyLocal := testRow("kwt", "feature", "/w/kwt/feature")
-	onlyLocal.Fleet = &FleetInfo{
-		ProjectIdentity: "github.com/example/kwt",
-		Kind:            "branch",
-		Ref:             "feature",
-		Branch:          "feature",
-		Hosts:           []string{"local"},
-		Local:           true,
-	}
-	other := testRow("kata", "main", "/w/kata/main")
-
-	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{onlyLocal, other}})
-
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{other}})
-
-	assert.Len(t, model.rows, 1,
-		"a worktree no host holds is simply gone, not remote")
-}
-
-func TestFastRefreshKeepsRemoteRowOnCaseSensitiveHost(t *testing.T) {
-	remoteOnly := Row{Fleet: &FleetInfo{
-		ProjectIdentity: "git.example.com/srv/KWT",
-		ProjectName:     "KWT",
-		Kind:            "branch",
-		Ref:             "feature/remote",
-		Branch:          "feature/remote",
-		CanMaterialize:  true,
-	}}
-	local := testRow("kwt", "feature/remote", "/w/kwt/feature-remote")
-	local.Entry.RepositoryInfo.FullPath = "git.example.com/srv/kwt"
-
-	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{remoteOnly}})
-
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{local}})
-
-	assert.Len(t, model.rows, 2,
-		"an unrecognized host may distinguish these repositories by case")
-}
-
-func TestFastRefreshKeepsRemoteRowWithDifferentBranchCase(t *testing.T) {
-	remoteOnly := Row{Fleet: &FleetInfo{
-		ProjectIdentity: "github.com/example/kwt",
-		ProjectName:     "kwt",
-		Kind:            "branch",
-		Ref:             "Feature/Remote",
-		Branch:          "Feature/Remote",
-		CanMaterialize:  true,
-	}}
-	local := testRow("kwt", "feature/remote", "/w/kwt/feature-remote")
-	local.Entry.RepositoryInfo.FullPath = "github.com/example/kwt"
-
-	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{remoteOnly}})
-
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{local}})
-
-	assert.Len(t, model.rows, 2,
-		"branch names are case-sensitive, so these are two different worktrees")
-}
-
 func TestModelKeepsQueuedActionRefreshWhenFastLoadFails(t *testing.T) {
 	backend := &fakeBackend{
 		rows: []Row{testRow("kwt", "feature", "/w/kwt/feature")},
 	}
 	model := NewModel(backend, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: backend.rows})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: backend.rows}))
 
 	model, refreshCmd := updateModel(t, model, press("r"))
 	require.NotNil(t, refreshCmd)
@@ -2858,10 +2555,7 @@ func TestModelPreservesCreateAnchorAcrossQueuedRefresh(t *testing.T) {
 		testRow("kwt", "new-feature", newPath),
 	}
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, inventoryMsg{
-		request: InventoryRequest{Scope: InventoryCurrentDashboard, CollectStatuses: true},
-		result:  InventoryResult{Rows: staleRows, Current: true}, seq: model.inventorySeq,
-	})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: staleRows}))
 	model, _ = updateModel(t, model, press("r"))
 	model, _ = updateModel(t, model, actionDoneMsg{
 		message:    "created new-feature",
@@ -2869,17 +2563,11 @@ func TestModelPreservesCreateAnchorAcrossQueuedRefresh(t *testing.T) {
 		anchorPath: newPath,
 	})
 
-	model, queuedRefreshCmd := updateModel(t, model, inventoryMsg{
-		request: InventoryRequest{Scope: InventoryCurrentDashboard, CollectStatuses: true},
-		result:  InventoryResult{Rows: staleRows, Current: true}, seq: model.inventorySeq,
-	})
+	model, queuedRefreshCmd := updateModel(t, model, currentRows(model, InventoryResult{Rows: staleRows}))
 	require.NotNil(t, queuedRefreshCmd)
 	require.Equal(t, newPath, model.anchorPath)
 
-	model, _ = updateModel(t, model, inventoryMsg{
-		request: InventoryRequest{Scope: InventoryCurrentDashboard, CollectStatuses: true},
-		result:  InventoryResult{Rows: freshRows, Current: true}, seq: model.inventorySeq,
-	})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: freshRows}))
 
 	assert.Equal(t, newPath, rowPath(model.selectedRow()))
 	assert.Empty(t, model.anchorPath)
@@ -2893,7 +2581,7 @@ func TestModelScrollsRowsWithinTerminalHeight(t *testing.T) {
 	}
 	model := NewModel(&fakeBackend{}, "/worktrees")
 	model, _ = updateModel(t, model, tea.WindowSizeMsg{Width: 100, Height: 8})
-	model, _ = updateModel(t, model, rowsMsg{rows: rows})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: rows}))
 	model, _ = updateModel(t, model, press("G"))
 
 	content := stripANSI(viewContent(model))
@@ -2907,17 +2595,17 @@ func TestModelScrollsRowsWithinTerminalHeight(t *testing.T) {
 
 func TestModelPathAnchorsCursorAfterRefresh(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kwt", "feature", "/w/kwt/feature"),
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 	require.Equal(t, "/w/kwt/feature", rowPath(model.selectedRow()))
 
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{
 		testRow("kata", "main", "/w/kata/main"),
 		testRow("kwt", "feature", "/w/kwt/feature"),
 		testRow("kwt", "main", "/w/kwt/main"),
-	}})
+	}}))
 
 	assert.Equal(t, "/w/kwt/feature", rowPath(model.selectedRow()))
 	assert.Equal(t, 1, model.cursor)
@@ -2929,7 +2617,7 @@ func TestInitialAnchorSelectsLaunchWorkspaceRow(t *testing.T) {
 	workspace := Row{Workspace: &WorkspaceInfo{Name: "code", Path: "/Users/me/code"}}
 	model := NewModel(&fakeBackend{}, "/worktrees").WithInitialAnchor("/Users/me/code")
 
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{active, workspace}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{active, workspace}}))
 
 	require.NotNil(t, model.selectedRow().Workspace,
 		"first load must select the launch directory's workspace row despite activity sorting")
@@ -2941,7 +2629,7 @@ func TestInitialAnchorSelectsLaunchWorkspaceRow(t *testing.T) {
 	// cursor by path instead of snapping back, and moving works normally.
 	model, _ = updateModel(t, model, press("esc"))
 	model, _ = updateModel(t, model, press("g"))
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{active, workspace}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{active, workspace}}))
 	require.NotNil(t, model.selectedRow().Entry, "anchor must not re-apply on later refreshes")
 }
 
@@ -2951,7 +2639,7 @@ func TestInitialAnchorAppliesLaunchProjectPerspective(t *testing.T) {
 	other := testRow("kata", "main", "/w/kata/main")
 	model := NewModel(&fakeBackend{}, "/worktrees").WithInitialAnchor("/w/kwt/main")
 
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{launch, sibling, other}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{launch, sibling, other}}))
 
 	rows := model.filteredRows()
 	require.Len(t, rows, 2, "first load must show only the launch repo's worktrees")
@@ -2974,7 +2662,7 @@ func TestLaunchProjectPerspectiveFallsBackToCurrentRow(t *testing.T) {
 	current.Status.IsCurrent = true
 	model := NewModel(&fakeBackend{}, "/worktrees").WithInitialAnchor("/w/kata/feature/sub/dir")
 
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{other, current}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{other, current}}))
 
 	rows := model.filteredRows()
 	require.Len(t, rows, 1, "launching from inside a worktree must filter to its repo")
@@ -2992,7 +2680,7 @@ func TestFastLoadResolvesAnchorInsideWorktreeWithoutStatuses(t *testing.T) {
 	backend := &fakeBackend{rows: []Row{other, launch}}
 	model := NewModel(backend, "/worktrees").WithInitialAnchor("/w/kata/feature/sub/dir")
 
-	model, _ = updateModel(t, model, fastRowsMsg{rows: backend.rows})
+	model, _ = updateModel(t, model, cachedRows(model, backend.rows))
 
 	rows := model.filteredRows()
 	require.Len(t, rows, 1, "the fast load must scope the view to the launch repo")
@@ -3000,7 +2688,7 @@ func TestFastLoadResolvesAnchorInsideWorktreeWithoutStatuses(t *testing.T) {
 	assert.Equal(t, "/w/kata/feature", rowPath(model.selectedRow()))
 
 	// The full load that follows keeps the resolved selection.
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{other, launch}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{other, launch}}))
 	assert.Equal(t, "/w/kata/feature", rowPath(model.selectedRow()))
 }
 
@@ -3013,7 +2701,7 @@ func TestAnchorPrefersDeepestContainingWorktree(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees").
 		WithInitialAnchor("/w/kwt/main/vendor/dep/internal")
 
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{repo, nested}})
+	model, _ = updateModel(t, model, cachedRows(model, []Row{repo, nested}))
 
 	assert.Equal(t, "/w/kwt/main/vendor/dep", rowPath(model.selectedRow()),
 		"a nested worktree must win over the repository that contains it")
@@ -3041,7 +2729,7 @@ func TestAnchorResolvesWorktreeReachedThroughSymlink(t *testing.T) {
 	launch := testRow("kata", "feature", filepath.Join(linkRoot, "kata-feature"))
 
 	model := NewModel(&fakeBackend{}, "/worktrees").WithInitialAnchor(resolvedLaunch)
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{other, launch}})
+	model, _ = updateModel(t, model, cachedRows(model, []Row{other, launch}))
 
 	assert.Equal(t, rowPath(launch), rowPath(model.selectedRow()),
 		"a symlinked ancestor must not hide the worktree containing the launch directory")
@@ -3053,7 +2741,7 @@ func TestAnchorIgnoresSiblingPathPrefix(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/worktrees").
 		WithInitialAnchor("/w/kwt/feat-two/sub")
 
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{sibling, unrelated}})
+	model, _ = updateModel(t, model, cachedRows(model, []Row{sibling, unrelated}))
 
 	assert.Empty(t, model.projectPerspective,
 		"/w/kwt/feat must not be treated as containing /w/kwt/feat-two/sub")
@@ -3067,7 +2755,7 @@ func TestNoLaunchProjectPerspectiveOutsideAnyRepo(t *testing.T) {
 	}
 	model := NewModel(&fakeBackend{}, "/worktrees").WithInitialAnchor("/Users/me")
 
-	model, _ = updateModel(t, model, rowsMsg{rows: rows})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: rows}))
 
 	assert.Empty(t, model.projectPerspective)
 	assert.Len(t, model.filteredRows(), 2,
@@ -3078,7 +2766,7 @@ func TestEscapeClearsSearchFilterBeforeProjectPerspective(t *testing.T) {
 	launch := testRow("kwt", "main", "/w/kwt/main")
 	other := testRow("kata", "main", "/w/kata/main")
 	model := NewModel(&fakeBackend{}, "/worktrees").WithInitialAnchor("/w/kwt/main")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{launch, other}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{launch, other}}))
 
 	model, _ = updateModel(t, model, press("/"))
 	model, _ = updateModel(t, model, press("m"))
@@ -3108,7 +2796,7 @@ func TestRowsLoadMergesFleetAsynchronously(t *testing.T) {
 	backend := &fakeBackend{fleetRows: []Row{remote}, fleetWarnings: []string{"hub warning"}}
 	model := NewModel(backend, "/worktrees")
 
-	model, cmd := updateModel(t, model, rowsMsg{rows: []Row{local}})
+	model, cmd := updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{local}}))
 
 	// Local rows render immediately, before any fleet work.
 	assert.Len(t, model.rows, 1)
@@ -3130,7 +2818,7 @@ func TestRefreshCancelsInFlightFleetMerge(t *testing.T) {
 	backend := &fakeBackend{rows: []Row{local}}
 	model := NewModel(backend, "/worktrees")
 
-	model, fleetCmd := updateModel(t, model, rowsMsg{rows: []Row{local}})
+	model, fleetCmd := updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{local}}))
 	require.NotNil(t, fleetCmd)
 
 	// Refresh before the merge runs: the merge's context must be cancelled so
@@ -3153,7 +2841,7 @@ func TestStaleFleetMergeIsDropped(t *testing.T) {
 	backend := &fakeBackend{rows: []Row{local}, fleetRows: []Row{remote}}
 	model := NewModel(backend, "/worktrees")
 
-	model, cmd := updateModel(t, model, rowsMsg{rows: []Row{local}})
+	model, cmd := updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{local}}))
 	require.NotNil(t, cmd)
 	staleFleetMsg := cmd()
 
@@ -3170,7 +2858,7 @@ func TestFleetMergePreservesCursorSelection(t *testing.T) {
 	backend := &fakeBackend{}
 	model := NewModel(backend, "/worktrees")
 
-	model, cmd := updateModel(t, model, rowsMsg{rows: []Row{first, second}})
+	model, cmd := updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{first, second}}))
 	model, _ = updateModel(t, model, press("G"))
 	selectedPath := rowPath(model.selectedRow())
 
@@ -3188,7 +2876,7 @@ func TestInitialAnchorMissFallsBackToCurrentRow(t *testing.T) {
 	current.Status.IsCurrent = true
 	model := NewModel(&fakeBackend{}, "/worktrees").WithInitialAnchor("/nowhere/unmatched")
 
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{other, current}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{other, current}}))
 
 	require.NotNil(t, model.selectedRow().Entry)
 	assert.Equal(t, "/w/kata/feature", model.selectedRow().Entry.Path,
@@ -3201,7 +2889,7 @@ func TestCoreWorkspaceSelectionShowsAddress(t *testing.T) {
 	row.Endpoint.Address = "t91"
 	row.SessionLive = true
 	model := NewModel(&fakeBackend{}, "/fixture")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 	assert.Contains(t, stripANSI(viewContent(model)), "Core t91")
 }
 

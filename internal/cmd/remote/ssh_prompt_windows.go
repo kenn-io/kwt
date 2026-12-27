@@ -16,7 +16,7 @@ func newTerminalPasswordReader(terminal *os.File) (terminalPasswordReader, error
 	if err := windows.GetConsoleMode(handle, &original); err != nil {
 		return nil, err
 	}
-	if err := windows.SetConsoleMode(handle, passwordConsoleMode(original)); err != nil {
+	if err := windows.SetConsoleMode(handle, original&^windows.ENABLE_ECHO_INPUT); err != nil {
 		return nil, err
 	}
 	reader, err := cancelreader.NewReader(terminal)
@@ -28,10 +28,6 @@ func newTerminalPasswordReader(terminal *os.File) (terminalPasswordReader, error
 		handle:       handle,
 		originalMode: original,
 	}, nil
-}
-
-func passwordConsoleMode(mode uint32) uint32 {
-	return mode &^ windows.ENABLE_ECHO_INPUT
 }
 
 type windowsTerminalPasswordReader struct {

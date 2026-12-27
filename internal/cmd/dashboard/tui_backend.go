@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -57,9 +56,6 @@ type tuiBackend struct {
 	launchDir                 string
 	launchProjectRegistered   bool
 	launchWorkspaceRegistered bool
-	discoverGlobalWorktrees   func(string) ([]*discovery.GlobalWorktreeEntry, error)
-	discoverProjectWorktrees  func(string) ([]*discovery.GlobalWorktreeEntry, error)
-	discoverLaunchWorktrees   func(string) ([]*discovery.GlobalWorktreeEntry, error)
 	collectStatuses           func(context.Context, string, []*discovery.GlobalWorktreeEntry, []string) (map[string]*models.WorktreeStatus, []string, error)
 	resolveSessions           func(context.Context, []workspaceRuntime.Request) ([]workspaceRuntime.Session, error)
 	liveEndpoints             func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error)
@@ -142,15 +138,7 @@ func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBacken
 		workspaceSessions: sessions,
 		protectedNames:    protectedNames,
 		launchDir:         launchDir,
-		// Registered projects flow into base-dir discovery so a registered
-		// canonical identity wins over a fork origin (the same precedence
-		// applyProjectIdentityFallback applies to per-project discovery).
-		discoverGlobalWorktrees: func(baseDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-			return discoverLegacyTUIWorktrees(baseDir, cfg.Projects)
-		},
-		discoverProjectWorktrees: discoverLaunchRepoWorktrees,
-		discoverLaunchWorktrees:  discoverLaunchRepoWorktrees,
-		collectStatuses:          collectTUIStatuses,
+		collectStatuses:   collectTUIStatuses,
 		resolveSessions: bestEffortDashboardSessionResolver(
 			sessions.ResolveAllBestEffort,
 			workspaceRuntime.DiagnosticReporter(notices),
@@ -181,23 +169,11 @@ func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBacken
 	return backend
 }
 
-func (b *tuiBackend) ListFast(ctx context.Context) ([]dashboard.Row, []string, error) {
-	return b.list(ctx, false)
-}
-
-func (b *tuiBackend) List(ctx context.Context) ([]dashboard.Row, []string, error) {
-	return b.list(ctx, true)
-}
-
 func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.InventoryRequest) (dashboard.InventoryResult, error) {
 	b.mu.Lock()
 	queryInventory := b.queryInventory
 	launchDir := b.launchDir
 	b.mu.Unlock()
-	if queryInventory == nil {
-		rows, warnings, err := b.list(ctx, request.CollectStatuses)
-		return dashboard.InventoryResult{Rows: rows, Warnings: warnings, Current: err == nil}, err
-	}
 
 	query := kwt.Request{IncludeProtectedSockets: true}
 	interactive := config.StdinInteractive()
@@ -277,19 +253,17 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 			return dashboard.InventoryResult{}, err
 		}
 	}
-	worktreeSessions, directorySessions, err := resolveDashboardSessionsWith(
-		ctx, resolveSessions, entries, workspaces,
-	)
+	directorySessions, err := resolveDirectorySessions(ctx, resolveSessions, workspaces)
 	if err != nil {
 		return dashboard.InventoryResult{}, err
 	}
 	rows := make([]dashboard.Row, 0, len(entries)+len(workspaces))
-	for index, entry := range entries {
+	for _, entry := range entries {
 		worktreeStatus := statusByPath[entry.Path]
 		if worktreeStatus == nil {
 			worktreeStatus = unknownStatusForEntry(entry)
 		}
-		rows = append(rows, buildTUIRow(entry, worktreeStatus, worktreeSessions[index]))
+		rows = append(rows, buildTUIRow(entry, worktreeStatus, workspaceRuntime.Session{Endpoint: entry.Endpoint, Live: entry.TmuxSessionLive}))
 	}
 	rows = append(rows, workspaceRows(workspaces, directorySessions)...)
 	if request.Scope == dashboard.InventoryCurrentRepository {
@@ -340,164 +314,6 @@ func dashboardProjectIdentity(row dashboard.Row) string {
 		return path.Join(info.Host, info.Owner, info.Repository)
 	}
 	return ""
-}
-
-func (b *tuiBackend) list(ctx context.Context, includeStatuses bool) ([]dashboard.Row, []string, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.queryInventory != nil {
-		return b.listDaemon(ctx, includeStatuses)
-	}
-	// The nil branch is retained only as an injected unit-test seam for the
-	// existing dashboard mutation/status tests. Run always installs the
-	// daemon query before the model can call ListFast or List.
-
-	var (
-		entries           []*discovery.GlobalWorktreeEntry
-		registeredEntries []*discovery.GlobalWorktreeEntry
-		launchEntries     []*discovery.GlobalWorktreeEntry
-		discoveryErr      error
-		registeredErr     error
-		launchErr         error
-		startup           sync.WaitGroup
-	)
-	startup.Add(3)
-	go func() {
-		defer startup.Done()
-		entries, discoveryErr = b.discoverGlobalWorktrees(
-			b.cfg.Worktree.BaseDir,
-		)
-	}()
-	go func() {
-		defer startup.Done()
-		registeredEntries, registeredErr =
-			b.loadRegisteredProjectInventory()
-	}()
-	go func() {
-		defer startup.Done()
-		launchEntries, launchErr = b.discoverLaunchWorktrees(b.launchDir)
-	}()
-	startup.Wait()
-
-	if discoveryErr != nil {
-		return nil, nil, fmt.Errorf("failed to discover worktrees: %w", discoveryErr)
-	}
-	if registeredErr != nil {
-		return nil, nil, fmt.Errorf(
-			"failed to discover registered project worktrees: %w",
-			registeredErr,
-		)
-	}
-	if launchErr != nil {
-		return nil, nil, fmt.Errorf("failed to discover launch repository worktrees: %w", launchErr)
-	}
-	entries = mergeTUIEntries(entries, registeredEntries)
-	b.registerLaunchProject(ctx, launchEntries)
-	b.registerLaunchWorkspace(launchEntries)
-	entries = mergeTUIEntries(entries, launchEntries)
-	worktreeSessions, directorySessions, err := b.resolveDashboardSessions(
-		ctx,
-		entries,
-		b.cfg.Workspaces,
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	var statusByPath map[string]*models.WorktreeStatus
-	var statusWarnings []string
-	if includeStatuses {
-		statusByPath, statusWarnings, discoveryErr = b.collectStatuses(
-			ctx,
-			b.cfg.Worktree.BaseDir,
-			entries,
-			b.protectedNames,
-		)
-		if discoveryErr != nil {
-			return nil, nil, discoveryErr
-		}
-	}
-
-	rows := make([]dashboard.Row, 0, len(entries))
-	for index, entry := range entries {
-		st := statusByPath[entry.Path]
-		if st == nil {
-			st = unknownStatusForEntry(entry)
-		}
-		rows = append(rows, buildTUIRow(entry, st, worktreeSessions[index]))
-	}
-	rows = append(rows, workspaceRows(b.cfg.Workspaces, directorySessions)...)
-	return rows, statusWarnings, nil
-}
-
-func (b *tuiBackend) listDaemon(ctx context.Context, includeStatuses bool) ([]dashboard.Row, []string, error) {
-	result, err := b.queryInventory(
-		ctx,
-		kwt.Request{
-			View: kwt.ViewDashboard, LaunchDirectory: b.launchDir,
-			RequireCurrent:          includeStatuses,
-			IncludeProtectedSockets: true,
-		},
-		config.StdinInteractive(),
-		b.notices,
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-	entries := make([]*discovery.GlobalWorktreeEntry, 0, len(result.Snapshot.Entries))
-	for _, entry := range result.Snapshot.Entries {
-		entries = append(entries, dashboardInventoryEntry(entry, inventoryCoreSocket(result.Snapshot)))
-	}
-	renderWorkspaces := result.Snapshot.Workspaces
-	if includeStatuses && result.Freshness == kwt.Fresh {
-		if err := b.applyInventoryConfigLocked(result.Snapshot.Config); err != nil {
-			return nil, nil, err
-		}
-		launchEntries := make([]*discovery.GlobalWorktreeEntry, 0, len(result.Snapshot.LaunchEntries))
-		for _, entry := range result.Snapshot.LaunchEntries {
-			launchEntries = append(launchEntries, dashboardInventoryEntry(entry, inventoryCoreSocket(result.Snapshot)))
-		}
-		b.registerLaunchProject(ctx, launchEntries)
-		b.registerLaunchWorkspace(launchEntries)
-		renderWorkspaces = append([]models.Workspace(nil), b.cfg.Workspaces...)
-	}
-	var statusByPath map[string]*models.WorktreeStatus
-	var statusWarnings []string
-	if includeStatuses {
-		statusByPath, statusWarnings, err = b.collectStatuses(
-			ctx,
-			b.cfg.Worktree.BaseDir,
-			entries,
-			b.protectedNames,
-		)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	worktreeSessions, directorySessions, err := b.resolveDashboardSessions(
-		ctx,
-		entries,
-		renderWorkspaces,
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-	rows := make([]dashboard.Row, 0, len(entries))
-	for index, entry := range entries {
-		status := statusByPath[entry.Path]
-		if status == nil {
-			status = unknownStatusForEntry(entry)
-		}
-		rows = append(rows, buildTUIRow(entry, status, worktreeSessions[index]))
-	}
-	rows = append(rows, workspaceRows(renderWorkspaces, directorySessions)...)
-	return rows, statusWarnings, nil
-}
-
-func (b *tuiBackend) applyInventoryConfig(effective *models.Config) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.applyInventoryConfigLocked(effective)
 }
 
 func (b *tuiBackend) applyInventoryConfigLocked(effective *models.Config) error {
@@ -574,58 +390,16 @@ func dashboardInventoryEntry(entry kwt.Entry, coreSocket string) *discovery.Glob
 			SocketName:  entry.TmuxSocketName,
 		},
 		TmuxSessionLive: entry.SessionLive,
-		TmuxResolved:    true,
 		Protected:       entry.TmuxAttachMode == models.TmuxAttachProtected,
 	}
 }
 
-func (b *tuiBackend) resolveDashboardSessions(
-	ctx context.Context,
-	entries []*discovery.GlobalWorktreeEntry,
-	workspaces []models.Workspace,
-) ([]workspaceRuntime.Session, []workspaceRuntime.Session, error) {
-	return resolveDashboardSessionsWith(ctx, b.resolveSessions, entries, workspaces)
-}
-
-func resolveDashboardSessionsWith(
+func resolveDirectorySessions(
 	ctx context.Context,
 	resolveSessions func(context.Context, []workspaceRuntime.Request) ([]workspaceRuntime.Session, error),
-	entries []*discovery.GlobalWorktreeEntry,
 	workspaces []models.Workspace,
-) ([]workspaceRuntime.Session, []workspaceRuntime.Session, error) {
-	requests := make([]workspaceRuntime.Request, 0, len(entries)+len(workspaces))
-	entryIndexes := make([]int, 0, len(entries))
-	worktreeSessions := make([]workspaceRuntime.Session, len(entries))
-	for index, entry := range entries {
-		if entry.TmuxResolved {
-			worktreeSessions[index] = workspaceRuntime.Session{
-				Endpoint: entry.Endpoint,
-				Live:     entry.TmuxSessionLive,
-			}
-			continue
-		}
-		if entry.Protected {
-			worktreeSessions[index] = workspaceRuntime.Session{
-				Endpoint: entry.Endpoint,
-			}
-			continue
-		}
-		sessionName := entry.Endpoint.SessionName
-		if entry.RepositoryInfo != nil {
-			sessionName = tmux.WorkspaceSessionName(
-				entry.RepositoryInfo,
-				entry.Branch,
-				entry.Path,
-			)
-		}
-		entryIndexes = append(entryIndexes, index)
-		requests = append(requests, workspaceRuntime.Request{
-			SessionName:         sessionName,
-			WorkspacePath:       entry.Path,
-			WorkspaceGeneration: entry.Generation,
-		})
-	}
-	directoryOffset := len(requests)
+) ([]workspaceRuntime.Session, error) {
+	requests := make([]workspaceRuntime.Request, 0, len(workspaces))
 	for _, workspace := range workspaces {
 		requests = append(requests, workspaceRuntime.Request{
 			SessionName:   tmux.DirWorkspaceSessionName(workspace.Name, workspace.Path),
@@ -634,23 +408,16 @@ func resolveDashboardSessionsWith(
 	}
 	resolved, err := resolveSessions(ctx, requests)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if len(resolved) != len(requests) {
-		return nil, nil, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"KWT tmux endpoint resolver returned %d results for %d workspaces",
 			len(resolved),
 			len(requests),
 		)
 	}
-	for offset, index := range entryIndexes {
-		worktreeSessions[index] = resolved[offset]
-	}
-	directorySessions := append(
-		[]workspaceRuntime.Session(nil),
-		resolved[directoryOffset:]...,
-	)
-	return worktreeSessions, directorySessions, nil
+	return resolved, nil
 }
 
 func bestEffortDashboardSessionResolver(
@@ -818,41 +585,6 @@ func localFleetObservation(currentHost string, localRow dashboard.Row, now time.
 	// Status is deliberately left zero: local dirt renders from the on-disk
 	// worktree status, keeping host-labeled fleet dirt scoped to other hosts.
 	return observation, true
-}
-
-func (b *tuiBackend) loadRegisteredProjectInventory() (
-	[]*discovery.GlobalWorktreeEntry,
-	error,
-) {
-	// Each project discovery spawns git subprocesses; run them concurrently
-	// and merge in config order so results stay deterministic.
-	results := make([][]*discovery.GlobalWorktreeEntry, len(b.cfg.Projects))
-	projectErrors := make([]error, len(b.cfg.Projects))
-	var wg sync.WaitGroup
-	for i, project := range b.cfg.Projects {
-		if project.Path == "" {
-			continue
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			projectEntries, err := b.discoverProjectWorktrees(project.Path)
-			if err != nil {
-				if shared.IsIncompleteInventory(err) {
-					projectErrors[i] = err
-				}
-				return
-			}
-			results[i] = applyProjectIdentityFallback(projectEntries, project)
-		}()
-	}
-	wg.Wait()
-
-	var entries []*discovery.GlobalWorktreeEntry
-	for _, projectEntries := range results {
-		entries = mergeTUIEntries(entries, projectEntries)
-	}
-	return entries, errors.Join(projectErrors...)
 }
 
 // registerLaunchProject persists the launch repository at most once per TUI
@@ -1041,199 +773,6 @@ func (b *tuiBackend) upsertProject(project models.Project) {
 		}
 	}
 	b.cfg.Projects = append(b.cfg.Projects, project)
-}
-
-func discoverLaunchRepoWorktrees(launchDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-	if launchDir == "" {
-		return nil, nil
-	}
-
-	g := git.New(launchDir)
-	repo, err := g.WorktreeRepository(context.Background(), nil)
-	if err != nil {
-		return nil, err
-	}
-	listed, err := repo.List(context.Background(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-	worktrees := models.WorktreeModels(listed)
-	if err != nil {
-		if shared.IsIncompleteInventory(err) {
-			return nil, err
-		}
-		return nil, nil
-	}
-
-	rootPath := launchDir
-	if repoRoot, err := g.GetMainRepositoryPath(); err == nil {
-		rootPath = repoRoot
-	}
-	repoURL := ""
-	repoInfo := repositoryInfoFromRootPath(rootPath)
-	if gotURL, err := g.GetRepositoryURL(); err == nil {
-		repoURL = gotURL
-		// The remote-derived bar keeps a relative dotless filesystem remote
-		// from surfacing as an identity; barred remotes keep the local/...
-		// fallback.
-		if parsedInfo, ok := url.CanonicalRepositoryInfoFromRemote(gotURL); ok {
-			repoInfo = parsedInfo
-		}
-	}
-
-	entries := make([]*discovery.GlobalWorktreeEntry, 0, len(worktrees))
-	for _, wt := range worktrees {
-		entries = append(entries, &discovery.GlobalWorktreeEntry{
-			RepositoryURL:    repoURL,
-			RepositoryInfo:   repoInfo,
-			Branch:           wt.Branch,
-			Path:             wt.Path,
-			CommitHash:       wt.CommitHash,
-			IsMain:           wt.IsMain,
-			CreatedAt:        wt.CreatedAt,
-			Generation:       wt.Generation,
-			Unreadable:       wt.Unreadable,
-			UnreadableReason: wt.UnreadableReason,
-		})
-	}
-	return entries, nil
-}
-
-func applyProjectIdentityFallback(
-	entries []*discovery.GlobalWorktreeEntry,
-	project models.Project,
-) []*discovery.GlobalWorktreeEntry {
-	info := repositoryInfoFromProject(project)
-	if info == nil {
-		return entries
-	}
-	// Manifest publishing prefers the configured project.Repository over the
-	// origin URL only when it is publish-canonical. Mirror that precedence
-	// here so local rows and hub rows agree on identity: a canonical
-	// configured identity overrides a fork origin, while path-like or
-	// local/... identities never reach the hub and must not displace the
-	// origin-derived identity that does.
-	configuredInfo, override := url.CanonicalRepositoryInfo(project.Repository)
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		if override {
-			entry.RepositoryInfo = configuredInfo
-		} else if entry.RepositoryURL == "" {
-			entry.RepositoryInfo = info
-		}
-	}
-	return entries
-}
-
-func repositoryInfoFromProject(project models.Project) *url.RepositoryInfo {
-	repository := strings.TrimSpace(project.Repository)
-	// Path fallbacks are not URLs: parsing a canonical "local/..." identity
-	// or retaining a legacy absolute identity produces a different
-	// WorkspaceSessionName than the canonical local-path resolver. Reconstruct
-	// every path fallback through the same resolver instead.
-	if repository != "" && url.IsPathFallbackIdentity(repository) && project.Path != "" {
-		if info, err := worktree.RepositoryInfoFromLocalPath(project.Path); err == nil {
-			return info
-		}
-	}
-	if repository != "" && !url.IsPathFallbackIdentity(repository) {
-		if info, ok := url.CanonicalRepositoryInfo(repository); ok {
-			return info
-		}
-	}
-
-	name := strings.TrimSpace(project.Name)
-	if name == "" && project.Path != "" {
-		name = filepath.Base(project.Path)
-	}
-	fullPath := repository
-	if fullPath == "" {
-		fullPath = project.Path
-	}
-	if name == "" || fullPath == "" {
-		return nil
-	}
-	return &url.RepositoryInfo{
-		Repository: name,
-		FullPath:   filepath.ToSlash(fullPath),
-	}
-}
-
-// repositoryInfoFromRootPath builds the local fallback identity for a
-// registered project's root path. It delegates to the single canonical
-// resolver so a no-remote project gets the same "local/..." identity that kwt
-// list and kwt list -g discovery report, keeping the JSON surfaces joinable.
-func repositoryInfoFromRootPath(rootPath string) *url.RepositoryInfo {
-	info, err := worktree.RepositoryInfoFromLocalPath(rootPath)
-	if err != nil {
-		return nil
-	}
-	return info
-}
-
-func mergeTUIEntries(
-	globalEntries []*discovery.GlobalWorktreeEntry,
-	launchEntries []*discovery.GlobalWorktreeEntry,
-) []*discovery.GlobalWorktreeEntry {
-	entries := append([]*discovery.GlobalWorktreeEntry(nil), globalEntries...)
-	seen := make(map[string]int, len(entries))
-	for i, entry := range entries {
-		if entry != nil && entry.Path != "" {
-			seen[entryPathKey(entry.Path)] = i
-		}
-	}
-	for _, entry := range launchEntries {
-		if entry == nil || entry.Path == "" {
-			continue
-		}
-		key := entryPathKey(entry.Path)
-		if existing, ok := seen[key]; ok {
-			if shouldReplaceTUIEntry(entries[existing], entry) {
-				entries[existing] = entry
-			}
-			continue
-		}
-		entries = append(entries, entry)
-		seen[key] = len(entries) - 1
-	}
-	return entries
-}
-
-func entryPathKey(entryPath string) string {
-	return safeguard.CleanComparablePath(entryPath)
-}
-
-func shouldReplaceTUIEntry(
-	existing *discovery.GlobalWorktreeEntry,
-	incoming *discovery.GlobalWorktreeEntry,
-) bool {
-	if existing == nil {
-		return incoming != nil
-	}
-	if incoming == nil {
-		return false
-	}
-	if incoming.RepositoryURL != "" && existing.RepositoryURL == "" {
-		return true
-	}
-	return usesPathFallbackIdentity(existing) && hasStableNonPathIdentity(incoming)
-}
-
-func usesPathFallbackIdentity(entry *discovery.GlobalWorktreeEntry) bool {
-	if entry == nil || entry.RepositoryURL != "" || entry.RepositoryInfo == nil {
-		return false
-	}
-	return url.IsPathFallbackIdentity(entry.RepositoryInfo.FullPath)
-}
-
-func hasStableNonPathIdentity(entry *discovery.GlobalWorktreeEntry) bool {
-	if entry == nil || entry.RepositoryInfo == nil {
-		return false
-	}
-	info := entry.RepositoryInfo
-	if info.FullPath != "" && !url.IsPathFallbackIdentity(info.FullPath) {
-		return true
-	}
-	return info.Host != "" && info.Repository != ""
 }
 
 func collectTUIStatuses(
