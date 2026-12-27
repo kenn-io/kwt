@@ -38,15 +38,20 @@ func (f filterDefinition) lost() bool {
 // command store files as they are, so there is nothing to refuse.
 func (f filterDefinition) canRefuse() bool { return !f.hasProcess && f.clean != "" || f.lost() }
 
+// pathspec names the files that use the filter, for a command in the shell.
+func (f filterDefinition) pathspec() string {
+	if attributeValue.MatchString(f.driver) {
+		return shellSingleQuote(":(attr:filter=" + f.driver + ")")
+	}
+	return "FILES"
+}
+
 // checkoutSteps returns the shell command that checks out the files again, now
 // through the filter. Git does not rewrite an unchanged file, so they get another
 // time first. It differs in each run, because git status can record it after a
 // failed one. If the filter fails, Git stops and leaves the other files alone.
 func (f filterDefinition) checkoutSteps() string {
-	files := "FILES"
-	if attributeValue.MatchString(f.driver) {
-		files = shellSingleQuote(":(attr:filter=" + f.driver + ")")
-	}
+	files := f.pathspec()
 	return "git ls-files -z -- " + files + " | xargs -0 touch -c -h -t \"$(date +2000%m%d%H%M.%S)\" -- && " +
 		"git -c " + shellWord("filter."+f.driver+".required=true") + " checkout --ignore-skip-worktree-bits -- " + files
 }
@@ -58,18 +63,22 @@ func (f filterDefinition) advice() string {
 	switch {
 	case f.lost():
 		return "Its commands are set only in the configuration of another worktree. Here, set " + section + ".smudge with git config --worktree. " +
-			beforeCheckout + f.checkoutSteps() + " - After that, set " + section + ".clean the same way."
+			f.beforeCheckout() + f.checkoutSteps() + " - After that, set " + section + ".clean the same way."
 	case f.unconverted():
-		return beforeCheckout + "git config --worktree --unset " + section + ".smudge; " + f.checkoutSteps() +
+		return f.beforeCheckout() + "git config --worktree --unset " + section + ".smudge; " + f.checkoutSteps() +
 			" && git config --worktree --remove-section " + section
 	}
 	return "Run at the top of the worktree: git config --worktree --remove-section " + section
 }
 
-// A plain git reset reads changed files through the filter, which refuses them.
-const beforeCheckout = "First make sure that the filter works here, for example that it has its key. " +
-	"Unstage your changes to files that use the filter with git reset --no-refresh, and move those files away, " +
-	"because the next command restores all of them. Then run at the top of the worktree, in a shell such as bash: "
+// beforeCheckout says what to do before the files are checked out again. A plain
+// git reset reads changed files through the filter, which refuses them.
+func (f filterDefinition) beforeCheckout() string {
+	return "First make sure that the filter works here, for example that it has its key. " +
+		"Unstage your changes to files that use the filter with git reset --no-refresh -- " + f.pathspec() +
+		" at the top of the worktree, and move those files away, " +
+		"because the next command restores all of them. Then run there, in a shell such as bash: "
+}
 
 var (
 	attributeValue = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -201,7 +210,7 @@ func RestoreReviewedCheckout(ctx context.Context, path string, protectedNames []
 		}
 		if filter.unconverted() {
 			advice = append(advice, fmt.Sprintf("the %s filter is on in %s, but %d files skipped it at checkout. Convert them before you stage changes. %s",
-				filter.driver, path, filter.files, beforeCheckout+filter.checkoutSteps()))
+				filter.driver, path, filter.files, filter.beforeCheckout()+filter.checkoutSteps()))
 		}
 	}
 	if !unreviewed {
