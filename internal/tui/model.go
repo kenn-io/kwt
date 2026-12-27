@@ -54,18 +54,6 @@ type confirmState struct {
 	session SessionDeletion
 }
 
-type rowsMsg struct {
-	rows     []Row
-	warnings []string
-	err      error
-}
-
-type fastRowsMsg struct {
-	rows     []Row
-	warnings []string
-	err      error
-}
-
 type inventoryMsg struct {
 	request InventoryRequest
 	result  InventoryResult
@@ -235,7 +223,7 @@ func launchPerspective(rows []Row, anchorPath string) string {
 // anchorRowIndex resolves the row the anchor path belongs to: an exact path
 // match (repo root or workspace), else the row whose directory contains the
 // anchor. Containment is resolved from row paths rather than the collected
-// status's IsCurrent flag so the fast load, which has no statuses, resolves
+// status's IsCurrent flag so cached rows, which have no statuses, resolve
 // the anchor as well as the full load does.
 func anchorRowIndex(rows []Row, anchorPath string) (int, bool) {
 	if index, ok := identityRowIndex(rows, anchorPath); ok {
@@ -260,12 +248,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		return m, nil
-	case fastRowsMsg:
-		return m.applyFastRows(msg)
 	case inventoryMsg:
 		return m.applyInventoryAndResumeRemovals(msg)
-	case rowsMsg:
-		return m.applyRows(msg, true)
 	case fleetRowsMsg:
 		return m.applyFleetRows(msg)
 	case actionDoneMsg:
@@ -336,41 +320,6 @@ func (m Model) filteredRows() []Row {
 		),
 		m.filter,
 	)
-}
-
-func (m Model) applyFastRows(msg fastRowsMsg) (Model, tea.Cmd) {
-	pendingRefresh := m.pendingRefresh
-	initialAnchor := m.anchorPath
-	hadRows := len(m.rows) > 0
-	m.pendingRefresh = false
-	next, _ := m.applyRows(rowsMsg{
-		rows:     carryEnrichment(msg.rows, m.rows),
-		warnings: msg.warnings,
-		err:      msg.err,
-	}, false)
-	if !hadRows && initialAnchor != "" {
-		_, exact := identityRowIndex(next.rows, initialAnchor)
-		_, contained := containingRowIndex(next.rows, initialAnchor)
-		if !exact && !contained {
-			next.anchorPath = initialAnchor
-		}
-	}
-	next.inventoryCurrent = false
-	next = next.cancelFleetMerge()
-	next.fleetPending = false
-	if msg.err != nil {
-		// applyRows could not act on the queued refresh because it was cleared
-		// above, and no full load follows a failed fast load, so run it here or
-		// the completed action's result never reaches the dashboard.
-		next.pendingRefresh = pendingRefresh
-		return next.startPendingRefresh()
-	}
-	if pendingRefresh {
-		next.pendingRefresh = false
-		return next.startFetch()
-	}
-	next.fetching = true
-	return next, next.fetchRowsCmd()
 }
 
 func (m Model) applyInventory(msg inventoryMsg) (Model, tea.Cmd) {
@@ -656,67 +605,6 @@ func (m Model) startFleetMerge() (Model, tea.Cmd) {
 	return m, m.fleetRowsCmd(ctx, m.loadSeq, m.rows)
 }
 
-// carryEnrichment keeps what a fast load cannot know. ListFast is authoritative
-// about which worktrees exist locally, but it collects no statuses and no hub
-// state, so rows it lists keep the status and fleet overlay the last full load
-// gave them, and remote-only rows survive until a fleet merge revises them.
-// Without this a refresh would strip a populated dashboard back to bare rows,
-// and a full load that then failed would leave it that way.
-func carryEnrichment(fast, previous []Row) []Row {
-	// An empty fast load is not a shortcut: a machine with nothing checked out
-	// locally still knows the remote-only rows it learned from the hub.
-	if len(previous) == 0 {
-		return fast
-	}
-	enriched := make(map[string]Row, len(previous))
-	for _, row := range previous {
-		if path := rowPath(row); path != "" {
-			enriched[path] = row
-		}
-	}
-
-	rows := make([]Row, 0, len(fast))
-	discovered := make(map[string]bool, len(fast))
-	onDisk := make(map[string]bool, len(fast))
-	for _, row := range fast {
-		if key := FleetKeyForRow(row); key != "" {
-			discovered[key] = true
-		}
-		if path := rowPath(row); path != "" {
-			onDisk[path] = true
-		}
-		if before, ok := enriched[rowPath(row)]; ok && sameCheckout(before, row) {
-			if before.Status != nil {
-				row.Status = before.Status
-			}
-			row.Fleet = before.Fleet
-		}
-		rows = append(rows, row)
-	}
-
-	for _, row := range previous {
-		// A row the fast load just found needs nothing carried: its local shape
-		// supersedes whatever the hub said about it.
-		if discovered[FleetKeyForRow(row)] {
-			continue
-		}
-		if isRemoteOnly(row) {
-			rows = append(rows, row)
-			continue
-		}
-		// Matching on path, not on the fleet key: the key is derived from Fleet
-		// for a row that has one and from the entry otherwise, so the two shapes
-		// of one worktree do not always agree. Its path does.
-		if onDisk[rowPath(row)] {
-			continue
-		}
-		if projected, ok := remoteProjection(row); ok {
-			rows = append(rows, projected)
-		}
-	}
-	return rows
-}
-
 func mergeRepositoryRows(previous, current []Row, project string) []Row {
 	oldByCheckout := make(map[string]Row)
 	merged := make([]Row, 0, len(previous)+len(current))
@@ -775,35 +663,6 @@ func preserveDashboardFields(previous, current Row) Row {
 	return current
 }
 
-// remoteProjection reduces a row that was local to what the hub still says about
-// it, for use when the fast load no longer finds it on disk. Deleting the local
-// worktree of something that also lives on other hosts should not hide those
-// hosts, which is what dropping the row outright would do until a fleet merge
-// re-derived it — and none follows a full load that fails.
-//
-// The projection keeps no local state and offers no sync: the hub reading it
-// came from is now a load older than the row it replaced, so it is worth
-// displaying but not worth acting on until the next merge confirms it.
-func remoteProjection(row Row) (Row, bool) {
-	if row.Fleet == nil {
-		return Row{}, false
-	}
-	hosts := make([]string, 0, len(row.Fleet.Hosts))
-	for _, host := range row.Fleet.Hosts {
-		if host != "" && host != "local" {
-			hosts = append(hosts, host)
-		}
-	}
-	if len(hosts) == 0 {
-		return Row{}, false
-	}
-	fleetInfo := *row.Fleet
-	fleetInfo.Hosts = hosts
-	fleetInfo.Local = false
-	fleetInfo.CanMaterialize = false
-	return Row{Fleet: &fleetInfo}, true
-}
-
 // sameCheckout reports whether two rows describe the same local checkout.
 // Branch, generation, and HEAD can all change while the path stays fixed.
 func sameCheckout(before, now Row) bool {
@@ -820,81 +679,6 @@ func entryCommit(row Row) string {
 		return ""
 	}
 	return row.Entry.CommitHash
-}
-
-func (m Model) applyRows(msg rowsMsg, refreshLayouts bool) (Model, tea.Cmd) {
-	m.fetching = false
-	m.inventoryMessage = ""
-	if msg.err != nil {
-		m.err = msg.err
-		m.stickyError = false
-		return m.startPendingRefresh()
-	}
-	if refreshLayouts {
-		m.layouts = m.backend.LayoutNames()
-		if m.selectedLayout != "" && !slices.Contains(m.layouts, m.selectedLayout) {
-			m.selectedLayout = ""
-		}
-	}
-	m.warnings = msg.warnings
-
-	oldRows := m.filteredRows()
-	oldCursor := m.cursor
-	hadRows := len(m.rows) > 0
-	rows := append([]Row(nil), msg.rows...)
-	rows = mergeCreatingRows(rows, m.rows, m.creating)
-	sortRows(rows)
-	m.rows = rows
-	m.inventoryCurrent = true
-	m = m.markProjectsFresh(rows, m.now(), true)
-	if !hadRows && m.anchorPath != "" {
-		m.projectPerspective = launchPerspective(rows, m.anchorPath)
-	}
-	newRows := m.filteredRows()
-
-	if m.anchorPath != "" {
-		// An anchor set by a completed action holds the path the backend
-		// computed, which Git may report back at its resolved spelling.
-		if index, ok := identityRowIndex(newRows, m.anchorPath); ok {
-			m.cursor = index
-			m.anchorPath = ""
-		} else if m.pendingRefresh {
-			m.cursor = anchorCursorByPath(oldRows, oldCursor, newRows)
-		} else if !hadRows {
-			// An initial anchor pointing inside a worktree selects that
-			// worktree; one that matches nothing keeps the first-load behavior
-			// of selecting the current worktree.
-			anchor := m.anchorPath
-			m.anchorPath = ""
-			if index, ok := anchorRowIndex(newRows, anchor); ok {
-				m.cursor = index
-			} else {
-				m.cursor = anchorCursorByPath(oldRows, oldCursor, newRows)
-			}
-		} else {
-			m.cursor = 0
-			m.anchorPath = ""
-		}
-	} else if !hadRows {
-		if index, ok := currentRowIndex(newRows); ok {
-			m.cursor = index
-		} else {
-			m.cursor = anchorCursorByPath(oldRows, oldCursor, newRows)
-		}
-	} else {
-		m.cursor = anchorCursorByPath(oldRows, oldCursor, newRows)
-	}
-	m.cursor = clampCursor(m.cursor, len(newRows))
-	if !m.stickyError {
-		m.err = nil
-	}
-	if m.pendingRefresh {
-		return m.startPendingRefresh()
-	}
-	m.fleetPending = true
-	ctx, cancel := context.WithCancel(context.Background())
-	m.fleetCancel = cancel
-	return m, m.fleetRowsCmd(ctx, m.loadSeq, m.rows)
 }
 
 func (m Model) applyFleetRows(msg fleetRowsMsg) (Model, tea.Cmd) {
@@ -1947,14 +1731,6 @@ func (m Model) startKill() (Model, tea.Cmd) {
 		text: fmt.Sprintf("kill workspace for %s? [y/N]", m.rowLabel(row)),
 	}
 	return m, nil
-}
-
-func (m Model) fetchRowsCmd() tea.Cmd {
-	backend := m.backend
-	return func() tea.Msg {
-		rows, warnings, err := backend.List(context.Background())
-		return rowsMsg{rows: rows, warnings: warnings, err: err}
-	}
 }
 
 func (m Model) fetchInventoryCmd(request InventoryRequest, seq int) tea.Cmd {

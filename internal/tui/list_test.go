@@ -397,7 +397,7 @@ func TestRenderRowsAlignsBodyToHeaderColumns(t *testing.T) {
 	row.Status.GitStatus.Ahead = 2
 	row.Status.GitStatus.Behind = 1
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	lines := strings.Split(stripANSI(viewContent(model)), "\n")
 	header := findLineContaining(lines, "REPO")
@@ -411,7 +411,7 @@ func TestRenderRowsAlignsBodyToHeaderColumns(t *testing.T) {
 func TestRenderRowsShowsLocalOnlyWhenPushPullIsZero(t *testing.T) {
 	row := testRow("kwt", "main", "/w/kwt/main")
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	lines := strings.Split(stripANSI(viewContent(model)), "\n")
 	body := findLineContaining(lines, "main")
@@ -493,5 +493,23 @@ func TestDashboardShowsInvisibleCharactersInNames(t *testing.T) {
 	for _, entry := range []discovery.GlobalWorktreeEntry{{Branch: "HEAD"}, {Unreadable: true}} {
 		entry.Path = "/w/hidden\x1b[8m"
 		assert.Contains(t, rowDisplayBranch(Row{Entry: &entry}), `hidden\x1b[8m`)
+	}
+}
+
+// The dashboard shows a local worktree and a hub row with the same key as one.
+func TestFleetKeyMatchesOnlyTheSameWorktree(t *testing.T) {
+	const commit = "0f1e2d3c4b5a69788796a5b4c3d2e1f0a1b2c3d4"
+	for _, tc := range []struct {
+		local, branch, hub, kind, ref string
+		same                          bool
+	}{
+		{"github.com/example/kwt", "topic", "github.com/Example/KWT", "branch", "topic", true},
+		{"git.example.com/srv/kwt", "topic", "git.example.com/srv/KWT", "branch", "topic", false},
+		{"github.com/example/kwt", "topic", "github.com/example/kwt", "branch", "Topic", false},
+		{"github.com/example/kwt", "HEAD", "github.com/example/kwt", "detached", commit, true},
+	} {
+		row := testRow("kwt", tc.branch, "/w/kwt")
+		row.Entry.RepositoryInfo.FullPath, row.Entry.CommitHash = tc.local, commit
+		assert.Equal(t, tc.same, FleetKeyForRow(row) == FleetKey(tc.hub, tc.kind, tc.ref), "%+v", tc)
 	}
 }

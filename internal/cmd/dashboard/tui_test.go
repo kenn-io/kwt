@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -119,31 +120,18 @@ func TestReadTUIFleetStateReadsHubWithoutPublishingGlobalStatus(t *testing.T) {
 	assert.Equal(t, []string{"client", "state"}, sequence)
 }
 
-func TestTUIBackendListAndMergeFleetAreConcurrencySafe(t *testing.T) {
+func TestTUIBackendLoadAndMergeFleetAreConcurrencySafe(t *testing.T) {
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: "/global"},
 		Fleet:    models.FleetConfig{Enabled: true, HostID: "host-a"},
 	}
-	launchEntry := &discovery.GlobalWorktreeEntry{
-		RepositoryInfo: &url.RepositoryInfo{Host: "github.com", Owner: "example", Repository: "kwt"},
-		Branch:         "main",
-		Path:           "/repos/kwt",
-		IsMain:         true,
-	}
 	backend := newTUIBackendWithLaunchDir(cfg, "/repos/kwt")
 	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return []*discovery.GlobalWorktreeEntry{launchEntry}, nil
-	}
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return nil, nil, nil
+	backend.queryInventory = func(context.Context, kwt.Request, bool, io.Writer) (kwt.Result, error) {
+		return kwt.Result{Freshness: kwt.Fresh, Snapshot: kwt.Snapshot{
+			Config:        &models.Config{Fleet: models.FleetConfig{Enabled: true, HostID: "host-a"}},
+			LaunchEntries: []kwt.Entry{{Path: "/repos/kwt", Branch: "main", IsMain: true, Repository: kwt.Repository{FullPath: "github.com/example/kwt", Name: "kwt"}}},
+		}}, nil
 	}
 	backend.resolveSessions = resolveStoppedWorkspaceSessions
 	// Read cfg.Projects the way the manifest builder does during publish.
@@ -154,7 +142,7 @@ func TestTUIBackendListAndMergeFleetAreConcurrencySafe(t *testing.T) {
 		return fleet.FleetState{}, nil
 	}
 
-	// List mutates cfg.Projects (launch registration) while MergeFleet reads
+	// LoadInventory mutates cfg.Projects (launch registration) while MergeFleet reads
 	// it; run them concurrently so the race detector can catch unsynchronized
 	// access.
 	var wg sync.WaitGroup
@@ -162,282 +150,12 @@ func TestTUIBackendListAndMergeFleetAreConcurrencySafe(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rows, _, err := backend.List(t.Context())
-			require.NoError(t, err)
-			backend.MergeFleet(t.Context(), rows)
+			result, err := backend.LoadInventory(t.Context(), dashboard.InventoryRequest{Scope: dashboard.InventoryCurrentDashboard})
+			assert.NoError(t, err)
+			backend.MergeFleet(t.Context(), result.Rows)
 		}()
 	}
 	wg.Wait()
-}
-
-func TestTUIBackendListIncludesLaunchRepositoryWorktrees(t *testing.T) {
-	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: "/global"}}
-	globalEntry := &discovery.GlobalWorktreeEntry{
-		RepositoryInfo: &url.RepositoryInfo{Host: "github.com", Owner: "example", Repository: "kwt"},
-		Branch:         "main",
-		Path:           "/global/github.com/example/kwt/main",
-	}
-	launchEntry := &discovery.GlobalWorktreeEntry{
-		RepositoryInfo: &url.RepositoryInfo{Host: "github.com", Owner: "example", Repository: "other"},
-		Branch:         "main",
-		Path:           "/repos/other",
-		IsMain:         true,
-	}
-	backend := newTUIBackendWithLaunchDir(cfg, "/repos/other")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(baseDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		assert.Equal(t, "/global", baseDir)
-		return []*discovery.GlobalWorktreeEntry{globalEntry}, nil
-	}
-	backend.discoverLaunchWorktrees = func(launchDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		assert.Equal(t, "/repos/other", launchDir)
-		return []*discovery.GlobalWorktreeEntry{launchEntry}, nil
-	}
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		assert.Equal(t, "/global", baseDir)
-		assert.Len(t, entries, 2)
-		return map[string]*models.WorktreeStatus{
-			globalEntry.Path: {Path: globalEntry.Path, Branch: globalEntry.Branch},
-			launchEntry.Path: {Path: launchEntry.Path, Branch: launchEntry.Branch, IsCurrent: true},
-		}, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
-
-	rows, _, err := backend.List(t.Context())
-
-	require.NoError(t, err)
-	require.Len(t, rows, 2)
-	assert.ElementsMatch(t, []string{globalEntry.Path, launchEntry.Path}, []string{
-		rowPathForHandoff(rows[0]),
-		rowPathForHandoff(rows[1]),
-	})
-	assert.True(t, rows[1].Status.IsCurrent)
-}
-
-func TestTUIBackendListFastSkipsStatusCollection(t *testing.T) {
-	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: "/global"}}
-	entry := &discovery.GlobalWorktreeEntry{
-		RepositoryInfo: &url.RepositoryInfo{
-			Host: "github.com", Owner: "example", Repository: "kwt",
-		},
-		Branch: "main",
-		Path:   "/global/github.com/example/kwt/main",
-	}
-	backend := newTUIBackendWithLaunchDir(cfg, "")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return []*discovery.GlobalWorktreeEntry{entry}, nil
-	}
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.collectStatuses = func(
-		context.Context,
-		string,
-		[]*discovery.GlobalWorktreeEntry,
-		[]string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		t.Fatal("fast listing must not collect Git status")
-		return nil, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
-
-	rows, _, err := backend.ListFast(t.Context())
-
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	assert.Equal(t, models.WorktreeStatusUnknown, rows[0].Status.Status)
-}
-
-func TestTUIBackendListCollectsStatusForImportedWorktree(t *testing.T) {
-	entry := &discovery.GlobalWorktreeEntry{
-		RepositoryInfo: &url.RepositoryInfo{
-			Host: "github.com", Owner: "example", Repository: "kwt",
-		},
-		Branch: "feature/remote",
-		Path:   "/global/github.com/example/kwt/feature-remote",
-	}
-	backend := newTUIBackendWithLaunchDir(&models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: "/global"},
-	}, "")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return []*discovery.GlobalWorktreeEntry{entry}, nil
-	}
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.collectStatuses = func(
-		_ context.Context,
-		_ string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		require.Equal(t, []*discovery.GlobalWorktreeEntry{entry}, entries)
-		return map[string]*models.WorktreeStatus{
-			entry.Path: {
-				Path:   entry.Path,
-				Branch: entry.Branch,
-				Status: models.WorktreeStatusClean,
-			},
-		}, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
-
-	rows, _, err := backend.List(t.Context())
-
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	assert.Equal(t, models.WorktreeStatusClean, rows[0].Status.Status)
-}
-
-func TestTUIBackendListFastRunsIndependentDiscoveryConcurrently(t *testing.T) {
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: "/global"},
-		Projects: []models.Project{{Path: "/registered"}},
-	}
-	backend := newTUIBackendWithLaunchDir(cfg, "/launch")
-	stubTUIProjectRegistration(backend)
-	started := make(chan string, 3)
-	release := make(chan struct{})
-	block := func(name string) {
-		started <- name
-		<-release
-	}
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		block("global")
-		return nil, nil
-	}
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		block("registered")
-		return nil, nil
-	}
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		block("launch")
-		return nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
-	done := make(chan error, 1)
-	go func() {
-		_, _, err := backend.ListFast(t.Context())
-		done <- err
-	}()
-
-	for range 3 {
-		select {
-		case <-started:
-		case <-time.After(2 * time.Second):
-			close(release)
-			t.Fatal("independent startup discovery ran serially")
-		}
-	}
-	close(release)
-	require.NoError(t, <-done)
-}
-
-func TestTUIBackendListIncludesRegisteredProjectWorktrees(t *testing.T) {
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: "/global"},
-		Projects: []models.Project{{
-			Repository: "github.com/example/tools",
-			Name:       "other",
-			Path:       "/repos/other",
-		}},
-	}
-	globalEntry := &discovery.GlobalWorktreeEntry{
-		RepositoryInfo: &url.RepositoryInfo{Host: "github.com", Owner: "example", Repository: "kwt"},
-		Branch:         "main",
-		Path:           "/global/github.com/example/kwt/main",
-	}
-	projectEntry := &discovery.GlobalWorktreeEntry{
-		RepositoryInfo: &url.RepositoryInfo{Host: "github.com", Owner: "example", Repository: "other"},
-		Branch:         "feature",
-		Path:           "/repos/other-feature",
-	}
-	backend := newTUIBackendWithLaunchDir(cfg, "")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(baseDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		assert.Equal(t, "/global", baseDir)
-		return []*discovery.GlobalWorktreeEntry{globalEntry}, nil
-	}
-	backend.discoverProjectWorktrees = func(projectPath string) ([]*discovery.GlobalWorktreeEntry, error) {
-		assert.Equal(t, "/repos/other", projectPath)
-		return []*discovery.GlobalWorktreeEntry{projectEntry}, nil
-	}
-	backend.discoverLaunchWorktrees = func(launchDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		require.Empty(t, launchDir)
-		return nil, nil
-	}
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		assert.ElementsMatch(t, []string{globalEntry.Path, projectEntry.Path}, []string{
-			entries[0].Path,
-			entries[1].Path,
-		})
-		return map[string]*models.WorktreeStatus{
-			globalEntry.Path:  {Path: globalEntry.Path, Branch: globalEntry.Branch},
-			projectEntry.Path: {Path: projectEntry.Path, Branch: projectEntry.Branch},
-		}, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
-
-	rows, _, err := backend.List(t.Context())
-
-	require.NoError(t, err)
-	require.Len(t, rows, 2)
-	assert.ElementsMatch(t, []string{globalEntry.Path, projectEntry.Path}, []string{
-		rowPathForHandoff(rows[0]),
-		rowPathForHandoff(rows[1]),
-	})
-}
-
-func TestTUIBackendListPropagatesIncompleteRegisteredProjectInventory(
-	t *testing.T,
-) {
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: "/global"},
-		Projects: []models.Project{{
-			Repository: "github.com/example/tools",
-			Path:       "/repos/tools",
-		}},
-	}
-	backend := newTUIBackendWithLaunchDir(cfg, "")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(
-		string,
-	) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	incomplete := &shared.IncompleteInventoryError{
-		Path: "/repos/tools",
-		Err:  errors.New("generation is unreadable"),
-	}
-	backend.discoverProjectWorktrees = func(
-		string,
-	) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, incomplete
-	}
-	backend.discoverLaunchWorktrees = func(
-		string,
-	) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
-
-	rows, _, err := backend.ListFast(t.Context())
-
-	require.Error(t, err)
-	assert.ErrorIs(t, err, incomplete)
-	assert.Nil(t, rows)
 }
 
 func TestDashboardFleetInfoSummarizesPrimaryObservations(t *testing.T) {
@@ -549,27 +267,6 @@ func TestTUIBackendMergeFleetIncludesRemoteOnlyFleetRows(t *testing.T) {
 		IsMain: true,
 	}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(baseDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return []*discovery.GlobalWorktreeEntry{localEntry}, nil
-	}
-	backend.discoverProjectWorktrees = func(projectPath string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.discoverLaunchWorktrees = func(launchDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return map[string]*models.WorktreeStatus{
-			localEntry.Path: {Path: localEntry.Path, Branch: localEntry.Branch},
-		}, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 	backend.readFleetState = func(context.Context, *models.Config) (fleet.FleetState, error) {
 		return fleet.FleetState{Rows: []fleet.FleetRow{
 			{
@@ -603,9 +300,7 @@ func TestTUIBackendMergeFleetIncludesRemoteOnlyFleetRows(t *testing.T) {
 		}}, nil
 	}
 
-	rows, _, err := backend.List(t.Context())
-	require.NoError(t, err)
-	rows, _ = backend.MergeFleet(t.Context(), rows)
+	rows, _ := backend.MergeFleet(t.Context(), []dashboard.Row{{Entry: localEntry}})
 
 	require.Len(t, rows, 2)
 	remote := rows[0]
@@ -634,19 +329,6 @@ func TestTUIBackendMergeFleetDoesNotOfferSyncWithoutRegisteredProject(t *testing
 		Fleet:    models.FleetConfig{Enabled: true, HostID: "host-a"},
 	}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return nil, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 	backend.readFleetState = func(context.Context, *models.Config) (fleet.FleetState, error) {
 		return fleet.FleetState{Rows: []fleet.FleetRow{{
 			ProjectIdentity: "github.com/example/kwt",
@@ -663,9 +345,7 @@ func TestTUIBackendMergeFleetDoesNotOfferSyncWithoutRegisteredProject(t *testing
 		}}}, nil
 	}
 
-	rows, _, err := backend.List(t.Context())
-	require.NoError(t, err)
-	rows, _ = backend.MergeFleet(t.Context(), rows)
+	rows, _ := backend.MergeFleet(t.Context(), nil)
 
 	require.Len(t, rows, 1)
 	require.NotNil(t, rows[0].Fleet)
@@ -696,23 +376,6 @@ func TestTUIBackendMergeFleetLocalPresenceComesFromLocalDiscovery(t *testing.T) 
 		IsMain: true,
 	}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return []*discovery.GlobalWorktreeEntry{localEntry}, nil
-	}
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return map[string]*models.WorktreeStatus{
-			localEntry.Path: {Path: localEntry.Path, Branch: localEntry.Branch},
-		}, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 	backend.readFleetState = func(context.Context, *models.Config) (fleet.FleetState, error) {
 		return fleet.FleetState{Rows: []fleet.FleetRow{
 			{
@@ -756,9 +419,7 @@ func TestTUIBackendMergeFleetLocalPresenceComesFromLocalDiscovery(t *testing.T) 
 		}}, nil
 	}
 
-	rows, _, err := backend.List(t.Context())
-	require.NoError(t, err)
-	rows, _ = backend.MergeFleet(t.Context(), rows)
+	rows, _ := backend.MergeFleet(t.Context(), []dashboard.Row{{Entry: localEntry}})
 
 	require.Len(t, rows, 2)
 	var local, remote dashboard.Row
@@ -802,23 +463,6 @@ func TestTUIBackendMergeFleetRendersFleetStatusFromLocalObservations(t *testing.
 		IsMain:     true,
 	}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return []*discovery.GlobalWorktreeEntry{localEntry}, nil
-	}
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return map[string]*models.WorktreeStatus{
-			localEntry.Path: {Path: localEntry.Path, Branch: localEntry.Branch},
-		}, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 	backend.readFleetState = func(context.Context, *models.Config) (fleet.FleetState, error) {
 		return fleet.FleetState{Rows: []fleet.FleetRow{
 			{
@@ -859,9 +503,7 @@ func TestTUIBackendMergeFleetRendersFleetStatusFromLocalObservations(t *testing.
 		}}, nil
 	}
 
-	rows, _, err := backend.List(t.Context())
-	require.NoError(t, err)
-	rows, _ = backend.MergeFleet(t.Context(), rows)
+	rows, _ := backend.MergeFleet(t.Context(), []dashboard.Row{{Entry: localEntry}})
 
 	require.Len(t, rows, 2)
 	var local, remote dashboard.Row
@@ -903,23 +545,6 @@ func TestTUIBackendMergeFleetMatchesLocalDetachedWorktreeToFleetRow(t *testing.T
 		Path:       "/repos/kwt-detached",
 	}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return []*discovery.GlobalWorktreeEntry{detachedEntry}, nil
-	}
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return map[string]*models.WorktreeStatus{
-			detachedEntry.Path: {Path: detachedEntry.Path},
-		}, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 	backend.readFleetState = func(context.Context, *models.Config) (fleet.FleetState, error) {
 		return fleet.FleetState{Rows: []fleet.FleetRow{{
 			ProjectIdentity: "github.com/example/kwt",
@@ -932,9 +557,7 @@ func TestTUIBackendMergeFleetMatchesLocalDetachedWorktreeToFleetRow(t *testing.T
 		}}}, nil
 	}
 
-	rows, _, err := backend.List(t.Context())
-	require.NoError(t, err)
-	rows, _ = backend.MergeFleet(t.Context(), rows)
+	rows, _ := backend.MergeFleet(t.Context(), []dashboard.Row{{Entry: detachedEntry}})
 
 	require.Len(t, rows, 1, "detached fleet row must merge with the local row, not duplicate it")
 	require.NotNil(t, rows[0].Entry)
@@ -943,107 +566,7 @@ func TestTUIBackendMergeFleetMatchesLocalDetachedWorktreeToFleetRow(t *testing.T
 	assert.Equal(t, []string{"host-b", "local"}, rows[0].Fleet.Hosts)
 }
 
-func TestTUIBackendListIncludesRegisteredProjectWithoutOrigin(t *testing.T) {
-	repoPath := cmdtest.NewRepo(t)
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "global")},
-		Projects: []models.Project{{
-			Repository: "local.example/team/service",
-			Name:       "service",
-			Path:       repoPath,
-		}},
-	}
-	backend := newTUIBackendWithLaunchDir(cfg, "")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(baseDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.discoverLaunchWorktrees = func(launchDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		require.Len(t, entries, 1)
-		return map[string]*models.WorktreeStatus{
-			entries[0].Path: {Path: entries[0].Path, Branch: entries[0].Branch},
-		}, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
-
-	rows, _, err := backend.List(t.Context())
-
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	assert.True(t, safeguard.SameComparablePath(repoPath, rowPathForHandoff(rows[0])))
-	require.NotNil(t, rows[0].Entry.RepositoryInfo)
-	assert.Equal(t, "local.example/team/service", rows[0].Entry.RepositoryInfo.FullPath)
-	assert.Equal(t, "service", rows[0].Entry.RepositoryInfo.Repository)
-}
-
-func TestTUIBackendListPrefersRegisteredIdentityForGlobalLocalOnlyDuplicate(t *testing.T) {
-	repoPath := filepath.Join(t.TempDir(), "service")
-	require.NoError(t, os.MkdirAll(repoPath, 0755))
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "global")},
-		Projects: []models.Project{{
-			Repository: "local.example/team/service",
-			Name:       "service",
-			Path:       repoPath,
-		}},
-	}
-	globalEntry := &discovery.GlobalWorktreeEntry{
-		RepositoryInfo: repositoryInfoFromRootPath(repoPath),
-		Branch:         "main",
-		Path:           repoPath,
-		IsMain:         true,
-	}
-	projectEntry := &discovery.GlobalWorktreeEntry{
-		RepositoryInfo: repositoryInfoFromRootPath(repoPath),
-		Branch:         "main",
-		Path:           repoPath,
-		IsMain:         true,
-	}
-	backend := newTUIBackendWithLaunchDir(cfg, "")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(baseDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return []*discovery.GlobalWorktreeEntry{globalEntry}, nil
-	}
-	backend.discoverProjectWorktrees = func(projectPath string) ([]*discovery.GlobalWorktreeEntry, error) {
-		assert.Equal(t, repoPath, projectPath)
-		return []*discovery.GlobalWorktreeEntry{projectEntry}, nil
-	}
-	backend.discoverLaunchWorktrees = func(launchDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		require.Len(t, entries, 1)
-		require.NotNil(t, entries[0].RepositoryInfo)
-		assert.Equal(t, "local.example/team/service", entries[0].RepositoryInfo.FullPath)
-		return map[string]*models.WorktreeStatus{
-			entries[0].Path: {Path: entries[0].Path, Branch: entries[0].Branch},
-		}, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
-
-	rows, _, err := backend.List(t.Context())
-
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.NotNil(t, rows[0].Entry.RepositoryInfo)
-	assert.Equal(t, "local.example/team/service", rows[0].Entry.RepositoryInfo.FullPath)
-	assert.Equal(t, "service", rows[0].Entry.RepositoryInfo.Repository)
-}
-
-func TestTUIBackendListRegistersLaunchRepositoryBestEffort(t *testing.T) {
+func TestTUIBackendRegistersLaunchRepositoryBestEffort(t *testing.T) {
 	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: "/global"}}
 	launchEntry := &discovery.GlobalWorktreeEntry{
 		RepositoryInfo: &url.RepositoryInfo{
@@ -1058,42 +581,19 @@ func TestTUIBackendListRegistersLaunchRepositoryBestEffort(t *testing.T) {
 	}
 	var registered []models.Project
 	backend := newTUIBackendWithLaunchDir(cfg, "/repos/other")
-	backend.discoverGlobalWorktrees = func(baseDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.discoverProjectWorktrees = func(projectPath string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.discoverLaunchWorktrees = func(launchDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return []*discovery.GlobalWorktreeEntry{launchEntry}, nil
-	}
 	backend.registerProject = func(_ context.Context, project models.Project) error {
 		registered = append(registered, project)
 		return errors.New("read-only config")
 	}
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return map[string]*models.WorktreeStatus{
-			launchEntry.Path: {Path: launchEntry.Path, Branch: launchEntry.Branch},
-		}, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 
-	rows, _, err := backend.List(t.Context())
-
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
+	backend.registerLaunchProject(t.Context(), []*discovery.GlobalWorktreeEntry{launchEntry})
 	require.Len(t, registered, 1)
 	assert.Equal(t, "github.com/example/tools", registered[0].Repository)
 	assert.Equal(t, "other", registered[0].Name)
 	assert.Equal(t, "/repos/other", registered[0].Path)
 }
 
-func TestTUIBackendRegistersLaunchRepositoryOnceAcrossStagedLoad(t *testing.T) {
+func TestTUIBackendRegistersLaunchRepositoryOnce(t *testing.T) {
 	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: "/global"}}
 	launchEntry := &discovery.GlobalWorktreeEntry{
 		RepositoryInfo: &url.RepositoryInfo{
@@ -1104,84 +604,16 @@ func TestTUIBackendRegistersLaunchRepositoryOnceAcrossStagedLoad(t *testing.T) {
 		IsMain: true,
 	}
 	backend := newTUIBackendWithLaunchDir(cfg, launchEntry.Path)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return []*discovery.GlobalWorktreeEntry{launchEntry}, nil
-	}
 	registrations := 0
 	backend.registerProject = func(context.Context, models.Project) error {
 		registrations++
 		return nil
 	}
-	backend.collectStatuses = func(
-		context.Context,
-		string,
-		[]*discovery.GlobalWorktreeEntry,
-		[]string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return nil, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 
-	_, _, err := backend.ListFast(t.Context())
-	require.NoError(t, err)
-	_, _, err = backend.List(t.Context())
-	require.NoError(t, err)
+	backend.registerLaunchProject(t.Context(), []*discovery.GlobalWorktreeEntry{launchEntry})
+	backend.registerLaunchProject(t.Context(), []*discovery.GlobalWorktreeEntry{launchEntry})
 
 	assert.Equal(t, 1, registrations)
-}
-
-func TestTUIBackendListAddsLaunchRepositoryToInMemoryProjects(t *testing.T) {
-	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: "/global"}}
-	launchEntry := &discovery.GlobalWorktreeEntry{
-		RepositoryInfo: &url.RepositoryInfo{
-			Host:       "github.com",
-			Owner:      "example",
-			Repository: "other",
-			FullPath:   "github.com/example/tools",
-		},
-		Branch: "main",
-		Path:   "/repos/other",
-		IsMain: true,
-	}
-	backend := newTUIBackendWithLaunchDir(cfg, "/repos/other")
-	backend.discoverGlobalWorktrees = func(baseDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.discoverProjectWorktrees = func(projectPath string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.discoverLaunchWorktrees = func(launchDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return []*discovery.GlobalWorktreeEntry{launchEntry}, nil
-	}
-	backend.registerProject = func(_ context.Context, project models.Project) error {
-		return nil
-	}
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return map[string]*models.WorktreeStatus{
-			launchEntry.Path: {Path: launchEntry.Path, Branch: launchEntry.Branch},
-		}, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
-
-	rows, _, err := backend.List(t.Context())
-
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.Len(t, cfg.Projects, 1)
-	assert.Equal(t, "github.com/example/tools", cfg.Projects[0].Repository)
-	assert.Equal(t, "other", cfg.Projects[0].Name)
-	assert.Equal(t, "/repos/other", cfg.Projects[0].Path)
 }
 
 func TestTUIBackendLaunchRegistrationReusesExistingProjectByPath(t *testing.T) {
@@ -1194,42 +626,22 @@ func TestTUIBackendLaunchRegistrationReusesExistingProjectByPath(t *testing.T) {
 			Path:       repoPath,
 		}},
 	}
+	localInfo, err := worktree.RepositoryInfoFromLocalPath(repoPath)
+	require.NoError(t, err)
 	launchEntry := &discovery.GlobalWorktreeEntry{
-		RepositoryInfo: repositoryInfoFromRootPath(repoPath),
+		RepositoryInfo: localInfo,
 		Branch:         "main",
 		Path:           repoPath,
 		IsMain:         true,
 	}
 	var registered []models.Project
 	backend := newTUIBackendWithLaunchDir(cfg, repoPath)
-	backend.discoverGlobalWorktrees = func(baseDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.discoverProjectWorktrees = func(projectPath string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return nil, nil
-	}
-	backend.discoverLaunchWorktrees = func(launchDir string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return []*discovery.GlobalWorktreeEntry{launchEntry}, nil
-	}
 	backend.registerProject = func(_ context.Context, project models.Project) error {
 		registered = append(registered, project)
 		return nil
 	}
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return map[string]*models.WorktreeStatus{
-			launchEntry.Path: {Path: launchEntry.Path, Branch: launchEntry.Branch},
-		}, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 
-	_, _, err := backend.List(t.Context())
-
-	require.NoError(t, err)
+	backend.registerLaunchProject(t.Context(), []*discovery.GlobalWorktreeEntry{launchEntry})
 	require.Len(t, registered, 1)
 	assert.Equal(t, "local.example/team/service", registered[0].Repository)
 	assert.Equal(t, "service", registered[0].Name)
@@ -1240,7 +652,9 @@ func TestTUIBackendLaunchRegistrationReusesExistingProjectByPath(t *testing.T) {
 
 func TestTUIBackendLaunchRegistrationUpgradesPathFallbackToRemoteIdentity(t *testing.T) {
 	repoPath := cmdtest.NewRepo(t)
-	pathFallback := repositoryInfoFromRootPath(repoPath).FullPath
+	localInfo, err := worktree.RepositoryInfoFromLocalPath(repoPath)
+	require.NoError(t, err)
+	pathFallback := localInfo.FullPath
 	cfg := &models.Config{
 		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "global")},
 		Projects: []models.Project{{
@@ -1316,119 +730,6 @@ func TestTUIBackendLaunchRegistrationKeepsConfiguredIdentityOverForkOrigin(t *te
 	assert.Equal(t, "github.com/kenn-io/service-api", cfg.Projects[0].Repository)
 }
 
-func TestApplyProjectIdentityFallbackPrefersConfiguredIdentityOverForkOrigin(t *testing.T) {
-	forkInfo, err := url.ParseRepositoryURL("https://github.com/fork/kwt.git")
-	require.NoError(t, err)
-	entries := []*discovery.GlobalWorktreeEntry{{
-		RepositoryURL:  "https://github.com/fork/kwt.git",
-		RepositoryInfo: forkInfo,
-		Branch:         "main",
-		Path:           "/repos/kwt",
-	}}
-
-	entries = applyProjectIdentityFallback(entries, models.Project{
-		Repository: "github.com/kenn-io/kwt",
-		Name:       "kwt",
-		Path:       "/repos/kwt",
-	})
-
-	require.NotNil(t, entries[0].RepositoryInfo)
-	assert.Equal(t, "github.com/kenn-io/kwt", entries[0].RepositoryInfo.FullPath,
-		"manifest publishing keys rows by project.Repository, so discovery must too")
-}
-
-func TestApplyProjectIdentityFallbackKeepsOriginForLocalPathLikeIdentity(t *testing.T) {
-	forkInfo, err := url.ParseRepositoryURL("https://github.com/fork/kwt.git")
-	require.NoError(t, err)
-	entries := []*discovery.GlobalWorktreeEntry{{
-		RepositoryURL:  "https://github.com/fork/kwt.git",
-		RepositoryInfo: forkInfo,
-		Branch:         "main",
-		Path:           "/repos/kwt",
-	}}
-
-	entries = applyProjectIdentityFallback(entries, models.Project{
-		Repository: "local/Users/test/kwt",
-		Name:       "kwt",
-		Path:       "/repos/kwt",
-	})
-
-	require.NotNil(t, entries[0].RepositoryInfo)
-	assert.Equal(t, "github.com/fork/kwt", entries[0].RepositoryInfo.FullPath,
-		"identities that never reach the hub must not displace the origin identity that does")
-}
-
-// TestRepositoryInfoFromProjectMatchesCanonicalResolverForLocalIdentity pins
-// the fix for a canonical "local/..." project identity being re-parsed as a
-// URL (host="local", owner=first path segment) instead of reconstructed
-// through the canonical local-path resolver: the two produced different
-// WorkspaceSessionName values for the same worktree, so the TUI missed
-// CLI-created sessions and created duplicates.
-func TestRepositoryInfoFromProjectMatchesCanonicalResolverForLocalIdentity(t *testing.T) {
-	repoPath := cmdtest.NewRepo(t)
-	canonical, err := worktree.RepositoryInfoFromLocalPath(repoPath)
-	require.NoError(t, err)
-
-	project := models.Project{
-		Repository: canonical.FullPath,
-		Name:       canonical.Repository,
-		Path:       repoPath,
-	}
-
-	info := repositoryInfoFromProject(project)
-
-	require.NotNil(t, info)
-	assert.Equal(t,
-		tmux.WorkspaceSessionName(canonical, "main", repoPath),
-		tmux.WorkspaceSessionName(info, "main", repoPath),
-		"a local/... project identity must resolve to the same session name the canonical resolver produces")
-}
-
-func TestRepositoryInfoFromProjectMatchesCanonicalResolverForLegacyAbsoluteIdentity(t *testing.T) {
-	repoPath := cmdtest.NewRepo(t)
-	canonical, err := worktree.RepositoryInfoFromLocalPath(repoPath)
-	require.NoError(t, err)
-
-	info := repositoryInfoFromProject(models.Project{
-		Repository: repoPath,
-		Name:       canonical.Repository,
-		Path:       repoPath,
-	})
-
-	require.NotNil(t, info)
-	assert.Equal(t, canonical.FullPath, info.FullPath)
-	assert.Equal(t,
-		tmux.WorkspaceSessionName(canonical, "main", repoPath),
-		tmux.WorkspaceSessionName(info, "main", repoPath),
-		"an absolute legacy identity must use the canonical local resolver")
-}
-
-func TestRepositoryInfoFromProjectPreservesCanonicalNetworkAuthority(t *testing.T) {
-	tests := []string{
-		"host.example:2222/org/repo",
-		"[2001:db8::1]:2222/org/repo",
-	}
-	for _, identity := range tests {
-		t.Run(identity, func(t *testing.T) {
-			canonical, ok := url.CanonicalRepositoryInfo(identity)
-			require.True(t, ok)
-
-			info := repositoryInfoFromProject(models.Project{
-				Repository: identity,
-				Name:       "repo",
-				Path:       "/repos/repo",
-			})
-
-			require.NotNil(t, info)
-			assert.Equal(t, canonical.FullPath, info.FullPath)
-			assert.Equal(t,
-				tmux.WorkspaceSessionName(canonical, "main", "/repos/repo"),
-				tmux.WorkspaceSessionName(info, "main", "/repos/repo"),
-				"configured authority identities must produce the canonical session name")
-		})
-	}
-}
-
 // TestTUIBackendLaunchRegistrationRejectsRelativeRemoteIdentity pins the
 // provenance gate at the registration site: a relative dotless remote
 // ("cache/team/repo.git" is a machine-local filesystem path git happily
@@ -1458,75 +759,13 @@ func TestTUIBackendLaunchRegistrationRejectsRelativeRemoteIdentity(t *testing.T)
 
 	backend.registerLaunchProject(t.Context(), []*discovery.GlobalWorktreeEntry{launchEntry})
 
-	localIdentity := repositoryInfoFromRootPath(repoPath)
-	require.NotNil(t, localIdentity)
+	localIdentity, err := worktree.RepositoryInfoFromLocalPath(repoPath)
+	require.NoError(t, err)
 	require.Len(t, registered, 1)
 	assert.Equal(t, localIdentity.FullPath, registered[0].Repository,
 		"a relative dotless remote must persist as the local fallback, not a shareable identity")
 	require.Len(t, cfg.Projects, 1)
 	assert.Equal(t, localIdentity.FullPath, cfg.Projects[0].Repository)
-}
-
-// TestTUIBackendAutoRegisteredRelativeRemoteNeverReachesManifest characterizes
-// the laundering end-to-end: auto-register a repo whose real origin is a
-// relative dotless remote (via the same discovery the TUI runs), then build a
-// fleet manifest from the resulting registry and require that the bogus
-// "cache/..." identity is never published.
-func TestTUIBackendAutoRegisteredRelativeRemoteNeverReachesManifest(t *testing.T) {
-	repoPath := cmdtest.NewRepo(t)
-	cmdtest.Git(t, repoPath, "remote", "add", "origin", "cache/team/repo.git")
-
-	launchEntries, err := discoverLaunchRepoWorktrees(repoPath)
-	require.NoError(t, err)
-	require.NotEmpty(t, launchEntries)
-
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "global")},
-	}
-	backend := newTUIBackendWithLaunchDir(cfg, repoPath)
-	backend.registerProject = func(context.Context, models.Project) error { return nil }
-
-	backend.registerLaunchProject(t.Context(), launchEntries)
-	require.Len(t, cfg.Projects, 1)
-
-	builder := fleet.NewManifestBuilder(fleet.ManifestBuilderOptions{
-		Hostname: func() (string, error) { return "host-a", nil },
-		ListProjectWorktrees: func(context.Context, models.Project) ([]models.Worktree, error) {
-			return nil, nil
-		},
-		DiscoverGlobalWorktrees: func(
-			string, []models.Project,
-		) ([]*discovery.GlobalWorktreeEntry, error) {
-			return nil, nil
-		},
-	})
-	manifest, err := builder.Build(t.Context(), cfg)
-	require.NoError(t, err)
-	for _, project := range manifest.Projects {
-		assert.NotEqual(t, "cache/team/repo", project.Identity,
-			"a git-derived relative remote must never launder into a published fleet identity")
-	}
-}
-
-func TestApplyProjectIdentityFallbackKeepsOriginForPathBackedProjects(t *testing.T) {
-	forkInfo, err := url.ParseRepositoryURL("https://github.com/fork/kwt.git")
-	require.NoError(t, err)
-	entries := []*discovery.GlobalWorktreeEntry{{
-		RepositoryURL:  "https://github.com/fork/kwt.git",
-		RepositoryInfo: forkInfo,
-		Branch:         "main",
-		Path:           "/repos/kwt",
-	}}
-
-	entries = applyProjectIdentityFallback(entries, models.Project{
-		Repository: "/repos/kwt",
-		Name:       "kwt",
-		Path:       "/repos/kwt",
-	})
-
-	require.NotNil(t, entries[0].RepositoryInfo)
-	assert.Equal(t, "github.com/fork/kwt", entries[0].RepositoryInfo.FullPath,
-		"a path-backed configured identity must not displace a real remote identity")
 }
 
 func TestHasStableProjectIdentityRejectsAbsolutePathFallbacks(t *testing.T) {
@@ -1674,7 +913,10 @@ func TestTUIBackendRemoveWorktreeDoesNotGateMutationOnCleanupInspection(t *testi
 }
 
 func TestTUIBackendDashboardKeepsRowsWhenOneSessionIsUnsafe(t *testing.T) {
-	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
+	backend := newTUIBackendWithLaunchDir(&models.Config{
+		Workspaces: []models.Workspace{{Name: "stale", Path: "/work/stale"}, {Name: "live", Path: "/work/live"}},
+	}, "")
+	backend.queryInventory = func(context.Context, kwt.Request, bool, io.Writer) (kwt.Result, error) { return kwt.Result{}, nil }
 	backend.resolveSessions = bestEffortDashboardSessionResolver(func(
 		context.Context,
 		[]workspaceRuntime.Request,
@@ -1692,19 +934,14 @@ func TestTUIBackendDashboardKeepsRowsWhenOneSessionIsUnsafe(t *testing.T) {
 			},
 		}, nil
 	}, nil)
-	entries := []*discovery.GlobalWorktreeEntry{
-		{Path: "/work/stale", Endpoint: workspaceRuntime.Endpoint{SessionName: "stale"}},
-		{Path: "/work/live", Endpoint: workspaceRuntime.Endpoint{SessionName: "live"}},
-	}
 
-	sessions, _, err := backend.resolveDashboardSessions(t.Context(), entries, nil)
+	rows := loadRows(t, backend, cachedDashboard)
 
-	require.NoError(t, err)
-	require.Len(t, sessions, 2)
-	assert.Equal(t, cmdtest.CanonicalEndpoint("stale"), sessions[0].Endpoint)
-	assert.False(t, sessions[0].Live)
-	assert.Equal(t, cmdtest.CanonicalEndpoint("live"), sessions[1].Endpoint)
-	assert.True(t, sessions[1].Live)
+	require.Len(t, rows, 2)
+	assert.Equal(t, cmdtest.CanonicalEndpoint("stale"), rows[0].Endpoint)
+	assert.False(t, rows[0].SessionLive)
+	assert.Equal(t, cmdtest.CanonicalEndpoint("live"), rows[1].Endpoint)
+	assert.True(t, rows[1].SessionLive)
 }
 
 func TestTUIBackendRemoveWorktreeKillsEveryMatchingEndpointAfterRemoval(t *testing.T) {
@@ -3184,97 +2421,6 @@ func TestProjectMatchesRowRejectsDuplicateBasenameIdentityMismatch(t *testing.T)
 	}, row))
 }
 
-func TestDiscoverLaunchRepoWorktreesListsLocalOnlyRepository(t *testing.T) {
-	repoPath := cmdtest.NewRepo(t)
-
-	entries, err := discoverLaunchRepoWorktrees(repoPath)
-
-	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	assert.True(t, safeguard.SameComparablePath(repoPath, entries[0].Path))
-	assert.Equal(t, "main", entries[0].Branch)
-	assert.True(t, entries[0].IsMain)
-	assert.Empty(t, entries[0].RepositoryURL)
-	require.NotNil(t, entries[0].RepositoryInfo)
-	// A no-remote repository resolves through the single canonical resolver to
-	// the "local/..." identity, matching kwt list and kwt list -g discovery.
-	wantInfo, err := worktree.RepositoryInfoFromLocalPath(repoPath)
-	require.NoError(t, err)
-	assert.Equal(t, wantInfo.FullPath, entries[0].RepositoryInfo.FullPath)
-	assert.Equal(t, filepath.Base(repoPath), entries[0].RepositoryInfo.Repository)
-}
-
-func TestTUIBackendRemovesLaunchWorktreeOutsideGlobalBase(t *testing.T) {
-	t.Setenv("KWT_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-
-	repoPath := cmdtest.NewRepo(t)
-	worktreePath := filepath.Join(t.TempDir(), "outside-global-base")
-	cmdtest.Git(
-		t,
-		repoPath,
-		"worktree",
-		"add",
-		"-b",
-		"feature/outside",
-		worktreePath,
-	)
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{
-			BaseDir: filepath.Join(t.TempDir(), "global"),
-		},
-	}
-	backend := newTUIBackendWithLaunchDir(cfg, repoPath)
-	useInProcessTUIRemoval(t, backend)
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
-	backend.registerProject = func(context.Context, models.Project) error { return nil }
-	backend.registerWorkspace = func(
-		workspace models.Workspace,
-	) (models.Workspace, error) {
-		return workspace, nil
-	}
-
-	rows, _, err := backend.ListFast(t.Context())
-	require.NoError(t, err)
-	var row dashboard.Row
-	for _, candidate := range rows {
-		if candidate.Entry != nil &&
-			safeguard.SameComparablePath(candidate.Entry.Path, worktreePath) {
-			row = candidate
-			break
-		}
-	}
-	require.NotNil(t, row.Entry)
-	require.NotEmpty(t, row.Entry.Generation)
-
-	err = backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
-
-	require.NoError(t, err)
-	assert.NoDirExists(t, worktreePath)
-}
-
-// TestDiscoverLaunchRepoWorktreesRejectsRelativeDotlessRemote pins the
-// remote-provenance gate on launch discovery: a relative dotless filesystem
-// remote must not surface as a shareable identity. The entry retains the raw
-// URL only as provenance for registry revalidation while carrying the same
-// local/... identity the shared resolver reports.
-func TestDiscoverLaunchRepoWorktreesRejectsRelativeDotlessRemote(t *testing.T) {
-	repoPath := cmdtest.NewRepo(t)
-	cmdtest.Git(t, repoPath, "remote", "add", "origin", "cache/team/repo.git")
-
-	entries, err := discoverLaunchRepoWorktrees(repoPath)
-
-	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	assert.Equal(t, "cache/team/repo.git", entries[0].RepositoryURL,
-		"the raw barred remote is retained only for configured-identity revalidation")
-	wantInfo, err := worktree.RepositoryInfoFromLocalPath(repoPath)
-	require.NoError(t, err)
-	require.NotNil(t, entries[0].RepositoryInfo)
-	assert.Equal(t, wantInfo.FullPath, entries[0].RepositoryInfo.FullPath)
-}
-
 func addLocalTUIOrigin(t *testing.T, repoPath string) {
 	t.Helper()
 
@@ -3297,19 +2443,6 @@ func TestTUIBackendMergeFleetReturnsHubWarnings(t *testing.T) {
 		Fleet:    models.FleetConfig{Enabled: true, HostID: "host-a"},
 	}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return nil, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 	backend.readFleetState = func(context.Context, *models.Config) (fleet.FleetState, error) {
 		return fleet.FleetState{Warnings: []fleet.Warning{{
 			Code:    "host_id_collision",
@@ -3318,33 +2451,20 @@ func TestTUIBackendMergeFleetReturnsHubWarnings(t *testing.T) {
 		}}}, nil
 	}
 
-	rows, _, err := backend.List(t.Context())
-	require.NoError(t, err)
-	_, warnings := backend.MergeFleet(t.Context(), rows)
+	_, warnings := backend.MergeFleet(t.Context(), nil)
 
 	require.Len(t, warnings, 1)
 	assert.Equal(t, `multiple machines are publishing as host ID "same" (host same)`, warnings[0])
 }
 
-func TestTUIBackendListIncludesWorkspaceRows(t *testing.T) {
+func TestTUIBackendIncludesWorkspaceRows(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &models.Config{
 		Worktree:   models.WorktreeConfig{BaseDir: "/global"},
 		Workspaces: []models.Workspace{{Name: "notes", Path: dir}},
 	}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return nil, nil, nil
-	}
+	backend.queryInventory = func(context.Context, kwt.Request, bool, io.Writer) (kwt.Result, error) { return kwt.Result{}, nil }
 	liveSession := tmux.DirWorkspaceSessionName("old-name", dir)
 	backend.resolveSessions = func(
 		_ context.Context,
@@ -3357,9 +2477,8 @@ func TestTUIBackendListIncludesWorkspaceRows(t *testing.T) {
 		}}, nil
 	}
 
-	rows, _, err := backend.List(t.Context())
+	rows := loadRows(t, backend, cachedDashboard)
 
-	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.NotNil(t, rows[0].Workspace)
 	assert.Equal(t, "notes", rows[0].Workspace.Name)
@@ -3376,28 +2495,13 @@ func TestTUIBackendAutoRegistersNonGitLaunchDir(t *testing.T) {
 	launchDir := t.TempDir()
 	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: "/global"}}
 	backend := newTUIBackendWithLaunchDir(cfg, launchDir)
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return nil, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 	var registered []models.Workspace
 	backend.registerWorkspace = func(workspace models.Workspace) (models.Workspace, error) {
 		registered = append(registered, workspace)
 		return workspace, nil
 	}
 
-	_, _, err := backend.List(t.Context())
-
-	require.NoError(t, err)
+	backend.registerLaunchWorkspace(nil)
 	require.Len(t, registered, 1)
 	assert.Equal(t, launchDir, registered[0].Path)
 }
@@ -3409,28 +2513,13 @@ func TestTUIBackendSkipsAutoRegisterWhenAlreadyRegisteredWithCustomName(t *testi
 		Workspaces: []models.Workspace{{Name: "mynotes", Path: launchDir}},
 	}
 	backend := newTUIBackendWithLaunchDir(cfg, launchDir)
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return nil, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 	called := false
 	backend.registerWorkspace = func(workspace models.Workspace) (models.Workspace, error) {
 		called = true
 		return workspace, nil
 	}
 
-	_, _, err := backend.List(t.Context())
-
-	require.NoError(t, err)
+	backend.registerLaunchWorkspace(nil)
 	assert.False(t, called, "an already-registered launch dir must not be re-registered")
 	require.Len(t, cfg.Workspaces, 1)
 	assert.Equal(t, "mynotes", cfg.Workspaces[0].Name,
@@ -3441,19 +2530,6 @@ func TestTUIBackendAutoRegistersLaunchWorkspaceOnlyOnce(t *testing.T) {
 	launchDir := t.TempDir()
 	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: "/global"}}
 	backend := newTUIBackendWithLaunchDir(cfg, launchDir)
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return nil, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 	registrations := 0
 	backend.registerWorkspace = func(workspace models.Workspace) (models.Workspace, error) {
 		registrations++
@@ -3461,8 +2537,7 @@ func TestTUIBackendAutoRegistersLaunchWorkspaceOnlyOnce(t *testing.T) {
 	}
 	backend.unregisterWorkspace = func(name string) error { return nil }
 
-	_, _, err := backend.List(t.Context())
-	require.NoError(t, err)
+	backend.registerLaunchWorkspace(nil)
 	require.Equal(t, 1, registrations)
 
 	require.NoError(t, backend.UnregisterWorkspace(dashboard.Row{
@@ -3470,9 +2545,7 @@ func TestTUIBackendAutoRegistersLaunchWorkspaceOnlyOnce(t *testing.T) {
 	}))
 	assert.Empty(t, cfg.Workspaces, "unregister must drop the in-memory entry")
 
-	_, _, err = backend.List(t.Context())
-
-	require.NoError(t, err)
+	backend.registerLaunchWorkspace(nil)
 	assert.Equal(t, 1, registrations,
 		"a second refresh must not re-register the launch workspace after it was unregistered")
 	assert.Empty(t, cfg.Workspaces,
@@ -3483,35 +2556,18 @@ func TestTUIBackendNeverRegistersWorkspaceForGitLaunchDir(t *testing.T) {
 	launchDir := "/repos/other"
 	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: "/global"}}
 	backend := newTUIBackendWithLaunchDir(cfg, launchDir)
-	stubTUIProjectRegistration(backend)
 	launchEntry := &discovery.GlobalWorktreeEntry{
 		RepositoryInfo: &url.RepositoryInfo{Host: "github.com", Owner: "example", Repository: "other"},
 		Branch:         "main",
 		Path:           launchDir,
 		IsMain:         true,
 	}
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) {
-		return []*discovery.GlobalWorktreeEntry{launchEntry}, nil
-	}
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return nil, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 	backend.registerWorkspace = func(workspace models.Workspace) (models.Workspace, error) {
 		t.Fatalf("a git launch directory must never be registered as a workspace, got %v", workspace)
 		return workspace, nil
 	}
 
-	_, _, err := backend.List(t.Context())
-
-	require.NoError(t, err)
+	backend.registerLaunchWorkspace([]*discovery.GlobalWorktreeEntry{launchEntry})
 	assert.Empty(t, cfg.Workspaces)
 }
 
@@ -3521,27 +2577,12 @@ func TestTUIBackendNeverAutoRegistersHomeDir(t *testing.T) {
 	t.Setenv("USERPROFILE", home) // os.UserHomeDir reads USERPROFILE on Windows
 	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: "/global"}}
 	backend := newTUIBackendWithLaunchDir(cfg, home)
-	stubTUIProjectRegistration(backend)
-	backend.discoverGlobalWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverProjectWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverLaunchWorktrees = func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.collectStatuses = func(
-		ctx context.Context,
-		baseDir string,
-		entries []*discovery.GlobalWorktreeEntry,
-		_ []string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		return nil, nil, nil
-	}
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
 	backend.registerWorkspace = func(workspace models.Workspace) (models.Workspace, error) {
 		t.Fatalf("home directory must never be auto-registered, got %v", workspace)
 		return workspace, nil
 	}
 
-	_, _, err := backend.List(t.Context())
-
-	require.NoError(t, err)
+	backend.registerLaunchWorkspace(nil)
 }
 
 func TestRowPaneRoot(t *testing.T) {
@@ -3992,7 +3033,7 @@ func TestTUIBackendRemovalDoesNotBlockInventoryConfiguration(t *testing.T) {
 	<-entered
 
 	applied := make(chan error, 1)
-	go func() { applied <- backend.applyInventoryConfig(&models.Config{}) }()
+	go func() { applied <- applyInventoryConfig(backend, &models.Config{}) }()
 	select {
 	case err := <-applied:
 		require.NoError(t, err)
@@ -4032,7 +3073,7 @@ func TestTUIBackendRemovalPreparationDoesNotBlockInventoryConfiguration(t *testi
 	<-entered
 
 	applied := make(chan error, 1)
-	go func() { applied <- backend.applyInventoryConfig(&models.Config{}) }()
+	go func() { applied <- applyInventoryConfig(backend, &models.Config{}) }()
 	select {
 	case err := <-applied:
 		require.NoError(t, err)
@@ -4164,61 +3205,6 @@ func TestTUIBackendMergeKeepsEveryHostForOneWorktree(t *testing.T) {
 	require.NotNil(t, rows[0].Fleet)
 	assert.ElementsMatch(t, []string{"host-a", "host-b", "local"}, rows[0].Fleet.Hosts,
 		"every host holding this worktree must stay visible on its row")
-}
-
-func TestTUIBackendSerializesUnregisterWithFullLoad(t *testing.T) {
-	cfg := &models.Config{
-		Worktree:   models.WorktreeConfig{BaseDir: t.TempDir()},
-		Workspaces: []models.Workspace{{Name: "notes", Path: "/Users/me/notes"}},
-	}
-	backend := newTUIBackendWithLaunchDir(cfg, "")
-	noEntries := func(string) ([]*discovery.GlobalWorktreeEntry, error) { return nil, nil }
-	backend.discoverGlobalWorktrees = noEntries
-	backend.discoverProjectWorktrees = noEntries
-	backend.discoverLaunchWorktrees = noEntries
-	backend.resolveSessions = resolveStoppedWorkspaceSessions
-	backend.unregisterWorkspace = func(string) error { return nil }
-
-	collecting := make(chan struct{})
-	release := make(chan struct{})
-	backend.collectStatuses = func(
-		context.Context, string, []*discovery.GlobalWorktreeEntry,
-		[]string,
-	) (map[string]*models.WorktreeStatus, []string, error) {
-		close(collecting)
-		<-release
-		return nil, nil, nil
-	}
-
-	var listRows []dashboard.Row
-	var listErr error
-	listDone := make(chan struct{})
-	go func() {
-		defer close(listDone)
-		listRows, _, listErr = backend.List(t.Context())
-	}()
-	<-collecting
-
-	unregistered := make(chan error, 1)
-	go func() {
-		unregistered <- backend.UnregisterWorkspace(dashboard.Row{
-			Workspace: &dashboard.WorkspaceInfo{Name: "notes", Path: "/Users/me/notes"},
-		})
-	}()
-
-	select {
-	case <-unregistered:
-		t.Fatal("unregister rewrote cfg.Workspaces while the full load was reading it")
-	case <-time.After(100 * time.Millisecond):
-	}
-
-	close(release)
-	<-listDone
-	require.NoError(t, listErr)
-	require.NoError(t, <-unregistered)
-	require.Len(t, listRows, 1, "the load that started first still sees the workspace")
-	assert.Equal(t, "notes", listRows[0].Workspace.Name)
-	assert.Empty(t, cfg.Workspaces)
 }
 
 func TestTUIBackendUnregisterWorkspace(t *testing.T) {
