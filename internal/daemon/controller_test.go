@@ -170,6 +170,32 @@ func TestControllerStartsAbsentDaemonAndWaitsForReady(t *testing.T) {
 	assert.Equal(t, 1, launches)
 }
 
+// A stopping daemon removes its record before it lets go of the owner lock.
+func TestControllerWaitsForTheOwnerLockOfAStoppingDaemon(t *testing.T) {
+	options := testControllerOptions(t)
+	release, err := RuntimeStore(options.Home).AcquireOwnerLock(t.Context())
+	require.NoError(t, err)
+	inspections, launched := 0, false
+	options.Inspect = func(context.Context) (Observation, error) {
+		if launched {
+			return Observation{State: RuntimeReady}, nil
+		}
+		if inspections++; inspections == 2 {
+			release()
+		}
+		return Observation{State: RuntimeAbsent}, nil
+	}
+	options.Launch = func(context.Context) error {
+		launched = true
+		assert.Equal(t, 2, inspections, "launched while the lock was held")
+		return nil
+	}
+
+	_, err = NewController(options).Start(t.Context())
+
+	require.NoError(t, err)
+}
+
 func TestControllerDefaultStartupBudgetToleratesLoadedLaunch(t *testing.T) {
 	options := testControllerOptions(t)
 	options.StartTimeout = 0

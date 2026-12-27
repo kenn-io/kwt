@@ -213,6 +213,15 @@ func (c *Controller) startLocked(ctx context.Context) (Observation, error) {
 func (c *Controller) launchAndWait(ctx context.Context) (Observation, error) {
 	startupCtx, cancel := context.WithTimeout(ctx, c.options.StartTimeout)
 	defer cancel()
+	free, err := c.waitForOwnerLock(startupCtx)
+	if err != nil {
+		return Observation{}, service.NewError(
+			service.DaemonStartFailed, "another kwt daemon owner is active", true, nil, err,
+		)
+	}
+	if !free {
+		return c.waitUntilReady(startupCtx, nil)
+	}
 	var childExited <-chan error
 	var launchErr error
 	if c.options.Launch != nil {
@@ -232,6 +241,33 @@ func (c *Controller) launchAndWait(ctx context.Context) (Observation, error) {
 		)
 	}
 	return c.waitUntilReady(startupCtx, childExited)
+}
+
+// ownerLockAttempt is how long waitForOwnerLock waits before it looks for a
+// daemon again.
+const ownerLockAttempt = 100 * time.Millisecond
+
+// waitForOwnerLock waits until a new daemon can take the owner lock. A stopping
+// daemon removes its runtime record first and then lets go of the lock, so the
+// lock can be held although Inspect finds no daemon. It returns false when a
+// daemon appears instead, such as one that runs in the foreground.
+func (c *Controller) waitForOwnerLock(ctx context.Context) (bool, error) {
+	for {
+		attempt, cancel := context.WithTimeout(ctx, ownerLockAttempt)
+		release, err := RuntimeStore(c.options.Home).AcquireOwnerLock(attempt)
+		cancel()
+		if err == nil {
+			release()
+			return true, nil
+		}
+		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+			return false, err
+		}
+		observation, err := c.options.Inspect(ctx)
+		if err != nil || observation.State != RuntimeAbsent {
+			return false, err
+		}
+	}
 }
 
 func (c *Controller) waitForReady(ctx context.Context) (Observation, error) {
