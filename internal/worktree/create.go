@@ -260,8 +260,10 @@ func fetchFailure(err error) string {
 	if !ok {
 		return err.Error()
 	}
+	// Stderr can repeat a login from the address of origin. Error hides it.
+	_, output, _ := strings.Cut(gitErr.Error(), gitErr.Err.Error()+": ")
 	previous := ""
-	for line := range strings.Lines(gitErr.Stderr) {
+	for line := range strings.Lines(output) {
 		line = strings.TrimSpace(line)
 		// Git says only this much after SSH has already printed the reason.
 		if previous != "" && line == "fatal: Could not read from remote repository." {

@@ -212,7 +212,7 @@ func TestResolveGitHubTokenFallsBackToGHWithoutPrompt(t *testing.T) {
 	token, err := ResolveGitHubToken(t.Context(), func(string) string { return "" },
 		func(_ context.Context, name string, args ...string) ([]byte, error) {
 			assert.Equal(t, "gh", name)
-			assert.Equal(t, []string{"auth", "token"}, args)
+			assert.Equal(t, []string{"auth", "token", "--hostname", "github.com"}, args)
 			return []byte("gh-token\n"), nil
 		})
 	require.NoError(t, err)
