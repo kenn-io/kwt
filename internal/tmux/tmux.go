@@ -28,18 +28,6 @@ type TmuxInterface interface {
 	HasSession(sessionName string) bool
 }
 
-// SessionManagerInterface defines the contract for session management
-type SessionManagerInterface interface {
-	CreateSession(ctx context.Context, opts SessionOptions) (*Session, error)
-	ListSessions() ([]*Session, error)
-	GetSession(id string) (*Session, error)
-	KillSession(id string) error
-	KillSessionDirect(session *Session) error
-	AttachSession(id string) error
-	AttachSessionDirect(session *Session) error
-	HasSession(sessionName string) bool
-}
-
 type TmuxCommand struct {
 	command            string
 	socketName         string

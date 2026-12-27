@@ -2279,10 +2279,7 @@ func (b *tuiBackend) establishWorkspaceEndpoint(
 		return workspaceRuntime.Endpoint{}, err
 	}
 	if row.Entry == nil {
-		sessionName, err := b.sessionName(row)
-		if err != nil {
-			return workspaceRuntime.Endpoint{}, err
-		}
+		sessionName := tmux.DirWorkspaceSessionName(row.Workspace.Name, row.Workspace.Path)
 		var endpoint workspaceRuntime.Endpoint
 		existing, err := workspaceRuntime.OpenWithoutDirectory(rowPaneRoot(row), func() (*workspaceRuntime.Endpoint, error) {
 			request := workspaceRuntime.Request{SessionName: sessionName, WorkspacePath: rowPaneRoot(row)}
@@ -2398,19 +2395,6 @@ func (b *tuiBackend) resolveLayout(row dashboard.Row, layoutName string, interac
 		return models.Layout{}, err
 	}
 	return tmux.ResolvePaneCommands(layout, b.cfg.Agents)
-}
-
-func (b *tuiBackend) sessionName(row dashboard.Row) (string, error) {
-	if row.Workspace != nil {
-		return tmux.DirWorkspaceSessionName(row.Workspace.Name, row.Workspace.Path), nil
-	}
-	if row.SessionName != "" {
-		return row.SessionName, nil
-	}
-	if row.Entry == nil || row.Entry.RepositoryInfo == nil {
-		return "", fmt.Errorf("could not resolve repository info for %s", rowPathForHandoff(row))
-	}
-	return tmux.WorkspaceSessionName(row.Entry.RepositoryInfo, row.Entry.Branch, row.Entry.Path), nil
 }
 
 func (b *tuiBackend) UnregisterWorkspace(row dashboard.Row) error {

@@ -4008,27 +4008,6 @@ func TestTUIBackendNeverAutoRegistersHomeDir(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestTUIBackendSessionNameAndHandoffPathForWorkspaceRow(t *testing.T) {
-	row := dashboard.Row{
-		Workspace: &dashboard.WorkspaceInfo{Name: "notes", Path: "/Users/me/notes"},
-	}
-	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
-
-	name, err := backend.sessionName(row)
-
-	require.NoError(t, err)
-	assert.Equal(t, tmux.DirWorkspaceSessionName("notes", "/Users/me/notes"), name,
-		"an unset SessionName must fall back to the workspace branch")
-	assert.Equal(t, "/Users/me/notes", rowPathForHandoff(row))
-
-	row.SessionName = "live-session-name"
-	name, err = backend.sessionName(row)
-
-	require.NoError(t, err)
-	assert.Equal(t, tmux.DirWorkspaceSessionName("notes", "/Users/me/notes"), name,
-		"directory workspace establishment must always request the canonical name")
-}
-
 func TestRowPaneRoot(t *testing.T) {
 	assert.Equal(t, "/Users/me/notes", rowPaneRoot(dashboard.Row{
 		Workspace: &dashboard.WorkspaceInfo{Name: "notes", Path: "/Users/me/notes"},

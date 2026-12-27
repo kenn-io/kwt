@@ -60,7 +60,7 @@ func runTmuxList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 
-	sessionManager := tmux.NewSessionManager(nil)
+	sessionManager := tmux.NewSessionManager()
 
 	if tmuxListWatch {
 		return runTmuxListWatch(cli.Context(cmd), sessionManager, cfg)

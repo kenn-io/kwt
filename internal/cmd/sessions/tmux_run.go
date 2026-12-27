@@ -96,7 +96,6 @@ func runTmuxRun(cmd *cobra.Command, args []string) error {
 	}
 
 	sessionManager := newTmuxRunSessionManager(
-		nil,
 		credentials.ProtectedNames(cfg)...,
 	)
 
