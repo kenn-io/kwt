@@ -74,6 +74,44 @@ func TestRegisteredAddLosesToProjectRemoval(t *testing.T) {
 	assert.NoDirExists(t, worktreePath)
 }
 
+func TestExpectedAddDoesNotLaunchAfterProjectRemoval(t *testing.T) {
+	hubtest.Reset(t)
+	resetAddCommandFlags(t)
+	repoPath := cmdtest.NewRepo(t)
+	cmdtest.InitConfig(t, t.TempDir())
+	putFakeTmuxOnPath(t)
+	t.Chdir(repoPath)
+	home := os.Getenv("KWT_HOME")
+	require.NoError(t, config.RegisterProject(models.Project{Repository: "github.com/acme/widget", Path: repoPath}))
+	snapshot, err := config.LoadGlobalSnapshotAt(home)
+	require.NoError(t, err)
+	addExpectedRegistration, err = snapshot.Projects[0].Fingerprint()
+	require.NoError(t, err)
+	addExpectedRepository = "github.com/acme/widget"
+	addBranch = true
+	addLayout = "shell"
+	runner := &cmdtest.RecordingRunner{}
+	oldNewRunner := newAddWorkspaceRunner
+	t.Cleanup(func() { newAddWorkspaceRunner = oldNewRunner })
+	newAddWorkspaceRunner = func(*models.Config, []string) workspaceRuntime.Runner { return runner }
+	// Publication runs after setup and before the launch.
+	hub.NewManifestBuilder = func() fleet.ManifestBuildProvider {
+		removed, removeErr := config.CompareAndSwapProjectAt(home, snapshot.Projects[0], nil)
+		require.NoError(t, removeErr)
+		require.True(t, removed)
+		return &cmdtest.StubManifestBuilder{}
+	}
+	worktreePath := filepath.Join(t.TempDir(), "expected")
+	cmd, _, _ := cmdtest.NewCommand()
+	cmdtest.MarkFlagsChanged(t, cmd, "expected-repository", "expected-registration")
+
+	err = runAdd(cmd, []string{"expected", worktreePath})
+
+	assert.True(t, service.IsCode(err, service.RegistrationChanged), "%v", err)
+	assert.False(t, runner.Ensured)
+	assert.DirExists(t, worktreePath)
+}
+
 func TestRegisteredAddRequiresExactExpectedRegistration(t *testing.T) {
 	hubtest.Reset(t)
 	resetAddCommandFlags(t)

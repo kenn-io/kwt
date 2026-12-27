@@ -2157,7 +2157,6 @@ func TestTUIBackendExistingLocalBranchRemainsUnreviewed(t *testing.T) {
 		Path:   repoPath,
 	}}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
-	allowTUIProjectOperations(backend)
 	backend.loadTargetConfig = func(string, bool) (*models.Config, error) {
 		return cfg, nil
 	}
@@ -2176,6 +2175,7 @@ func TestTUIBackendExistingLocalBranchRemainsUnreviewed(t *testing.T) {
 }
 
 func TestTUIBackendWorktreeCreationUsesSelectedRepositoryConfig(t *testing.T) {
+	cmdtest.IsolateHome(t)
 	fixtureRoot := cmdtest.NewShortRoot(t)
 	repoPath := cmdtest.NewRepoAt(t, filepath.Join(fixtureRoot, "repo"))
 	addLocalTUIOrigin(t, repoPath)
@@ -2192,7 +2192,6 @@ func TestTUIBackendWorktreeCreationUsesSelectedRepositoryConfig(t *testing.T) {
 		Path:   repoPath,
 	}}
 	backend := newTUIBackendWithLaunchDir(globalCfg, "")
-	allowTUIProjectOperations(backend)
 	backend.loadTargetConfig = func(path string, interactive bool) (*models.Config, error) {
 		expectedRoot, err := filepath.EvalSymlinks(repoPath)
 		require.NoError(t, err)
@@ -2217,6 +2216,7 @@ func TestTUIBackendWorktreeCreationUsesSelectedRepositoryConfig(t *testing.T) {
 }
 
 func TestTUIBackendCreateWorktreeDoesNotExpandRepositoryLocalTemplate(t *testing.T) {
+	cmdtest.IsolateHome(t)
 	const secret = "credential-must-not-appear-in-path"
 	t.Setenv("KWT_GITHUB_TOKEN", secret)
 
@@ -2234,7 +2234,6 @@ func TestTUIBackendCreateWorktreeDoesNotExpandRepositoryLocalTemplate(t *testing
 		Path:   repoPath,
 	}}
 	backend := newTUIBackendWithLaunchDir(cfg, "")
-	allowTUIProjectOperations(backend)
 	backend.loadTargetConfig = func(string, bool) (*models.Config, error) {
 		return cfg, nil
 	}
@@ -4261,7 +4260,8 @@ func TestCachedLiveAttachLocksOnlyToRecordOrReject(t *testing.T) {
 	locked := 0
 	safeguard.BeforeAcquire = func() { locked++ }
 	open := func() error {
-		_, err := resolveExistingWorkspaceEndpoint(t.Context(), row, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
+		// The dashboard must stay responsive, so it does not wait for setup.
+		_, err := resolveExistingWorkspaceEndpoint(lifecycle.WithoutSetupWait(t.Context()), row, func(context.Context, workspaceRuntime.Request) (workspaceRuntime.Endpoint, error) {
 			return endpoint, nil
 		})
 		return err
@@ -4283,8 +4283,8 @@ func TestCachedLiveAttachLocksOnlyToRecordOrReject(t *testing.T) {
 	release, acquired, err := reg.AcquireCreation(checkout)
 	require.NoError(t, err)
 	require.True(t, acquired)
-	require.NoError(t, open())
-	require.Equal(t, 3, locked, "opening waits while this checkout is being removed")
+	require.ErrorContains(t, open(), "still setting up or removing")
+	require.Equal(t, 3, locked, "opening checks a checkout that is being removed under the project lock")
 	require.NoError(t, release())
 	if runtime.GOOS != "windows" { // Windows keeps the lock file, so opening still waits.
 		require.NoError(t, open())
