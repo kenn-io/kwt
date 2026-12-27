@@ -558,7 +558,7 @@ func runPRAttach(cmd *cobra.Command, args []string) error {
 		err = attachExistingPRWorkspaceSession(cmd.Context(), record.Workspace, cfg, socketName)
 	}
 	if err != nil {
-		message := "failed to attach imported workspace session"
+		message := coreFailureMessage(err, "failed to attach imported workspace session")
 		var safetyError *tmux.SessionSafetyError
 		if errors.As(err, &safetyError) {
 			message = safetyError.Error()
@@ -1097,14 +1097,6 @@ func samePRProjectClone(
 		recorded,
 		live.Identity,
 	)
-}
-
-func containsPRWorkspace(
-	live []pullrequest.Workspace,
-	recorded pullrequest.Provenance,
-) bool {
-	_, ok := verifiedPRWorkspace(live, recorded)
-	return ok
 }
 
 func verifiedPRWorkspace(
@@ -1699,7 +1691,7 @@ func writePRError(cmd *cobra.Command, err error) error {
 	cmd.Root().SilenceUsage = true
 	cmd.Root().SilenceErrors = true
 	_ = writePRJSON(cmd, pullrequest.ErrorEnvelope{Error: typed})
-	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "kwt pr: %s: %s\n", typed.Code, typed.Message)
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "kwt pr: %s: %s\n", typed.Code, utils.PrintableText(typed.Message))
 	return &prCommandError{err: typed}
 }
 

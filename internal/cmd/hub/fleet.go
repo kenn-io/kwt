@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/fleet"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -147,7 +148,7 @@ func runFleetStatus(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	for _, warning := range state.Warnings {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", utils.PrintableText(fmt.Sprint(warning)))
 	}
 	rows := fleet.BuildStatusRows(state, currentHost, fleetNow())
 	return fleet.RenderStatusTable(cmd.OutOrStdout(), rows)
@@ -184,9 +185,6 @@ func requireFleetEnabled(cfg *models.Config) error {
 }
 
 func defaultPublishFleetBestEffortForCommand(cmd *cobra.Command, cfg *models.Config) {
-	if cfg == nil || !cfg.Fleet.Enabled {
-		return
-	}
 	builder := NewManifestBuilder()
 	ctx := cmd.Context()
 	if ctx == nil {

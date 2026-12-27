@@ -1,7 +1,6 @@
 package sessions
 
 import (
-	"context"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -16,35 +15,14 @@ type recordingTmuxAttachSessionManager struct {
 	attached *tmux.Session
 }
 
-func (*recordingTmuxAttachSessionManager) CreateSession(
-	context.Context,
-	tmux.SessionOptions,
-) (*tmux.Session, error) {
-	return nil, nil
-}
-
 func (m *recordingTmuxAttachSessionManager) ListSessions() ([]*tmux.Session, error) {
 	return m.sessions, nil
 }
-
-func (*recordingTmuxAttachSessionManager) GetSession(string) (*tmux.Session, error) {
-	return nil, nil
-}
-
-func (*recordingTmuxAttachSessionManager) KillSession(string) error { return nil }
-
-func (*recordingTmuxAttachSessionManager) KillSessionDirect(*tmux.Session) error {
-	return nil
-}
-
-func (*recordingTmuxAttachSessionManager) AttachSession(string) error { return nil }
 
 func (m *recordingTmuxAttachSessionManager) AttachSessionDirect(session *tmux.Session) error {
 	m.attached = session
 	return nil
 }
-
-func (*recordingTmuxAttachSessionManager) HasSession(string) bool { return false }
 
 func TestRunTmuxAttachPassesConfiguredProtectedNames(t *testing.T) {
 	cmdtest.InitConfig(t, t.TempDir())
@@ -60,10 +38,7 @@ func TestRunTmuxAttachPassesConfiguredProtectedNames(t *testing.T) {
 		newTmuxAttachSessionManager = previousManager
 		tmuxAttachInteractive = previousInteractive
 	})
-	newTmuxAttachSessionManager = func(
-		_ *tmux.SessionConfig,
-		names ...string,
-	) tmux.SessionManagerInterface {
+	newTmuxAttachSessionManager = func(names ...string) attachSessionManager {
 		protectedNames = append([]string(nil), names...)
 		return manager
 	}

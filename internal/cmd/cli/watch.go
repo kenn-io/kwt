@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"go.kenn.io/kwt/internal/utils"
 )
 
 // SetupWatchMode initializes cursor control and cancellation handling
@@ -40,7 +42,7 @@ func RunWatchLoop(ctx context.Context, refresh func() error, interval time.Durat
 			return nil
 		case <-ticker.C:
 			if err := refresh(); err != nil {
-				fmt.Printf("Error: %v\n", err)
+				fmt.Printf("Error: %s\n", utils.PrintableText(err.Error()))
 			}
 		}
 	}

@@ -3,11 +3,13 @@ package worktree
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"go.kenn.io/kit/safefileio"
@@ -27,6 +29,57 @@ import (
 func (m *Manager) QuietSetup(problem func(message string)) {
 	m.setupProblem = problem
 }
+
+// ReleaseProjectDuringSetup makes setup commands run without the caller's
+// project claim, so other worktrees of the project can be created and opened
+// meanwhile. release gives up the claim; it runs at most once per creation, and
+// only when there are commands to run.
+func (m *Manager) ReleaseProjectDuringSetup(release func()) {
+	m.releaseProject = release
+}
+
+// leaveProjectForSetup releases the project claim once the creation lock of
+// path protects the checkout instead. Taking the lock under the claim leaves no
+// moment without protection. If the lock cannot be opened, setup keeps the
+// claim. It returns false when another command removes the checkout. The caller
+// runs done after setup and before it claims the project again, because that
+// claim comes first in the lock order.
+func (m *Manager) leaveProjectForSetup(path string) (done func(), mayRun bool) {
+	if m.releaseProject == nil {
+		return func() {}, true
+	}
+	state, err := m.openRemoteSourceState()
+	if err != nil {
+		return func() {}, true
+	}
+	unlock, acquired, err := state.AcquireCreation(path)
+	for waited := time.Duration(0); err == nil && !acquired && waited < setupLockWait; waited += setupLockRetry {
+		// A forced removal takes this lock without the claim. Commands that hold
+		// it never wait for the claim, so waiting here cannot block them.
+		time.Sleep(setupLockRetry)
+		if unlock, acquired, err = state.AcquireCreation(path); acquired {
+			if _, statErr := os.Lstat(filepath.Join(path, ".git")); errors.Is(statErr, os.ErrNotExist) {
+				_ = unlock()
+				return func() {}, false
+			}
+		}
+	}
+	if err != nil || !acquired {
+		// A lock that stays busy belongs to a removal that still runs.
+		return func() {}, err != nil
+	}
+	m.releaseProject()
+	return func() {
+		if err := unlock(); err != nil {
+			m.reportSetupProblem("warning: %v", err)
+		}
+	}, true
+}
+
+const (
+	setupLockRetry = 100 * time.Millisecond
+	setupLockWait  = time.Minute
+)
 
 // noteSetup prints setup progress and advice, unless setup is quiet.
 func (m *Manager) noteSetup(format string, args ...any) {
@@ -134,7 +187,7 @@ func copyProtection(ctx context.Context, repoRoot, worktreePath string) (CopyPro
 // setupEnvironment leaves out kwt's tokens: setup commands such as package
 // installs run programs that the user did not write.
 func (m *Manager) setupEnvironment() []string {
-	return credentials.StripEnvironment(os.Environ(), credentials.ProtectedNames(m.config))
+	return credentials.StripEnvironment(m.git.Environment(), credentials.ProtectedNames(m.config))
 }
 
 func (m *Manager) runSetupCommands(ctx context.Context, executor Executor, branch, worktreePath string, commands []string) []SetupResult {
@@ -278,6 +331,14 @@ func (m *Manager) runRenderedSetup(ctx context.Context, executor Executor, run s
 			continue
 		}
 		toRun = append(toRun, rc.Rendered)
+	}
+	if len(toRun) > 0 {
+		done, mayRun := m.leaveProjectForSetup(run.dir)
+		if !mayRun {
+			m.reportSetupProblem("setup commands skipped: another command is removing or has removed %s", run.dir)
+			return nil
+		}
+		defer done()
 	}
 
 	run.output = os.Stderr

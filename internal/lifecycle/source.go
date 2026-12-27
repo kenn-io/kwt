@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -62,6 +63,7 @@ func NewSource(options SourceOptions) Source {
 func (s *currentSource) Load(ctx context.Context, request Request) (result Result, err error) {
 	defer func() {
 		err = classifyInventoryError(err)
+		result.Snapshot.Config = withoutLogins(result.Snapshot.Config)
 	}()
 	if err := request.validate(); err != nil {
 		return Result{}, service.NewError(service.InvalidRequest, err.Error(), false, nil, err)
@@ -374,6 +376,11 @@ func (s *currentSource) loadRepository(
 	listed, listErr := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	worktrees := models.WorktreeModels(listed)
 	if listErr != nil {
+		inside, err := g.RunWithContext(ctx, "rev-parse", "--is-inside-work-tree")
+		if err == nil && strings.TrimSpace(inside) == "false" {
+			return Result{}, service.NewError(service.InventoryFailed,
+				workingDirectory+" is inside a repository's Git folder; run the command in a worktree", false, nil, listErr)
+		}
 		return Result{}, listErr
 	}
 	info, infoErr := internalworktree.RepositoryInfoWithProjects(g, resolved.Config.Projects)
@@ -705,6 +712,21 @@ func publishedProjectRegistrations(
 		})
 	}
 	return result, ctx.Err()
+}
+
+// withoutLogins copies the configuration that the inventory publishes and saves.
+// Older kwt versions stored the login of a project's address. Registration checks
+// compare the stored address, so they read the configuration itself.
+func withoutLogins(cfg *models.Config) *models.Config {
+	if cfg == nil {
+		return nil
+	}
+	published := *cfg
+	published.Projects = slices.Clone(cfg.Projects)
+	for i := range published.Projects {
+		published.Projects[i].Repository = repositoryurl.WithoutLogin(published.Projects[i].Repository)
+	}
+	return &published
 }
 
 // ProjectPathIssue distinguishes an absent checkout from an inaccessible path

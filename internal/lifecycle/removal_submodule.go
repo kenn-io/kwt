@@ -17,9 +17,12 @@ func isSubmoduleRefusal(err error) bool {
 // so the message warns about them. The command uses -g and the path because it
 // may be run from another repository that has a branch with the same name.
 func submoduleRemovalMessage(result RemovalResult) string {
-	path := result.Path
-	if !plainShellWord.MatchString(path) {
-		path = "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	return "worktree has submodules; delete it and any local changes with: kwt remove -g -f " + shellWord(result.Path)
+}
+
+func shellWord(value string) string {
+	if plainShellWord.MatchString(value) {
+		return value
 	}
-	return "worktree has submodules; delete it and any local changes with: kwt remove -g -f " + path
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }

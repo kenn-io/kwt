@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/service"
 )
 
@@ -43,13 +44,6 @@ func coreWorkspaceConfigured() (bool, error) {
 }
 
 var RemoveWorktree = removeWorktreeThroughDaemon
-var removeWorktreeWithDaemonClient = func(
-	ctx context.Context,
-	client *kwtdaemon.Client,
-	request kwt.RemovalRequest,
-) (kwt.RemovalResult, error) {
-	return client.RemoveWorktree(ctx, request)
-}
 var AcquireSSH = func(
 	ctx context.Context,
 	client *kwtdaemon.Client,
@@ -316,12 +310,8 @@ func removeWorktreeThroughDaemon(
 		if err != nil {
 			return kwt.RemovalResult{}, backoff.Permanent(err)
 		}
-		requiredCapability := kwtdaemon.CapabilityRemoval
-		if request.Session != nil || request.ExpectedBranch != "" || request.ExpectedHead != "" {
-			requiredCapability = kwtdaemon.CapabilityGuardedRemoval
-		}
 		if observation.Client == nil ||
-			!slices.Contains(observation.Status.Capabilities, requiredCapability) {
+			!slices.Contains(observation.Status.Capabilities, kwtdaemon.CapabilityGuardedRemoval) {
 			return kwt.RemovalResult{}, backoff.Permanent(service.NewError(
 				service.DaemonIncompatible,
 				"the running kwt daemon does not provide the required worktree removal contract",
@@ -333,7 +323,7 @@ func removeWorktreeThroughDaemon(
 		if err := requireCoreWorkspaceCapability(observation, coreConfigured); err != nil {
 			return kwt.RemovalResult{}, backoff.Permanent(err)
 		}
-		result, err := removeWorktreeWithDaemonClient(ctx, observation.Client, request)
+		result, err := observation.Client.RemoveWorktree(ctx, request)
 		deadline, draining := inventoryDrainDeadline(err)
 		if !draining {
 			if err != nil {
@@ -359,37 +349,6 @@ func queryInventoryForCLI(
 	interactive bool,
 	stderr io.Writer,
 ) (kwt.Result, error) {
-	return queryInventoryForCLIWithRequirement(
-		ctx,
-		request,
-		interactive,
-		stderr,
-		requireInventoryCapability,
-	)
-}
-
-func QueryInspectionInventory(
-	ctx context.Context,
-	request kwt.Request,
-	interactive bool,
-	stderr io.Writer,
-) (kwt.Result, error) {
-	return queryInventoryForCLIWithRequirement(
-		ctx,
-		request,
-		interactive,
-		stderr,
-		requireInspectionInventoryCapability,
-	)
-}
-
-func queryInventoryForCLIWithRequirement(
-	ctx context.Context,
-	request kwt.Request,
-	interactive bool,
-	stderr io.Writer,
-	requireCapability func(kwtdaemon.Observation) error,
-) (kwt.Result, error) {
 	controller, err := NewController()
 	if err != nil {
 		return kwt.Result{}, err
@@ -405,7 +364,6 @@ func queryInventoryForCLIWithRequirement(
 			ctx,
 			controller,
 			request,
-			requireCapability,
 		)
 		if queryErr == nil {
 			writeConfigNotes(stderr, result.Notes, interactive, declined)
@@ -431,7 +389,7 @@ func queryInventoryForCLIWithRequirement(
 		if startErr != nil {
 			return kwt.Result{}, startErr
 		}
-		if err := requireCapability(observation); err != nil {
+		if err := requireInventoryCapability(observation); err != nil {
 			return kwt.Result{}, err
 		}
 		if err := observation.Client.ApproveConfig(ctx, kwt.ConfigApproval{
@@ -447,7 +405,6 @@ func queryDaemonInventory(
 	ctx context.Context,
 	controller Controller,
 	request kwt.Request,
-	requireCapability func(kwtdaemon.Observation) error,
 ) (kwt.Result, error) {
 	coreConfigured, err := coreWorkspaceConfigured()
 	if err != nil {
@@ -458,7 +415,7 @@ func queryDaemonInventory(
 		if err != nil {
 			return kwt.Result{}, backoff.Permanent(err)
 		}
-		if err := requireCapability(observation); err != nil {
+		if err := requireInventoryCapability(observation); err != nil {
 			return kwt.Result{}, backoff.Permanent(err)
 		}
 		if err := requireCoreWorkspaceCapability(observation, coreConfigured); err != nil {
@@ -484,23 +441,14 @@ func queryDaemonInventory(
 	return result, nil
 }
 
-func inventoryDrainDeadline(err error) (*time.Time, bool) {
+func inventoryDrainDeadline(err error) (time.Time, bool) {
 	var typed *service.Error
-	if !errors.As(err, &typed) ||
-		(typed.Code != service.DaemonDraining && typed.Code != service.Busy) {
-		return nil, false
+	if !errors.As(err, &typed) || typed.Code != service.DaemonDraining {
+		return time.Time{}, false
 	}
-	switch deadline := typed.Details["drain_deadline"].(type) {
-	case time.Time:
-		return &deadline, true
-	case *time.Time:
-		return deadline, deadline != nil
-	case string:
-		parsed, err := time.Parse(time.RFC3339Nano, deadline)
-		return &parsed, err == nil
-	default:
-		return nil, false
-	}
+	text, _ := typed.Details["drain_deadline"].(string)
+	deadline, err := time.Parse(time.RFC3339Nano, text)
+	return deadline, err == nil
 }
 
 func requireInventoryCapability(observation kwtdaemon.Observation) error {
@@ -542,45 +490,19 @@ func requireInventoryCapability(observation kwtdaemon.Observation) error {
 	return nil
 }
 
-func requireInspectionInventoryCapability(
-	observation kwtdaemon.Observation,
-) error {
-	if err := requireInventoryCapability(observation); err != nil {
-		return err
-	}
-	if !slices.Contains(
-		observation.Status.Capabilities,
-		kwtdaemon.CapabilityInventoryConfig,
-	) {
-		return service.NewError(
-			service.DaemonIncompatible,
-			"the running kwt daemon does not provide config-bearing worktree inventory",
-			false,
-			nil,
-			nil,
-		)
-	}
-	return nil
-}
-
 // waitInventoryRetry describes the next drain wait to the enclosing Retry call.
-func waitInventoryRetry(ctx context.Context, deadline *time.Time) error {
-	delay := 50 * time.Millisecond
-	if deadline != nil {
-		remaining := time.Until(*deadline)
-		if remaining <= 0 {
-			return backoff.Permanent(service.NewError(
-				service.DaemonDraining,
-				"the kwt daemon is still draining",
-				true,
-				map[string]any{"drain_deadline": deadline.Format(time.RFC3339Nano)},
-				nil,
-			))
-		}
-		if remaining < delay {
-			delay = remaining
-		}
+func waitInventoryRetry(ctx context.Context, deadline time.Time) error {
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return backoff.Permanent(service.NewError(
+			service.DaemonDraining,
+			"the kwt daemon is still draining",
+			true,
+			map[string]any{"drain_deadline": deadline.Format(time.RFC3339Nano)},
+			nil,
+		))
 	}
+	delay := min(remaining, 50*time.Millisecond)
 	if err := ctx.Err(); err != nil {
 		return backoff.Permanent(err)
 	}
@@ -634,17 +556,26 @@ func detailInt(details map[string]any, key string) int {
 }
 
 func writeConfigNotes(stderr io.Writer, notes []kwt.Note, interactive, declined bool) {
+	coreMessages := make(map[string]bool)
 	for _, note := range notes {
+		if note.Code == "core_endpoint_degraded" {
+			// An unreachable Core repeats the same message for every workspace.
+			if !coreMessages[note.Message] {
+				coreMessages[note.Message] = true
+				_, _ = fmt.Fprintf(stderr, "kwt: Herdr Core lookup degraded: %s\n", note.Message)
+			}
+			continue
+		}
 		if note.Code == "tmux_lookup_degraded" {
-			_, _ = fmt.Fprintf(stderr, "kwt: tmux lookup degraded: %s\n", note.Message)
+			_, _ = fmt.Fprintf(stderr, "kwt: tmux lookup degraded: %s\n", utils.Printable(note.Message))
 			continue
 		}
 		if note.Code == "tmux_endpoint_degraded" {
 			_, _ = fmt.Fprintf(
 				stderr,
 				"kwt: could not verify tmux endpoint for %s: %s (using the dedicated kwt server)\n",
-				note.Path,
-				note.Message,
+				utils.Printable(note.Path),
+				utils.Printable(note.Message),
 			)
 			continue
 		}
@@ -652,19 +583,19 @@ func writeConfigNotes(stderr io.Writer, notes []kwt.Note, interactive, declined 
 			_, _ = fmt.Fprintf(
 				stderr,
 				"kwt: failed to load trust store %s (continuing empty)\n",
-				note.Path,
+				utils.Printable(note.Path),
 			)
 			continue
 		}
 		if note.Code == "unsafe_config_skipped" {
-			_, _ = fmt.Fprintf(stderr, "kwt: skipping unsafe local config %s\n", note.Path)
+			_, _ = fmt.Fprintf(stderr, "kwt: skipping unsafe local config %s\n", utils.Printable(note.Path))
 			continue
 		}
 		if note.Code != "untrusted_config_skipped" {
 			continue
 		}
 		if interactive && declined {
-			_, _ = fmt.Fprintf(stderr, "kwt: local config %s not trusted, skipping\n", note.Path)
+			_, _ = fmt.Fprintf(stderr, "kwt: local config %s not trusted, skipping\n", utils.Printable(note.Path))
 			continue
 		}
 		_, _ = fmt.Fprintf(stderr, "kwt: %s\n", config.UntrustedConfigNotice(note.Path))

@@ -978,3 +978,23 @@ func TestExecOnPreservesChildStatusWhenLeaseReleaseFails(t *testing.T) {
 		})
 	}
 }
+
+func TestSSHResolveCommandPrintsCredentialFreeHumanRoute(t *testing.T) {
+	oldResolve := resolveSSHThroughDaemon
+	oldJSON := sshResolveJSON
+	t.Cleanup(func() {
+		resolveSSHThroughDaemon = oldResolve
+		sshResolveJSON = oldJSON
+	})
+	sshResolveJSON = false
+	resolveSSHThroughDaemon = func(context.Context, kwt.SSHResolveRequest) (kwt.SSHRouteSnapshot, error) {
+		return kwt.SSHRouteSnapshot{Targets: []kwt.SSHResolvedTarget{{
+			DisplayTarget: "relay@[2001:db8::42]:2200",
+		}, {
+			DisplayTarget: "deploy@build.internal:22",
+		}}}, nil
+	}
+	command, stdout, _ := sshResolveTestCommand()
+	require.NoError(t, runSSHResolve(command, []string{"build.example.test"}))
+	assert.Equal(t, "relay@[2001:db8::42]:2200\ndeploy@build.internal:22\n", stdout.String())
+}

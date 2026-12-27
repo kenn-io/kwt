@@ -98,6 +98,16 @@ const (
 
 // New creates a new registry instance.
 func New() (*Registry, error) {
+	return NewAt(currentDir())
+}
+
+// NewForLocks opens the registry only for its creation locks, which do not
+// depend on registry.json. It works when that file cannot be read.
+func NewForLocks() (*Registry, error) {
+	return openDir(currentDir())
+}
+
+func currentDir() string {
 	registryDir := os.Getenv("KWT_HOME")
 	if registryDir != "" {
 		if expanded, err := utils.ExpandPath(registryDir); err == nil {
@@ -107,11 +117,22 @@ func New() (*Registry, error) {
 		userHome, _ := os.UserHomeDir()
 		registryDir = platformRegistryDir(userHome, os.Getenv)
 	}
-	return NewAt(registryDir)
+	return registryDir
 }
 
 // NewAt opens the registry rooted at an explicit kwt home.
 func NewAt(registryDir string) (*Registry, error) {
+	r, err := openDir(registryDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.load(); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func openDir(registryDir string) (*Registry, error) {
 	if registryDir == "" {
 		return nil, fmt.Errorf("registry home is empty")
 	}
@@ -122,17 +143,10 @@ func NewAt(registryDir string) (*Registry, error) {
 		return nil, fmt.Errorf("failed to create registry directory: %w", err)
 	}
 
-	registryPath := filepath.Join(registryDir, "registry.json")
-	r := &Registry{
+	return &Registry{
 		entries: make(map[string]*WorktreeEntry),
-		path:    registryPath,
-	}
-
-	if err := r.load(); err != nil {
-		return nil, err
-	}
-
-	return r, nil
+		path:    filepath.Join(registryDir, "registry.json"),
+	}, nil
 }
 
 // DirFor returns the registry folder of a process that uses the kwt home. The
@@ -662,6 +676,11 @@ func creationLockName(name string) bool {
 // CreationActive reports whether another process currently owns path's
 // creation lock. A persisted token without a lock is abandoned state.
 func (r *Registry) CreationActive(path string) (bool, error) {
+	// Taking the lock would create its file, which Windows then keeps, and
+	// MayBeLocked would report the path as locked from then on.
+	if !r.MayBeLocked(path) {
+		return false, nil
+	}
 	release, acquired, err := r.AcquireCreation(path)
 	if err != nil {
 		return false, err

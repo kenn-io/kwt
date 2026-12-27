@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/viper"
 	worktreetemplate "go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/tmux"
+	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -500,9 +501,12 @@ func GetValue(key string) any {
 	return table[name]
 }
 
-// AllSettings returns all configuration settings.
+// AllSettings returns all configuration settings for display.
 func AllSettings() map[string]any {
 	settings := viper.AllSettings()
+	if projects, ok := settings["projects"].([]any); ok {
+		settings["projects"] = withoutLogins(projects)
+	}
 	if naming := configDocument(settings).section("naming"); naming != nil {
 		rules := map[string]any{}
 		for name, replacement := range viper.GetStringMapString(sanitizeCharsKey) {
@@ -511,4 +515,22 @@ func AllSettings() map[string]any {
 		naming["sanitize_chars"] = rules
 	}
 	return settings
+}
+
+// withoutLogins copies the project list. Older kwt versions saved the address
+// of origin as it was, and some addresses hold a login.
+func withoutLogins(projects []any) []any {
+	result := slices.Clone(projects)
+	for i, entry := range result {
+		project, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		project = maps.Clone(project)
+		if repository, ok := project["repository"].(string); ok {
+			project["repository"] = url.WithoutLogin(repository)
+		}
+		result[i] = project
+	}
+	return result
 }

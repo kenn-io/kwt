@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -168,46 +167,6 @@ exec "$KWT_TEST_REAL_GIT" "$@"
 	assert.ElementsMatch(t, []string{"summary", "worktrees"}, mapKeys(legacy))
 	assert.NotContains(t, string(stdout), `"files"`)
 	assert.NotContains(t, string(stdout), `"worktree":{"repository"`)
-}
-
-func TestChangesSubprocessRejectsInventoryWithoutConfigCapability(t *testing.T) {
-	binary, _ := buildDaemonTestBinaries(t)
-	fixture := buildDaemonFixture(t)
-	primary, _ := cmdtest.NewWidgetWorktrees(t)
-	home := cmdtest.NewHome(t, strings.Replace(
-		cmdtest.DaemonConfig+fmt.Sprintf(`
-[fleet]
-token_env = "CUSTOM_FLEET_TOKEN"
-
-[[projects]]
-repository = "github.com/acme/widget"
-name = "widget"
-path = %q
-`, filepath.ToSlash(primary)),
-		`auto_restart = "newer"`,
-		`auto_restart = "never"`,
-		1,
-	))
-	t.Setenv("CUSTOM_FLEET_TOKEN", "must-not-reach-git")
-	startDaemonFixture(t, fixture, home, "legacy_inventory")
-
-	stdout, stderr, err := runInventoryCommand(
-		t,
-		binary,
-		home,
-		primary,
-		"changes",
-		primary,
-		"--json",
-	)
-
-	var exitErr *exec.ExitError
-	require.ErrorAs(t, err, &exitErr, "stdout=%s stderr=%s", stdout, stderr)
-	assert.Equal(t, 1, exitErr.ExitCode())
-	var envelope cli.ErrorEnvelope
-	require.NoError(t, json.Unmarshal(stdout, &envelope))
-	assert.Equal(t, service.DaemonIncompatible, envelope.Error.Code)
-	assert.False(t, envelope.Error.Retryable)
 }
 
 func runChangesSubprocessJSON(

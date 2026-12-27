@@ -14,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -998,10 +999,16 @@ func TestCachedRowsPreserveUnresolvedInitialAnchor(t *testing.T) {
 	cached := Row{Workspace: &WorkspaceInfo{Name: "cached", Path: "/cached"}}
 	current := Row{Workspace: &WorkspaceInfo{Name: "launch", Path: "/launch"}}
 
-	model, _ = updateModel(t, model, fastRowsMsg{rows: []Row{cached}})
+	model, _ = updateModel(t, model, inventoryMsg{
+		request: InventoryRequest{Scope: InventoryCachedDashboard},
+		result:  InventoryResult{Rows: []Row{cached}}, seq: model.inventorySeq,
+	})
 	assert.Equal(t, "/launch", model.anchorPath)
 
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{current}})
+	model, _ = updateModel(t, model, inventoryMsg{
+		request: InventoryRequest{Scope: InventoryCurrentDashboard, CollectStatuses: true},
+		result:  InventoryResult{Rows: []Row{current}, Current: true}, seq: model.inventorySeq,
+	})
 	assert.Empty(t, model.anchorPath)
 	assert.Equal(t, "/launch", rowPath(model.selectedRow()))
 }
@@ -1290,10 +1297,10 @@ func TestModelRefreshesLayoutsAfterCurrentInventoryLoad(t *testing.T) {
 	backend := &fakeBackend{layoutNames: []string{"quad"}}
 	model := NewModel(backend, "/worktrees")
 	model.selectedLayout = "quad"
-	backend.layoutNames = []string{"focus"}
 
-	model, _ = updateModel(t, model, rowsMsg{
-		rows: []Row{testRow("kwt", "main", "/w/kwt/main")},
+	model, _ = updateModel(t, model, inventoryMsg{
+		request: InventoryRequest{Scope: InventoryCurrentDashboard, CollectStatuses: true},
+		result:  InventoryResult{Rows: []Row{testRow("kwt", "main", "/w/kwt/main")}, Current: true, Layouts: []string{"focus"}}, seq: model.inventorySeq,
 	})
 
 	assert.Equal(t, []string{"focus"}, model.layouts)
@@ -2845,12 +2852,16 @@ func TestModelKeepsQueuedActionRefreshWhenFastLoadFails(t *testing.T) {
 func TestModelPreservesCreateAnchorAcrossQueuedRefresh(t *testing.T) {
 	staleRows := []Row{testRow("kwt", "feature", "/w/kwt/feature")}
 	newPath := "/w/kwt/new-feature"
+	staleRows[0].Status.IsCurrent = true
 	freshRows := []Row{
 		testRow("kwt", "feature", "/w/kwt/feature"),
 		testRow("kwt", "new-feature", newPath),
 	}
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: staleRows})
+	model, _ = updateModel(t, model, inventoryMsg{
+		request: InventoryRequest{Scope: InventoryCurrentDashboard, CollectStatuses: true},
+		result:  InventoryResult{Rows: staleRows, Current: true}, seq: model.inventorySeq,
+	})
 	model, _ = updateModel(t, model, press("r"))
 	model, _ = updateModel(t, model, actionDoneMsg{
 		message:    "created new-feature",
@@ -2858,11 +2869,17 @@ func TestModelPreservesCreateAnchorAcrossQueuedRefresh(t *testing.T) {
 		anchorPath: newPath,
 	})
 
-	model, queuedRefreshCmd := updateModel(t, model, rowsMsg{rows: staleRows})
+	model, queuedRefreshCmd := updateModel(t, model, inventoryMsg{
+		request: InventoryRequest{Scope: InventoryCurrentDashboard, CollectStatuses: true},
+		result:  InventoryResult{Rows: staleRows, Current: true}, seq: model.inventorySeq,
+	})
 	require.NotNil(t, queuedRefreshCmd)
 	require.Equal(t, newPath, model.anchorPath)
 
-	model, _ = updateModel(t, model, rowsMsg{rows: freshRows})
+	model, _ = updateModel(t, model, inventoryMsg{
+		request: InventoryRequest{Scope: InventoryCurrentDashboard, CollectStatuses: true},
+		result:  InventoryResult{Rows: freshRows, Current: true}, seq: model.inventorySeq,
+	})
 
 	assert.Equal(t, newPath, rowPath(model.selectedRow()))
 	assert.Empty(t, model.anchorPath)
@@ -3186,4 +3203,39 @@ func TestCoreWorkspaceSelectionShowsAddress(t *testing.T) {
 	model := NewModel(&fakeBackend{}, "/fixture")
 	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
 	assert.Contains(t, stripANSI(viewContent(model)), "Core t91")
+}
+
+// The picker lists fetched branches before anyone has checked them out.
+func TestDashboardFrameShowsInvisibleCharacters(t *testing.T) {
+	model := Model{width: 120, height: 40, inputMode: inputExistingBranch, branches: []models.Branch{{Name: "topic\u202egnp"}}}
+	content := model.View().Content
+	assert.Contains(t, content, `topic\u202egnp`)
+	assert.NotContains(t, content, "\u202e")
+}
+
+// The screen keeps color sequences, so a name must not bring its own.
+func TestDashboardLabelsEscapeStyleSequences(t *testing.T) {
+	hidden := "/w/\x1b[8mhidden"
+	model := Model{width: 120, height: 40, rows: []Row{
+		{Entry: &discovery.GlobalWorktreeEntry{Branch: "topic", Path: hidden}},
+		{Fleet: &FleetInfo{ProjectIdentity: "github.com/acme/\x1b[8mwidget", ProjectName: "\x1b[8mwidget", Branch: "topic", Kind: "branch"}},
+	}}
+	for cursor := range model.rows {
+		model.cursor = cursor
+		assert.Contains(t, model.View().Content, `\x1b[8m`)
+		assert.NotContains(t, model.View().Content, "\x1b[8m")
+	}
+	for _, show := range []func(*Model){
+		func(m *Model) { m.err = errors.New("cannot open " + hidden) },
+		func(m *Model) { m.message = "opened " + hidden },
+		func(m *Model) { m.warnings = []string{"skipped " + hidden} },
+		func(m *Model) { m.rows, m.baseDir = nil, hidden },
+	} {
+		shown := model
+		show(&shown)
+		assert.NotContains(t, shown.View().Content, "\x1b[8m")
+	}
+	model.inputMode = inputProjectSwitch
+	assert.Contains(t, model.View().Content, `\x1b[8mwidget`)
+	assert.NotContains(t, model.View().Content, "\x1b[8m")
 }
