@@ -145,7 +145,7 @@ func (ctx *CommandContext) WithGlobalLocalSupport(
 	if forceGlobal || !ctx.IsGitRepo {
 		return globalFn(ctx)
 	}
-	if cwd, err := os.Getwd(); err != nil || outsideRepository(commandContext, ctx.Git, cwd) {
+	if cwd, err := os.Getwd(); err != nil || OutsideRepository(commandContext, ctx.Git, cwd) {
 		return globalFn(ctx)
 	}
 	return localFn(ctx)

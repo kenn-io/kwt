@@ -90,10 +90,10 @@ func PickerError(kind string, err error, help string) error {
 	return fmt.Errorf("cannot open the %s picker: %w\n%s", kind, err, help)
 }
 
-// outsideRepository reports whether dir belongs to no Git repository. A
+// OutsideRepository reports whether dir belongs to no Git repository. A
 // repository that Git cannot read does not count as outside, and neither does a
 // directory whose repository comes from GIT_DIR.
-func outsideRepository(ctx context.Context, g *git.Git, dir string) bool {
+func OutsideRepository(ctx context.Context, g *git.Git, dir string) bool {
 	if _, err := g.RunWithContext(ctx, "rev-parse", "--git-dir"); err == nil || ctx.Err() != nil {
 		return false
 	}
@@ -134,7 +134,7 @@ func SelectWorktree(ctx context.Context, cfg *models.Config, pattern string, glo
 		matches, err = wm.FindWorktrees(ctx, pattern)
 	}
 	if err != nil {
-		if outsideRepository(ctx, g, cwd) {
+		if OutsideRepository(ctx, g, cwd) {
 			return selectGlobalWorktree(ctx, cfg, pattern)
 		}
 		return nil, err

@@ -106,7 +106,7 @@ func RepositoryCompletions(ctx context.Context, toComplete string, includeMain b
 // because the commands fail there.
 func allProjectsCompletions(ctx context.Context, toComplete string) []string {
 	cwd, err := os.Getwd()
-	if err != nil || !outsideRepository(ctx, git.NewWithContext(ctx, cwd), cwd) {
+	if err != nil || !OutsideRepository(ctx, git.NewWithContext(ctx, cwd), cwd) {
 		return nil
 	}
 	cfg, err := config.Load()
