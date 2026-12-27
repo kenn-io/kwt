@@ -382,7 +382,9 @@ func TestTUIBackendDaemonInventoryUsesCacheThenCurrent(t *testing.T) {
 	var statusBaseDirectory string
 	backend.collectStatuses = func(_ context.Context, baseDirectory string, _ []*discovery.GlobalWorktreeEntry, _ []string) (map[string]*models.WorktreeStatus, []string, error) {
 		statusBaseDirectory = baseDirectory
-		return map[string]*models.WorktreeStatus{}, nil, nil
+		return map[string]*models.WorktreeStatus{
+			"/cached": {Status: models.WorktreeStatusClean}, "/fresh": {Status: models.WorktreeStatusModified},
+		}, nil, nil
 	}
 	backend.registerProject = nil
 	backend.registerWorkspace = nil
@@ -439,6 +441,7 @@ func TestTUIBackendDaemonInventoryUsesCacheThenCurrent(t *testing.T) {
 	current := loadRows(t, backend, currentDashboard)
 	assert.Equal(t, "/cached", cached[0].Entry.Path)
 	assert.Equal(t, "/fresh", current[0].Entry.Path)
+	assert.Equal(t, models.WorktreeStatusModified, current[0].Status.Status)
 	assert.Equal(t, "/fresh", cfg.Projects[0].Path)
 	assert.Equal(t, "/fresh/workspace", cfg.Workspaces[0].Path)
 	assert.Equal(t, "/fresh-base", cfg.Worktree.BaseDir)
