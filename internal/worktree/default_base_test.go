@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gitcmd "go.kenn.io/kit/git/cmd"
 	gitadapter "go.kenn.io/kwt/internal/git"
 )
 
@@ -104,5 +106,16 @@ exec "$REAL_GIT" "$@"
 			assert.Equal(t, reviewed, gitOutput(t, repo.Path, "rev-parse", "FETCH_HEAD"))
 			assert.Empty(t, gitOutput(t, repo.Path, "tag", "--list"))
 		})
+	}
+}
+
+func TestFetchFailureNamesTheCauseWithoutALogin(t *testing.T) {
+	for stderr, want := range map[string]string{
+		"fatal: could not read Password for 'https://secret@example.com': terminal prompts disabled\n": "fatal: could not read Password for 'https://xxxxx@example.com': terminal prompts disabled",
+		"Permission denied (publickey).\nfatal: Could not read from remote repository.\n":              "Permission denied (publickey).",
+		"": "exit status 128",
+	} {
+		err := &gitcmd.GitError{Args: []string{"fetch", "origin"}, Stderr: stderr, Err: errors.New("exit status 128")}
+		assert.Equal(t, want, fetchFailure(err))
 	}
 }

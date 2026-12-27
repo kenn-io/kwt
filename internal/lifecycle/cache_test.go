@@ -37,12 +37,12 @@ func TestFileCacheRoundTripsSnapshot(t *testing.T) {
 	assert.Equal(t, want.Snapshot, got.Snapshot)
 }
 
-// Version 3 saved remote addresses with their logins.
+// Versions 3 and 4 saved remote addresses with their logins.
 func TestFileCacheIgnoresOlderFormats(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, "cache")
 	require.NoError(t, os.Mkdir(dir, 0o700))
-	for _, version := range []string{"1", "3"} {
+	for _, version := range []string{"1", "3", "4"} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "inventory-v"+version+".json"), []byte(`{
 		"version": `+version+`,
 		"observed_at": "1970-01-01T00:00:07Z",
@@ -61,7 +61,7 @@ func TestFileCacheWrongVersionIsDisposable(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, "cache")
 	require.NoError(t, os.Mkdir(dir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "inventory-v4.json"), []byte(`{"version":99}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "inventory-v5.json"), []byte(`{"version":99}`), 0o600))
 
 	cache, diagnostic, err := NewFileCache(home)
 	require.NoError(t, err)

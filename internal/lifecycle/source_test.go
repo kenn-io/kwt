@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -224,6 +225,36 @@ func TestSourceProjectFingerprintChangesWithUnknownPersistedField(t *testing.T) 
 	assert.Equal(t, projectsView.Path, changed.Path)
 	assert.Equal(t, projectsView.Repository, changed.Repository)
 	assert.NotEqual(t, projectsView.RegistrationFingerprint, changed.RegistrationFingerprint)
+}
+
+// Older kwt versions stored the login of a project's address.
+func TestSourcePublishesNoStoredLogin(t *testing.T) {
+	home := t.TempDir()
+	repository := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(
+		"[[projects]]\nrepository = 'https://user:secret@example.com/acme/repo.git'\nname = 'repo'\npath = '/missing/repo'\n",
+	), 0o600))
+	stored, err := config.LoadGlobalSnapshotAt(home)
+	require.NoError(t, err)
+	require.Len(t, stored.Projects, 1)
+	fingerprint, err := stored.Projects[0].Fingerprint()
+	require.NoError(t, err)
+
+	for _, view := range []View{ViewProjects, ViewGlobal, ViewDashboard, ViewRepository} {
+		request := Request{View: view, Expansion: testExpansion(t), UntrustedConfig: IgnoreUntrustedConfig}
+		if view == ViewRepository {
+			request.WorkingDirectory = repository
+		}
+		result, err := NewSource(SourceOptions{Home: home}).Load(t.Context(), request)
+		require.NoError(t, err, view)
+		published, err := json.Marshal(result)
+		require.NoError(t, err)
+		assert.NotContains(t, string(published), "secret", view)
+		require.Len(t, result.Snapshot.Config.Projects, 1)
+		assert.Equal(t, "https://example.com/acme/repo.git", result.Snapshot.Config.Projects[0].Repository)
+		require.Len(t, result.Snapshot.Projects, 1)
+		assert.Equal(t, fingerprint, result.Snapshot.Projects[0].RegistrationFingerprint, "checks compare the stored address")
+	}
 }
 
 func TestSourceProjectsUsesRequestExpansionForMissingLocalRegistration(t *testing.T) {
