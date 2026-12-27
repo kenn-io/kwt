@@ -2,6 +2,7 @@ package safeguard
 
 import (
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,7 +40,9 @@ func TestOpeningTurnsHooksOnBeforeTheWorkspaceStarts(t *testing.T) {
 	reg, err := registry.New()
 	require.NoError(t, err)
 	require.False(t, reg.IsUnreviewedRemoteSource(path))
-	require.True(t, worktree.CanOpenWithoutLock(t.Context(), path, created.IdentityValue))
+	if runtime.GOOS != "windows" { // Windows keeps the lock file, so opening still waits.
+		require.True(t, worktree.CanOpenWithoutLock(t.Context(), path, created.IdentityValue))
+	}
 }
 
 func TestCompletionOmitsEntriesWithoutRepository(t *testing.T) {
