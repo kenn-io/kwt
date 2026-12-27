@@ -3,11 +3,13 @@ package worktree
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"go.kenn.io/kit/safefileio"
@@ -39,27 +41,44 @@ func (m *Manager) ReleaseProjectDuringSetup(release func()) {
 // leaveProjectForSetup releases the project claim once the creation lock of
 // path protects the checkout instead. Taking the lock under the claim leaves no
 // moment without protection. If the lock is not available, setup keeps the
-// claim. The caller runs done after setup and before it claims the project
-// again, because that claim comes first in the lock order.
-func (m *Manager) leaveProjectForSetup(path string) (done func()) {
+// claim. It returns false when another command removed the checkout first. The
+// caller runs done after setup and before it claims the project again, because
+// that claim comes first in the lock order.
+func (m *Manager) leaveProjectForSetup(path string) (done func(), present bool) {
 	if m.releaseProject == nil {
-		return func() {}
+		return func() {}, true
 	}
 	state, err := m.openRemoteSourceState()
 	if err != nil {
-		return func() {}
+		return func() {}, true
 	}
 	unlock, acquired, err := state.AcquireCreation(path)
+	for waited := time.Duration(0); err == nil && !acquired && waited < setupLockWait; waited += setupLockRetry {
+		// A forced removal takes this lock without the claim. Commands that hold
+		// it never wait for the claim, so waiting here cannot block them.
+		time.Sleep(setupLockRetry)
+		if unlock, acquired, err = state.AcquireCreation(path); acquired {
+			if _, statErr := os.Lstat(filepath.Join(path, ".git")); errors.Is(statErr, os.ErrNotExist) {
+				_ = unlock()
+				return func() {}, false
+			}
+		}
+	}
 	if err != nil || !acquired {
-		return func() {}
+		return func() {}, true
 	}
 	m.releaseProject()
 	return func() {
 		if err := unlock(); err != nil {
 			m.reportSetupProblem("warning: %v", err)
 		}
-	}
+	}, true
 }
+
+const (
+	setupLockRetry = 100 * time.Millisecond
+	setupLockWait  = time.Minute
+)
 
 // noteSetup prints setup progress and advice, unless setup is quiet.
 func (m *Manager) noteSetup(format string, args ...any) {
@@ -313,7 +332,12 @@ func (m *Manager) runRenderedSetup(ctx context.Context, executor Executor, run s
 		toRun = append(toRun, rc.Rendered)
 	}
 	if len(toRun) > 0 {
-		defer m.leaveProjectForSetup(run.dir)()
+		done, present := m.leaveProjectForSetup(run.dir)
+		if !present {
+			m.reportSetupProblem("setup commands skipped: another command removed %s", run.dir)
+			return nil
+		}
+		defer done()
 	}
 
 	run.output = os.Stderr
