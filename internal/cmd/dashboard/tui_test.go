@@ -2258,6 +2258,7 @@ func TestTUIBackendCreateWorktreeWarnsInsteadOfAskingForALogin(t *testing.T) {
 		"#!/bin/sh\ncase \" $* \" in *\" fetch \"*) echo \"$GIT_TERMINAL_PROMPT $SSH_ASKPASS_REQUIRE $SSH_ASKPASS $GIT_SSH_COMMAND\" >> \""+log+"\";; esac\nexec \""+realGit+"\" \"$@\"\n",
 	), 0o755)) //nolint:gosec // The wrapper must be executable.
 	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_TERMINAL_PROMPT", "1") // The test runner already turns prompts off.
 	t.Setenv("SSH_ASKPASS", "own-window")
 	t.Setenv("GIT_SSH_COMMAND", "ssh -i key")
 	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: filepath.Join(root, "worktrees"), AutoMkdir: true}}
