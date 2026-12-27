@@ -1256,7 +1256,9 @@ func collectTUIStatuses(
 		})
 	}
 
-	collector := status.NewStatusCollectorWithOptions(tuiStatusCollectorOptions(baseDir, protectedNames))
+	collector := status.NewStatusCollectorWithOptions(status.StatusCollectorOptions{
+		FetchRemote: true, BaseDir: baseDir, ProtectedNames: protectedNames,
+	})
 	collection, err := collector.CollectAll(ctx, worktrees)
 	if err != nil {
 		return nil, nil, err
@@ -1273,14 +1275,6 @@ func collectTUIStatuses(
 		warnings = append(warnings, fmt.Sprintf("status unavailable for %d more worktrees", len(collection.Diagnostics)-len(warnings)))
 	}
 	return statusByPath, warnings, nil
-}
-
-func tuiStatusCollectorOptions(baseDir string, protectedNames []string) status.StatusCollectorOptions {
-	return status.StatusCollectorOptions{
-		FetchRemote:    true,
-		BaseDir:        baseDir,
-		ProtectedNames: append([]string(nil), protectedNames...),
-	}
 }
 
 func buildTUIRow(

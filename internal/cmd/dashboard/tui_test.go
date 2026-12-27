@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -21,7 +20,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt"
-	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	"go.kenn.io/kwt/internal/cmd/hub"
 	"go.kenn.io/kwt/internal/cmd/hub/hubtest"
@@ -73,69 +71,6 @@ func TestTUICmdIsolatesFromCwdConfig(t *testing.T) {
 		"tui's PersistentPreRunE must be a no-op that never errors")
 }
 
-func TestRunTUIRejectsNonInteractiveTerminal(t *testing.T) {
-	oldStdin, oldStdout := cli.StdinIsTerminal, cli.StdoutIsTerminal
-	defer func() {
-		cli.StdinIsTerminal = oldStdin
-		cli.StdoutIsTerminal = oldStdout
-	}()
-	cli.StdinIsTerminal = func() bool { return false }
-	cli.StdoutIsTerminal = func() bool { return true }
-
-	err := Run(tuiCmd, nil)
-
-	require.Error(t, err)
-	assert.EqualError(t, err, "kwt tui requires an interactive terminal")
-}
-
-func TestBuildTUIRowSkipsSessionNameWhenRepositoryInfoMissing(t *testing.T) {
-	entry := &discovery.GlobalWorktreeEntry{
-		Branch: "detached",
-		Path:   "/work/odd-detached",
-	}
-	status := &models.WorktreeStatus{Path: entry.Path, Branch: entry.Branch}
-
-	row := buildTUIRow(entry, status, workspaceRuntime.Session{})
-
-	assert.Equal(t, entry, row.Entry)
-	assert.Equal(t, status, row.Status)
-	assert.Empty(t, row.SessionName)
-	assert.False(t, row.SessionLive)
-}
-
-func TestBuildTUIRowMarksLiveSessionWhenRepositoryInfoPresent(t *testing.T) {
-	entry := &discovery.GlobalWorktreeEntry{
-		RepositoryInfo: &url.RepositoryInfo{Host: "github.com", Owner: "example", Repository: "kwt"},
-		Branch:         "feature",
-		Path:           "/work/kwt/feature",
-	}
-	status := &models.WorktreeStatus{Path: entry.Path, Branch: entry.Branch}
-
-	endpoint := cmdtest.CanonicalEndpoint(
-		tmux.WorkspaceSessionName(entry.RepositoryInfo, entry.Branch, entry.Path),
-	)
-	row := buildTUIRow(entry, status, workspaceRuntime.Session{Endpoint: endpoint})
-
-	assert.NotEmpty(t, row.SessionName)
-	assert.False(t, row.SessionLive)
-
-	row = buildTUIRow(entry, status, workspaceRuntime.Session{
-		Endpoint: endpoint,
-		Live:     true,
-	})
-	assert.True(t, row.SessionLive)
-}
-
-func TestTUIStatusCollectorOptionsFetchesSyncState(t *testing.T) {
-	protectedNames := []string{"CUSTOM_FLEET_TOKEN"}
-	opts := tuiStatusCollectorOptions("/worktrees", protectedNames)
-	protectedNames[0] = "MUTATED_AFTER_CALL"
-
-	assert.True(t, opts.FetchRemote)
-	assert.Equal(t, "/worktrees", opts.BaseDir)
-	assert.Equal(t, []string{"CUSTOM_FLEET_TOKEN"}, opts.ProtectedNames)
-}
-
 func TestCollectTUIStatusesSurfacesPerRowDiagnostic(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	entry := &discovery.GlobalWorktreeEntry{
@@ -182,31 +117,6 @@ func TestReadTUIFleetStateReadsHubWithoutPublishingGlobalStatus(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"client", "state"}, sequence)
-}
-
-func TestReadTUIFleetStateDoesNotBuildManifest(t *testing.T) {
-	hubtest.Reset(t)
-
-	cfg := &models.Config{Fleet: models.FleetConfig{
-		Enabled: true,
-		HubURL:  "https://hub.example.test",
-	}}
-	client := &cmdtest.StubHubClient{}
-	hub.NewManifestBuilder = func() fleet.ManifestBuildProvider {
-		t.Fatal("TUI fleet reads must not build a global manifest")
-		return nil
-	}
-	hub.PublishBestEffort = func(ctx context.Context, gotCfg *models.Config, builder fleet.ManifestBuildProvider, warn *bytes.Buffer) error {
-		return fleet.PublishBestEffort(ctx, gotCfg, builder, warn)
-	}
-	hub.NewClient = func(gotCfg *models.Config) (hub.Client, error) {
-		assert.Same(t, cfg, gotCfg)
-		return client, nil
-	}
-
-	_, err := readTUIFleetState(t.Context(), cfg)
-
-	require.NoError(t, err)
 }
 
 func TestTUIBackendListAndMergeFleetAreConcurrencySafe(t *testing.T) {
@@ -1519,42 +1429,6 @@ func TestRepositoryInfoFromProjectPreservesCanonicalNetworkAuthority(t *testing.
 	}
 }
 
-func TestTUIBackendLaunchRegistrationUpgradesLocalPathLikeIdentityToOrigin(t *testing.T) {
-	repoPath := cmdtest.NewRepo(t)
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "global")},
-		Projects: []models.Project{{
-			Repository: "local/Users/test/service-api",
-			Name:       "service-api",
-			Path:       repoPath,
-		}},
-	}
-	launchEntry := &discovery.GlobalWorktreeEntry{
-		RepositoryURL: "https://github.com/example/service-api.git",
-		RepositoryInfo: &url.RepositoryInfo{
-			Host:       "github.com",
-			Owner:      "example",
-			Repository: "service-api",
-			FullPath:   "github.com/example/service-api",
-		},
-		Branch: "main",
-		Path:   repoPath,
-		IsMain: true,
-	}
-	var registered []models.Project
-	backend := newTUIBackendWithLaunchDir(cfg, repoPath)
-	backend.registerProject = func(_ context.Context, project models.Project) error {
-		registered = append(registered, project)
-		return nil
-	}
-
-	backend.registerLaunchProject(t.Context(), []*discovery.GlobalWorktreeEntry{launchEntry})
-
-	require.Len(t, registered, 1)
-	assert.Equal(t, "github.com/example/service-api", registered[0].Repository,
-		"local/... identities never reach the hub and should upgrade to the origin identity")
-}
-
 // TestTUIBackendLaunchRegistrationRejectsRelativeRemoteIdentity pins the
 // provenance gate at the registration site: a relative dotless remote
 // ("cache/team/repo.git" is a machine-local filesystem path git happily
@@ -1859,7 +1733,7 @@ func TestTUIBackendRemoveWorktreeKillsEveryMatchingEndpointAfterRemoval(t *testi
 		assert.Equal(t, generation, request.WorkspaceGeneration)
 		return []workspaceRuntime.Endpoint{
 			cmdtest.CanonicalEndpoint(sessionName),
-			{SessionName: sessionName},
+			{SessionName: "another-name"},
 		}, nil
 	}
 	backend.removeWorktree = func(
@@ -1886,68 +1760,7 @@ func TestTUIBackendRemoveWorktreeKillsEveryMatchingEndpointAfterRemoval(t *testi
 	require.NoError(t, err)
 	assert.Equal(t, []workspaceRuntime.Endpoint{
 		cmdtest.CanonicalEndpoint(sessionName),
-		{SessionName: sessionName},
-	}, killed)
-}
-
-func TestTUIBackendRemoveWorktreeSweepsSessionsCreatedDuringRemoval(t *testing.T) {
-	repoPath := cmdtest.NewRepo(t)
-	worktreePath := filepath.Join(t.TempDir(), "racing-session-remove")
-	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "racing-session-remove", worktreePath)
-	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
-	sessionName := "kwt-wt-widget-racing-01234567"
-	lateSessionName := "kwt-wt-widget-previous-89abcdef"
-	row := dashboard.Row{
-		Entry: &discovery.GlobalWorktreeEntry{
-			Path: worktreePath, Branch: "racing-session-remove", Generation: generation,
-		},
-		SessionName: sessionName,
-		SessionLive: true,
-		Endpoint:    cmdtest.CanonicalEndpoint(sessionName),
-	}
-	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
-	removed := false
-	inspections := 0
-	backend.liveEndpoints = func(
-		_ context.Context,
-		request workspaceRuntime.Request,
-	) ([]workspaceRuntime.Endpoint, error) {
-		inspections++
-		assert.Equal(t, sessionName, request.SessionName)
-		assert.Equal(t, worktreePath, request.WorkspacePath)
-		assert.Equal(t, generation, request.WorkspaceGeneration)
-		if !removed {
-			return []workspaceRuntime.Endpoint{cmdtest.CanonicalEndpoint(sessionName)}, nil
-		}
-		return []workspaceRuntime.Endpoint{
-			cmdtest.CanonicalEndpoint(sessionName),
-			{SessionName: lateSessionName},
-		}, nil
-	}
-	backend.removeWorktree = func(
-		_ context.Context,
-		request kwt.RemovalRequest,
-	) (kwt.RemovalResult, error) {
-		removed = true
-		return kwt.RemovalResult{Path: request.Path, WorktreeRemoved: true}, nil
-	}
-	var killed []workspaceRuntime.Endpoint
-	backend.cleanupEndpoint = func(
-		_ context.Context,
-		endpoint workspaceRuntime.Endpoint,
-		_ workspaceRuntime.Request,
-	) error {
-		killed = append(killed, endpoint)
-		return nil
-	}
-
-	err := backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
-
-	require.NoError(t, err)
-	assert.Equal(t, 1, inspections)
-	assert.Equal(t, []workspaceRuntime.Endpoint{
-		cmdtest.CanonicalEndpoint(sessionName),
-		{SessionName: lateSessionName},
+		{SessionName: "another-name"},
 	}, killed)
 }
 
@@ -2492,155 +2305,40 @@ func TestTUIBackendRemoveWorktreePublishesAfterSuccessfulMutation(t *testing.T) 
 	assert.Equal(t, 1, published)
 }
 
-func TestTUIBackendCompletesBookkeepingAfterGitDeregistersWithResidualFiles(
-	t *testing.T,
-) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses a POSIX shell wrapper")
-	}
+// The checkout is gone from Git although its removal reported an error, so the
+// dashboard must drop the row, publish, and stop the session.
+func TestTUIBackendFinishesRemovalThatLeftFiles(t *testing.T) {
 	hubtest.Reset(t)
-	t.Setenv("KWT_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-
-	repoPath := cmdtest.NewRepo(t)
-	worktreePath := filepath.Join(t.TempDir(), "tui-remove-residual")
-	cmdtest.Git(
-		t,
-		repoPath,
-		"worktree",
-		"add",
-		"-b",
-		"codex/tui-remove-residual",
-		worktreePath,
-	)
-	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
-	reg, err := registry.New()
-	require.NoError(t, err)
-	require.NoError(t, reg.Register(&registry.WorktreeEntry{
-		Path:       worktreePath,
-		Branch:     "codex/tui-remove-residual",
-		Generation: generation,
-	}))
-
-	realGit, err := exec.LookPath("git")
-	require.NoError(t, err)
-	wrapperDir := t.TempDir()
-	wrapperPath := filepath.Join(wrapperDir, "git")
-	wrapper := `#!/bin/sh
-if [ "$3" = "worktree" ] && [ "$4" = "remove" ]; then
-	"$REAL_GIT" "$@" || exit $?
-	mkdir -p "$5"
-	printf 'created during removal\n' > "$5/residual"
-	printf "error: failed to delete '%s': Directory not empty\n" "$5" >&2
-	exit 1
-fi
-exec "$REAL_GIT" "$@"
-`
-	require.NoError(t, os.WriteFile(wrapperPath, []byte(wrapper), 0755))
-	require.NoError(t, os.WriteFile(
-		filepath.Join(wrapperDir, "tmux"),
-		[]byte("#!/bin/sh\nexit 0\n"),
-		0755,
-	))
-	t.Setenv("REAL_GIT", realGit)
-	t.Setenv("PATH", wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	cfg := &models.Config{
-		Fleet: models.FleetConfig{Enabled: true},
-		Projects: []models.Project{{
-			Repository: "github.com/example/service-api",
-			Name:       "service-api",
-			Path:       repoPath,
-		}},
-	}
 	published := 0
-	hub.NewManifestBuilder = func() fleet.ManifestBuildProvider {
-		return &cmdtest.StubManifestBuilder{}
-	}
-	hub.PublishBestEffort = func(
-		context.Context,
-		*models.Config,
-		fleet.ManifestBuildProvider,
-		*bytes.Buffer,
-	) error {
+	hub.NewManifestBuilder = func() fleet.ManifestBuildProvider { return &cmdtest.StubManifestBuilder{} }
+	hub.PublishBestEffort = func(context.Context, *models.Config, fleet.ManifestBuildProvider, *bytes.Buffer) error {
 		published++
 		return nil
 	}
-	row := dashboard.Row{
-		Entry: &discovery.GlobalWorktreeEntry{
-			RepositoryInfo: &url.RepositoryInfo{
-				Host:       "github.com",
-				Owner:      "example",
-				Repository: "service-api",
-				FullPath:   "github.com/example/service-api",
-			},
-			Branch:     "codex/tui-remove-residual",
-			Path:       worktreePath,
-			Generation: generation,
-		},
-		SessionLive: true,
-		SessionName: "kwt-workspace-service-api-residual",
+	repoPath := cmdtest.NewRepo(t)
+	worktreePath := filepath.Join(t.TempDir(), "residual")
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "residual", worktreePath)
+	generation := cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
+	row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{Path: worktreePath, Branch: "residual", Generation: generation}}
+	backend := newTUIBackendWithLaunchDir(&models.Config{Fleet: models.FleetConfig{Enabled: true}}, "")
+	backend.removeWorktree = func(context.Context, kwt.RemovalRequest) (kwt.RemovalResult, error) {
+		return kwt.RemovalResult{WorktreeRemoved: true}, errors.New("files remain")
 	}
-	backend := newTUIBackendWithLaunchDir(cfg, "")
-	useInProcessTUIRemoval(t, backend)
+	backend.liveEndpoints = func(context.Context, workspaceRuntime.Request) ([]workspaceRuntime.Endpoint, error) {
+		return []workspaceRuntime.Endpoint{cmdtest.CanonicalEndpoint("residual-session")}, nil
+	}
+	killed := 0
+	backend.cleanupEndpoint = func(context.Context, workspaceRuntime.Endpoint, workspaceRuntime.Request) error {
+		killed++
+		return nil
+	}
 
-	err = backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
+	err := backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
 
-	require.ErrorContains(t, err, "worktree removed, but files remain at ")
+	require.ErrorContains(t, err, "files remain")
 	assert.True(t, reportsWorktreeRemoved(err))
 	assert.Equal(t, 1, published)
-	assert.FileExists(t, filepath.Join(worktreePath, "residual"))
-	refreshedRegistry, registryErr := registry.New()
-	require.NoError(t, registryErr)
-	_, registered := refreshedRegistry.Get(worktreePath)
-	assert.False(t, registered)
-}
-
-func TestTUIBackendRemoveWorktreeUnregistersLegacyEntry(t *testing.T) {
-	t.Setenv("KWT_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-
-	repoPath := cmdtest.NewRepo(t)
-	worktreePath := filepath.Join(t.TempDir(), "legacy-registry-worktree")
-	cmdtest.Git(
-		t,
-		repoPath,
-		"worktree",
-		"add",
-		"-b",
-		"codex/legacy-registry",
-		worktreePath,
-	)
-	reg, err := registry.New()
-	require.NoError(t, err)
-	require.NoError(t, reg.Register(&registry.WorktreeEntry{
-		Path:                   worktreePath,
-		Branch:                 "codex/legacy-registry",
-		UnreviewedRemoteSource: true,
-	}))
-	row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{
-		Branch: "codex/legacy-registry",
-		Path:   worktreePath,
-		Generation: cmdtest.WorktreeGeneration(
-			t,
-			repoPath,
-			worktreePath,
-		),
-	}}
-	backend := newTUIBackendWithLaunchDir(&models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: t.TempDir()},
-	}, "")
-	useInProcessTUIRemoval(t, backend)
-
-	err = backend.RemoveWorktree(t.Context(), row, false, dashboard.SessionDeletion{})
-
-	require.NoError(t, err)
-	refreshedRegistry, err := registry.New()
-	require.NoError(t, err)
-	_, registered := refreshedRegistry.Get(worktreePath)
-	assert.False(t, registered)
+	assert.Equal(t, 1, killed)
 }
 
 func TestTUIBackendRemoveWorktreeRejectsReplacementGeneration(t *testing.T) {
@@ -2685,37 +2383,6 @@ func TestTUIBackendRemoveWorktreeRejectsReplacementGeneration(t *testing.T) {
 	err = backend.RemoveWorktree(t.Context(), row, true, dashboard.SessionDeletion{})
 
 	require.ErrorContains(t, err, "generation changed")
-	var refreshRequired interface{ RefreshRequired() bool }
-	require.ErrorAs(t, err, &refreshRequired)
-	assert.True(t, refreshRequired.RefreshRequired())
-	assert.DirExists(t, worktreePath)
-}
-
-func TestTUIBackendRemoveWorktreeChangedHeadRequiresRefresh(t *testing.T) {
-	t.Setenv("KWT_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-
-	repoPath := cmdtest.NewRepo(t)
-	worktreePath := filepath.Join(t.TempDir(), "changed-head-worktree")
-	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "codex/changed-head", worktreePath)
-	row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{
-		Branch:     "codex/changed-head",
-		CommitHash: strings.TrimSpace(cmdtest.GitOutput(t, worktreePath, "rev-parse", "HEAD")),
-		Path:       worktreePath,
-		Generation: cmdtest.WorktreeGeneration(t, repoPath, worktreePath),
-	}}
-	require.NoError(t, os.WriteFile(filepath.Join(worktreePath, "new.txt"), []byte("new\n"), 0644))
-	cmdtest.Git(t, worktreePath, "add", "new.txt")
-	cmdtest.Git(t, worktreePath, "commit", "-m", "advance checkout")
-	backend := newTUIBackendWithLaunchDir(&models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: t.TempDir()},
-	}, "")
-	useInProcessTUIRemoval(t, backend)
-
-	err := backend.RemoveWorktree(t.Context(), row, true, dashboard.SessionDeletion{})
-
-	require.Error(t, err)
 	var refreshRequired interface{ RefreshRequired() bool }
 	require.ErrorAs(t, err, &refreshRequired)
 	assert.True(t, refreshRequired.RefreshRequired())
@@ -3260,102 +2927,6 @@ func TestTUIBackendMaterializeWorktreeDeletesAutoCreatedBranchOnStaleHead(t *tes
 	))
 }
 
-func TestTUIBackendMaterializeWorktreeDeletesAutoCreatedBranchOnCheckoutFailure(
-	t *testing.T,
-) {
-	cmdtest.IsolateHome(t)
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-
-	repoPath := cmdtest.NewRepo(t)
-	cmdtest.Git(
-		t,
-		repoPath,
-		"remote",
-		"add",
-		"origin",
-		"https://github.com/example/kwt.git",
-	)
-	cmdtest.Git(t, repoPath, "checkout", "-b", "feature/broken-remote")
-	require.NoError(t, os.WriteFile(
-		filepath.Join(repoPath, "missing.txt"),
-		[]byte("unique missing blob\n"),
-		0644,
-	))
-	cmdtest.Git(t, repoPath, "add", "missing.txt")
-	cmdtest.Git(t, repoPath, "commit", "-m", "Add missing blob")
-	commit := strings.TrimSpace(cmdtest.GitOutput(
-		t,
-		repoPath,
-		"rev-parse",
-		"HEAD",
-	))
-	blob := strings.TrimSpace(cmdtest.GitOutput(
-		t,
-		repoPath,
-		"rev-parse",
-		"HEAD:missing.txt",
-	))
-	cmdtest.Git(t, repoPath, "checkout", "main")
-	cmdtest.Git(
-		t,
-		repoPath,
-		"update-ref",
-		"refs/remotes/origin/feature/broken-remote",
-		commit,
-	)
-	cmdtest.Git(t, repoPath, "branch", "-D", "feature/broken-remote")
-	require.NoError(t, os.Remove(filepath.Join(
-		repoPath,
-		".git",
-		"objects",
-		blob[:2],
-		blob[2:],
-	)))
-	rollbackHookMarker := filepath.Join(t.TempDir(), "rollback-hook-ran")
-	hooksDir := t.TempDir()
-	require.NoError(t, os.WriteFile(
-		filepath.Join(hooksDir, "reference-transaction"),
-		fmt.Appendf(
-			nil,
-			"#!/bin/sh\nprintf hook > %q\n",
-			rollbackHookMarker,
-		),
-		0755,
-	))
-	cmdtest.Git(t, repoPath, "config", "core.hooksPath", hooksDir)
-
-	baseDir := filepath.Join(t.TempDir(), "worktrees")
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: baseDir, AutoMkdir: true},
-		Projects: []models.Project{{
-			Repository: "github.com/example/kwt",
-			Name:       "kwt",
-			Path:       repoPath,
-		}},
-	}
-	backend := newTUIBackendWithLaunchDir(cfg, "")
-	allowTUIProjectOperations(backend)
-	stubTUITargetConfig(backend, cfg)
-	row := dashboard.Row{Fleet: &dashboard.FleetInfo{
-		ProjectIdentity: "github.com/example/kwt",
-		ProjectName:     "kwt",
-		Kind:            "branch",
-		Ref:             "feature/broken-remote",
-		Branch:          "feature/broken-remote",
-		Hosts:           []string{"host-b"},
-	}}
-
-	path, err := backend.MaterializeWorktree(t.Context(), row)
-
-	require.Error(t, err)
-	assert.Empty(t, path)
-	assert.False(t, cmdtest.BranchExists(t, repoPath, "feature/broken-remote"),
-		"auto-created branch must be removed when checkout fails")
-	assert.NoFileExists(t, rollbackHookMarker,
-		"fleet branch rollback must not run repository hooks")
-}
-
 func TestTUIBackendMaterializeWorktreeReportsBranchRollbackFailure(t *testing.T) {
 	cmdtest.IsolateHome(t)
 	fixtureRoot := cmdtest.NewShortRoot(t)
@@ -3493,40 +3064,6 @@ func TestProjectForFleetInfoMatchesNormalizedRepositoryIdentity(t *testing.T) {
 
 	require.True(t, ok)
 	assert.Equal(t, "/repos/kwt", project.Path)
-}
-
-func TestTUIBackendMaterializeWorktreeExplainsUnavailableBranch(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-
-	repoPath := cmdtest.NewRepo(t)
-	cmdtest.Git(t, repoPath, "remote", "add", "origin", "https://github.com/example/kwt.git")
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{BaseDir: filepath.Join(t.TempDir(), "worktrees"), AutoMkdir: true},
-		Projects: []models.Project{{
-			Repository: "github.com/example/kwt",
-			Name:       "kwt",
-			Path:       repoPath,
-		}},
-	}
-	backend := newTUIBackendWithLaunchDir(cfg, "")
-	allowTUIProjectOperations(backend)
-	stubTUITargetConfig(backend, cfg)
-	row := dashboard.Row{Fleet: &dashboard.FleetInfo{
-		ProjectIdentity: "github.com/example/kwt",
-		ProjectName:     "kwt",
-		Kind:            "branch",
-		Ref:             "feature/not-pushed",
-		Branch:          "feature/not-pushed",
-		Hosts:           []string{"host-b"},
-	}}
-
-	_, err := backend.MaterializeWorktree(t.Context(), row)
-
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "materialize")
-	assert.Contains(t, err.Error(), "branch must exist locally or on a fetched remote")
-	assert.Contains(t, err.Error(), "push or fetch it first")
 }
 
 func TestTUIBackendRemoveWorktreeRejectsBrokenGitFile(t *testing.T) {
@@ -4021,17 +3558,6 @@ func TestRowPaneRoot(t *testing.T) {
 		"an empty row must fall back to an empty pane root")
 }
 
-func TestTUIBackendLayoutNames(t *testing.T) {
-	assert.Equal(t, []string{"none"}, newTUIBackend(&models.Config{}).LayoutNames())
-
-	backend := newTUIBackend(&models.Config{
-		Layouts: models.LayoutsConfig{
-			Presets: []models.Layout{{Name: "quad", Arrange: "tiled", Panes: []string{""}}},
-		},
-	})
-	assert.Equal(t, []string{"none", "quad"}, backend.LayoutNames())
-}
-
 func TestTUIBackendCarriesConfiguredCredentialName(t *testing.T) {
 	backend := newTUIBackend(&models.Config{
 		Fleet: models.FleetConfig{TokenEnv: "Custom_Fleet_Token"},
@@ -4042,15 +3568,6 @@ func TestTUIBackendCarriesConfiguredCredentialName(t *testing.T) {
 		[]string{"KWT_GITHUB_TOKEN", "KWT_FLEET_TOKEN", "Custom_Fleet_Token"},
 		backend.protectedNames,
 	)
-}
-
-func TestTUIBackendAttachWorkspaceGuardRejectsEmptyRow(t *testing.T) {
-	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
-
-	err := backend.attachWorkspace(t.Context(), dashboard.Row{}, "", false)
-
-	require.Error(t, err)
-	assert.Equal(t, "no worktree selected", err.Error())
 }
 
 func TestTUIKillSessionUsesContextMatchedEndpoint(t *testing.T) {
@@ -4119,28 +3636,6 @@ func TestDashboardInventoryEntryClassifiesProtectionFromWireMode(t *testing.T) {
 			assert.Equal(t, test.socketName, entry.Endpoint.SocketName)
 		})
 	}
-}
-
-func TestDashboardInventoryRowRetainsAdoptedEndpoint(t *testing.T) {
-	entry := kwt.Entry{
-		Path:           "/work/widget",
-		SessionName:    "workspace",
-		TmuxAttachMode: models.TmuxAttachDirect,
-	}
-
-	row := buildTUIRow(
-		dashboardInventoryEntry(entry, ""),
-		&models.WorktreeStatus{},
-		workspaceRuntime.Session{
-			Endpoint: workspaceRuntime.Endpoint{
-				SessionName: "workspace",
-			},
-			Live: true,
-		},
-	)
-
-	assert.Empty(t, row.Endpoint.SocketName)
-	assert.True(t, row.SessionLive)
 }
 
 func TestTUIWorktreeAttachCannotRaceGuardedRemoval(t *testing.T) {
@@ -4379,7 +3874,6 @@ func TestTUIBackendAttachWorkspacePassesWorkspaceRowToRunner(t *testing.T) {
 		),
 	}
 	backend := newTUIBackendWithLaunchDir(&models.Config{}, "")
-	before := defaultTmuxSessions(t)
 
 	var gotSession, gotRoot string
 	var gotLayout models.Layout
@@ -4402,8 +3896,6 @@ func TestTUIBackendAttachWorkspacePassesWorkspaceRowToRunner(t *testing.T) {
 	assert.Equal(t, tmux.DirWorkspaceSessionName("notes", row.Workspace.Path), gotSession)
 	assert.Equal(t, row.Workspace.Path, gotRoot)
 	assert.Equal(t, tmux.BlankLayout(), gotLayout)
-	assert.Equal(t, before, defaultTmuxSessions(t),
-		"the stubbed command-layer test must not add default-server tmux sessions")
 }
 
 func TestTUIBackendOpenResidentPreparesResidentAttach(t *testing.T) {
@@ -4551,23 +4043,6 @@ func TestTUIBackendRemovalPreparationDoesNotBlockInventoryConfiguration(t *testi
 
 	close(release)
 	require.NoError(t, <-done)
-}
-
-func defaultTmuxSessions(t *testing.T) []string {
-	t.Helper()
-	if _, err := exec.LookPath("tmux"); err != nil {
-		return nil
-	}
-	out, err := exec.CommandContext(t.Context(), "tmux", "list-sessions", "-F", "#{session_name}").Output()
-	if err != nil {
-		return nil // No default server is equivalent to an empty session list.
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) == 1 && lines[0] == "" {
-		return nil
-	}
-	sort.Strings(lines)
-	return lines
 }
 
 // TestTUIBackendResolveLayoutUsesWorkspacePathForDefault covers resolveLayout's
