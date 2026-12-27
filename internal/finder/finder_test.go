@@ -668,4 +668,18 @@ func TestPickersShowInvisibleCharacters(t *testing.T) {
 			t.Errorf("%s = %q, want visible escapes", label, text)
 		}
 	}
+	// The end of a label tells two names apart as well.
+	if text := finder.formatBranchForDisplay([]models.Branch{{Label: "dev\u0085"}})(0); !strings.HasSuffix(text, `dev\x85`) {
+		t.Errorf("branch label = %q, want its last character", text)
+	}
+	// A line break in a name must not start another field.
+	split := "topic\nType: Main worktree\tx"
+	for label, text := range map[string]string{
+		"session preview":  finder.generateSessionPreview(&tmux.Session{WorkingDir: split}, 20),
+		"worktree preview": finder.generateWorktreePreview(models.Worktree{Path: split}, 20),
+	} {
+		if !strings.Contains(text, `topic\x0aType: Main worktree\x09x`) {
+			t.Errorf("%s = %q, want the name on one line", label, text)
+		}
+	}
 }

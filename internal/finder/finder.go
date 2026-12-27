@@ -269,7 +269,17 @@ func (f *Finder) generateSessionPreview(session *tmux.Session, maxLines int) str
 		preview = preview[:maxLines]
 	}
 
-	return utils.PrintableText(strings.Join(preview, "\n"))
+	return printableLines(preview)
+}
+
+// printableLines joins a preview. A line break in a name is escaped, so it
+// cannot look like another field.
+func printableLines(lines []string) string {
+	printable := make([]string, len(lines))
+	for i, line := range lines {
+		printable[i] = utils.Printable(line)
+	}
+	return strings.Join(printable, "\n")
 }
 
 func formatDuration(d time.Duration) string {
@@ -336,7 +346,7 @@ func (f *Finder) generateWorktreePreview(wt models.Worktree, maxLines int) strin
 		}
 	}
 
-	return utils.PrintableText(strings.Join(preview, "\n"))
+	return printableLines(preview)
 }
 
 // generateBranchPreview generates preview content for a branch.
@@ -363,7 +373,7 @@ func (f *Finder) generateBranchPreview(branch models.Branch, maxLines int) strin
 		fmt.Sprintf("Hash: %s", truncateHash(branch.LastCommit.Hash)),
 	)
 
-	return utils.PrintableText(strings.Join(preview[:min(len(preview), maxLines)], "\n"))
+	return printableLines(preview[:min(len(preview), maxLines)])
 }
 
 // truncateHash truncates a commit hash to 8 characters.
