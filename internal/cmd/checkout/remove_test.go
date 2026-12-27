@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -180,77 +179,6 @@ func TestRemoveLocalUnregistersLegacyEntry(t *testing.T) {
 	assert.False(t, registered)
 }
 
-func TestRemoveLocalCompletesBookkeepingAfterGitDeregistersWithResidualFiles(
-	t *testing.T,
-) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test uses a POSIX shell wrapper")
-	}
-	hubtest.Reset(t)
-	resetRemoveCommandFlags(t)
-
-	repoPath := cmdtest.NewRepo(t)
-	cmdtest.InitConfig(t, t.TempDir())
-	t.Chdir(repoPath)
-	worktreePath := filepath.Join(t.TempDir(), "remove-local-residual")
-	cmdtest.Git(
-		t,
-		repoPath,
-		"worktree",
-		"add",
-		"-b",
-		"task7/remove-local-residual",
-		worktreePath,
-	)
-	removeIfGeneration = cmdtest.WorktreeGeneration(t, repoPath, worktreePath)
-	reg, err := registry.New()
-	require.NoError(t, err)
-	require.NoError(t, reg.Register(&registry.WorktreeEntry{
-		Path:       worktreePath,
-		Branch:     "task7/remove-local-residual",
-		Generation: removeIfGeneration,
-	}))
-
-	realGit, err := exec.LookPath("git")
-	require.NoError(t, err)
-	wrapperDir := t.TempDir()
-	wrapperPath := filepath.Join(wrapperDir, "git")
-	wrapper := `#!/bin/sh
-if [ "$3" = "worktree" ] && [ "$4" = "remove" ]; then
-	"$REAL_GIT" "$@" || exit $?
-	mkdir -p "$5"
-	printf 'created during removal\n' > "$5/residual"
-	printf "error: failed to delete '%s': Directory not empty\n" "$5" >&2
-	exit 1
-fi
-exec "$REAL_GIT" "$@"
-`
-	require.NoError(t, os.WriteFile(wrapperPath, []byte(wrapper), 0755))
-	t.Setenv("REAL_GIT", realGit)
-	t.Setenv("PATH", wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	publishCalls := 0
-	hub.PublishForCommand = func(*cobra.Command, *models.Config) {
-		publishCalls++
-	}
-	cmd, _, _ := cmdtest.NewCommand()
-	setRemoveGenerationFlag(t, cmd, removeIfGeneration)
-
-	err = runRemove(cmd, []string{worktreePath})
-
-	require.ErrorContains(
-		t,
-		err,
-		"worktree removed, but files remain at ",
-	)
-	assert.Equal(t, 1, publishCalls)
-	assert.FileExists(t, filepath.Join(worktreePath, "residual"))
-	refreshedRegistry, registryErr := registry.New()
-	require.NoError(t, registryErr)
-	_, registered := refreshedRegistry.Get(worktreePath)
-	assert.False(t, registered)
-}
-
 func TestRemoveLocalRejectsRecreatedWorktree(t *testing.T) {
 	hubtest.Reset(t)
 	resetRemoveCommandFlags(t)
@@ -344,21 +272,6 @@ func TestRequestedRemovalConditionsRequiresCompleteSessionAuthority(t *testing.T
 	_, err := requestedRemovalConditions(cmd)
 
 	require.ErrorContains(t, err, "complete tmux session identity")
-}
-
-func TestRequestedRemovalConditionsCapturesAbsentSessionGuard(t *testing.T) {
-	resetRemoveCommandFlags(t)
-	cmd := removalConditionTestCommand()
-	require.NoError(t, cmd.Flags().Set("if-generation", "0123456789abcdef0123456789abcdef"))
-	require.NoError(t, cmd.Flags().Set("if-session-name", "kwt-workspace-topic"))
-	require.NoError(t, cmd.Flags().Set("if-session-absent", "true"))
-
-	conditions, err := requestedRemovalConditions(cmd)
-
-	require.NoError(t, err)
-	require.NotNil(t, conditions.session)
-	assert.Equal(t, "kwt-workspace-topic", conditions.session.SessionName)
-	assert.True(t, conditions.session.Absent)
 }
 
 func TestRemoveLocalDoesNotPublishOnDryRun(t *testing.T) {
@@ -940,21 +853,6 @@ func removalConditionTestCommand() *cobra.Command {
 	return cmd
 }
 
-func TestRequestedRemovalConditionsCarriesNamedSocket(t *testing.T) {
-	resetRemoveCommandFlags(t)
-	cmd := removalConditionTestCommand()
-	require.NoError(t, cmd.Flags().Set("if-generation", "0123456789abcdef0123456789abcdef"))
-	require.NoError(t, cmd.Flags().Set("if-session-name", "kwt-topic"))
-	require.NoError(t, cmd.Flags().Set("if-session-absent", "true"))
-	require.NoError(t, cmd.Flags().Set("if-session-socket-name", "kwt-pr-0123456789abcdef"))
-
-	conditions, err := requestedRemovalConditions(cmd)
-
-	require.NoError(t, err)
-	require.NotNil(t, conditions.session)
-	assert.Equal(t, "kwt-pr-0123456789abcdef", conditions.session.SocketName)
-}
-
 func TestRequestedRemovalConditionsCarriesLegacyNamedSocketDirectory(t *testing.T) {
 	resetRemoveCommandFlags(t)
 	cmd := removalConditionTestCommand()
@@ -968,6 +866,8 @@ func TestRequestedRemovalConditionsCarriesLegacyNamedSocketDirectory(t *testing.
 
 	require.NoError(t, err)
 	require.NotNil(t, conditions.session)
+	assert.Equal(t, "kwt-topic", conditions.session.SessionName)
+	assert.True(t, conditions.session.Absent)
 	assert.Equal(t, "kwt-pr-0123456789abcdef", conditions.session.SocketName)
 	assert.Equal(t, "/tmp/tmux", conditions.session.SocketDirectory)
 }

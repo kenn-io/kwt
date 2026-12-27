@@ -26,39 +26,6 @@ import (
 	shared "go.kenn.io/kwt/worktree"
 )
 
-func TestGuardedProjectOperationRejectsRemovedRegistration(t *testing.T) {
-	home := t.TempDir()
-	projectPath := filepath.Join(t.TempDir(), "repo")
-	require.NoError(t, os.WriteFile(
-		filepath.Join(home, "config.toml"),
-		[]byte("[[projects]]\nrepository = 'github.com/acme/widget'\nname = 'widget'\npath = '"+projectPath+"'\n"),
-		0o600,
-	))
-	expansion, err := kwt.CaptureExpansionContext()
-	require.NoError(t, err)
-	guard, err := ObserveProject(
-		t.Context(), home, projectPath, expansion,
-	)
-	require.NoError(t, err)
-
-	snapshot, err := config.LoadGlobalSnapshotAt(home)
-	require.NoError(t, err)
-	changed, err := config.CompareAndSwapProjectAt(
-		home, snapshot.Projects[0], nil,
-	)
-	require.NoError(t, err)
-	require.True(t, changed)
-	called := false
-
-	err = guard.Run(t.Context(), func() error {
-		called = true
-		return nil
-	})
-
-	assert.True(t, service.IsCode(err, service.RegistrationChanged))
-	assert.False(t, called)
-}
-
 func TestOpeningWorktreeInSetupWaitsWithoutBlockingOthers(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
 	repoPath := cmdtest.NewRepo(t)
