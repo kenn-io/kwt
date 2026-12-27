@@ -61,6 +61,22 @@ func TestDefaultWorktreeBaseUsesPrimaryBranch(t *testing.T) {
 	}
 }
 
+// A main beside another default branch can be old or come from a fork.
+func TestDefaultWorktreeBasePrefersTheNameOfOriginsDefault(t *testing.T) {
+	origin := NewTestRepository(t)
+	gitOutput(t, origin.Path, "branch", "-m", "main", "develop")
+	path := filepath.Join(t.TempDir(), "clone")
+	gitOutput(t, origin.Path, "clone", origin.Path, path)
+	gitOutput(t, path, "switch", "-c", "main")
+	commitTestFile(t, path, "other.txt", "other", "Other work")
+	gitOutput(t, path, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing"))
+	topic := filepath.Join(t.TempDir(), "topic")
+
+	require.NoError(t, createForTest(t, gitadapter.New(path), CreateOptions{Path: topic, Branch: "topic", NewBranch: true}))
+
+	assert.Equal(t, gitOutput(t, path, "rev-parse", "develop"), gitOutput(t, topic, "rev-parse", "HEAD"))
+}
+
 func TestDefaultBranchFetchIsPrivateToEachCall(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the Git shim is a POSIX shell script")

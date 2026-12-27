@@ -576,7 +576,9 @@ to attach later, and exits `0`. Pass `--no-launch` to create only the worktree.
 When `kwt add -b` creates a branch, it fetches `origin` and starts from its
 default branch. The fetch does not change your `FETCH_HEAD` or import tags. If
 no `origin` is configured, or the fetch fails or takes longer than two minutes,
-kwt starts from local `main`, then `master`, then the branch checked out in the
+kwt starts from the local branch with the name of origin's default branch, if Git
+has recorded that name (`git remote set-head origin --auto` updates it). Otherwise
+it starts from local `main`, then `master`, then the branch checked out in the
 primary worktree. Kwt does not fetch a remote with another name in place of
 `origin`. After a failed fetch, `kwt add` prints one line to stderr with the
 branch it used and the reason, and the dashboard shows the same warning. If the

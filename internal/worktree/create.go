@@ -347,7 +347,16 @@ func localDefaultBranch(ctx context.Context, repo *shared.Repository, run gitRun
 		_, err := run(ctx, "show-ref", "--verify", "--quiet", ref)
 		return err == nil
 	}
-	for _, ref := range []string{"refs/heads/main", "refs/heads/master"} {
+	candidates := []string{"refs/heads/main", "refs/heads/master"}
+	// Git usually records the name of origin's default branch here when it
+	// clones. A pruned branch means that origin has changed its default since.
+	if output, err := run(ctx, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
+		recorded := strings.TrimSpace(string(output))
+		if name, ok := strings.CutPrefix(recorded, "refs/remotes/origin/"); ok && exists(recorded) {
+			candidates = slices.Insert(candidates, 0, "refs/heads/"+name)
+		}
+	}
+	for _, ref := range candidates {
 		if exists(ref) {
 			return ref, nil
 		}
