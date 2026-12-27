@@ -82,10 +82,6 @@ func (s *Sessions) RepairLive(ctx context.Context, r Request) (Endpoint, error) 
 	return tmuxEndpointResult(s.tmux.sessions.RepairLive(ctx, r.Tmux()))
 }
 
-func (s *Sessions) Establish(ctx context.Context, name, path string, layout models.Layout) (Endpoint, error) {
-	return s.selected.Establish(ctx, Request{SessionName: name, WorkspacePath: path}, "", layout)
-}
-
 func (s *Sessions) EstablishWithGeneration(ctx context.Context, name, path, generation string, layout models.Layout) (Endpoint, error) {
 	return s.selected.Establish(ctx, Request{SessionName: name, WorkspacePath: path, WorkspaceGeneration: generation}, "", layout)
 }

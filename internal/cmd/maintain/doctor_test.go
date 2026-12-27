@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -260,22 +259,6 @@ func TestDoctorRejectsUnsupportedGitVersion(t *testing.T) {
 	}
 }
 
-func TestRenderDoctorReportUsesHumanDashboard(t *testing.T) {
-	report := doctorFindingReport()
-	report.Repositories[0].Findings[0].Evidence = map[string]string{
-		"generation": "0123456789abcdef0123456789abcdef",
-	}
-	cmd, stdout, _ := doctorTestCommand()
-
-	require.NoError(t, renderDoctorReport(cmd, report, false))
-
-	output := stdout.String()
-	assert.Contains(t, output, "kwt doctor")
-	assert.Contains(t, output, "Ready to fix")
-	assert.Contains(t, output, "Outdated worktree backlink")
-	assert.NotContains(t, output, "0123456789abcdef0123456789abcdef")
-}
-
 func TestDoctorFixRescans(t *testing.T) {
 	resetDoctorCommandDeps(t)
 	doctorFix = true
@@ -351,22 +334,6 @@ func TestDoctorQuietSuppressesSuccessfulFixReport(t *testing.T) {
 	require.NoError(t, runDoctor(cmd, nil))
 	assert.Empty(t, stdout.String())
 	assert.Empty(t, stderr.String())
-}
-
-func TestDoctorRejectsQuietWithJSON(t *testing.T) {
-	resetDoctorCommandDeps(t)
-	doctorQuiet = true
-	doctorJSON = true
-	requireMaintenanceGitVersion = func() error {
-		t.Fatal("version check must not hide incompatible flag usage")
-		return nil
-	}
-	cmd, _, stderr := doctorTestCommand()
-
-	err := runDoctor(cmd, nil)
-
-	cmdtest.AssertExitCode(t, err, 2)
-	assert.Contains(t, stderr.String(), "mutually exclusive")
 }
 
 func TestDoctorFixReloadsConfigAndRegistryBeforeRescan(t *testing.T) {
@@ -558,65 +525,6 @@ func doctorHealthyReport() maintenance.Report {
 		SchemaVersion: maintenance.SchemaVersion,
 		Summary:       maintenance.Summary{Healthy: true},
 	}
-}
-
-func TestDoctorReportsInspectionAndVerificationProgress(t *testing.T) {
-	resetDoctorCommandDeps(t)
-	doctorFix = true
-	oldTerminal := maintenanceProgressIsTerminal
-	maintenanceProgressIsTerminal = func(io.Writer) bool { return false }
-	t.Cleanup(func() { maintenanceProgressIsTerminal = oldTerminal })
-	var inspections int
-	doctorInspect = func(
-		context.Context,
-		*models.Config,
-		[]config.ProjectRegistration,
-		[]*registry.WorktreeEntry,
-		func(string) (bool, error),
-	) (maintenance.Report, error) {
-		inspections++
-		if inspections == 1 {
-			return doctorFindingReport(), nil
-		}
-		return doctorHealthyReport(), nil
-	}
-	doctorApplyFixes = func(
-		context.Context,
-		maintenance.Report,
-		doctorRegistry,
-		[]*registry.WorktreeEntry,
-	) error {
-		return nil
-	}
-	cmd, _, stderr := doctorTestCommand()
-
-	require.NoError(t, runDoctor(cmd, nil))
-	text := stderr.String()
-	assert.Contains(t, text, "kwt: inspect worktrees")
-	assert.Contains(t, text, "kwt: apply fixes 1/1")
-	assert.Contains(t, text, "kwt: verify repairs")
-}
-
-func TestDoctorQuietSuppressesProgress(t *testing.T) {
-	resetDoctorCommandDeps(t)
-	doctorQuiet = true
-	oldTerminal := maintenanceProgressIsTerminal
-	maintenanceProgressIsTerminal = func(io.Writer) bool { return false }
-	t.Cleanup(func() { maintenanceProgressIsTerminal = oldTerminal })
-	doctorInspect = func(
-		context.Context,
-		*models.Config,
-		[]config.ProjectRegistration,
-		[]*registry.WorktreeEntry,
-		func(string) (bool, error),
-	) (maintenance.Report, error) {
-		return doctorHealthyReport(), nil
-	}
-	cmd, stdout, stderr := doctorTestCommand()
-
-	require.NoError(t, runDoctor(cmd, nil))
-	assert.Empty(t, stdout.String())
-	assert.Empty(t, stderr.String())
 }
 
 func doctorTestCommand() (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {

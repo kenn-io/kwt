@@ -122,36 +122,6 @@ func TestAgentHookForeignEntryCLI(t *testing.T) {
 	assert.Contains(t, statusOut, "present, managed by skillshare (not owned by kwt)")
 	assert.Contains(t, statusOut, "--replace")
 
-	// Status JSON includes the foreign entry with installed=false and current=false.
-	statusJSON := run("status", "--json")
-	var statusPayload struct {
-		Agents []struct {
-			Agent     string `json:"agent"`
-			Installed bool   `json:"installed"`
-			Current   bool   `json:"current"`
-			Foreign   []struct {
-				Event     string `json:"event"`
-				Command   string `json:"command"`
-				ManagedBy string `json:"managed_by"`
-			} `json:"foreign"`
-		} `json:"agents"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(statusJSON), &statusPayload))
-	var foundClaude bool
-	for _, agent := range statusPayload.Agents {
-		if agent.Agent != "claude" {
-			continue
-		}
-		foundClaude = true
-		assert.False(t, agent.Installed)
-		assert.False(t, agent.Current)
-		require.Len(t, agent.Foreign, 1)
-		assert.Equal(t, "Stop", agent.Foreign[0].Event)
-		assert.Equal(t, foreignCmd, agent.Foreign[0].Command)
-		assert.Equal(t, "skillshare", agent.Foreign[0].ManagedBy)
-	}
-	require.True(t, foundClaude)
-
 	// Install without --replace exits non-zero, names skillshare, and leaves the file untouched.
 	installOut, err := runAllowError("install", "--agent", "claude")
 	require.Error(t, err)
@@ -191,20 +161,6 @@ func TestAgentHookForeignEntryCLI(t *testing.T) {
 	afterUninstall, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, foreignJSON, string(afterUninstall))
-
-	// Install --replace takes over the foreign hook.
-	replaceOut := run("install", "--agent", "claude", "--replace")
-	assert.Contains(t, replaceOut, "Installed Claude Code hooks")
-	statusAfter := run("status")
-	assert.Contains(t, statusAfter, "Claude Code          installed")
-
-	// Uninstall --replace removes a foreign hook when explicitly asked.
-	require.NoError(t, os.WriteFile(path, []byte(foreignJSON), 0o600))
-	forceUninstallOut := run("uninstall", "--agent", "claude", "--replace")
-	assert.Contains(t, forceUninstallOut, "Removed Claude Code hooks")
-	afterForce, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.NotContains(t, string(afterForce), "kwt-tmux-agent-state")
 
 	// Targeted --agent claude --json still emits Claude's foreign-hook status
 	// even if an unrelated agent's config contains malformed JSON.

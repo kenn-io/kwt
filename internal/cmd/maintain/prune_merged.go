@@ -73,7 +73,6 @@ var (
 		return pullrequest.NewFileStore(pullrequest.DefaultStorePath())
 	}
 	inspectPruneMergedCandidates = defaultInspectPruneMergedCandidates
-	findPruneMergedGlobalPaths   func(string) ([]string, error)
 	newPruneMergedProvider       = func(ctx context.Context) (prunepolicy.MergedProvider, error) {
 		return pullrequest.NewAuthenticatedGitHubProvider(ctx)
 	}
@@ -521,12 +520,12 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 			_, _ = fmt.Fprintf(
 				cmd.ErrOrStderr(),
 				"kwt prune: candidates_skipped: %d candidate(s) require attention\n",
-				report.Summary.Skipped,
+				report.NeedAttention(),
 			)
 		}
 		return &maintenanceCommandError{
 			code: exitCode,
-			err:  fmt.Errorf("%d prune candidate(s) require attention", report.Summary.Skipped),
+			err:  fmt.Errorf("%d prune candidate(s) require attention", report.NeedAttention()),
 		}
 	}
 	return nil
@@ -692,6 +691,7 @@ func pruneMergedRemovalConditions(candidate pruneMergedCandidate) shared.Removal
 		Branch:             candidate.Policy.Branch,
 		UpstreamRepository: candidate.Policy.SourceRepository,
 		UpstreamBranch:     candidate.Policy.SourceBranch,
+		RequireNoOperation: true, // The confirmation asks only about files.
 		RequireClean:       true,
 		IncludeIgnored:     true,
 		MatchRepositoryIdentity: func(remote, expected string) bool {
@@ -819,25 +819,15 @@ func defaultInspectPruneMergedCandidates(
 	}
 	unreadableGlobal := make(map[string]discovery.UnreadablePath)
 	if strings.TrimSpace(cfg.Worktree.BaseDir) != "" {
-		if findPruneMergedGlobalPaths != nil {
-			paths, err := findPruneMergedGlobalPaths(cfg.Worktree.BaseDir)
-			if err != nil {
-				return nil, fmt.Errorf("discover global worktrees: %w", err)
-			}
-			for _, path := range paths {
-				appendRoot(inventoryRoot{path: path})
-			}
-		} else {
-			scan, err := discovery.ScanGlobalWorktreePathsContext(ctx, cfg.Worktree.BaseDir)
-			if err != nil {
-				return nil, fmt.Errorf("discover global worktrees: %w", err)
-			}
-			for _, path := range scan.Paths {
-				appendRoot(inventoryRoot{path: path})
-			}
-			for _, u := range scan.Unreadable {
-				unreadableGlobal[utils.PathKey(u.Path)] = u
-			}
+		scan, err := discovery.ScanGlobalWorktreePathsContext(ctx, cfg.Worktree.BaseDir)
+		if err != nil {
+			return nil, fmt.Errorf("discover global worktrees: %w", err)
+		}
+		for _, path := range scan.Paths {
+			appendRoot(inventoryRoot{path: path})
+		}
+		for _, u := range scan.Unreadable {
+			unreadableGlobal[utils.PathKey(u.Path)] = u
 		}
 	}
 	for _, entry := range registryEntries {
@@ -1030,7 +1020,7 @@ func defaultInspectPruneMergedCandidates(
 				ProtectedNames: append([]string(nil), protectedNames...),
 				Policy: prunepolicy.MergedCandidate{
 					Path: inspection.Path, Branch: inspection.Branch, Head: inspection.Head,
-					Generation: inspection.Generation, IsMain: inspection.IsMain,
+					Generation:         inspection.Generation,
 					MainRepositoryPath: mainRepositoryPath,
 					ProjectRepository:  projectRepository, LiveRepository: liveRepository,
 				},
@@ -1073,7 +1063,7 @@ func defaultInspectPruneMergedCandidates(
 			}
 			attachMergedRegistrySnapshot(&candidate, registryEntries)
 			attachMergedProvenance(&candidate, records)
-			if inspection.Exists && !inspection.IsMain && backlinkMatches {
+			if inspection.Exists && backlinkMatches {
 				upstream, upstreamErr := git.NewWithContext(ctx, inspection.Path).
 					BranchUpstreamWithoutCredentials(inspection.Branch, protectedNames)
 				if upstreamErr == nil {

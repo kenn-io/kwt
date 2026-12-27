@@ -60,7 +60,7 @@ func runTmuxList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 
-	sessionManager := tmux.NewSessionManager(nil)
+	sessionManager := tmux.NewSessionManager()
 
 	if tmuxListWatch {
 		return runTmuxListWatch(cli.Context(cmd), sessionManager, cfg)
@@ -288,8 +288,8 @@ func formatWorkingDir(workdir string, printer *ui.Printer) string {
 	}
 
 	// Then apply truncation if needed
-	if len(workdir) > 30 {
-		return "..." + workdir[len(workdir)-27:]
+	if characters := []rune(workdir); len(characters) > 30 {
+		return "..." + string(characters[len(characters)-27:])
 	}
 	return workdir
 }

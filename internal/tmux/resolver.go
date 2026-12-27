@@ -128,7 +128,12 @@ func (r *endpointResolver) resolve(
 			err,
 		)
 	}
-	if candidate, ok := workspaceSessionCandidate(canonicalNames, request); ok {
+	if name, ok, err := worktreeSession(ctx, r.canonical, canonicalNames, canonicalRecords, request); err != nil {
+		return resolvedWorkspaceSession{}, err
+	} else if ok {
+		return newResolvedWorkspaceSession(name, true, false), nil
+	}
+	if candidate, ok := workspaceSessionCandidate(canonicalNames, canonicalRecords, request); ok {
 		candidateRequest := request
 		candidateRequest.SessionName = candidate
 		matches, inspectErr := inspectWorkspaceCandidateWithRecords(
@@ -347,7 +352,12 @@ func (r *endpointResolver) resolveFromInventory(
 	defaultAvailable bool,
 ) (resolvedWorkspaceSession, error) {
 	intended := newResolvedWorkspaceSession(request.SessionName, false, false)
-	if candidate, ok := workspaceSessionCandidate(canonicalNames, request); ok {
+	if name, ok, err := worktreeSession(ctx, r.canonical, canonicalNames, canonicalRecords, request); err != nil {
+		return resolvedWorkspaceSession{}, err
+	} else if ok {
+		return newResolvedWorkspaceSession(name, true, false), nil
+	}
+	if candidate, ok := workspaceSessionCandidate(canonicalNames, canonicalRecords, request); ok {
 		candidateRequest := request
 		candidateRequest.SessionName = candidate
 		matches, err := inspectWorkspaceCandidateWithRecords(
@@ -384,7 +394,10 @@ func (r *endpointResolver) adoptDefaultServerSession(
 	names []string,
 	records map[string]workspaceSessionRecord,
 ) (resolvedWorkspaceSession, bool, error) {
-	candidate, ok := workspaceSessionCandidate(names, request)
+	if name, ok, err := worktreeSession(ctx, r.defaultServer, names, records, request); err != nil || ok {
+		return newResolvedWorkspaceSession(name, true, true), ok, err
+	}
+	candidate, ok := workspaceSessionCandidate(names, records, request)
 	if !ok {
 		return resolvedWorkspaceSession{}, false, nil
 	}
@@ -411,6 +424,7 @@ func (r *endpointResolver) adoptDefaultServerSession(
 
 func workspaceSessionCandidate(
 	names []string,
+	records map[string]workspaceSessionRecord,
 	request WorkspaceEndpointRequest,
 ) (string, bool) {
 	if containsExactSession(names, request.SessionName) {
@@ -423,11 +437,20 @@ func workspaceSessionCandidate(
 	// sanitization changes; marker inspection still proves the candidate's
 	// identity and generation before it can be used.
 	for _, name := range names {
-		if MatchesLegacyWorkspaceSessionPath(name, request.WorkspacePath) {
+		if MatchesLegacyWorkspaceSessionPath(name, request.WorkspacePath) &&
+			!openedElsewhere(records[name], request) {
 			return name, true
 		}
 	}
 	return "", false
+}
+
+// openedElsewhere reports that a session made for the requested path now belongs
+// to another worktree, which moved away and was opened at its new path.
+func openedElsewhere(record workspaceSessionRecord, request WorkspaceEndpointRequest) bool {
+	return record.Identity != "" && record.Generation != "" &&
+		record.Generation != request.WorkspaceGeneration &&
+		record.Identity != WorkspacePathIdentity(request.WorkspacePath)
 }
 
 func workspaceCleanupCandidates(

@@ -48,6 +48,28 @@ func TestInspectorClassifiesLocalFindings(t *testing.T) {
 			want:    []FindingCode{BrokenWorktreeBacklink},
 		},
 		{
+			name:     "unusable .git file blocks the repair of another link",
+			projects: []models.Project{{Name: "widget", Repository: "github.com/acme/widget", Path: "/repos/widget"}},
+			snapshots: map[string]RepositorySnapshot{
+				"/repos/widget": repositorySnapshot("/repos/widget", shared.Entry{
+					Path: "/worktrees/topic", GitDir: "/repos/widget/.git/worktrees/topic", Exists: true,
+					Generation: validGeneration, GenerationStatus: shared.GenerationValid,
+				}, shared.Entry{
+					Path: "/worktrees/outdated", GitDir: "/repos/widget/.git/worktrees/outdated",
+					DotGitTarget: "/old/widget/.git/worktrees/outdated", Exists: true,
+					Generation: validGeneration, GenerationStatus: shared.GenerationValid,
+				}),
+			},
+			registry: []*registry.WorktreeEntry{{
+				Path: "/worktrees/topic", Repository: "github.com/acme/widget", Generation: validGeneration,
+			}},
+			global:  []string{"/worktrees/topic"},
+			targets: map[string]string{"/worktrees/topic": ""},
+			exists:  map[string]bool{"/worktrees/topic": true},
+			want:    []FindingCode{BrokenWorktreeBacklink, BrokenWorktreeBacklink},
+			manual:  true,
+		},
+		{
 			name:     "copied claimant",
 			projects: []models.Project{{Name: "widget", Repository: "github.com/acme/widget", Path: "/moved/widget"}},
 			snapshots: map[string]RepositorySnapshot{
@@ -733,6 +755,7 @@ func TestInspectorRedactsUnparseableRegistryRepository(t *testing.T) {
 			map[string]RepositorySnapshot{
 				"/repos/widget": repositorySnapshot("/repos/widget", shared.Entry{
 					Path: "/worktrees/topic", Exists: true, Generation: generation,
+					GitDir: "/repos/widget/.git/worktrees/topic", DotGitTarget: "/repos/widget/.git/worktrees/topic",
 					GenerationStatus: shared.GenerationValid,
 				}),
 			},

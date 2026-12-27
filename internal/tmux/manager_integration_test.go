@@ -42,7 +42,7 @@ func TestSessionManagerMasksConfiguredCredentialRetainedByExistingServer(t *test
 		"set-environment", "-g", tokenName, tokenValue,
 	))
 
-	manager := NewSessionManagerWithTempDir(nil, tempDir, tokenName)
+	manager := NewSessionManagerWithTempDir(tempDir, tokenName)
 	probeCommand := fmt.Sprintf(
 		"if env | grep -q '^%s='; then printf 'credential-leaked\\n'; "+
 			"else printf 'credential-clean\\n'; fi; sleep 60",

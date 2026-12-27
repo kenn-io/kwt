@@ -156,7 +156,7 @@ func TestInspectorHandlesBareContainerWithUnreadableMain(t *testing.T) {
 	assert.True(t, foundMainUnreachable, "expected unreadable main worktree to be reported as ProjectUnreachable")
 }
 
-func TestInspectorRejectsMalformedGlobalGitFile(t *testing.T) {
+func TestInspectorReportsMalformedGlobalGitFile(t *testing.T) {
 	baseDir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	badDir := filepath.Join(baseDir, "malformed")
@@ -167,7 +167,7 @@ func TestInspectorRejectsMalformedGlobalGitFile(t *testing.T) {
 		Worktree: models.WorktreeConfig{BaseDir: baseDir},
 	}
 	inspector := NewInspector(cfg, nil, nil)
-	_, err = inspector.Inspect(t.Context())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid linked worktree metadata")
+	report, err := inspector.Inspect(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []FindingCode{ProjectUnreachable}, findingCodes(report))
 }
