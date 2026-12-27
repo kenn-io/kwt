@@ -446,6 +446,12 @@ func (m Model) applyInventory(msg inventoryMsg) (Model, tea.Cmd) {
 		}
 		return m.startFleetMerge()
 	case InventoryCurrentDashboard:
+		if msg.result.Layouts != nil {
+			m.layouts = msg.result.Layouts
+			if !slices.Contains(m.layouts, m.selectedLayout) {
+				m.selectedLayout = ""
+			}
+		}
 		if msg.request.CollectStatuses {
 			m = m.replaceInventoryRows(msg.result.Rows, msg.result.Warnings, msg.result.Current)
 			m = m.markProjectsFresh(msg.result.Rows, msg.result.ObservedAt, msg.result.Current)
@@ -507,12 +513,17 @@ func (m Model) replaceInventoryRows(rows []Row, warnings []string, current bool)
 	}
 	filtered := m.filteredRows()
 	if m.anchorPath != "" {
-		if index, ok := anchorRowIndex(filtered, m.anchorPath); ok {
+		index, found := identityRowIndex(filtered, m.anchorPath)
+		if !found && !m.pendingRefresh {
+			index, found = anchorRowIndex(filtered, m.anchorPath)
+		}
+		if found {
 			m.cursor = index
 		} else {
 			m.cursor = anchorCursorByPath(oldRows, oldCursor, filtered)
 		}
-		if hadRows || len(rows) > 0 {
+		// Cached rows, and rows loaded before a queued refresh, can lack the anchor.
+		if found || current && !m.pendingRefresh && (hadRows || len(rows) > 0) {
 			m.anchorPath = ""
 		}
 	} else {

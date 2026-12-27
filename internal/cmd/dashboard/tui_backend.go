@@ -238,6 +238,7 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 		repositoryProtectedNames = credentials.ProtectedNames(result.Snapshot.Config)
 	}
 
+	var layouts []string
 	b.mu.Lock()
 	if request.Scope == dashboard.InventoryCurrentDashboard && result.Freshness == kwt.Fresh {
 		if err := b.applyInventoryConfigLocked(result.Snapshot.Config); err != nil {
@@ -250,6 +251,7 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 		}
 		b.registerLaunchProject(ctx, launchEntries)
 		b.registerLaunchWorkspace(launchEntries)
+		layouts = b.layoutNamesLocked()
 	}
 	baseDir := ""
 	var workspaces []models.Workspace
@@ -300,6 +302,7 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 		Warnings:   append(b.notices.Take(), warnings...),
 		ObservedAt: result.ObservedAt,
 		Current:    result.Freshness == kwt.Fresh,
+		Layouts:    layouts,
 	}, nil
 }
 
@@ -2230,6 +2233,10 @@ func resolveExistingWorkspaceEndpoint(
 func (b *tuiBackend) LayoutNames() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.layoutNamesLocked()
+}
+
+func (b *tuiBackend) layoutNamesLocked() []string {
 	names := make([]string, 0, len(b.cfg.Layouts.Presets)+1)
 	names = append(names, tmux.BlankLayoutName)
 	for _, layout := range b.cfg.Layouts.Presets {
