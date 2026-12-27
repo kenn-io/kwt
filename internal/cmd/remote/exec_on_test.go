@@ -220,3 +220,40 @@ func TestExecOnBareContainerPrimary(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, target.start(t.Context(), func(path string) error { require.Equal(t, checkout, path); return nil }))
 }
+
+func TestExecOnArgs(t *testing.T) {
+	for _, args := range [][]string{
+		{"--on"}, {"--on=", "p:b"}, {"--on=-x", "p:b"}, {"--on", "box"}, {"--on", "box", "p:b", "extra"},
+		{"", "--on", "box", "p:b"}, {"--on", "box", "--on=other", "p:b"},
+		{"--on", "box", "p"}, {"--on", "box", "p:"}, {"--on", "box", ":b"}, {"--on", "box", "a:b:c"},
+		{"--on", "box", "p:b", "--stay"}, {"--temp", "--on=box", "p:b"}, {"--on=box", "-g", "p:b"},
+		{"--relative", "--on=box", "p:b"}, {"--on=box", "p:b", "--rev=HEAD"}, {"--on=box", "p:b", "--keep"},
+	} {
+		_, err := parseExecArgs(execCmd, append(args, "--", "true"))
+		require.Error(t, err, "%q", args)
+	}
+	parsed, err := parseExecArgs(execCmd, []string{"--on=box", "p:feature/one", "--", "echo", "--on"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"echo", "--on"}, parsed.commandArgs)
+	local, err := parseExecArgs(execCmd, []string{"-g", "p:b", "--", "echo"})
+	require.NoError(t, err)
+	require.True(t, local.global)
+}
+
+func TestExecOnHostKeyPolicy(t *testing.T) {
+	for _, args := range [][]string{
+		{"--on", "box", "--host-key-policy", "review", "p:b", "--", "true"},
+		{"--host-key-policy=review", "--on=box", "p:b", "--", "true"},
+	} {
+		parsed, err := parseExecArgs(execCmd, args)
+		require.NoError(t, err)
+		require.Equal(t, "review", parsed.hostKeyPolicy)
+	}
+	for _, args := range [][]string{
+		{"--host-key-policy=review", "p:b", "--", "true"},
+		{"--on=box", "--host-key-policy=invalid", "p:b", "--", "true"},
+	} {
+		_, err := parseExecArgs(execCmd, args)
+		require.Error(t, err)
+	}
+}
