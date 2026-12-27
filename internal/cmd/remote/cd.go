@@ -97,6 +97,9 @@ Or, to use the old behavior (launching a new shell), run:
 	if err != nil {
 		return err
 	}
+	if err := requireWorktreeFolder(cli.Context(cmd), target); err != nil {
+		return err
+	}
 
 	// Called from shell wrapper: print path to stdout
 	if isCdShimActive() {
