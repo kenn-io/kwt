@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,8 +23,6 @@ import (
 	shared "go.kenn.io/kwt/worktree"
 )
 
-const fallbackProjectInspectTimeout = 5 * time.Second
-
 // GlobalWorktreeEntry represents a discovered worktree.
 type GlobalWorktreeEntry struct {
 	RepositoryURL    string              // Full repository URL
@@ -36,9 +35,12 @@ type GlobalWorktreeEntry struct {
 	Generation       string    // Durable worktree registration identity
 	Unreadable       bool      // Checkout or .git backlink could not be read
 	UnreadableReason string    // Diagnostic reason when Unreadable is true
-	Endpoint         workspaceRuntime.Endpoint
-	TmuxSessionLive  bool // Liveness from the same observation as TmuxEndpoint.
-	TmuxResolved     bool // Inventory supplied endpoint and liveness; do not probe again.
+	// UnresponsiveRepository is the folder of the entry's repository when that
+	// did not respond in time. The entry's branch is then unknown.
+	UnresponsiveRepository string
+	Endpoint               workspaceRuntime.Endpoint
+	TmuxSessionLive        bool // Liveness from the same observation as TmuxEndpoint.
+	TmuxResolved           bool // Inventory supplied endpoint and liveness; do not probe again.
 	// Protected is derived from the inventory attachment policy. Socket names
 	// are addresses and must not be used to infer workspace protection.
 	Protected bool
@@ -82,14 +84,22 @@ func (m globalScanMode) rejectUnreadable() bool {
 
 type worktreeCandidate struct {
 	path             string
+	gitDir           string // from the .git entry
 	isMain           bool
 	unreadable       bool
 	unreadableReason string
 }
 
 type snapshottedWorktree struct {
-	worktree models.Worktree
-	execDir  string
+	worktree     models.Worktree
+	identity     CheckoutIdentity
+	unresponsive string // see GlobalWorktreeEntry.UnresponsiveRepository
+}
+
+func unreadableSnapshot(path, reason string) snapshottedWorktree {
+	return snapshottedWorktree{worktree: models.Worktree{
+		Path: path, Unreadable: true, UnreadableReason: reason,
+	}}
 }
 
 var (
@@ -144,9 +154,9 @@ func DiscoverGlobalWorktreesContext(
 		allCandidates,
 		projects,
 		func(
-			ctx context.Context,
+			_ context.Context,
 			path string,
-			projects []models.Project,
+			_ []models.Project,
 		) (*GlobalWorktreeEntry, error) {
 			key := utils.PathKey(path)
 			unreadableReason, isUnreadable := unreadableByPath[key]
@@ -166,17 +176,9 @@ func DiscoverGlobalWorktreesContext(
 				wt.Unreadable = true
 				wt.UnreadableReason = unreadableReason
 			}
-			identityDir := path
-			if wt.Unreadable {
-				identityDir = snapshot.execDir
-			}
-			return extractWorktreeInfoFromSnapshot(
-				ctx,
-				identityDir,
-				projects,
-				wt,
-				protectedNames...,
-			)
+			entry := newGlobalWorktreeEntry(wt, snapshot.identity)
+			entry.UnresponsiveRepository = snapshot.unresponsive
+			return entry, nil
 		},
 	)
 }
@@ -315,14 +317,14 @@ func scanGlobalTreeBounded(
 			}
 		} else if probe.Exists {
 			if probe.IsDir {
-				return dirScanResult{candidate: &worktreeCandidate{path: dir, isMain: true}}
+				return dirScanResult{candidate: &worktreeCandidate{path: dir, gitDir: probe.Target, isMain: true}}
 			}
 			if probe.Target == "" {
 				if mode.rejectMalformed() {
 					return dirScanResult{err: fmt.Errorf("invalid linked worktree metadata %s", gitPath)}
 				}
 			} else if !isSubmoduleGitDir(probe.Target) {
-				return dirScanResult{candidate: &worktreeCandidate{path: dir}}
+				return dirScanResult{candidate: &worktreeCandidate{path: dir, gitDir: probe.Target}}
 			}
 		}
 
@@ -503,7 +505,7 @@ func scanGlobalTreeWithHooks(
 		}
 
 		if gitInfo.IsDir() {
-			candidates = append(candidates, worktreeCandidate{path: path, isMain: true})
+			candidates = append(candidates, worktreeCandidate{path: path, gitDir: gitPath, isMain: true})
 			return filepath.SkipDir
 		}
 
@@ -587,7 +589,7 @@ func probeGlobalLinkedWorktree(ctx context.Context, path string, mode globalScan
 	if isSubmoduleGitDir(gitDir) {
 		return result{}
 	}
-	return result{candidate: &worktreeCandidate{path: path}}
+	return result{candidate: &worktreeCandidate{path: path, gitDir: gitDir}}
 }
 
 // ErrNotWorktreeRoot reports a path inside a checkout but not at its root.
@@ -718,103 +720,20 @@ func snapshotCandidateWorktrees(
 	projects []models.Project,
 	protectedNames []string,
 ) (map[string]snapshottedWorktree, error) {
-	// Deduplicate candidate repositories by their common Git directory and keep
-	// a readable checkout directory for each so an unreadable main checkout (for
-	// example in a .bare + main container) does not prevent snapshotting.
-	repositories := make(map[string]string)
-	snapshots := make(map[string]snapshottedWorktree)
-	for _, candidate := range candidates {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		g := git.NewForInventory(ctx, candidate.path, protectedNames)
-		commonDir, err := g.GetCommonDir()
-		if err != nil {
-			if reason := UnreadableRepositoryReason(ctx, candidate.path, err); reason != "" {
-				snapshots[utils.PathKey(candidate.path)] = snapshottedWorktree{worktree: models.Worktree{
-					Path: candidate.path, Unreadable: true, UnreadableReason: reason,
-				}}
-			}
-			continue
-		}
-		commonKey := utils.PathKey(commonDir)
-		if _, exists := repositories[commonKey]; !exists || candidate.isMain {
-			repositories[commonKey] = candidate.path
-		}
-	}
-	if err := ctx.Err(); err != nil {
+	repositories := groupCandidates(candidates)
+	snapshots, err := readCandidateRepositories(ctx, repositories, func(
+		ctx context.Context, candidates []worktreeCandidate,
+	) (map[string]snapshottedWorktree, error) {
+		return snapshotRepository(ctx, candidates, projects, protectedNames)
+	})
+	if err != nil {
 		return nil, err
-	}
-
-	storeSnapshot := func(wt models.Worktree, execDir string) {
-		snapshots[utils.PathKey(wt.Path)] = snapshottedWorktree{worktree: wt, execDir: execDir}
-	}
-
-	if len(repositories) > 0 {
-		const maxWorkers = 16
-		workerCount := min(len(repositories), maxWorkers)
-		jobs := make(chan string)
-		var snapshotsMu sync.Mutex
-		var snapshotErrors []error
-		var workers sync.WaitGroup
-		workers.Add(workerCount)
-		for range workerCount {
-			go func() {
-				defer workers.Done()
-				for execDir := range jobs {
-					if ctx.Err() != nil {
-						return
-					}
-					repo, err := git.NewForInventory(ctx, execDir, protectedNames).WorktreeRepository(ctx, nil)
-					var listed []shared.Entry
-					if err == nil {
-						listed, err = repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
-					}
-					worktrees := models.WorktreeModels(listed)
-					if err != nil {
-						snapshotsMu.Lock()
-						snapshotErrors = append(
-							snapshotErrors,
-							fmt.Errorf("snapshot repository %s: %w", execDir, err),
-						)
-						snapshotsMu.Unlock()
-						continue
-					}
-					snapshotsMu.Lock()
-					for _, snapshot := range worktrees {
-						storeSnapshot(snapshot, execDir)
-					}
-					snapshotsMu.Unlock()
-				}
-			}()
-		}
-	sendRepositories:
-		for _, execDir := range repositories {
-			select {
-			case <-ctx.Done():
-				break sendRepositories
-			case jobs <- execDir:
-			}
-		}
-		close(jobs)
-		workers.Wait()
-		if err := ctx.Err(); err != nil {
-			for _, snapErr := range snapshotErrors {
-				if _, ok := errors.AsType[*shared.LockWaitError](snapErr); ok {
-					return nil, snapErr
-				}
-			}
-			return nil, err
-		}
-		if len(snapshotErrors) > 0 {
-			return snapshots, errors.Join(snapshotErrors...)
-		}
 	}
 
 	// Best-effort read-only fallback: if an unreadable BaseDir path was not
 	// matched by any repository already discovered in BaseDir, inspect configured
-	// projects read-only (never initializing generations) under a short timeout
-	// so locked or broken unrelated projects never fail healthy BaseDir results.
+	// projects read-only (never initializing generations) so locked or broken
+	// unrelated projects never fail healthy BaseDir results.
 	unmatched := make(map[string]struct{})
 	for _, u := range unreadable {
 		key := utils.PathKey(u.Path)
@@ -822,53 +741,173 @@ func snapshotCandidateWorktrees(
 			unmatched[key] = struct{}{}
 		}
 	}
-	if len(unmatched) > 0 && len(projects) > 0 {
-		for _, project := range projects {
-			if len(unmatched) == 0 || ctx.Err() != nil {
-				break
-			}
-			projectPath := strings.TrimSpace(project.Path)
-			if projectPath == "" {
-				continue
-			}
-			fallbackCtx, cancel := context.WithTimeout(ctx, fallbackProjectInspectTimeout)
-			_, backlinkErr := shared.ReadWorktreeBacklink(fallbackCtx, projectPath)
-			if backlinkErr != nil {
-				cancel()
-				continue
-			}
-			g := git.NewForInventory(fallbackCtx, projectPath, protectedNames)
+	if len(unmatched) == 0 {
+		return snapshots, nil
+	}
+	alreadyRead := make(map[string]struct{}, len(repositories))
+	for _, repository := range repositories {
+		alreadyRead[repository.key] = struct{}{}
+	}
+	found := make([]map[string]snapshottedWorktree, len(projects))
+	forEachBounded(len(projects), maxRepositoryReads, func(index int) {
+		projectPath := strings.TrimSpace(projects[index].Path)
+		if projectPath == "" || ctx.Err() != nil {
+			return
+		}
+		if err := ReadRepository(ctx, projectPath, func(ctx context.Context) error {
+			g := git.NewForInventory(ctx, projectPath, protectedNames)
 			commonDir, err := g.GetCommonDir()
 			if err != nil {
-				cancel()
-				continue
+				return err
 			}
-			if _, alreadySnapshotted := repositories[utils.PathKey(commonDir)]; alreadySnapshotted {
-				cancel()
-				continue
+			if _, ok := alreadyRead[utils.PathKey(commonDir)]; ok {
+				return nil
 			}
-			repo, err := g.WorktreeRepository(fallbackCtx, nil)
+			repo, err := g.WorktreeRepository(ctx, nil)
 			if err != nil {
-				cancel()
-				continue
+				return err
 			}
-			inventory, err := repo.Inspect(fallbackCtx)
-			cancel()
+			inventory, err := repo.Inspect(ctx)
 			if err != nil {
-				continue
+				return err
 			}
+			identity := repositoryIdentity(g, projects)
+			found[index] = make(map[string]snapshottedWorktree, len(inventory.Entries))
 			for _, wt := range models.WorktreeModels(inventory.Entries) {
-				key := utils.PathKey(wt.Path)
-				if _, needed := unmatched[key]; !needed {
-					continue
-				}
-				storeSnapshot(wt, projectPath)
+				found[index][utils.PathKey(wt.Path)] = snapshottedWorktree{worktree: wt, identity: identity}
+			}
+			return nil
+		}); err != nil {
+			found[index] = nil
+		}
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for _, worktrees := range found {
+		for key, snapshot := range worktrees {
+			if _, needed := unmatched[key]; needed {
+				snapshots[key] = snapshot
 				delete(unmatched, key)
 			}
 		}
 	}
-
 	return snapshots, nil
+}
+
+// snapshotRepository lists the repository of candidates once and explains the
+// candidates that Git cannot read.
+func snapshotRepository(
+	ctx context.Context,
+	candidates []worktreeCandidate,
+	projects []models.Project,
+	protectedNames []string,
+) (map[string]snapshottedWorktree, error) {
+	snapshots := make(map[string]snapshottedWorktree)
+	listed := make(map[string]bool)
+	// Candidates are grouped by the spelling of their Git directory, so the ones
+	// that the first listing leaves out are stale or belong to another repository.
+	for index, candidate := range candidates {
+		if _, ok := snapshots[utils.PathKey(candidate.path)]; ok {
+			continue
+		}
+		g := git.NewForInventory(ctx, candidate.path, protectedNames)
+		if len(listed) > 0 {
+			if commonDir, err := g.GetCommonDir(); err == nil && listed[utils.PathKey(commonDir)] {
+				continue
+			}
+		}
+		repo, err := g.WorktreeRepository(ctx, nil)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err != nil {
+			if reason := UnreadableRepositoryReason(ctx, candidate.path, err); reason != "" {
+				snapshots[utils.PathKey(candidate.path)] = unreadableSnapshot(candidate.path, reason)
+			}
+			continue
+		}
+		paths := make([]string, 0, len(candidates)-index)
+		for _, unlisted := range candidates[index:] {
+			paths = append(paths, unlisted.path)
+		}
+		entries, identities, err := ListRepository(ctx, repo, paths, projects, protectedNames)
+		if err != nil {
+			return nil, fmt.Errorf("snapshot repository %s: %w", candidate.path, err)
+		}
+		for _, entry := range entries {
+			listed[utils.PathKey(entry.CommonDir)] = true
+		}
+		found := make(map[string]snapshottedWorktree, len(entries))
+		for _, wt := range models.WorktreeModels(entries) {
+			found[utils.PathKey(wt.Path)] = snapshottedWorktree{worktree: wt, identity: identities[0]}
+		}
+		for index, path := range paths {
+			key := utils.PathKey(path)
+			if snapshot, ok := found[key]; ok && !snapshot.worktree.Unreadable {
+				snapshot.identity = identities[index]
+				found[key] = snapshot
+			}
+		}
+		maps.Copy(snapshots, found)
+	}
+	return snapshots, nil
+}
+
+// knownIdentityGit answers identity lookups from results that are already known.
+type knownIdentityGit struct {
+	*git.Git
+	originURL string
+	originErr error
+	mainPath  string // "" asks Git
+}
+
+func (g knownIdentityGit) GetRepositoryURL() (string, error) { return g.originURL, g.originErr }
+
+func (g knownIdentityGit) GetMainRepositoryPath() (string, error) {
+	if g.mainPath != "" {
+		return g.mainPath, nil
+	}
+	return g.Git.GetMainRepositoryPath()
+}
+
+// ListRepository lists repo and returns the identity of its checkout at each of
+// paths. Git configuration can set a different origin for each worktree. The
+// origins are read during the listing, because a slow repository would exceed
+// its time limit if every Git call waited for the one before.
+func ListRepository(
+	ctx context.Context,
+	repo *shared.Repository,
+	paths []string,
+	projects []models.Project,
+	protectedNames []string,
+) ([]shared.Entry, []CheckoutIdentity, error) {
+	checkouts := make([]knownIdentityGit, len(paths))
+	var origins sync.WaitGroup
+	origins.Go(func() {
+		forEachBounded(len(paths), maxIdentityReads, func(index int) {
+			checkout := &checkouts[index]
+			checkout.Git = git.NewForInventory(ctx, paths[index], protectedNames)
+			checkout.originURL, checkout.originErr = checkout.Git.GetRepositoryURL()
+		})
+	})
+	entries, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	origins.Wait()
+	if err != nil {
+		return nil, nil, err
+	}
+	mainPath := ""
+	for _, entry := range entries {
+		if entry.IsMain {
+			mainPath = utils.CanonicalPath(entry.Path)
+		}
+	}
+	identities := make([]CheckoutIdentity, len(paths))
+	forEachBounded(len(paths), maxIdentityReads, func(index int) {
+		checkouts[index].mainPath = mainPath
+		identities[index] = repositoryIdentity(checkouts[index], projects)
+	})
+	return entries, identities, nil
 }
 
 // extractWorktreeInfo extracts worktree information from a worktree directory.
@@ -894,41 +933,42 @@ func extractWorktreeInfo(ctx context.Context, worktreePath string, projects []mo
 	if snapshot == nil {
 		return nil, fmt.Errorf("worktree disappeared during discovery")
 	}
-	return extractWorktreeInfoFromSnapshot(ctx, worktreePath, projects, *snapshot)
+	identity := repositoryIdentity(git.NewForInventory(ctx, worktreePath, nil), projects)
+	return newGlobalWorktreeEntry(*snapshot, identity), nil
 }
 
-func extractWorktreeInfoFromSnapshot(
-	ctx context.Context,
-	identityDir string,
-	projects []models.Project,
-	snapshot models.Worktree,
-	protectedNames ...string,
-) (*GlobalWorktreeEntry, error) {
-	var (
-		repoURL  string
-		repoInfo *url.RepositoryInfo
-	)
-	if strings.TrimSpace(identityDir) != "" {
-		// The cached wrapper keeps the entry's recorded remote URL and the
-		// resolver's own reads to one subprocess per call kind.
-		g := worktree.NewCachedIdentityGit(
-			git.NewForInventory(ctx, identityDir, protectedNames),
-		)
-		if gotURL, err := g.GetRepositoryURL(); err == nil {
-			repoURL = gotURL
-		}
-		// Route through the single canonical resolver (with registered-identity
-		// precedence) so a no-remote repository gets the same "local/..."
-		// identity here as kwt list and project registration report, and a
-		// registered project's canonical identity wins over a fork origin,
-		// keeping the JSON surfaces joinable. The resolver returns nil info on
-		// error; a worktree without resolvable identity still lists.
-		repoInfo, _ = worktree.RepositoryInfoWithProjects(g, projects)
-	}
+// CheckoutIdentity is the origin URL of a checkout and the identity of its
+// repository, which is nil if it cannot be resolved.
+type CheckoutIdentity struct {
+	RepositoryURL  string
+	RepositoryInfo *url.RepositoryInfo
+}
 
+// repositoryIdentity returns the identity of g's checkout.
+func repositoryIdentity(g worktree.RepoIdentityGit, projects []models.Project) CheckoutIdentity {
+	// The cached wrapper keeps the entry's recorded remote URL and the
+	// resolver's own reads to one subprocess per call kind.
+	cached := worktree.NewCachedIdentityGit(g)
+	repositoryURL, err := cached.GetRepositoryURL()
+	if err != nil {
+		repositoryURL = ""
+	}
+	// Route through the single canonical resolver (with registered-identity
+	// precedence) so a no-remote repository gets the same "local/..."
+	// identity here as kwt list and project registration report, and a
+	// registered project's canonical identity wins over a fork origin,
+	// keeping the JSON surfaces joinable. The resolver returns nil info on
+	// error; a worktree without resolvable identity still lists.
+	info, _ := worktree.RepositoryInfoWithProjects(cached, projects)
+	return CheckoutIdentity{RepositoryURL: repositoryURL, RepositoryInfo: info}
+}
+
+func newGlobalWorktreeEntry(
+	snapshot models.Worktree, identity CheckoutIdentity,
+) *GlobalWorktreeEntry {
 	return &GlobalWorktreeEntry{
-		RepositoryURL:    repoURL,
-		RepositoryInfo:   repoInfo,
+		RepositoryURL:    identity.RepositoryURL,
+		RepositoryInfo:   identity.RepositoryInfo,
 		Branch:           snapshot.Branch,
 		Path:             snapshot.Path,
 		CommitHash:       snapshot.CommitHash,
@@ -937,7 +977,7 @@ func extractWorktreeInfoFromSnapshot(
 		Generation:       snapshot.Generation,
 		Unreadable:       snapshot.Unreadable,
 		UnreadableReason: snapshot.UnreadableReason,
-	}, nil
+	}
 }
 
 // getCurrentBranch gets the current branch name for a worktree.

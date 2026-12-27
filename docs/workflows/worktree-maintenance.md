@@ -170,6 +170,9 @@ directory of a live process, listing the blocking PIDs. `--force` overrides
 those two checks; inspect the files and stop running processes before using it.
 Untracked files count as dirty even when Git's `status.showUntrackedFiles` is
 `no`. Run `git status -u` in the worktree to list them.
+Edits also count when you hid the file from Git with `git update-index
+--skip-worktree` or `--assume-unchanged`. `kwt status` does not show them, so the
+error names the files. `kwt prune` reports the same case as `hidden_changes`.
 Deleting an unmerged branch is separate and requires `--force-delete-branch`
 alongside `-b`.
 
@@ -190,6 +193,11 @@ or move them with `git worktree move`, then retry. If the error says that anothe
 repository may own a folder, do not delete it. Run `kwt doctor` and follow its
 advice. `kwt prune` reports the same case as `nested_worktree`.
 
+This also protects a worktree of a different repository, if kwt knows it: its
+repository is a registered project, or kwt created the worktree. kwt cannot see
+worktrees of other repositories, or full clones, in an ignored folder. Check such
+folders yourself before you remove the outer worktree.
+
 Automation can bind removal to the `generation` and tmux endpoint from
 `kwt list --json`. See [`kwt remove`](../reference/cli.md#kwt-remove) for those
 flags.
@@ -208,11 +216,20 @@ When kwt declines or cannot finish a mutation, it reports a specific outcome:
   before retrying unless you intend to use the force or confirmation path.
 - A live-process stop protects a shell, agent, or tool whose working directory
   is inside the checkout. Stop the listed PIDs before retrying. Confirming
-  "discard changes" in the dashboard does not skip this check.
+  "discard changes" in the dashboard does not skip this check. If only the
+  worktree's own tmux session is in the way, the dashboard closes it and then
+  deletes the worktree. It runs every other check first, so a refusal for
+  another reason, such as uncommitted files, a Git lock, or a process outside the
+  session, leaves the session open. The dashboard does not close the session of
+  an imported pull request, a Core workspace, a session that shares its windows
+  with another one, or the session it runs in. If an agent starts working after
+  you were asked, its session stays open too.
 - An `unreadable` worktree means its `.git` file or its repository timed out or
   failed with a permission or I/O error. Read-only commands keep working for healthy siblings,
   and mutating commands (`remove`, `prune`, `doctor --fix`) refuse the
-  unreadable worktree by name.
+  unreadable worktree by name. If the reason is that the repository did not
+  respond, reconnect its drive or share. The dashboard and `kwt list -g` try it
+  again after one minute.
 - A worktree missing from `kwt list` can mean another clone's checkout now uses
   its path. Run `kwt doctor` to confirm it, then `kwt doctor --fix` to remove the
   stale record. The files at the path are kept. If doctor asks for review

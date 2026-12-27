@@ -566,6 +566,11 @@ distinction.
 
 ## `kwt add` and `kwt branches`
 
+kwt refuses a destination path that already exists, even an empty folder, and
+`--force` does not change that. Unless standard input and standard output are
+both terminals, `kwt add -b` starts the workspace, prints the `kwt open` command
+to attach later, and exits `0`. Pass `--no-launch` to create only the worktree.
+
 When `kwt add -b` creates a branch, it fetches `origin` and starts from its
 default branch. The fetch does not change your `FETCH_HEAD` or import tags. If
 no `origin` is configured, or the fetch fails or takes longer than two minutes,
@@ -597,6 +602,17 @@ files except ignored ones; explicitly selecting an ignored, untracked path
 fails. Git clean/checkout filters and line-ending conversion apply, so lossy
 filters can change the resulting bytes.
 
+On Linux and macOS, a new file never gets more access than the file on disk in
+the source checkout has, so a private key that you add with `--take` stays
+private. A file that `HEAD` already has gets Git's usual permissions, unless
+that would let more users read it than the source does; then it keeps the
+source's permissions too. A private `.gitattributes` file can be readable for a
+moment, because Git must create it before the files that use its rules.
+
+kwt does not carry folder permissions, so restrict the file itself if only a
+private folder protects it. If the destination folder has a default access
+control list, its entries for other users and groups can still apply to new files.
+
 Use literal paths from the repository root with forward slashes. Omit the
 path (`:` or `.:`) to select the whole checkout. Paths cannot overlap or
 contain `.` or `..` components. kwt captures the selection before it creates the
@@ -605,7 +621,9 @@ before worktree creation. A conflicting `copy_files` match removes the new
 worktree and branch and runs no setup. Disk selections reject paths marked
 assume-unchanged or skip-worktree. In a sparse checkout, kwt omits staged
 changes outside the sparse area from the new worktree without a message.
-Submodule changes are not supported. You cannot combine `--take` with `--from`
+Submodule changes are not supported. Disk selections skip untracked nested
+repositories, such as an agent's worktree inside the checkout, and name each one
+on stderr. You cannot combine `--take` with `--from`
 or `-i`. kwt refuses `--take` in an imported pull request, and in a branch
 checkout that you have not opened yet with `kwt open`, because setup commands and
 layouts would run code you have not reviewed. If kwt cannot establish checkout identity, it keeps the worktree
@@ -620,7 +638,8 @@ up.
 `kwt add --from <remote-ref> <branch>` when a remote candidate must become a
 local tracking branch. Shorthand such as `origin/topic` is accepted, but kwt
 verifies it against fetched refs and passes the full `refs/remotes/...` identity
-to Git. Neither existing-branch path copies files or launches a workspace;
+to Git. If `kwt add <branch>` finds no local branch but a fetched remote has it,
+the error shows the `--from` command. Neither existing-branch path copies files or launches a workspace;
 `--layout` and `--select-layout` are rejected. They run repository
 `setup_commands` only when the repository sets
 `setup_unreviewed_checkouts = true`; see
@@ -848,6 +867,15 @@ warns on stderr while keeping healthy sibling output valid on stdout,
 worktrees by name while still handling healthy siblings, and
 `kwt prune --merged` fails closed when an unreadable directory under `BaseDir`
 could hold a competing backlink.
+
+`kwt list -g`, `kwt status -g`, `kwt open`, `kwt doctor`, and the dashboard give
+each repository 12 seconds to respond. If it does not, all its worktrees under
+`worktree.basedir` are listed as unreadable, without a branch, and the other
+repositories list as usual. The background daemon, which serves the dashboard and
+`kwt list`, then reports that repository without waiting for it again for one
+minute. `kwt open`, `kwt exec`, `kwt cd`, and `kwt get` still select by name from
+the rest and warn that the name could also exist in that repository. `kwt exec`
+refuses to run in an unreadable worktree.
 
 When another repository's checkout has taken over the path of a registered
 worktree, such as a second clone that shares the same worktree directory, the
@@ -1667,7 +1695,9 @@ candidates.
 With `-g`, `<repository>:<branch>` also counts as an exact name. An exact branch
 name still asks when it is part of another worktree's name or path; pass the
 absolute path to select one worktree unattended. Detached worktrees share the
-label `HEAD`, so select them by path.
+label `HEAD`, so select them by path. While kwt cannot read a repository or
+folder under `worktree.basedir`, no name counts as exact, because the same name
+could exist there. A warning says which one, and an absolute path still works.
 
 `--if-generation <id>` makes a single-worktree removal conditional on the
 `generation` value returned by `kwt list --json`. Kwt stores this random
@@ -1689,13 +1719,26 @@ working-directory inspection for a live process whose effective user is the
 current user, removal also fails closed with that PID.
 Git then refuses a dirty worktree. Untracked files count as dirty even when
 `status.showUntrackedFiles` is `no`.
-`--force` bypasses both process checks and Git's dirty-worktree refusal.
+Removal also refuses when a file marked `skip-worktree` or `assume-unchanged`
+differs from the index, because Git reports that file as clean. The refusal names
+the files and prints a `git diff` command that shows a change. Marked files that
+are unchanged, or absent because of a sparse checkout, do not block removal.
+`kwt status` and `kwt changes` do not show these changes. Confirming "discard
+changes" in the dashboard does not delete them either.
+`--force` bypasses both process checks, Git's dirty-worktree refusal, and the
+refusal for these hidden changes.
 Removal also refuses, even with `--force`, when another registered worktree of
 the same repository lies inside the one being removed, and names it. Remove the
 nested worktree first, or move it with `git worktree move`. If another repository
 owns the inner folder, or kwt cannot confirm its owner, the refusal points to
 `kwt doctor`. Do not remove that folder. A nested registration whose folder is
 already gone does not block removal.
+The same applies to a worktree of a different repository. kwt finds these in its
+worktree registry and in Git's records of every registered project, and the
+refusal names the repository. It does not search the folder, so it cannot detect
+a worktree of a repository it does not know, or of a project whose folder it
+cannot read or that does not answer within two seconds. Full clones do not block
+removal.
 The CLI and TUI retain selection, output, fleet publication, and tmux-session
 cleanup; stale inventory alone never authorizes deletion.
 `-b` deletes the branch when Git considers it merged. It also deletes a branch
@@ -2046,7 +2089,13 @@ Neither policy removes a worktree that contains another registered worktree of
 the same repository, even with `--force`. The candidate reports
 `nested_worktree` and names the inner path, without asking for confirmation.
 When both are eligible, the inner one is removed and the next run removes the
-outer one.
+outer one. Worktrees of [other repositories that kwt knows](#kwt-remove) count
+too.
+
+Edits in files marked `skip-worktree` or `assume-unchanged` report
+`hidden_changes` and name the files, because Git status does not show them.
+`--expired --force` removes the worktree. Merged pruning keeps it without asking
+for confirmation; save the edits, then use `kwt remove --force`.
 
 ## `kwt projects`
 

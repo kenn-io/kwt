@@ -9,13 +9,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 )
 
 func TestLandCheckReadOnly(t *testing.T) {
-	root := newShortTUITestRoot(t)
-	target := newTUITestRepoAt(t, filepath.Join(root, "main"))
+	root := cmdtest.NewShortRoot(t)
+	target := cmdtest.NewRepoAt(t, filepath.Join(root, "main"))
 	source := filepath.Join(root, "feature")
-	runTUITestGit(t, target, "worktree", "add", "-b", "feature", source)
+	cmdtest.Git(t, target, "worktree", "add", "-b", "feature", source)
 	write := func(dir, name, content string) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
@@ -23,16 +25,16 @@ func TestLandCheckReadOnly(t *testing.T) {
 	write(source, "README.md", "incoming")
 	require.NoError(t, os.Mkdir(filepath.Join(source, "docs"), 0o755))
 	write(source, "docs/index.md", "manual")
-	runTUITestGit(t, source, "add", "README.md", "docs")
-	runTUITestGit(t, source, "commit", "-m", "update")
+	cmdtest.Git(t, source, "add", "README.md", "docs")
+	cmdtest.Git(t, source, "commit", "-m", "update")
 	write(source, "notes", "unfinished")
 	write(target, "README.md", "staged")
-	runTUITestGit(t, target, "add", "README.md")
+	cmdtest.Git(t, target, "add", "README.md")
 	write(target, "README.md", "unstaged")
 	write(target, "docs", "blocks a directory")
 	write(target, "scratch", "unrelated")
 
-	binary := cachedTestToolBinary(t, "./cmd/kwt", "kwt")
+	binary := cmdtest.ToolBinary(t, "./cmd/kwt", "kwt")
 	home := filepath.Join(root, "kwt-home")
 	require.NoError(t, os.Mkdir(home, 0o700))
 	// Include both checkouts, Git administration (refs and indexes), and kwt home.
@@ -57,7 +59,7 @@ func TestLandCheckReadOnly(t *testing.T) {
 }
 
 func TestLandCheckRequiresExplicitInputs(t *testing.T) {
-	binary := cachedTestToolBinary(t, "./cmd/kwt", "kwt")
+	binary := cmdtest.ToolBinary(t, "./cmd/kwt", "kwt")
 	home, root := t.TempDir(), t.TempDir()
 	for _, args := range [][]string{
 		{"land", "src", "--into", "dst", "--json"},
@@ -66,7 +68,7 @@ func TestLandCheckRequiresExplicitInputs(t *testing.T) {
 	} {
 		stdout, _, err := runInventoryCommand(t, binary, home, root, args...)
 		require.Error(t, err, "%v", args)
-		var failure jsonErrorEnvelope
+		var failure cli.ErrorEnvelope
 		require.NoError(t, json.Unmarshal(stdout, &failure), "%v: %s", args, stdout)
 		assert.Equal(t, "invalid_request", string(failure.Error.Code))
 	}

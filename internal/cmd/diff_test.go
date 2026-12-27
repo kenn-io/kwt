@@ -8,17 +8,18 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 )
 
 func TestDiffSubprocess(t *testing.T) {
 	binary, cleanup := buildDaemonTestBinaries(t)
-	primary, linked := newChangesSubprocessWorktrees(t)
-	home := newChangesSubprocessHome(t, primary)
+	primary, linked := cmdtest.NewWidgetWorktrees(t)
+	home := cmdtest.NewWidgetHome(t, primary)
 	registerDaemonCleanup(t, cleanup, home)
 	out, meta, err := runInventoryCommand(t, binary, home, linked, "diff", "", "--from", "HEAD")
 	require.Error(t, err, "stdout=%s stderr=%s", out, meta)
 	assert.Contains(t, string(meta), "worktree path must not be empty")
-	base := strings.TrimSpace(runTUITestGitOutput(t, linked, "rev-parse", "HEAD"))
+	base := strings.TrimSpace(cmdtest.GitOutput(t, linked, "rev-parse", "HEAD"))
 	write := func(name, data string) {
 		t.Helper()
 		file := filepath.Join(linked, name)
@@ -29,15 +30,15 @@ func TestDiffSubprocess(t *testing.T) {
 	write("internal/api/live", "initial\n")
 	write("internal/api/undo", "temporary\n")
 	write("internal/api2/other", "other\n")
-	runTUITestGit(t, linked, "add", ".")
-	runTUITestGit(t, linked, "commit", "-m", "feature")
+	cmdtest.Git(t, linked, "add", ".")
+	cmdtest.Git(t, linked, "commit", "-m", "feature")
 	require.NoError(t, os.Remove(filepath.Join(linked, "internal/api/undo")))
 	write("internal/api/live", "staged\n")
 	write("internal/api/data", "\x00binary")
-	runTUITestGit(t, linked, "add", "internal/api/live", "internal/api/data")
+	cmdtest.Git(t, linked, "add", "internal/api/live", "internal/api/data")
 	write("internal/api/live", "unstaged\n")
 	write("internal/api/my notes", "untracked\n")
-	runTUITestGit(t, linked, "config", "diff.external", "must-never-run")
+	cmdtest.Git(t, linked, "config", "diff.external", "must-never-run")
 	diff := func(mode string) ([]byte, []byte, error) {
 		return runInventoryCommand(t, binary, home, linked, "diff", linked, "--from", "HEAD~1", "--path", "internal/api", mode)
 	}
