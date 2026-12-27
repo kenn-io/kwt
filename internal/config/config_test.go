@@ -2164,6 +2164,7 @@ func TestDottedAgentNamesSurviveGlobalAndLocalConfig(t *testing.T) {
 	t.Cleanup(viper.Reset)
 	require.NoError(t, os.WriteFile(filepath.Join(kwtHome, "config.toml"), []byte(`[agents]
 "GPT-4.1" = "codex -m gpt-4.1"
+"gpt-4.1" = "a capitalized name wins"
 plain = "global command"
 codex = ""
 `), 0o600))

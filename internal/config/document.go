@@ -342,8 +342,9 @@ func loadSettings(target *viper.Viper, settings configDocument) error {
 		}
 		// Agent names remain case-insensitive, unlike naming replacement rules.
 		normalized := make(map[string]string, len(commands))
-		for agent, command := range commands {
-			normalized[strings.ToLower(agent)] = command
+		// Of names that differ only in case, a capitalized one wins, as in Viper.
+		for _, agent := range slices.Backward(slices.Sorted(maps.Keys(commands))) {
+			normalized[strings.ToLower(agent)] = commands[agent]
 		}
 		settings[name] = normalized
 	}
