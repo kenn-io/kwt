@@ -48,7 +48,7 @@ func newProjectsRecoverCommand() *cobra.Command {
 			if jsonOutput {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s at %s\n", result.Status, result.Project.Name, result.Project.Path)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s at %s\n", result.Status, utils.Printable(result.Project.Name), utils.Printable(result.Project.Path))
 			return err
 		}),
 	}

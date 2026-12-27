@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/table"
 	"go.kenn.io/kwt/internal/tmux"
+	"go.kenn.io/kwt/internal/utils"
 	workspaceRuntime "go.kenn.io/kwt/internal/workspace"
 	"go.kenn.io/kwt/pkg/models"
 )
@@ -122,7 +123,7 @@ func runWorkspaceAdd(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "registered workspace %s at %s\n", stored.Name, stored.Path)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "registered workspace %s at %s\n", utils.Printable(stored.Name), utils.Printable(stored.Path))
 	return nil
 }
 
@@ -169,7 +170,7 @@ func runWorkspaceList(cmd *cobra.Command, args []string) error {
 		}
 		if record.SessionError != "" {
 			state = "error"
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: workspace %s: %s\n", record.Name, record.SessionError)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: workspace %s: %s\n", utils.Printable(record.Name), utils.Printable(record.SessionError))
 		}
 		t.Row(record.Name, record.Path, state)
 	}
@@ -201,13 +202,13 @@ func runWorkspaceRemove(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "unregistered workspace %s\n", name)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "unregistered workspace %s\n", utils.Printable(name))
 	if livePath != "" {
 		sessions, err := resolveDirectorySessions(
 			[]models.Workspace{{Name: name, Path: livePath}},
 		)
 		if err != nil {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not check for a live session: %v\n", err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not check for a live session: %s\n", utils.PrintableText(err.Error()))
 		} else if records := directoryWorkspaceRecordsFromSessions(
 			[]models.Workspace{{Name: name, Path: livePath}},
 			sessions,
@@ -216,12 +217,12 @@ func runWorkspaceRemove(cmd *cobra.Command, args []string) error {
 			endpoint := sessions[0].Endpoint
 			killCommand := workspaceRuntime.KillCommandHint(endpoint)
 			if endpoint.IsCore() {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "its Core workspace %s is still running; stop it with: %s\n", record.SessionName, killCommand)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "its Core workspace %s is still running; stop it with: %s\n", utils.Printable(record.SessionName), killCommand)
 				return nil
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 				"its tmux session %s is still running; kill it with: %s\n",
-				record.SessionName,
+				utils.Printable(record.SessionName),
 				killCommand,
 			)
 		}

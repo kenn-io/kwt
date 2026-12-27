@@ -1768,3 +1768,14 @@ func rejectWorktreeListExpire(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755))
 	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
+
+func TestGetRepositoryURLLeavesOutTheLogin(t *testing.T) {
+	path := t.TempDir()
+	gitOutput(t, path, "init")
+	gitOutput(t, path, "remote", "add", "origin", "https://user:secret@example.com/org/repo.git")
+
+	remote, err := New(path).GetRepositoryURL()
+
+	require.NoError(t, err)
+	assert.Equal(t, "https://example.com/org/repo.git", remote)
+}

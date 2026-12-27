@@ -577,9 +577,9 @@ default branch. The fetch does not change your `FETCH_HEAD` or import tags. If
 no `origin` is configured, or the fetch fails or takes longer than two minutes,
 kwt starts from local `main`, then `master`, then the branch checked out in the
 primary worktree. Kwt does not fetch a remote with another name in place of
-`origin`. After a failed fetch, `kwt add` prints one line to stderr with
-the reason and the branch it used; the dashboard falls back without a message.
-If the branch name already exists or conflicts with an existing branch, creation
+`origin`. After a failed fetch, `kwt add` prints one line to stderr with the
+branch it used and the reason, and the dashboard shows the same warning. If the
+branch name already exists or conflicts with an existing branch, creation
 stops before fetching.
 
 If `kwt add -b` fails or you press Ctrl-C before the checkout is complete, kwt
@@ -588,6 +588,12 @@ a branch that existed before, that has changed, or whose worktree Git kept, for
 example after a failing `post-checkout` hook. If the new branch stays, the error
 says so and gives the next command. Ctrl-C during repository setup keeps the
 finished worktree and its branch.
+
+When it creates a worktree, the dashboard does not let Git or SSH ask for a
+login on its terminal, also in hooks and setup commands. A program that you set
+in `GIT_ASKPASS` or `SSH_ASKPASS` can still ask in its own window. Otherwise a
+fetch that needs a login fails, and the dashboard uses the local base. For SSH,
+this needs OpenSSH 8.4 or later.
 
 To start at the current checkout's `HEAD` and bring selected changes along,
 pass `--take` with `-b` (repeatable):
