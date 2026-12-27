@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kwt/internal/status"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/ui"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -162,7 +163,7 @@ func displayWatchHeader(statuses []*models.WorktreeStatus) error {
 	currentRepo := getCurrentRepository()
 
 	fmt.Printf("Worktrees Status (%s) - Updated: %s\n",
-		currentRepo, time.Now().Format("15:04:05"))
+		utils.Printable(currentRepo), time.Now().Format("15:04:05"))
 	fmt.Printf("Total: %d | Changed: %d | Staged: %d | Conflicted: %d | Clean: %d | Inactive: %d\n\n",
 		summary.Total, summary.Modified, summary.Staged, summary.Conflicted, summary.Clean, summary.Stale)
 
@@ -215,11 +216,11 @@ func collectWorktreeStatuses(ctx context.Context, cfg *models.Config, printer *u
 		diagnostics := make([]error, 0, len(collection.Diagnostics))
 		for _, diagnostic := range collection.Diagnostics {
 			if shared.IsBacklinkUnreadable(diagnostic.Err) {
-				_, _ = fmt.Fprintf(os.Stderr, "warning: status unavailable for %s: %v\n", diagnostic.Path, diagnostic.Err)
+				_, _ = fmt.Fprintf(os.Stderr, "warning: status unavailable for %s: %s\n", utils.Printable(diagnostic.Path), utils.PrintableText(diagnostic.Err.Error()))
 				continue
 			}
 			if errors.Is(diagnostic.Err, status.ErrWorktreeMissing) {
-				_, _ = fmt.Fprintf(os.Stderr, "warning: worktree folder %s is missing or has no valid .git file; reconnect its drive, or run kwt doctor\n", diagnostic.Path)
+				_, _ = fmt.Fprintf(os.Stderr, "warning: worktree folder %s is missing or has no valid .git file; reconnect its drive, or run kwt doctor\n", utils.Printable(diagnostic.Path))
 				continue
 			}
 			diagnostics = append(diagnostics, fmt.Errorf("status unavailable for %s: %w", diagnostic.Path, diagnostic.Err))

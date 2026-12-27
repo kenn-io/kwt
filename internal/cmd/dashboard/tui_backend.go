@@ -81,7 +81,7 @@ type tuiBackend struct {
 	removeWorktree            func(context.Context, kwt.RemovalRequest) (kwt.RemovalResult, error)
 	resolveRemovalRoot        func(context.Context, dashboard.Row, *models.Config) (string, error)
 	runProjectOperation       func(context.Context, string, bool, []string, func() error) error
-	notices                   *dashboardNotices
+	notices                   *dashboard.Notices
 }
 
 type tuiRemovalOperation struct {
@@ -135,7 +135,7 @@ func newTUIBackend(cfg *models.Config) *tuiBackend {
 
 func newTUIBackendWithLaunchDir(cfg *models.Config, launchDir string) *tuiBackend {
 	protectedNames := credentials.ProtectedNames(cfg)
-	notices := &dashboardNotices{}
+	notices := &dashboard.Notices{}
 	sessions := workspaceRuntime.NewConfigured(cfg, protectedNames, notices)
 	backend := &tuiBackend{
 		cfg:               cfg,
@@ -297,7 +297,7 @@ func (b *tuiBackend) LoadInventory(ctx context.Context, request dashboard.Invent
 	}
 	return dashboard.InventoryResult{
 		Rows:       rows,
-		Warnings:   append(b.notices.take(), warnings...),
+		Warnings:   append(b.notices.Take(), warnings...),
 		ObservedAt: result.ObservedAt,
 		Current:    result.Freshness == kwt.Fresh,
 	}, nil
@@ -1429,7 +1429,12 @@ func (b *tuiBackend) CreateWorktree(
 	manager.QuietSetup(func(message string) { setupProblems = append(setupProblems, message) })
 	var path string
 	err = b.runProjectOperation(ctx, row.Entry.Path, false, nil, func() error {
-		opts := worktree.CreateOptions{Branch: branch, NewBranch: source == ""}
+		opts := worktree.CreateOptions{Branch: branch, NewBranch: source == "", Notice: func(message string) {
+			// The dashboard shows its own progress.
+			if strings.HasPrefix(message, "warning: ") {
+				_, _ = fmt.Fprintln(b.notices, message)
+			}
+		}}
 		if source != "" && source != branch {
 			opts.Source = source
 		}
@@ -1528,7 +1533,7 @@ func (b *tuiBackend) PreviewWorktree(row dashboard.Row, branch string) (dashboar
 }
 
 func (b *tuiBackend) worktreeManager(row dashboard.Row) (*worktree.Manager, error) {
-	repositoryGit := git.New(row.Entry.Path)
+	repositoryGit := git.NewWithoutPrompts(row.Entry.Path)
 	repoRoot, err := repositoryGit.GetMainRepositoryPath()
 	if err != nil {
 		return nil, fmt.Errorf("resolve selected repository root: %w", err)
@@ -1580,7 +1585,7 @@ func (b *tuiBackend) materializeWorktree(
 	row dashboard.Row,
 	project models.Project,
 ) (string, error) {
-	repo := git.New(project.Path)
+	repo := git.NewWithoutPrompts(project.Path)
 	branchExisted := localBranchExists(ctx, repo, row.Fleet.Branch)
 	cfg, err := b.loadTargetConfig(project.Path, false)
 	if err != nil {

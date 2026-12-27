@@ -2237,6 +2237,54 @@ func TestTUIBackendCreateWorktreePublishesAfterSuccessfulMutation(t *testing.T) 
 	assert.Equal(t, utils.PathKey(path), utils.PathKey(publishedPath))
 }
 
+// A login prompt would read the same keyboard as the dashboard.
+func TestTUIBackendCreateWorktreeWarnsInsteadOfAskingForALogin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Git wrapper is a POSIX shell script")
+	}
+	hubtest.Reset(t)
+	for _, name := range []string{"KWT_HOME", "HOME", "XDG_CONFIG_HOME"} {
+		t.Setenv(name, t.TempDir())
+	}
+	root := cmdtest.NewShortRoot(t)
+	// Settings match the resolved path, and macOS links its temporary folder.
+	repoPath, err := filepath.EvalSymlinks(cmdtest.NewRepoAt(t, filepath.Join(root, "repo")))
+	require.NoError(t, err)
+	addLocalTUIOrigin(t, repoPath)
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	wrapper, log := t.TempDir(), filepath.Join(t.TempDir(), "fetch.log")
+	require.NoError(t, os.WriteFile(filepath.Join(wrapper, "git"), []byte(
+		"#!/bin/sh\ncase \" $* \" in *\" fetch \"*) echo \"$GIT_TERMINAL_PROMPT $SSH_ASKPASS_REQUIRE $SSH_ASKPASS $GIT_SSH_COMMAND\" >> \""+log+"\";; esac\nexec \""+realGit+"\" \"$@\"\n",
+	), 0o755)) //nolint:gosec // The wrapper must be executable.
+	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_TERMINAL_PROMPT", "1") // The test runner already turns prompts off.
+	t.Setenv("SSH_ASKPASS", "own-window")
+	t.Setenv("GIT_SSH_COMMAND", "ssh -i key")
+	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: filepath.Join(root, "worktrees"), AutoMkdir: true}}
+	// A setup command can fetch as well.
+	cfg.RepositorySettings = []models.RepositorySetting{{Repository: repoPath, SetupCommands: []string{"git fetch origin"}}}
+	backend := newTUIBackendWithLaunchDir(cfg, "")
+	stubTUITargetConfig(backend, cfg)
+	backend.notices.Hold(true)
+	row := dashboard.Row{Entry: &discovery.GlobalWorktreeEntry{Branch: "main", Path: repoPath}}
+
+	_, err = backend.CreateWorktree(t.Context(), row, "fetched", "")
+	require.ErrorContains(t, err, "created fetched", "setup cannot read an owner from a local origin")
+	assert.Empty(t, backend.notices.Take(), "progress is not a warning")
+	fetches, err := os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Equal(t, strings.Repeat("0 force own-window ssh -i key\n", 2), string(fetches), "for kwt's fetch and the setup command")
+
+	cmdtest.Git(t, repoPath, "remote", "set-url", "origin", filepath.Join(root, "missing.git"))
+	_, err = backend.CreateWorktree(t.Context(), row, "local", "")
+	require.ErrorContains(t, err, "created local")
+	warnings := backend.notices.Take()
+	require.Len(t, warnings, 1)
+	// The dashboard can cut the end of a long warning.
+	assert.True(t, strings.HasPrefix(warnings[0], "starting from local main, because origin's default branch could not be fetched"), warnings[0])
+}
+
 func TestTUIBackendCreateWorktreeLosesToProjectRemoval(t *testing.T) {
 	hubtest.Reset(t)
 	home := t.TempDir()

@@ -50,6 +50,8 @@ func TestCompletionOmitsEntriesWithoutRepository(t *testing.T) {
 	reg, err := registry.New()
 	require.NoError(t, err)
 	require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: filepath.Join(t.TempDir(), "checkout"), Branch: "feature"}))
+	// Older kwt versions saved a login. The masked name would not select the worktree.
+	require.NoError(t, reg.Register(&registry.WorktreeEntry{Repository: "https://user:secret@example.com/acme/widget.git", Path: filepath.Join(t.TempDir(), "old"), Branch: "topic"}))
 	completions, _ := cli.GlobalWorktreeCompletions(nil, nil, "")
 	require.Empty(t, completions)
 }

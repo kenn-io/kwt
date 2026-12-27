@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/service"
 )
 
@@ -46,7 +47,7 @@ func WriteFailure(
 		"kwt %s: %s: %s\n",
 		prefix,
 		descriptor.Code,
-		descriptor.Message,
+		utils.PrintableText(descriptor.Message),
 	)
 	return &Failure{Descriptor: descriptor, Code: exitCode}
 }

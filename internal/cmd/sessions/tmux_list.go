@@ -232,8 +232,8 @@ func sessionPickerError(err error, sessions []*tmux.Session) error {
 func formatTmuxSessionLabel(session *tmux.Session) string {
 	return fmt.Sprintf(
 		"%s/%s [%s]",
-		session.Context,
-		session.Identifier,
+		utils.Printable(session.Context),
+		utils.Printable(session.Identifier),
 		tmux.SessionEndpointLabel(session),
 	)
 }

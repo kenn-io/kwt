@@ -37,15 +37,18 @@ func TestFileCacheRoundTripsSnapshot(t *testing.T) {
 	assert.Equal(t, want.Snapshot, got.Snapshot)
 }
 
-func TestFileCacheIgnoresFirstInventoryFormat(t *testing.T) {
+// Versions 3 and 4 saved remote addresses with their logins.
+func TestFileCacheIgnoresOlderFormats(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, "cache")
 	require.NoError(t, os.Mkdir(dir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "inventory-v1.json"), []byte(`{
-		"version": 1,
+	for _, version := range []string{"1", "3", "4"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "inventory-v"+version+".json"), []byte(`{
+		"version": `+version+`,
 		"observed_at": "1970-01-01T00:00:07Z",
-		"snapshot": {"entries": [{"path": "/repo", "branch": "main"}]}
+		"snapshot": {"entries": [{"path": "/repo", "branch": "main", "repository": {"url": "https://user:secret@example.com/acme/widget.git"}}]}
 	}`), 0o600))
+	}
 
 	cache, diagnostic, err := NewFileCache(home)
 	require.NoError(t, err)
@@ -58,7 +61,7 @@ func TestFileCacheWrongVersionIsDisposable(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, "cache")
 	require.NoError(t, os.Mkdir(dir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "inventory-v3.json"), []byte(`{"version":99}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "inventory-v5.json"), []byte(`{"version":99}`), 0o600))
 
 	cache, diagnostic, err := NewFileCache(home)
 	require.NoError(t, err)

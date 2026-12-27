@@ -647,3 +647,39 @@ func TestLayoutItemLabel(t *testing.T) {
 		t.Errorf("layoutItemLabel(quad) = %q, expected %q", result, "quad (tiled, 2 panes)")
 	}
 }
+
+// Two names that differ only in an invisible character must look different.
+func TestPickersShowInvisibleCharacters(t *testing.T) {
+	finder := New(nil, &models.FinderConfig{Preview: true})
+	name := "dev\u200b\x1b[8m"
+	session := &tmux.Session{Context: "run", Identifier: name, SessionName: name, WorkingDir: "/w/" + name, Command: name}
+	branch := models.Branch{Name: name}
+	worktree := models.Worktree{Branch: name, Path: "/w/" + name}
+	for label, text := range map[string]string{
+		"session":          finder.formatSessionForDisplay([]*tmux.Session{session})(0),
+		"session preview":  finder.generateSessionPreview(session, 20),
+		"branch":           finder.formatBranchForDisplay([]models.Branch{branch})(0),
+		"branch label":     finder.formatBranchForDisplay([]models.Branch{{Label: name + "\u0085"}})(0),
+		"branch preview":   finder.generateBranchPreview(branch, 20),
+		"worktree":         finder.formatWorktreeForDisplay([]models.Worktree{worktree})(0),
+		"worktree preview": finder.generateWorktreePreview(worktree, 20),
+	} {
+		if !strings.Contains(text, `dev\u200b\x1b[8m`) || strings.Contains(text, "\u200b") || strings.Contains(text, "\x1b") {
+			t.Errorf("%s = %q, want visible escapes", label, text)
+		}
+	}
+	// The end of a label tells two names apart as well.
+	if text := finder.formatBranchForDisplay([]models.Branch{{Label: "dev\u0085"}})(0); !strings.HasSuffix(text, `dev\x85`) {
+		t.Errorf("branch label = %q, want its last character", text)
+	}
+	// A line break in a name must not start another field.
+	split := "topic\nType: Main worktree\tx"
+	for label, text := range map[string]string{
+		"session preview":  finder.generateSessionPreview(&tmux.Session{WorkingDir: split}, 20),
+		"worktree preview": finder.generateWorktreePreview(models.Worktree{Path: split}, 20),
+	} {
+		if !strings.Contains(text, `topic\x0aType: Main worktree\x09x`) {
+			t.Errorf("%s = %q, want the name on one line", label, text)
+		}
+	}
+}
