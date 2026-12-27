@@ -5,7 +5,8 @@
 // Agent hooks installed by Install invoke `kwt agent-hook run`, which maps
 // each lifecycle event to a state and writes it to the pane user option
 // Option as "<state> <unix-seconds> <agent>". SessionStart and SessionEnd
-// clear the option. Outside tmux the hook does nothing.
+// clear the option, except that a SessionStart after compaction leaves it
+// alone. Outside tmux the hook does nothing.
 package agentstate
 
 import (
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -55,6 +57,10 @@ type Handler struct {
 func (h Handler) SessionStart(
 	ctx context.Context, input agenthook.SessionStartInput,
 ) (agenthook.SessionStartOutput, error) {
+	// Compaction can happen in the middle of a turn, so the state still holds.
+	if input.Source == agenthook.SessionSourceCompact {
+		return agenthook.SessionStartOutput{}, nil
+	}
 	return agenthook.SessionStartOutput{}, h.clear(ctx, input.CommonInput)
 }
 
@@ -454,11 +460,20 @@ func uninstallOptions(agent agenthook.Agent, opts Options) agenthook.InstallOpti
 	}
 }
 
+var eventWordStart = regexp.MustCompile("[A-Z]")
+
+// hookName is the name Codex lists for a hook, such as "kwt session start".
+func hookName(event agenthook.Event) string {
+	return "kwt" + strings.ToLower(eventWordStart.ReplaceAllString(string(event), " $0"))
+}
+
 func installOptions(agent agenthook.Agent, executable string, exact bool) agenthook.InstallOptions {
 	profile, _ := agenthook.LookupProfile(agent)
 	hooks := make([]agenthook.Hook, 0, len(profile.SupportedEvents))
 	for _, event := range profile.SupportedEvents {
-		hooks = append(hooks, agenthook.Hook{Event: event, Timeout: 2 * time.Second})
+		hooks = append(hooks, agenthook.Hook{
+			Event: event, Timeout: 2 * time.Second, StatusMessage: hookName(event),
+		})
 	}
 	return agenthook.InstallOptions{
 		Executable: executable,

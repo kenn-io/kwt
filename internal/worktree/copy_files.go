@@ -218,11 +218,27 @@ func (c *fileCopier) copyPath(name string, named bool) {
 	}
 }
 
-// copySingleFile copies a single file from srcPath to relPath under root,
-// keeping the executable bits of mode.
+// copyParents creates the missing folders of relDir under root with the access
+// of the matching folders above srcDir. The owner can always write to them.
+func copyParents(files filesystem.FileSystemInterface, root *os.Root, srcDir, relDir string) error {
+	if info, err := root.Stat(relDir); err == nil && info.IsDir() {
+		return nil
+	}
+	if err := copyParents(files, root, filepath.Dir(srcDir), filepath.Dir(relDir)); err != nil {
+		return err
+	}
+	info, err := files.Stat(srcDir)
+	if err != nil {
+		return err
+	}
+	return root.Mkdir(relDir, info.Mode().Perm()|0700)
+}
+
+// copySingleFile copies a single file from srcPath to relPath under root. A new
+// file gets no more access than mode gives, except that the owner can edit it.
 func copySingleFile(files filesystem.FileSystemInterface, root *os.Root, srcPath, relPath string, mode fs.FileMode) (retErr error) {
 	dstPath := filepath.Join(root.Name(), relPath)
-	if err := root.MkdirAll(filepath.Dir(relPath), 0755); err != nil {
+	if err := copyParents(files, root, filepath.Dir(srcPath), filepath.Dir(relPath)); err != nil {
 		return fmt.Errorf("create directory for %q: %w", dstPath, err)
 	}
 
@@ -236,7 +252,7 @@ func copySingleFile(files filesystem.FileSystemInterface, root *os.Root, srcPath
 		}
 	}()
 
-	dstFile, err := root.OpenFile(relPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0666|mode&0111)
+	dstFile, err := root.OpenFile(relPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode.Perm()|0600)
 	if err != nil {
 		return fmt.Errorf("create destination file %q: %w", dstPath, err)
 	}

@@ -99,6 +99,19 @@ func ExpandPath(path string) (string, error) {
 	return path, nil
 }
 
+// ExpandExistingPath expands path unless something exists at the absolute path
+// as written. kwt names worktree folders after branches, and a branch name can
+// hold a "$". Expanding such a path would select another folder or show the
+// variable's value.
+func ExpandExistingPath(path string, expand func(string) (string, error)) (string, error) {
+	if filepath.IsAbs(path) && strings.Contains(path, "$") {
+		if _, err := os.Lstat(path); err == nil {
+			return path, nil
+		}
+	}
+	return expand(path)
+}
+
 // ExpandPathReferences expands environment variables and a leading tilde. It
 // leaves a relative path relative, for callers that choose its starting folder.
 func ExpandPathReferences(path string) (string, error) {
@@ -250,20 +263,20 @@ func GenerateUUID() string {
 //   - ? (any single non-separator character)
 //   - [abc] (character class)
 //
-// If the pattern doesn't contain glob characters, it falls back to exact match.
+// A path equal to the pattern always matches, because folder names can contain
+// these characters. If the pattern contains none of them, nothing else matches.
 func MatchPath(pattern, path string) bool {
-	// If no glob characters, use exact match
+	// Git and filepath use different separators on Windows.
+	pattern, path = filepath.ToSlash(pattern), filepath.ToSlash(path)
+	if pattern == path {
+		return true
+	}
 	if !strings.ContainsAny(pattern, "*?[") {
-		return pattern == path
+		return false
 	}
 
-	// Git and filepath use different separators on Windows.
-	matched, err := doublestar.Match(filepath.ToSlash(pattern), filepath.ToSlash(path))
-	if err != nil {
-		// Invalid pattern, fall back to exact match
-		return pattern == path
-	}
-	return matched
+	matched, err := doublestar.Match(pattern, path)
+	return err == nil && matched
 }
 
 // SanitizeForFilesystem converts strings to filesystem-safe names by replacing problematic characters.

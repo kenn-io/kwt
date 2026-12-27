@@ -40,6 +40,17 @@ func StoredPath(path string) string {
 	return path
 }
 
+// DiskPath returns the path of an existing directory in the exact bytes that
+// getcwd reports there, from which Git builds absolute paths. Unlike StoredPath,
+// it keeps a decomposed accent, so use it only where Git's own text must match.
+// A path that cannot be read is returned unchanged.
+func DiskPath(path string) string {
+	if stored, ok := fullPath(path); ok {
+		return stored
+	}
+	return path
+}
+
 // fullPath reads the path attribute without opening the directory: opening can
 // need read permission or wait for a macOS privacy prompt.
 func fullPath(path string) (string, bool) {

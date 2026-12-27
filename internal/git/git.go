@@ -75,6 +75,31 @@ func NewWithContext(ctx context.Context, workDir string) *Git {
 	return &Git{workDir: workDir, ctx: ctx}
 }
 
+// NewWithoutPrompts returns a Git whose commands fail instead of asking for a
+// login on the terminal. A caller that reads the keyboard itself needs it: Git
+// and SSH read the same terminal directly, even after that caller exits.
+// OpenSSH 8.4 and later then asks only the program in SSH_ASKPASS. Changing the
+// SSH command instead would also replace the one of other repositories, for
+// example in a hook that Git starts.
+func NewWithoutPrompts(workDir string) *Git {
+	return &Git{workDir: workDir, environment: append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS_REQUIRE=force")}
+}
+
+// Environment returns the environment that g's commands run in, for another
+// program in the same worktree, such as a setup command.
+func (g *Git) Environment() []string {
+	if g.environment == nil {
+		return os.Environ()
+	}
+	return slices.Clone(g.environment)
+}
+
+// NewWithoutCredentials creates a Git instance with kwt's environment except
+// protectedNames. Hooks and filters that Git starts then cannot read them.
+func NewWithoutCredentials(ctx context.Context, workDir string, protectedNames []string) *Git {
+	return &Git{workDir: workDir, ctx: ctx, environment: credentials.StripEnvironment(os.Environ(), protectedNames)}
+}
+
 // NewForInventory creates a Git instance isolated from repository-routing
 // variables and credentials inherited by a long-lived daemon.
 func NewForInventory(

@@ -133,10 +133,12 @@ Run commands inside a worktree without attaching to tmux:
 kwt exec fix/flaky-status -- go test ./internal/status
 ```
 
-Check status across every project or list exact changed files in one checkout:
+Check the status of the current repository's worktrees, or of every worktree
+under `worktree.basedir`, or list exact changed files in one checkout:
 
 ```sh
 kwt status
+kwt status --global
 kwt changes "$(kwt get fix/flaky-status)"
 ```
 
@@ -179,6 +181,16 @@ separate from your personal tmux sessions. During an upgrade, kwt reuses a
 verified matching session already running on the default server. Upgrade
 cooperating clients together so an older client does not start a duplicate
 session there.
+
+After `git worktree move`, `kwt open` on the new path returns to the worktree's
+running tmux session. The session keeps its old name, and new windows in it
+start in your home directory, because tmux still has the old folder as the
+session's directory. A copy of the folder gets its own session while the original
+is in place.
+
+If tmux stops after a move, `kwt session restore` skips that session. `kwt open`
+restores it, but only if you had opened the worktree at its new path before tmux
+stopped.
 
 The JSON result returns `session_name`, `tmux_socket_name`, and
 `tmux_attach_mode`. Always read all three fields together. Core endpoints add

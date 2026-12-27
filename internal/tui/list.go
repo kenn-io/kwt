@@ -93,17 +93,22 @@ func rowDisplayBranch(row Row) string {
 
 	if detached {
 		branch = "detached"
+		if row.Entry != nil && !primary {
+			// Several worktrees can be detached at the same commit, as when
+			// rebases onto one base stop on conflicts.
+			branch += " " + filepath.Base(row.Entry.Path)
+		}
 		if short := shortCommitHash(commit); short != "" {
 			branch += "@" + short
 		}
 	}
 	if row.Entry != nil && row.Entry.Unreadable && rowBranch(row) == "" {
-		branch = "unreadable"
+		branch = "unreadable " + filepath.Base(row.Entry.Path)
 	}
 	if primary {
 		branch += primaryBranchSuffix
 	}
-	return branch
+	return utils.Printable(branch)
 }
 
 // FleetKey identifies one worktree for matching hub state against what is on
@@ -171,7 +176,7 @@ func rowPath(row Row) string {
 }
 
 func rowLabel(row Row) string {
-	return rowRepoName(row) + ":" + rowDisplayBranch(row)
+	return utils.Printable(rowRepoName(row)) + ":" + rowDisplayBranch(row)
 }
 
 // repositoryNames maps a folded project key to the name the dashboard shows
@@ -198,7 +203,7 @@ func newRepositoryNames(rows []Row) repositoryNames {
 			continue
 		}
 		for folded, key := range keys {
-			names[folded] = shortestDistinctName(key, keys)
+			names[folded] = utils.Printable(shortestDistinctName(key, keys))
 		}
 	}
 	return names
@@ -229,7 +234,7 @@ func (names repositoryNames) of(row Row) string {
 			return name
 		}
 	}
-	return rowRepoName(row)
+	return utils.Printable(rowRepoName(row))
 }
 
 func (names repositoryNames) width() int {
@@ -533,6 +538,9 @@ func formatRowSync(row Row) string {
 	}
 	if pushPull, ok := formatPushPullStatus(row.Status); ok {
 		return pushPull
+	}
+	if row.HubUnavailable {
+		return "unknown"
 	}
 	return "local only"
 }
@@ -861,9 +869,9 @@ func renderDashboardHeader(columns []tableColumn) string {
 
 func dashboardCellValues(row Row, now time.Time) map[string]string {
 	return map[string]string{
-		dashboardColumnRepo:      rowRepoName(row),
+		dashboardColumnRepo:      utils.Printable(rowRepoName(row)),
 		dashboardColumnBranch:    rowDisplayBranch(row),
-		dashboardColumnMachines:  formatMachines(row),
+		dashboardColumnMachines:  utils.Printable(formatMachines(row)),
 		dashboardColumnChanges:   formatRowChanges(row),
 		dashboardColumnHeads:     formatRowSync(row),
 		dashboardColumnActivity:  formatRowActivity(row, now),
@@ -1019,7 +1027,10 @@ func truncateWithEllipsis(s string, width int) string {
 	return b.String() + "..."
 }
 
-func abbreviateHome(path string) string {
+// abbreviateHome prepares a path for the screen.
+func abbreviateHome(path string) string { return utils.Printable(homeRelative(path)) }
+
+func homeRelative(path string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return path

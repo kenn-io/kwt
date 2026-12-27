@@ -40,6 +40,9 @@ func RegisterWorkspace(workspace models.Workspace) (models.Workspace, error) {
 		workspace.Name = filepath.Base(path)
 	}
 	workspace.Name = strings.TrimSpace(workspace.Name)
+	if workspace.Name == "" {
+		return models.Workspace{}, fmt.Errorf("the folder name %q is blank; choose a workspace name with --name", filepath.Base(path))
+	}
 
 	var workspaces []models.Workspace
 	configPath := filepath.Join(getConfigDir(), configName+"."+configType)

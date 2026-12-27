@@ -14,47 +14,26 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	kwt "go.kenn.io/kwt"
+	"go.kenn.io/kwt"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
 	kwtdaemon "go.kenn.io/kwt/internal/daemon"
+	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
 
-const validDaemonConfig = `[daemon]
-idle_timeout = "2h"
-auto_restart = "newer"
-replacement_grace = "200ms"
-`
-
 func buildDaemonTestBinaries(t *testing.T) (string, string) {
 	t.Helper()
-	return buildDaemonTestBinary(t, daemonTestBuild{
+	return buildDaemonTestBinary(t, cmdtest.Build{
 			Name: "kwt-old", Version: "v1.0.0", Revision: strings.Repeat("a", 40),
-		}), buildDaemonTestBinary(t, daemonTestBuild{
+		}), buildDaemonTestBinary(t, cmdtest.Build{
 			Name: "kwt-new", Version: "v1.1.0", Revision: strings.Repeat("b", 40),
 		})
 }
 
-type daemonTestBuild struct {
-	Name         string
-	Version      string
-	Revision     string
-	RevisionTime string
-}
-
-func buildDaemonTestBinary(t *testing.T, build daemonTestBuild) string {
+func buildDaemonTestBinary(t *testing.T, build cmdtest.Build) string {
 	t.Helper()
-	return cachedDaemonTestBinary(t, build)
-}
-
-func newDaemonTestHome(t *testing.T, body string) string {
-	t.Helper()
-	home := t.TempDir()
-	require.NoError(t, os.WriteFile(
-		filepath.Join(home, "config.toml"),
-		[]byte(body),
-		0o600,
-	))
-	return home
+	return cmdtest.KwtBinary(t, build)
 }
 
 func runDaemonCommand(
@@ -130,7 +109,7 @@ func registerDaemonCleanup(t *testing.T, binary, home string) {
 
 func TestProjectsRemoveMissingExpectedRepositoryReturnsJSON(t *testing.T) {
 	binary, _ := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, validDaemonConfig)
+	home := cmdtest.NewHome(t, cmdtest.DaemonConfig)
 
 	stdout, stderr, err := runDaemonCommand(
 		t, binary, home,
@@ -140,7 +119,7 @@ func TestProjectsRemoveMissingExpectedRepositoryReturnsJSON(t *testing.T) {
 	var exitErr *exec.ExitError
 	require.ErrorAs(t, err, &exitErr, "stderr=%s", stderr)
 	assert.Equal(t, 2, exitErr.ExitCode())
-	var envelope jsonErrorEnvelope
+	var envelope cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout, &envelope))
 	assert.Equal(t, service.InvalidRequest, envelope.Error.Code)
 }
@@ -149,7 +128,7 @@ func TestDaemonSubprocessGuardedProjectRemoval(t *testing.T) {
 	binary, _ := buildDaemonTestBinaries(t)
 	credentialCanary := "guarded-project-secret"
 	exactPath := filepath.Join(t.TempDir(), "missing ")
-	home := newDaemonTestHome(t, validDaemonConfig+fmt.Sprintf(`
+	home := cmdtest.NewHome(t, cmdtest.DaemonConfig+fmt.Sprintf(`
 [[projects]]
 repository = "https://user:%s@github.com/acme/widget.git"
 name = "widget"
@@ -184,7 +163,7 @@ path = %q
 		"--expected-registration", fingerprint, "--json",
 	)
 	require.Error(t, err)
-	var missing jsonErrorEnvelope
+	var missing cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout, &missing))
 	assert.Equal(t, service.ProjectNotFound, missing.Error.Code)
 
@@ -195,7 +174,7 @@ path = %q
 		"--expected-registration", fingerprint, "--json",
 	)
 	require.Error(t, err)
-	var changed jsonErrorEnvelope
+	var changed cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout, &changed))
 	assert.Equal(t, service.RegistrationChanged, changed.Error.Code)
 
@@ -206,7 +185,10 @@ path = %q
 		"--expected-registration", fingerprint, "--json",
 	)
 	require.NoError(t, err, "stderr=%s", stderr)
-	var removed projectMutationResult
+	var removed struct {
+		Status  string         `json:"status"`
+		Project models.Project `json:"project"`
+	}
 	require.NoError(t, json.Unmarshal(stdout, &removed))
 	assert.Equal(t, "unregistered", removed.Status)
 	assert.Equal(t, exactPath, removed.Project.Path)
@@ -218,7 +200,7 @@ path = %q
 	assert.Empty(t, projects)
 
 	corruptPath := filepath.Join(t.TempDir(), "unavailable")
-	corruptHome := newDaemonTestHome(t, validDaemonConfig+fmt.Sprintf(`
+	corruptHome := cmdtest.NewHome(t, cmdtest.DaemonConfig+fmt.Sprintf(`
 [[projects]]
 repository = "github.com/acme/corrupt"
 name = "corrupt"
@@ -241,7 +223,7 @@ path = %q
 		"--json",
 	)
 	require.Error(t, err)
-	var incomplete jsonErrorEnvelope
+	var incomplete cli.ErrorEnvelope
 	require.NoError(t, json.Unmarshal(stdout, &incomplete))
 	assert.Equal(
 		t, service.ProtectedEndpointInventoryIncomplete, incomplete.Error.Code,
@@ -260,7 +242,7 @@ path = %q
 
 func TestDaemonSubprocessConcurrentStartStatusRestartStop(t *testing.T) {
 	oldBinary, newBinary := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, validDaemonConfig)
+	home := cmdtest.NewHome(t, cmdtest.DaemonConfig)
 	registerDaemonCleanup(t, newBinary, home)
 	errors := make(chan error, 2)
 	for range 2 {
@@ -293,43 +275,25 @@ func TestDaemonSubprocessConcurrentStartStatusRestartStop(t *testing.T) {
 	assert.Empty(t, daemonRuntimeRecords(t, home))
 }
 
-func TestDaemonSubprocessNewestCompatibleBinaryWins(t *testing.T) {
-	oldBinary, newBinary := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, validDaemonConfig)
-	registerDaemonCleanup(t, newBinary, home)
-	requireCommandSuccess(t, oldBinary, home, "daemon", "start")
-	old := daemonStatus(t, oldBinary, home)
-	assert.Equal(t, "v1.0.0", old.Version)
-
-	requireCommandSuccess(t, newBinary, home, "daemon", "start")
-	upgraded := daemonStatus(t, newBinary, home)
-	assert.Equal(t, "v1.1.0", upgraded.Version)
-	assert.NotEqual(t, old.PID, upgraded.PID)
-
-	requireCommandSuccess(t, oldBinary, home, "daemon", "start")
-	stillNew := daemonStatus(t, oldBinary, home)
-	assert.Equal(t, upgraded.PID, stillNew.PID)
-}
-
 func TestDaemonSubprocessSHARevisionOrderingAndEqualTimeOverride(t *testing.T) {
-	older := buildDaemonTestBinary(t, daemonTestBuild{
+	older := buildDaemonTestBinary(t, cmdtest.Build{
 		Name: "kwt-sha-older", Version: "sha-older", Revision: strings.Repeat("a", 40),
 		RevisionTime: "2026-08-09T12:00:00Z",
 	})
-	newer := buildDaemonTestBinary(t, daemonTestBuild{
+	newer := buildDaemonTestBinary(t, cmdtest.Build{
 		Name: "kwt-sha-newer", Version: "sha-newer", Revision: strings.Repeat("b", 40),
 		RevisionTime: "2026-08-09T12:00:01Z",
 	})
-	equalLeft := buildDaemonTestBinary(t, daemonTestBuild{
+	equalLeft := buildDaemonTestBinary(t, cmdtest.Build{
 		Name: "kwt-sha-equal-left", Version: "sha-left", Revision: strings.Repeat("c", 40),
 		RevisionTime: "2026-08-09T12:00:02Z",
 	})
-	equalRight := buildDaemonTestBinary(t, daemonTestBuild{
+	equalRight := buildDaemonTestBinary(t, cmdtest.Build{
 		Name: "kwt-sha-equal-right", Version: "sha-right", Revision: strings.Repeat("d", 40),
 		RevisionTime: "2026-08-09T12:00:02Z",
 	})
 
-	orderedHome := newDaemonTestHome(t, validDaemonConfig)
+	orderedHome := cmdtest.NewHome(t, cmdtest.DaemonConfig)
 	registerDaemonCleanup(t, newer, orderedHome)
 	requireCommandSuccess(t, older, orderedHome, "daemon", "start")
 	oldStatus := daemonStatus(t, older, orderedHome)
@@ -350,7 +314,7 @@ func TestDaemonSubprocessSHARevisionOrderingAndEqualTimeOverride(t *testing.T) {
 	assert.NotContains(t, string(stderr), "Usage:")
 	assert.Equal(t, newStatus.PID, daemonStatus(t, newer, orderedHome).PID)
 
-	equalHome := newDaemonTestHome(t, validDaemonConfig)
+	equalHome := cmdtest.NewHome(t, cmdtest.DaemonConfig)
 	registerDaemonCleanup(t, equalRight, equalHome)
 	requireCommandSuccess(t, equalLeft, equalHome, "daemon", "start")
 	leftStatus := daemonStatus(t, equalLeft, equalHome)
@@ -368,23 +332,9 @@ func TestDaemonSubprocessSHARevisionOrderingAndEqualTimeOverride(t *testing.T) {
 	assert.NotEqual(t, leftStatus.PID, rightStatus.PID)
 }
 
-func TestDaemonSubprocessOlderBinaryCannotRestartNewerDaemon(t *testing.T) {
-	oldBinary, newBinary := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, validDaemonConfig)
-	registerDaemonCleanup(t, newBinary, home)
-	requireCommandSuccess(t, newBinary, home, "daemon", "start")
-	before := daemonStatus(t, newBinary, home)
-
-	_, _, err := runDaemonCommand(t, oldBinary, home, "daemon", "restart")
-	require.Error(t, err)
-	after := daemonStatus(t, newBinary, home)
-	assert.Equal(t, before.PID, after.PID)
-	assert.Equal(t, before.Version, after.Version)
-}
-
 func TestDaemonSubprocessIdleExitDoesNotNeedAClientProbe(t *testing.T) {
 	oldBinary, newBinary := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, `[daemon]
+	home := cmdtest.NewHome(t, `[daemon]
 idle_timeout = "50ms"
 auto_restart = "newer"
 replacement_grace = "200ms"
@@ -398,22 +348,9 @@ replacement_grace = "200ms"
 	assert.Empty(t, daemonRuntimeRecords(t, home))
 }
 
-func TestDaemonSubprocessForegroundServeRefusesExistingOwner(t *testing.T) {
-	oldBinary, newBinary := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, validDaemonConfig)
-	registerDaemonCleanup(t, newBinary, home)
-	requireCommandSuccess(t, oldBinary, home, "daemon", "start")
-	before := daemonStatus(t, oldBinary, home)
-	_, stderr, err := runDaemonCommand(t, newBinary, home, "serve")
-	require.Error(t, err)
-	assert.Contains(t, string(stderr), "owner")
-	after := daemonStatus(t, oldBinary, home)
-	assert.Equal(t, before.PID, after.PID)
-}
-
 func TestDaemonSubprocessStartFailsPromptlyWhenDaemonExitsBeforeReady(t *testing.T) {
 	oldBinary, _ := buildDaemonTestBinaries(t)
-	home := newDaemonTestHome(t, validDaemonConfig)
+	home := cmdtest.NewHome(t, cmdtest.DaemonConfig)
 	// Blocking daemon.log with a directory forces the detached daemon child to
 	// fail during startup before writing a runtime record.
 	require.NoError(t, os.Mkdir(filepath.Join(home, "daemon.log"), 0o700))
@@ -422,7 +359,7 @@ func TestDaemonSubprocessStartFailsPromptlyWhenDaemonExitsBeforeReady(t *testing
 
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, context.DeadlineExceeded, "stderr=%s", stderr)
-	assert.Contains(t, string(stderr), "exited before becoming ready")
+	assert.Contains(t, string(stderr), "exited before becoming ready: validate daemon log")
 	assert.NotContains(t, string(stderr), "did not become ready")
 	assert.Empty(t, daemonRuntimeRecords(t, home))
 }

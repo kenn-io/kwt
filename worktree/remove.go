@@ -38,6 +38,11 @@ type RemovalRequest struct {
 	// Force accepts losing the worktree's own changes. It never permits deleting
 	// another registered worktree inside it, or one that Git marks as locked.
 	Force, IncludeIgnored, DeleteObservedBranch, ForceObservedBranch bool
+	// ProtectHiddenChanges refuses, even with Force, to delete changes that Git
+	// status does not report because the file is marked skip-worktree or
+	// assume-unchanged. Set it when the user agreed to lose the changes they
+	// were shown, which cannot include these. Without Force they always refuse.
+	ProtectHiddenChanges bool
 	// DeferNativePreflight lets Git enforce its ordinary dirty/submodule rules
 	// during cleanup, after Claim, instead of before admission. Explicit
 	// RequireClean conditions still run before admission; Force is unchanged.
@@ -47,6 +52,8 @@ type RemovalRequest struct {
 	// Claim wraps repeatable preflight and at-most-once removal. Both closures
 	// expire when Claim returns, even if its outer repository scope remains held.
 	Claim func(context.Context, func() error, func() (RemovalResult, error)) (bool, error)
+	// keepOperation remembers a missing Force when the native preflight is deferred.
+	keepOperation bool
 }
 
 type RemovalResult struct {
@@ -92,7 +99,9 @@ func (r *Repository) InspectRemoval(ctx context.Context, req RemovalRequest) (ch
 }
 
 // InspectRemoval reports dirty state separately from identity/structural errors.
+// Hidden changes are an error, because only the error can name the files.
 // Force skips ordinary dirty inspection; an explicit RequireClean still applies.
+// Without Force, a Git operation in progress is an error.
 func (s *Scope) InspectRemoval(ctx context.Context, req RemovalRequest) (RemovalCheck, error) {
 	return s.inspectRemoval(ctx, req, nil)
 }
@@ -213,6 +222,17 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 	if entry.Locked {
 		return check, lockedRemovalError(req.Path, entry.LockedReason)
 	}
+	// This comes before the conditions, because a rebase also detaches HEAD and
+	// can leave it at a commit that no branch has yet.
+	if entry.Exists && entry.GitDirError == "" && (!req.Force || req.keepOperation || req.Conditions != nil && req.Conditions.RequireNoOperation) {
+		operation, err := s.repo.operationInProgress(ctx, entry.GitDir)
+		if err != nil {
+			return check, err
+		}
+		if operation != "" {
+			return check, operationError(req.Path, operation)
+		}
+	}
 	if req.Conditions != nil {
 		if err := s.validateRemovalConditions(ctx, req.Path, entry, *req.Conditions); err != nil {
 			return check, err
@@ -255,6 +275,11 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 			if err := rejectNestedWorktrees(inventory, activeProbes, req.Path, entry, targetComparableKey); err != nil {
 				return check, err
 			}
+			if req.Conditions != nil && req.Conditions.OtherWorktrees != nil {
+				if err := s.rejectOtherWorktrees(ctx, req.Conditions.OtherWorktrees(ctx), req.Path, entry, targetComparableKey); err != nil {
+					return check, err
+				}
+			}
 		}
 		if !req.Force || req.Conditions != nil && req.Conditions.RequireClean {
 			args := []string{"status", "--porcelain", "--untracked-files=normal"}
@@ -266,6 +291,15 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 				return check, err
 			}
 			check.Dirty = strings.TrimSpace(string(status)) != ""
+		}
+		if !check.Dirty && (!req.Force || req.ProtectHiddenChanges || req.Conditions != nil && req.Conditions.RequireClean) {
+			hidden, err := s.repo.hiddenChanges(ctx, req.Path, entry.GitDir)
+			if err != nil {
+				return check, fmt.Errorf("%w: %w", ErrHiddenChangesUnknown, err)
+			}
+			if len(hidden) > 0 {
+				return check, hiddenChangesError(req.Path, hidden)
+			}
 		}
 	}
 	return check, nil
@@ -341,6 +375,18 @@ func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entr
 	}
 	if conditions.Branch != "" && entry.Branch != conditions.Branch {
 		return &ConditionError{Reason: ReasonBranchChanged, Path: path}
+	}
+	if conditions.RequireReachableHead && entry.Detached {
+		// Other refs do not keep work: applications overwrite their own, and
+		// refs such as refs/bisect belong to one worktree.
+		refs, err := s.repo.run(ctx, path, "for-each-ref", "--count=1", "--contains", entry.Head,
+			"refs/heads", "refs/tags", "refs/remotes", "refs/stash")
+		if err != nil {
+			return fmt.Errorf("find refs containing %s: %w", entry.Head, err)
+		}
+		if strings.TrimSpace(string(refs)) == "" {
+			return &ConditionError{Reason: ReasonUnreachableCommit, Path: path, Commit: entry.Head}
+		}
 	}
 	if conditions.RepositoryIdentity != "" {
 		remote, err := s.repo.run(ctx, path, "remote", "get-url", "origin")
@@ -456,6 +502,10 @@ func (s *Scope) removeWithProbes(ctx context.Context, req RemovalRequest, probes
 		result.RemoveWorktreeResult, err = managed.RemoveWorktreeFromDisk(ctx, managed.RemoveWorktreeOptions{ProjectRoot: root, Path: req.Path, Branch: branch, Force: req.Force, Branches: branches, Runner: s.repo.runner, RunGit: s.repo.runRemovalGit})
 		if err != nil && result.RegistrationRemoved {
 			if !result.CheckoutRemoved {
+				if len(result.BranchesRemaining) > 0 {
+					name := result.BranchesRemaining[0]
+					return fmt.Errorf("worktree removed, but files remain at %s and branch %s was not deleted; to delete it, run git -C %s branch -d %s: %w", req.Path, name, utils.QuoteShellPath(root), utils.QuoteShellPath(name), err)
+				}
 				return fmt.Errorf("worktree removed, but files remain at %s: %w", req.Path, err)
 			}
 			if len(result.BranchesRemaining) > 0 {
@@ -487,7 +537,14 @@ func (r *Repository) runRemovalGit(ctx context.Context, runner gitcmd.Runner, di
 		return r.runGit(ctx, runner, dir, args...)
 	}
 	stdout, stderr, err := runner.Run(ctx, dir, nil, args...)
-	return append(stdout, stderr...), err
+	if err != nil {
+		// Failed commands keep stderr so removal refusals stay classifiable.
+		return append(stdout, stderr...), err
+	}
+	// A successful status can still warn on stderr, for example when a
+	// configured fsmonitor returns no token. Kit now treats any status
+	// output as uncommitted work, so those warnings must not be appended.
+	return stdout, nil
 }
 
 // rootOutside returns a directory for Git to run from that removing target
@@ -533,7 +590,10 @@ func (s *Scope) removeRequestedBranches(ctx context.Context, branches []managed.
 
 func (s *Scope) removalPreflight(ctx context.Context, req RemovalRequest, probes map[string]checkoutProbe) (RemovalCheck, error) {
 	preflightReq := req
+	preflightReq.keepOperation = !req.Force
 	if req.DeferNativePreflight {
+		// Git's own dirty check cannot see hidden changes.
+		preflightReq.ProtectHiddenChanges = req.ProtectHiddenChanges || !req.Force
 		preflightReq.Force = true
 	}
 	check, err := s.inspectRemoval(ctx, preflightReq, probes)
@@ -552,6 +612,10 @@ func (s *Scope) removalPreflight(ctx context.Context, req RemovalRequest, probes
 			if line != "" && line[0] != '-' {
 				return check, &ConditionError{Reason: ReasonInitializedSubmodule, Path: req.Path}
 			}
+		}
+		// Git also refuses while a deinitialized submodule's repository remains.
+		if info, err := os.Stat(filepath.Join(check.Entry.GitDir, "modules")); err == nil && info.IsDir() {
+			return check, &ConditionError{Reason: ReasonInitializedSubmodule, Path: req.Path}
 		}
 	}
 	return check, nil

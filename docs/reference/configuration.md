@@ -13,10 +13,22 @@ storage locations.
 
 Global config lives at `~/.config/kwt/config.toml`, or at
 `$KWT_HOME/config.toml` when `KWT_HOME` is set. Repository-local overrides live
-in `.kwt.toml` and are trust-gated before use. When `KWT_HOME` is set, that same
-directory also holds `registry.json` and `pull-requests.json`, isolating kwt's
-persistent state as a unit. Without it, each store follows its documented
-platform config-directory behavior.
+in `.kwt.toml` and are trust-gated before use. The same directory holds
+`pull-requests.json`, saved tmux sessions and the rest of kwt's persistent state.
+
+`registry.json` is there too when `KWT_HOME` is set. It records expiration dates,
+checkouts you have not reviewed, and worktrees that are being created. Without
+`KWT_HOME`, it is in the platform's config directory:
+
+| Platform | Default `registry.json`                                                                 |
+| -------- | --------------------------------------------------------------------------------------- |
+| macOS    | `~/Library/Application Support/kwt/registry.json`                                       |
+| Windows  | `%AppData%\kwt\registry.json`                                                           |
+| Linux    | `$XDG_CONFIG_HOME/kwt/registry.json`, or `~/.config/kwt/registry.json` when it is unset |
+
+The daemon uses the registry of the command that calls it. Set `KWT_HOME` in
+every shell or in none, even to `~/.config/kwt`: with it, kwt reads the
+`registry.json` there and not the platform's.
 
 `KWT_HOME` is an isolation boundary: kwt never imports registry entries from
 the platform config directory automatically. To move an existing installation,
@@ -105,7 +117,13 @@ Listing and removing worktrees keep working.
 
 The default places newly created worktrees under `~/.kwt/worktrees`. Relative
 paths in a trusted repository-local `.kwt.toml` are resolved from that
-repository's root; a repository-local `worktree.basedir` cannot be empty.
+repository's root. `worktree.basedir` cannot be empty in either file. When the
+global value is only a variable, such as `"$WORKTREES"`, and that variable is
+empty or not set, commands still work, but kwt refuses to create a worktree there.
+With `auto_mkdir = false`, kwt refuses to create a worktree when its base folder
+does not exist, or when the parent of a path you pass does not. Folders below an
+existing base folder are still created.
+
 For a detected bare-container repository (`.bare/` with a checked-out `main/`
 worktree), generated paths preserve the repository's flat sibling layout
 instead: the container is the base and the sanitized branch name is the
@@ -232,8 +250,15 @@ and `--start-session` opens never ask; they skip an untrusted file.
 `kwt config trust [path]` shows the file and records trust if you agree. The
 path is the repository or workspace directory, or the `.kwt.toml` itself. It
 defaults to the root of the current checkout, or to the current directory outside
-a checkout. `--yes` records trust without showing the
-file. Without a terminal, the command requires `--yes`.
+a checkout. Without a terminal, the command requires `--yes`, which records trust
+without showing the file. The dashboard never asks: its warning line names an
+untrusted file that it skipped.
+
+The prompt numbers the lines, folds long runs of blank lines and spaces, and shows invisible
+characters as codes such as `\u202e`. It cannot show a whole file over 4 KiB, so it
+does not offer to trust one. Read such a file yourself, then use `--yes`.
+
+The command refuses a file with a syntax error, and the message names the line.
 
 `kwt projects --json` and `kwt workspace list --json` report each entry's
 `config_trust`:
@@ -285,7 +310,8 @@ a committed symlink.
 
 Template variables include `Host`, `Owner`, `Repository`, `FullPath`, `Branch`,
 `Hash`, and `Path`. Quote variables in shell commands when values may contain
-spaces. `repository` may also be a glob such as `**/acme/widget` or `~/code/*`;
+spaces. `repository` matches that exact path first, so its folder names can contain
+brackets. It may also be a glob such as `**/acme/widget` or `~/code/*`;
 trusted repository-local glob selectors remain repository selectors rather than
 being resolved as paths beneath that repository. In the global config, a glob may
 also start with a variable, as in `$HOME/code/*`. When the variable is not set,
@@ -303,6 +329,10 @@ An entry in the project's file replaces a global entry for the same `repository`
 Within each group, and in every other project, the order in the file decides, so
 put an entry for one project above a general one.
 
+Setup commands run without `KWT_GITHUB_TOKEN`, `KWT_FLEET_TOKEN`, and the
+configured fleet token variable, because tools such as package installers run
+programs you did not write.
+
 kwt prints each setup command when it starts and streams its output to stderr. A
 failing command is a warning, and the remaining commands still run. kwt goes on
 as soon as the command itself exits, so a server started with `&` keeps running
@@ -312,10 +342,16 @@ The dashboard hides setup output and shows only what failed or was skipped. When
 a command fails, the message names a private log in `$KWT_HOME/cache` with the
 output of that setup run. kwt keeps the log until you delete it.
 
+Setup commands of several new worktrees can run at the same time. A command that
+changes something the worktrees share, such as the primary checkout, the
+repository's Git configuration, or a database, must therefore allow that or take a
+lock of its own, for example with `flock`.
+
 `copy_files` takes paths and glob patterns from the root of the primary checkout.
 A matching folder is copied with everything in it, so `*` and `.*` also bring
-whole folders such as `node_modules` or `.venv`. Copied files keep their
-executable bits. kwt prints a warning for a pattern that matches nothing and for
+whole folders such as `node_modules` or `.venv`. New files and folders get no
+more access than the originals, so a private file stays private, and executable
+bits are kept. kwt prints a warning for a pattern that matches nothing and for
 a match that is not a regular file, such as a named pipe. Wildcards and folder
 copies do not follow links to folders; name the link itself, as in
 `copy_files = ["shared-config"]`, to copy what it leads to. That works only for a

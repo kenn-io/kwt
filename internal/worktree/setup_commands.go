@@ -20,7 +20,7 @@ type SetupResult struct {
 	Err     error
 }
 
-// setupRun is where and how setup commands run. A nil env inherits kwt's.
+// setupRun is where and how setup commands run.
 type setupRun struct {
 	dir string
 	env []string
@@ -45,7 +45,7 @@ func RunSetupCommands(ctx context.Context, executor Executor, run setupRun, comm
 	results := make([]SetupResult, 0, len(commands))
 	for _, cmd := range commands {
 		trimmed := strings.TrimSpace(cmd)
-		if trimmed == "" {
+		if trimmed == "" || ctx.Err() != nil {
 			continue
 		}
 		run.started(trimmed)

@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"go.kenn.io/kwt/internal/status"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	localworktree "go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 	"golang.org/x/sync/errgroup"
@@ -77,11 +79,32 @@ func NewManifestBuilder(opts ManifestBuilderOptions) *ManifestBuilder {
 			if err != nil {
 				return nil, err
 			}
+			// Listing writes lock and generation files, so check first.
+			if !startsRepository(ctx, project.Path) {
+				return nil, cmp.Or(ctx.Err(), shared.ErrWorktreeNotFound)
+			}
 			listed, err := repo.List(ctx, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 			return models.WorktreeModels(listed), err
 		}
 	}
 	return builder
+}
+
+// startsRepository reports whether the repository that Git found from path starts
+// there. Git also searches the parent folders, so an ordinary folder left at a
+// project's old path would publish the repository around it as that project.
+func startsRepository(ctx context.Context, path string) bool {
+	repo := git.NewWithContext(ctx, path)
+	key := utils.PathKey(path)
+	if root, err := repo.RunWithContext(ctx, "rev-parse", "--show-toplevel"); err == nil {
+		return utils.PathKey(filepath.FromSlash(strings.TrimRight(root, "\r\n"))) == key
+	}
+	// A bare repository, and the folder that holds it, have no checkout.
+	commonDir, err := repo.GetCommonDir()
+	if err != nil {
+		return false
+	}
+	return utils.PathKey(commonDir) == key || utils.PathKey(filepath.Dir(commonDir)) == key
 }
 
 // Build observes configured projects and global worktrees into a fleet manifest.
@@ -267,6 +290,10 @@ func (b *ManifestBuilder) addGlobalWorktrees(
 		if !ok || hasSeenPath(seenWorktreePaths, path) {
 			continue
 		}
+		// The hub drops what a manifest leaves out, so keep the last one.
+		if entry.UnresponsiveRepository != "" {
+			return fmt.Errorf("read %s: %s", entry.UnresponsiveRepository, entry.UnreadableReason)
+		}
 
 		identity, ok := globalProjectIdentity(entry)
 		if !ok {
@@ -352,7 +379,7 @@ func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdent
 		}
 		return WorktreeManifest{}, false, nil
 	}
-	headTime, err := gitTime(ctx, g, "show", "-s", "--format=%cI", "HEAD")
+	headTime, err := gitTime(ctx, g, "show", "-s", "--format=%ct", "HEAD")
 	if err != nil {
 		if isContextError(err) {
 			return WorktreeManifest{}, false, err
@@ -372,6 +399,10 @@ func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdent
 	kind := "branch"
 	ref := branch
 	if branch == "" || branch == "HEAD" {
+		// One that got a branch holds work that somebody continues.
+		if localworktree.IsTemporary(ctx, worktree.Path) {
+			return WorktreeManifest{}, false, nil
+		}
 		kind = "detached"
 		ref = head
 		branch = ""
@@ -399,6 +430,10 @@ func buildWorktreeManifest(ctx context.Context, cfg *models.Config, projectIdent
 	}
 
 	changeStatus, lastActivity, err := collectChangeStatus(ctx, cfg, worktree, branch)
+	if errors.Is(err, status.ErrWorktreeMissing) {
+		// The commit read above can belong to a checkout in a parent folder.
+		return WorktreeManifest{}, false, nil
+	}
 	if err != nil {
 		return WorktreeManifest{}, false, err
 	}
@@ -579,7 +614,11 @@ func gitTime(ctx context.Context, g *git.Git, args ...string) (time.Time, error)
 	if err != nil {
 		return time.Time{}, err
 	}
-	return time.Parse(time.RFC3339, output)
+	seconds, err := strconv.ParseInt(output, 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return utils.JSONTime(time.Unix(seconds, 0).UTC()), nil
 }
 
 func countRevList(ctx context.Context, g *git.Git, revRange string) (int, error) {

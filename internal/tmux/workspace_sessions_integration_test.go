@@ -3,6 +3,8 @@ package tmux
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
 )
@@ -192,6 +195,43 @@ func TestWorkspaceSessionsKillSucceedsWhenCapturedSessionAlreadyExited(t *testin
 	require.NoError(t, err)
 }
 
+func TestCommandsThatReachAnExitingServer(t *testing.T) {
+	fixture := newRealWorkspaceSessionsFixture(t)
+	command := fixture.servers.kwtServer()
+	socket := filepath.Join(fixture.tempDir, fmt.Sprintf("tmux-%d", os.Getuid()), KWTServerSocketName)
+	require.NoError(t, os.Mkdir(filepath.Dir(socket), 0o700))
+	// Stand in for a server whose last session just ended: its socket goes
+	// away and the waiting client's connection closes without an answer.
+	exitOnNextCommand := func() {
+		var config net.ListenConfig
+		listener, err := config.Listen(fixture.ctx, "unix", socket)
+		require.NoError(t, err)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			conn, err := listener.Accept()
+			_ = listener.Close()
+			if err == nil {
+				_ = conn.Close()
+			}
+		}()
+		t.Cleanup(func() {
+			_ = listener.Close()
+			<-done
+		})
+	}
+
+	exitOnNextCommand()
+	exists, err := command.HasSessionContext(fixture.ctx, fixture.session)
+	require.NoError(t, err)
+	assert.False(t, exists)
+
+	exitOnNextCommand()
+	_, err = runSessionCreate(fixture.ctx, command, []string{"new-session", "-d", "-s", fixture.session})
+	require.NoError(t, err)
+	assert.True(t, command.HasSession(fixture.session))
+}
+
 func TestWorkspaceSessionsKillMatchingLeavesReplacementGeneration(t *testing.T) {
 	fixture := newRealWorkspaceSessionsFixture(t)
 	fixture.createMatching(t, fixture.servers.kwtServer())
@@ -320,6 +360,50 @@ func TestWorkspaceSessionsRejectKWTServerMarkerMismatch(t *testing.T) {
 	var safety *SessionSafetyError
 	require.ErrorAs(t, err, &safety)
 	assert.Contains(t, safety.Error(), "different workspace identity")
+}
+
+func TestWorkspaceSessionsFollowAMovedWorktreeButNotACopy(t *testing.T) {
+	fixture := newRealWorkspaceSessionsFixture(t)
+	const otherGeneration = "fedcba9876543210fedcba9876543210"
+	path := func(name string) string { return filepath.Join(fixture.workspace, name) }
+	link := func(folder, generation string) {
+		admin := path("admin-" + generation)
+		require.NoError(t, os.MkdirAll(admin, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(admin, "kwt-generation"), []byte(generation+"\n"), 0o600))
+		require.NoError(t, os.MkdirAll(folder, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(folder, ".git"), []byte("gitdir: "+admin+"\n"), 0o600))
+	}
+	name := func(folder string) string {
+		return WorkspaceSessionName(&url.RepositoryInfo{Repository: "repo"}, filepath.Base(folder), folder)
+	}
+	open := func(folder, generation string) string {
+		t.Helper()
+		endpoint, err := fixture.sessions.EstablishWithGeneration(fixture.ctx, name(folder), folder, generation, BlankLayout())
+		require.NoError(t, err)
+		return endpoint.SessionName
+	}
+	home, moved, copied := path("home"), path("moved"), path("copied")
+	link(home, fixture.generation)
+	session := open(home, fixture.generation)
+
+	link(copied, fixture.generation)
+	assert.Equal(t, name(copied), open(copied, fixture.generation), "a copy must not reach the original's session")
+	require.NoError(t, fixture.servers.kwtServer().KillSession(name(copied)))
+	require.NoError(t, os.RemoveAll(copied))
+
+	require.NoError(t, os.Rename(home, moved))
+	assert.Equal(t, session, open(moved, fixture.generation))
+	require.NoError(t, os.Rename(moved, home))
+	assert.Equal(t, session, open(home, fixture.generation), "the session follows the worktree back")
+
+	require.NoError(t, os.Rename(home, moved))
+	link(home, otherGeneration)
+	assert.Equal(t, session, open(moved, fixture.generation), "another worktree now has the old path")
+	next, err := fixture.sessions.EstablishWithGeneration(
+		fixture.ctx, name(home)+"-next-"+template.ShortHash(home), home, otherGeneration, BlankLayout(),
+	)
+	require.NoError(t, err)
+	assert.NotEqual(t, session, next.SessionName)
 }
 
 func TestProtectedWorkspaceStillUsesUniqueSocket(t *testing.T) {

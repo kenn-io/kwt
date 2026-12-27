@@ -126,9 +126,10 @@ func (b *GitBackend) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
 	}
 	result := make([]Workspace, 0, len(worktrees))
 	for _, candidate := range worktrees {
+		state := "ready"
 		pathInfo, statErr := os.Stat(candidate.Path)
 		if candidate.Prunable || statErr != nil || !pathInfo.IsDir() {
-			continue
+			state = workspaceMissing
 		}
 		result = append(result, Workspace{
 			ID:         b.project.Identity + ":" + candidate.Branch + ":" + template.ShortHash(candidate.Path),
@@ -136,7 +137,7 @@ func (b *GitBackend) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
 			Branch:     candidate.Branch,
 			Path:       candidate.Path,
 			Generation: candidate.Generation,
-			State:      "ready",
+			State:      state,
 			SessionName: tmux.WorkspaceSessionName(
 				info, candidate.Branch, candidate.Path,
 			),

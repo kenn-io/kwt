@@ -124,7 +124,16 @@ func TestSyncBaseSkipsCheckedOutAndBacksUpManagedTip(t *testing.T) {
 			}
 			sync()
 			require.Equal(t, oldTip, git(t, path, "rev-parse", "HEAD"))
+			// Both detach HEAD but return to the branch when they end.
+			stopRebase(t, path)
+			sync()
+			require.Equal(t, oldTip, git(t, root, "rev-parse", "topic"))
+			git(t, path, "rebase", "--abort")
+			git(t, path, "bisect", "start")
 			git(t, path, "checkout", "--detach")
+			sync()
+			require.Equal(t, oldTip, git(t, root, "rev-parse", "topic"))
+			git(t, path, "bisect", "reset", "HEAD")
 			sync()
 			require.Equal(t, target, git(t, root, "rev-parse", "topic"))
 			req.SourceRef = oldTip
