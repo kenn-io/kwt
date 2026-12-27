@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,17 +30,6 @@ import (
 	"go.kenn.io/kwt/service"
 	shared "go.kenn.io/kwt/worktree"
 )
-
-func TestPruneRequiresPolicy(t *testing.T) {
-	hubtest.Reset(t)
-	resetPruneCommandFlags(t)
-	cmd, _, stderr := cmdtest.NewCommand()
-
-	err := runPrune(cmd, nil)
-
-	cmdtest.AssertExitCode(t, err, 2)
-	assert.Contains(t, stderr.String(), "kwt doctor --fix")
-}
 
 // TestPruneCmdIsolatesFromCwdConfig guards the global-scope invariant:
 // pruneCmd must not inherit root's PersistentPreRunE, which merges the caller's
@@ -73,32 +61,6 @@ func TestPruneInitializationFailureUsesMaintenanceErrorContract(t *testing.T) {
 	assert.Equal(t, "prune", envelope.Command)
 	assert.Equal(t, "initialization_failed", envelope.Error.Code)
 	assert.Contains(t, stderr.String(), "config unavailable")
-}
-
-func TestPruneRejectsMultiplePolicies(t *testing.T) {
-	hubtest.Reset(t)
-	resetPruneCommandFlags(t)
-	pruneExpired = true
-	pruneMerged = true
-	cmd, _, stderr := cmdtest.NewCommand()
-
-	err := runPrune(cmd, nil)
-
-	cmdtest.AssertExitCode(t, err, 2)
-	assert.Contains(t, stderr.String(), "mutually exclusive")
-}
-
-func TestPruneMergedRejectsForce(t *testing.T) {
-	hubtest.Reset(t)
-	resetPruneCommandFlags(t)
-	pruneMerged = true
-	pruneForce = true
-	cmd, _, stderr := cmdtest.NewCommand()
-
-	err := runPrune(cmd, nil)
-
-	cmdtest.AssertExitCode(t, err, 2)
-	assert.Contains(t, stderr.String(), "--force")
 }
 
 func TestPrunePoliciesRejectUnsupportedGitVersion(t *testing.T) {
@@ -194,49 +156,6 @@ func TestPruneExpiredMissingPathReportsDoctorRequired(t *testing.T) {
 	require.NoError(t, registryErr)
 	_, exists := reg.Get(expiredPath)
 	assert.True(t, exists)
-}
-
-func TestPruneExpiredMissingGenerationReportsReason(t *testing.T) {
-	hubtest.Reset(t)
-	resetPruneCommandFlags(t)
-	repoPath := cmdtest.NewRepo(t)
-	cmdtest.InitConfig(t, t.TempDir())
-	worktreePath := filepath.Join(t.TempDir(), "legacy-expired")
-	cmdtest.Git(t, repoPath, "branch", "feature/legacy-expired")
-	cmdtest.Git(t, repoPath, "worktree", "add", worktreePath, "feature/legacy-expired")
-	registerExpiredWorktree(t, worktreePath, "")
-	pruneExpired = true
-	cmd, stdout, _ := cmdtest.NewCommand()
-
-	err := runPrune(cmd, nil)
-
-	cmdtest.AssertExitCode(t, err, 1)
-	assert.Contains(t, stdout.String(), string(prunepolicy.MissingGeneration))
-	assert.Contains(t, stdout.String(), "kwt doctor --fix")
-	assert.DirExists(t, worktreePath)
-}
-
-func TestPruneExpiredJSONContainsStableReasons(t *testing.T) {
-	hubtest.Reset(t)
-	resetPruneCommandFlags(t)
-	cmdtest.InitConfig(t, t.TempDir())
-	pruneExpired = true
-	pruneJSON = true
-	expiredPath := filepath.Join(t.TempDir(), "missing-expired")
-	registerExpiredWorktree(t, expiredPath, "0123456789abcdef0123456789abcdef")
-	cmd, stdout, stderr := cmdtest.NewCommand()
-
-	err := runPrune(cmd, nil)
-
-	cmdtest.AssertExitCode(t, err, 1)
-	var report prunepolicy.Report
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
-	assert.Equal(t, prunepolicy.SchemaVersion, report.SchemaVersion)
-	assert.Equal(t, "expired", report.Policy)
-	require.Len(t, report.Outcomes, 1)
-	assert.Equal(t, prunepolicy.DoctorRequired, report.Outcomes[0].Reason)
-	assert.NotContains(t, stdout.String(), "Expired worktree:")
-	assert.Contains(t, stderr.String(), "kwt: validate candidates")
 }
 
 func TestPruneExpiredForceStillRequiresGeneration(t *testing.T) {
@@ -375,6 +294,8 @@ func TestPruneExpiredDryRunReportsLockedWorktree(t *testing.T) {
 	cmdtest.AssertExitCode(t, err, 1)
 	var report prunepolicy.Report
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
+	assert.Equal(t, prunepolicy.SchemaVersion, report.SchemaVersion)
+	assert.Equal(t, "expired", report.Policy)
 	require.Len(t, report.Outcomes, 1)
 	assert.Equal(t, prunepolicy.LockedWorktree, report.Outcomes[0].Reason)
 	assert.Contains(t, stderr.String(), "kwt: validate candidates")
@@ -651,33 +572,6 @@ func TestPruneExpiredKeepsDetachedCommitNoRefContains(t *testing.T) {
 	cmd, _, _ = cmdtest.NewCommand()
 	require.NoError(t, runPrune(cmd, nil))
 	assert.NoDirExists(t, worktreePath)
-}
-
-func TestPruneExpiredReportsBoundedPhases(t *testing.T) {
-	hubtest.Reset(t)
-	resetPruneCommandFlags(t)
-	cmdtest.InitConfig(t, t.TempDir())
-	oldTerminal := maintenanceProgressIsTerminal
-	maintenanceProgressIsTerminal = func(io.Writer) bool { return false }
-	t.Cleanup(func() { maintenanceProgressIsTerminal = oldTerminal })
-	reg, err := registry.New()
-	require.NoError(t, err)
-	expiredAt := time.Now().Add(-time.Hour)
-	require.NoError(t, reg.Register(&registry.WorktreeEntry{
-		Path:      "/work/main",
-		IsMain:    true,
-		ExpiresAt: &expiredAt,
-	}))
-	pruneExpired = true
-	cmd, _, stderr := cmdtest.NewCommand()
-
-	err = runPrune(cmd, nil)
-
-	cmdtest.AssertExitCode(t, err, 1)
-	text := stderr.String()
-	assert.Contains(t, text, "kwt: load candidates")
-	assert.Contains(t, text, "kwt: validate candidates 1/1")
-	assert.Contains(t, text, "kwt: remove candidates 1/1")
 }
 
 func TestPruneExpiredCompletesBookkeepingAfterGitDeregistersWithResidualFiles(

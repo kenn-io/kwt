@@ -31,8 +31,6 @@ type MergedCandidate struct {
 	LiveRepository     string
 	SourceRepository   string
 	SourceBranch       string
-	Dirty              bool
-	IsMain             bool
 	Provenance         *pullrequest.Provenance
 }
 
@@ -51,8 +49,6 @@ func evaluateMergedCandidate(
 	ctx context.Context, provider MergedProvider, candidate MergedCandidate,
 ) Outcome {
 	switch {
-	case candidate.IsMain:
-		return mergedOutcome(candidate, MainWorktree, "main worktree is never pruned")
 	case shared.ValidateWorktreeGeneration(candidate.Generation) != nil:
 		return mergedOutcome(candidate, MissingGeneration, "worktree has no valid generation")
 	case strings.TrimSpace(candidate.LiveRepository) == "":

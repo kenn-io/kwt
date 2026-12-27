@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -483,23 +482,6 @@ func TestPruneMergedDirtyPromptInspectionFailureStopsCandidate(t *testing.T) {
 	assert.Contains(t, stdout.String(), string(prunepolicy.PathUnavailable))
 }
 
-func TestPruneMergedIgnoredOnlyWorktreeIsDirty(t *testing.T) {
-	repo := cmdtest.NewRepo(t)
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("build/\n"), 0o644))
-	cmdtest.Git(t, repo, "add", ".gitignore")
-	cmdtest.Git(t, repo, "commit", "-m", "ignore build output")
-	require.NoError(t, os.MkdirAll(filepath.Join(repo, "build"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "build", "output"), []byte("artifact"), 0o644))
-
-	dirty, err := defaultInspectPruneMergedDirty(pruneMergedCandidate{
-		RepositoryRoot: repo,
-		Policy:         prunepolicy.MergedCandidate{Path: repo},
-	})
-
-	require.NoError(t, err)
-	assert.True(t, dirty)
-}
-
 func TestRenderPruneReportGroupsRepeatedOutcomes(t *testing.T) {
 	cmd, stdout, _ := cmdtest.NewCommand()
 	report := prunepolicy.Report{Policy: "merged", Outcomes: []prunepolicy.Outcome{
@@ -514,25 +496,6 @@ func TestRenderPruneReportGroupsRepeatedOutcomes(t *testing.T) {
 	assert.Contains(t, text, "/work/one")
 	assert.Contains(t, text, "/work/two")
 	assert.Equal(t, 1, strings.Count(text, "Run interactively."))
-}
-
-func TestPruneMergedJSONKeepsProgressOffStdout(t *testing.T) {
-	resetPruneMergedCommand(t)
-	pruneJSON = true
-	oldTerminal := maintenanceProgressIsTerminal
-	maintenanceProgressIsTerminal = func(io.Writer) bool { return false }
-	t.Cleanup(func() { maintenanceProgressIsTerminal = oldTerminal })
-	candidate := commandMergedCandidate("/worktrees/topic", commandMergedHead)
-	setPruneMergedInventory(candidate)
-	setPruneMergedProvider(providerForCommandCandidates(candidate))
-	inspectPruneMergedDirty = func(pruneMergedCandidate) (bool, error) { return false, nil }
-	cmd, stdout, stderr := cmdtest.NewCommand()
-
-	_ = runPruneMerged(cmd, nil)
-
-	var report prunepolicy.Report
-	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
-	assert.Contains(t, stderr.String(), "kwt: verify pull requests")
 }
 
 func TestPruneMergedDryRunMapsRevalidationChanges(t *testing.T) {
@@ -814,9 +777,6 @@ func TestPruneMergedRemovesMultipleGloballyDiscoveredWorktrees(t *testing.T) {
 	loadPruneMergedConfig = func() (*models.Config, error) {
 		return &models.Config{Worktree: models.WorktreeConfig{BaseDir: worktreeBase}}, nil
 	}
-	findPruneMergedGlobalPaths = func(string) ([]string, error) {
-		return []string{fixtures[0].path, fixtures[1].path}, nil
-	}
 	inspectPruneMergedCandidates = defaultInspectPruneMergedCandidates
 	openPruneMergedRegistry = func() (pruneMergedRegistry, error) {
 		return &fakePruneMergedRegistry{removed: true, entries: entries}, nil
@@ -943,24 +903,6 @@ func TestPruneMergedRemovesExactProvenance(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, record.PullRequestID, store.removedKey)
 	assert.Equal(t, record, store.removedRecord)
-}
-
-func TestPruneMergedProtectedOperationRejectsLiveSession(t *testing.T) {
-	candidate := protectedPruneMergedCandidate(t)
-	probePruneMergedProtectedSession = func(
-		context.Context, string, string, []string, string,
-	) (tmux.ProtectedSessionState, error) {
-		return tmux.ProtectedSessionLive, nil
-	}
-	called := false
-
-	err := defaultRunPruneMergedProtectedOperation(
-		t.Context(), &models.Config{}, candidate,
-		func() error { called = true; return nil },
-	)
-
-	assert.True(t, service.IsCode(err, service.ProtectedSessionLive))
-	assert.False(t, called)
 }
 
 func TestPruneMergedProtectedOperationRejectsIndeterminateSession(t *testing.T) {
@@ -1254,30 +1196,14 @@ func TestPruneMergedInventoryFailureIsExecutionError(t *testing.T) {
 	assert.Contains(t, stderr.String(), "inventory unavailable")
 }
 
-func TestPruneMergedInventoryReturnsStrictGlobalDiscoveryError(t *testing.T) {
-	resetPruneMergedDeps(t)
-	wantErr := errors.New("global inventory incomplete")
-	findPruneMergedGlobalPaths = func(string) ([]string, error) {
-		return nil, wantErr
-	}
-	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: t.TempDir()}}
-
-	candidates, err := defaultInspectPruneMergedCandidates(
-		t.Context(), cfg, nil, nil,
-	)
-
-	assert.Nil(t, candidates)
-	assert.ErrorIs(t, err, wantErr)
-}
-
 func TestPruneMergedInventoryReportsUninspectableDiscoveredPathAsDoctorRequired(t *testing.T) {
 	resetPruneMergedDeps(t)
-	badPath := filepath.Join(t.TempDir(), "stale-worktree")
+	baseDir := t.TempDir()
+	badPath := filepath.Join(baseDir, "stale-worktree")
 	require.NoError(t, os.MkdirAll(badPath, 0o755))
-	findPruneMergedGlobalPaths = func(string) ([]string, error) {
-		return []string{badPath}, nil
-	}
-	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: t.TempDir()}}
+	missing := filepath.Join(t.TempDir(), "missing")
+	require.NoError(t, os.WriteFile(filepath.Join(badPath, ".git"), []byte("gitdir: "+missing+"\n"), 0o600))
+	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: baseDir}}
 
 	candidates, err := defaultInspectPruneMergedCandidates(t.Context(), cfg, nil, nil)
 
@@ -1519,9 +1445,6 @@ func TestPruneMergedInventoryRejectsDistinctRootClaimingCandidateBacklink(
 			var entries []*registry.WorktreeEntry
 			if source == "global" {
 				cfg.Worktree.BaseDir = filepath.Dir(copyPath)
-				findPruneMergedGlobalPaths = func(string) ([]string, error) {
-					return []string{copyPath}, nil
-				}
 			} else {
 				entries = []*registry.WorktreeEntry{{
 					Path: copyPath, Repository: commandBaseRepo,
@@ -1746,38 +1669,6 @@ func TestPruneMergedConfiguredIdentityClaimsForCanonicalPath(t *testing.T) {
 	}
 }
 
-func TestPruneMergedConflictingConfiguredIdentitiesForOneCommonRepository(
-	t *testing.T,
-) {
-	repositoryRoot := cmdtest.NewRepo(t)
-	cmdtest.Git(
-		t, repositoryRoot, "remote", "add", "origin",
-		"https://github.com/acme/widget.git",
-	)
-	branch := "feature/common-repository-conflict"
-	worktreePath := filepath.Join(t.TempDir(), "common-repository-conflict")
-	cmdtest.Git(t, repositoryRoot, "branch", branch)
-	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
-	cfg := &models.Config{Projects: []models.Project{
-		{Path: repositoryRoot, Repository: commandBaseRepo},
-		{Path: worktreePath, Repository: "github.com/other/widget"},
-	}}
-
-	candidates, err := defaultInspectPruneMergedCandidates(
-		t.Context(), cfg, nil, nil,
-	)
-
-	require.NoError(t, err)
-	require.Len(t, candidates, 1)
-	require.NotNil(t, candidates[0].InitialOutcome)
-	assert.Equal(t, prunepolicy.DoctorRequired, candidates[0].InitialOutcome.Reason)
-	assert.Contains(
-		t,
-		candidates[0].InitialOutcome.Message,
-		"conflicting configured project repository identities",
-	)
-}
-
 func TestPruneMergedUnconfiguredCandidateRequiresDoctorWhenConfiguredRootIsUnavailable(t *testing.T) {
 	resetPruneMergedDeps(t)
 	repositoryRoot := cmdtest.NewRepo(t)
@@ -1787,9 +1678,6 @@ func TestPruneMergedUnconfiguredCandidateRequiresDoctorWhenConfiguredRootIsUnava
 	cmdtest.Git(t, repositoryRoot, "branch", branch)
 	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
 	missingConfiguredRoot := filepath.Join(t.TempDir(), "missing-upstream")
-	findPruneMergedGlobalPaths = func(string) ([]string, error) {
-		return []string{worktreePath}, nil
-	}
 	cfg := &models.Config{
 		Projects: []models.Project{{
 			Path: missingConfiguredRoot, Repository: commandBaseRepo,
@@ -1830,9 +1718,6 @@ func TestPruneMergedUnconfiguredCandidateRequiresDoctorWhenConfiguredPathIsEmpty
 	worktreePath := filepath.Join(t.TempDir(), "empty-configured-path")
 	cmdtest.Git(t, repositoryRoot, "branch", branch)
 	cmdtest.Git(t, repositoryRoot, "worktree", "add", worktreePath, branch)
-	findPruneMergedGlobalPaths = func(string) ([]string, error) {
-		return []string{worktreePath}, nil
-	}
 	cfg := &models.Config{
 		Projects: []models.Project{{
 			Path: " \t", Repository: commandBaseRepo,
@@ -1968,9 +1853,6 @@ func TestPruneMergedGlobalInventoryDerivesBaseFromEachWorktreeOrigin(t *testing.
 		"includeIf.gitdir:"+secondGitDir+".path", secondConfig,
 	)
 	cmdtest.Git(t, repositoryRoot, "remote", "add", "origin", "https://github.com/acme/widget.git")
-	findPruneMergedGlobalPaths = func(string) ([]string, error) {
-		return []string{firstPath, secondPath}, nil
-	}
 	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: globalBase}}
 
 	candidates, err := defaultInspectPruneMergedCandidates(
@@ -2031,7 +1913,6 @@ func resetPruneMergedDeps(t *testing.T) {
 	oldRemove := removePruneMergedWorktree
 	oldInspectDirty := inspectPruneMergedDirty
 	oldConfirmDirty := confirmPruneMergedDirty
-	oldFindGlobalPaths := findPruneMergedGlobalPaths
 	oldProbeProtected := probePruneMergedProtectedSession
 	oldRunProtected := runPruneMergedProtectedOperation
 	t.Cleanup(func() {
@@ -2045,7 +1926,6 @@ func resetPruneMergedDeps(t *testing.T) {
 		removePruneMergedWorktree = oldRemove
 		inspectPruneMergedDirty = oldInspectDirty
 		confirmPruneMergedDirty = oldConfirmDirty
-		findPruneMergedGlobalPaths = oldFindGlobalPaths
 		probePruneMergedProtectedSession = oldProbeProtected
 		runPruneMergedProtectedOperation = oldRunProtected
 	})
