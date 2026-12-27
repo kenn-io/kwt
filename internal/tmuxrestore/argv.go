@@ -446,15 +446,19 @@ func applyCodexTurn(groups []flagGroup, turn Turn) []flagGroup {
 // override the Codex config, which can hold a stricter permission profile.
 func applyCodexPolicy(groups []flagGroup, turn Turn) []flagGroup {
 	var launch codexPolicy
-	preset, automatic, retired := false, false, false
+	preset, automatic, rewrite := false, false, false
 	for _, group := range groups {
 		policy := group.codexPolicy()
+		// Which of two different values Codex uses depends on the kind and the
+		// order of the flags, so the strictest replaces them all.
+		rewrite = rewrite || policy.sandbox != "" && launch.sandbox != "" && policy.sandbox != launch.sandbox ||
+			policy.approval != "" && launch.approval != "" && policy.approval != launch.approval
 		launch.sandbox = stricter(codexSandboxes, launch.sandbox, policy.sandbox)
 		launch.approval = stricter(codexApprovals, launch.approval, policy.approval)
 		preset = preset || policy.sandbox != "" && policy.approval != ""
 		automatic = automatic || group.reviewsAutomatically()
 		// Newer Codex versions no longer take this short form of two flags.
-		retired = retired || group.name == "--full-auto"
+		rewrite = rewrite || group.name == "--full-auto"
 	}
 	policy := launch
 	if launch.sandbox != "" {
@@ -468,7 +472,7 @@ func applyCodexPolicy(groups []flagGroup, turn Turn) []flagGroup {
 		policy.approval = stricter(codexApprovals, policy.approval, "on-request")
 	}
 	manual := automatic && turn.Reviewer == "user"
-	if policy == launch && !manual && !retired {
+	if policy == launch && !manual && !rewrite {
 		return groups
 	}
 	groups = slices.DeleteFunc(groups, func(g flagGroup) bool {

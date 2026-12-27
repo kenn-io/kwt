@@ -414,6 +414,7 @@ func TestBuildLaunchCodexTightensToTheLatestPolicy(t *testing.T) {
 		{"the config decides", "codex --search", readOnly, "codex --search resume x"},
 		{"a retired value in an unknown turn", "codex --ask-for-approval=on-failure", Turn{}, "codex -a on-request resume x"},
 		{"a value for one kind of failure", "codex -a on-failure", Turn{Sandbox: "read-only"}, "codex -a on-request resume x"},
+		{"a looser value after the strict one", "codex -c sandbox_mode=read-only -c approval_policy=on-request -c sandbox_mode=danger-full-access -a never", readOnly, "codex -s read-only -a on-request resume x"},
 		{"unknown turn", "codex --yolo resume --all --include-non-interactive", Turn{}, "codex --yolo resume x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
