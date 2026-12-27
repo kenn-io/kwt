@@ -533,7 +533,14 @@ func (r *Repository) runRemovalGit(ctx context.Context, runner gitcmd.Runner, di
 		return r.runGit(ctx, runner, dir, args...)
 	}
 	stdout, stderr, err := runner.Run(ctx, dir, nil, args...)
-	return append(stdout, stderr...), err
+	if err != nil {
+		// Failed commands keep stderr so removal refusals stay classifiable.
+		return append(stdout, stderr...), err
+	}
+	// A successful status can still warn on stderr, for example when a
+	// configured fsmonitor returns no token. Kit now treats any status
+	// output as uncommitted work, so those warnings must not be appended.
+	return stdout, nil
 }
 
 // rootOutside returns a directory for Git to run from that removing target
