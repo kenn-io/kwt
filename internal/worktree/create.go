@@ -12,7 +12,6 @@ import (
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
-	gitworktree "go.kenn.io/kit/git/worktree"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/utils"
@@ -348,15 +347,17 @@ func localDefaultBranch(ctx context.Context, repo *shared.Repository, run gitRun
 		_, err := run(ctx, "show-ref", "--verify", "--quiet", ref)
 		return err == nil
 	}
-	for _, ref := range []string{"refs/heads/main", "refs/heads/master"} {
-		if !exists(ref) {
-			continue
+	candidates := []string{"refs/heads/main", "refs/heads/master"}
+	// Git usually records the name of origin's default branch here when it
+	// clones. A pruned branch means that origin has changed its default since.
+	if output, err := run(ctx, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
+		recorded := strings.TrimSpace(string(output))
+		if name, ok := strings.CutPrefix(recorded, "refs/remotes/origin/"); ok && exists(recorded) {
+			candidates = slices.Insert(candidates, 0, "refs/heads/"+name)
 		}
-		foreign, err := isUnreviewedForeignBranch(ctx, run, strings.TrimPrefix(ref, "refs/heads/"))
-		if err != nil {
-			return "", err
-		}
-		if !foreign {
+	}
+	for _, ref := range candidates {
+		if exists(ref) {
 			return ref, nil
 		}
 	}
@@ -376,42 +377,6 @@ func localDefaultBranch(ctx context.Context, repo *shared.Repository, run gitRun
 		return "", fmt.Errorf("primary worktree branch %s does not exist", strings.TrimPrefix(ref, "refs/heads/"))
 	}
 	return ref, nil
-}
-
-// isUnreviewedForeignBranch reports whether the branch tracks a remote other
-// than origin and is checked out in a worktree that nobody has opened yet. It can
-// come from a contributor's fork, and a new branch based on it would run setup
-// and hooks on their code. The user's own main can track upstream, so the remote
-// alone does not decide.
-func isUnreviewedForeignBranch(ctx context.Context, run gitRun, branch string) (bool, error) {
-	remote, err := run(ctx, "config", "--get", "branch."+branch+".remote")
-	if gitcmd.IsExitCode(err, 1) || err == nil && strings.TrimSpace(string(remote)) == "origin" {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read the remote of %s: %w", branch, err)
-	}
-	output, err := run(ctx, "worktree", "list", "--porcelain")
-	if err != nil {
-		return false, fmt.Errorf("list worktrees: %w", err)
-	}
-	for _, entry := range gitworktree.ParsePorcelain(string(output)) {
-		if entry.Branch != branch {
-			continue
-		}
-		// A deleted folder can no longer say whether it was opened.
-		if _, err := os.Stat(entry.Path); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		unreviewed, err := git.IsUnreviewedCheckout(ctx, entry.Path)
-		if err != nil {
-			return false, fmt.Errorf("check whether %s was reviewed: %w", entry.Path, err)
-		}
-		if unreviewed {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func reusableTrackingBranch(ctx context.Context, scope *shared.Scope, branch, source string) (bool, error) {

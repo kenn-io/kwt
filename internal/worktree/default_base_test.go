@@ -61,30 +61,20 @@ func TestDefaultWorktreeBaseUsesPrimaryBranch(t *testing.T) {
 	}
 }
 
-// The new worktree runs setup commands and hooks as reviewed code.
-func TestDefaultWorktreeBaseSkipsAnUnreviewedMain(t *testing.T) {
-	repo := NewTestRepository(t)
-	gitOutput(t, repo.Path, "branch", "-m", "main", "develop")
-	fork := filepath.Join(t.TempDir(), "fork")
-	gitOutput(t, repo.Path, "clone", repo.Path, fork)
-	gitOutput(t, fork, "switch", "-c", "main")
-	commitTestFile(t, fork, "theirs.txt", "theirs", "Contribute")
-	gitOutput(t, repo.Path, "remote", "add", "origin", filepath.Join(t.TempDir(), "missing"))
-	gitOutput(t, repo.Path, "remote", "add", "fork", fork)
-	gitOutput(t, repo.Path, "fetch", "fork")
-	review := filepath.Join(t.TempDir(), "review")
-	require.NoError(t, createForTest(t, gitadapter.New(repo.Path), CreateOptions{Path: review, Branch: "main", Source: "fork/main"}))
-	add := func(branch string) string {
-		path := filepath.Join(t.TempDir(), branch)
-		require.NoError(t, createForTest(t, gitadapter.New(repo.Path), CreateOptions{Path: path, Branch: branch, NewBranch: true}))
-		return gitOutput(t, path, "rev-parse", "HEAD")
-	}
+// A main beside another default branch can be old or come from a fork.
+func TestDefaultWorktreeBasePrefersTheNameOfOriginsDefault(t *testing.T) {
+	origin := NewTestRepository(t)
+	gitOutput(t, origin.Path, "branch", "-m", "main", "develop")
+	path := filepath.Join(t.TempDir(), "clone")
+	gitOutput(t, origin.Path, "clone", origin.Path, path)
+	gitOutput(t, path, "switch", "-c", "main")
+	commitTestFile(t, path, "other.txt", "other", "Other work")
+	gitOutput(t, path, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing"))
+	topic := filepath.Join(t.TempDir(), "topic")
 
-	assert.Equal(t, gitOutput(t, repo.Path, "rev-parse", "develop"), add("before"))
+	require.NoError(t, createForTest(t, gitadapter.New(path), CreateOptions{Path: topic, Branch: "topic", NewBranch: true}))
 
-	_, err := gitadapter.RestoreReviewedCheckout(t.Context(), review, nil)
-	require.NoError(t, err)
-	assert.Equal(t, gitOutput(t, fork, "rev-parse", "main"), add("after"), "opening it is the review")
+	assert.Equal(t, gitOutput(t, path, "rev-parse", "develop"), gitOutput(t, topic, "rev-parse", "HEAD"))
 }
 
 func TestDefaultBranchFetchIsPrivateToEachCall(t *testing.T) {
