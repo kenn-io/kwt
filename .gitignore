@@ -39,3 +39,6 @@ go.work.sum
 
 # gotestsum results written by CI test steps
 /gotestsum/
+
+# Failing examples saved by Hegel property tests
+.hegel/

@@ -2,11 +2,9 @@ package config
 
 import (
 	"math"
-	"math/rand"
 	"reflect"
 	"regexp"
 	"testing"
-	"testing/quick"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -132,89 +130,9 @@ func TestProjectRegistrationFingerprintValidation(t *testing.T) {
 	}
 }
 
-func TestProjectRegistrationFingerprintGeneratedGraphs(t *testing.T) {
-	t.Parallel()
-
-	property := func(seed uint64) bool {
-		random := rand.New(rand.NewSource(int64(seed)))
-		left := generatedFingerprintGraph(random, 0)
-		right := cloneFingerprintGraph(left)
-
-		leftFingerprint, leftErr := (ProjectRegistration{raw: map[string]any{"value": left}}).Fingerprint()
-		rightFingerprint, rightErr := (ProjectRegistration{raw: map[string]any{"value": right}}).Fingerprint()
-		return leftErr == nil && rightErr == nil && reflect.DeepEqual(left, right) && leftFingerprint == rightFingerprint
-	}
-
-	err := quick.Check(property, &quick.Config{
-		MaxCount: 250,
-		Rand:     rand.New(rand.NewSource(0x6b7774)),
-	})
-	require.NoError(t, err)
-}
-
 func fingerprintValue(t *testing.T, value any) string {
 	t.Helper()
 	fingerprint, err := (ProjectRegistration{raw: map[string]any{"value": value}}).Fingerprint()
 	require.NoError(t, err)
 	return fingerprint
-}
-
-func generatedFingerprintGraph(random *rand.Rand, depth int) any {
-	if depth >= 3 {
-		return generatedFingerprintLeaf(random)
-	}
-	switch random.Intn(3) {
-	case 0:
-		return generatedFingerprintLeaf(random)
-	case 1:
-		values := make([]any, random.Intn(5))
-		for index := range values {
-			values[index] = generatedFingerprintGraph(random, depth+1)
-		}
-		return values
-	default:
-		values := make(map[string]any)
-		for index := 0; index < random.Intn(5); index++ {
-			values[string(rune('a'+index))] = generatedFingerprintGraph(random, depth+1)
-		}
-		return values
-	}
-}
-
-func generatedFingerprintLeaf(random *rand.Rand) any {
-	switch random.Intn(7) {
-	case 0:
-		return random.Intn(2) == 1
-	case 1:
-		return int64(random.Int63())
-	case 2:
-		return uint32(random.Uint32())
-	case 3:
-		return math.Float64frombits(random.Uint64())
-	case 4:
-		return string([]byte{byte(random.Intn(256)), byte(random.Intn(256))})
-	case 5:
-		return toml.LocalDate{Year: 2000 + random.Intn(50), Month: 1 + random.Intn(12), Day: 1 + random.Intn(28)}
-	default:
-		return time.Date(2000+random.Intn(50), 1, 1, 0, 0, 0, random.Intn(1_000_000_000), time.FixedZone("generated", random.Intn(24*60*60)-12*60*60))
-	}
-}
-
-func cloneFingerprintGraph(value any) any {
-	switch typed := value.(type) {
-	case []any:
-		cloned := make([]any, len(typed))
-		for index := range typed {
-			cloned[index] = cloneFingerprintGraph(typed[index])
-		}
-		return cloned
-	case map[string]any:
-		cloned := make(map[string]any, len(typed))
-		for key, element := range typed {
-			cloned[key] = cloneFingerprintGraph(element)
-		}
-		return cloned
-	default:
-		return value
-	}
 }
