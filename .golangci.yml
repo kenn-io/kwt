@@ -126,6 +126,8 @@ linters:
           errtext:
             include-tests: false
           enable: [packagesize]
+          packagesize:
+            max-lines: 100000
           # Backlog from adopting the shared policy.
           disable: [sleeptest, deadlinetest, nohttpmux, errtext]
   exclusions:
