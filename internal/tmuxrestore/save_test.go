@@ -409,3 +409,28 @@ func TestSaveChangesNothingWhileProtectionIsUnreadable(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, result.Promoted)
 }
+
+func TestDropFinishedKeepsConversationsUntilTheGraceEnds(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	record := &Record{Agent: "codex", ConversationID: "x-1", Process: &ProcessRef{PID: 4242, StartMillis: 1}}
+	for _, tc := range []struct {
+		name string
+		pane Pane
+		gone time.Duration
+		kept bool
+	}{
+		{name: "finished", pane: Pane{Dead: true}},
+		{name: "running", pane: Pane{}, kept: true},
+		{name: "conversation in grace", pane: Pane{Dead: true, Resume: record}, gone: goneGrace - time.Second, kept: true},
+		{name: "conversation after grace", pane: Pane{Dead: true, Resume: record}, gone: goneGrace},
+	} {
+		snap := paneSnapshot(tc.pane)
+		snap.Sessions = []Session{{Name: "work", Windows: []WindowRef{{Key: "w"}}}}
+		previous := map[string]int64{"\x00x-1": now.Add(-tc.gone).Unix()}
+
+		reconcile(t.Context(), snap, previous, fakeProcesses{}, now)
+		snap.dropFinished()
+
+		assert.Equal(t, tc.kept, len(snap.Sessions) == 1, tc.name)
+	}
+}

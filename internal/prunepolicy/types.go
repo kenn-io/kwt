@@ -11,6 +11,7 @@ const (
 	MissingGeneration           Reason = "missing_generation"
 	DoctorRequired              Reason = "doctor_required"
 	DirtyWorktree               Reason = "dirty_worktree"
+	UnreachableCommit           Reason = "unreachable_commit"
 	EligibleMerged              Reason = "eligible_merged"
 	HeadAdvancedAfterPR         Reason = "head_advanced_after_pr"
 	NoAssociatedPR              Reason = "no_associated_pr"
@@ -28,6 +29,8 @@ const (
 	RepositoryChanged           Reason = "repository_identity_changed"
 	MainWorktree                Reason = "main_worktree"
 	LockedWorktree              Reason = "locked_worktree"
+	NestedWorktree              Reason = "nested_worktree"
+	HiddenChanges               Reason = "hidden_changes"
 	PathUnavailable             Reason = "path_unavailable"
 	RemovalFailed               Reason = "removal_failed"
 	CleanupIncomplete           Reason = "cleanup_incomplete"
@@ -37,15 +40,23 @@ const (
 	ProtectedSessionLive        Reason = "protected_session_live"
 	ProtectedEndpointIncomplete Reason = "protected_endpoint_inventory_incomplete"
 	RegistrationChanged         Reason = "registration_changed"
+	InitializedSubmodule        Reason = "initialized_submodule"
+	ImportBranchMismatch        Reason = "import_branch_mismatch"
+	NoRemote                    Reason = "no_remote"
+	// The process reasons match the conflict reasons of kwt remove.
+	ProcessLive          Reason = "process_working_directory_live"
+	ProcessIndeterminate Reason = "process_working_directory_indeterminate"
 )
 
 type Outcome struct {
-	Path        string            `json:"path"`
-	Branch      string            `json:"branch,omitempty"`
-	Reason      Reason            `json:"reason"`
-	Message     string            `json:"message"`
-	Remediation string            `json:"remediation,omitempty"`
-	Evidence    map[string]string `json:"evidence,omitempty"`
+	Path   string `json:"path"`
+	Branch string `json:"branch,omitempty"`
+	// DetachedCommit replaces Branch when the worktree has no branch checked out.
+	DetachedCommit string            `json:"detached_commit,omitempty"`
+	Reason         Reason            `json:"reason"`
+	Message        string            `json:"message"`
+	Remediation    string            `json:"remediation,omitempty"`
+	Evidence       map[string]string `json:"evidence,omitempty"`
 }
 
 type Summary struct {
@@ -79,16 +90,23 @@ func (r *Report) Finalize() {
 	}
 }
 
+// NeedAttention counts the candidates that were kept for a reason the user
+// should look at. A worktree without a merged pull request is not one.
+func (r Report) NeedAttention() int {
+	count := 0
+	for _, outcome := range r.Outcomes {
+		switch outcome.Reason {
+		case Removed, WouldRemove, WouldRequireConfirmation, ConfirmationDeclined, NoAssociatedPR, PRNotMerged, NoRemote:
+			continue
+		default:
+			count++
+		}
+	}
+	return count
+}
+
 // ExitCode returns the candidate-level status. Global inspection and usage
 // errors are classified by the command before a report exists.
 func (r Report) ExitCode() int {
-	for _, outcome := range r.Outcomes {
-		switch outcome.Reason {
-		case Removed, WouldRemove, WouldRequireConfirmation, ConfirmationDeclined, NoAssociatedPR, PRNotMerged:
-			continue
-		default:
-			return 1
-		}
-	}
-	return 0
+	return min(r.NeedAttention(), 1)
 }

@@ -41,13 +41,14 @@ func TestWorkspaceSessionName(t *testing.T) {
 	assert.NotEqual(t, detached1, detached2)
 }
 
-func TestGeneratedWorkspaceSessionNamesNormalizeDollarSigns(t *testing.T) {
+func TestGeneratedWorkspaceSessionNamesNormalizeTmuxSyntax(t *testing.T) {
 	info := &url.RepositoryInfo{Repository: "kwt$tools"}
 
-	worktree := WorkspaceSessionName(info, "feature/$HOME", "/worktrees/kwt$tools")
+	worktree := WorkspaceSessionName(info, "feature/#PAY/$HOME", "/worktrees/kwt$tools")
 	directory := DirWorkspaceSessionName("notes$archive", "/workspaces/notes$archive")
 
 	assert.NotContains(t, worktree, "$")
+	assert.NotContains(t, worktree, "#")
 	assert.NotContains(t, directory, "$")
 }
 
@@ -87,7 +88,7 @@ func TestMatchesWorkspaceSessionName(t *testing.T) {
 	))
 }
 
-func TestMatchesWorkspaceSessionNameAcceptsPreNormalizationDollarSigns(t *testing.T) {
+func TestMatchesWorkspaceSessionNameAcceptsPreNormalizationNames(t *testing.T) {
 	info := &url.RepositoryInfo{
 		Host: "github.com", Owner: "acme", Repository: "kwt$tools",
 	}
@@ -106,6 +107,9 @@ func TestMatchesWorkspaceSessionNameAcceptsPreNormalizationDollarSigns(t *testin
 		info,
 		branch,
 		path,
+	))
+	assert.True(t, MatchesWorkspaceSessionName(
+		"kwt-wt-kwt-tools-fix-#123"+suffix, info, "fix/#123", path,
 	))
 }
 

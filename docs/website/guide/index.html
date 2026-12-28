@@ -175,7 +175,7 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
         <li class="guide-stop" id="sessions">
           <div class="guide-copy">
             <h2>Track agents and restore sessions</h2>
-            <p>Run <code>kwt agent-hook install</code> to wire up hooks for Claude Code, Codex, and Antigravity CLI (<code>agy</code>) whenever their config directories exist. Hooks report <code>working</code>, <code>approval</code>, <code>input</code>, or <code>done</code> onto tmux panes, Rex panes, and Herdr Core terminals while leaving hooks managed by other tools intact unless you pass <code>--replace</code>.</p>
+            <p>Run <code>kwt agent-hook install</code> to wire up hooks for Claude Code, Codex, Antigravity CLI (<code>agy</code>), and ten other agents whenever their config directories exist. Hooks report <code>working</code>, <code>approval</code>, <code>input</code>, or <code>done</code> onto tmux panes, Rex panes, and Herdr Core terminals while leaving hooks managed by other tools intact unless you pass <code>--replace</code>.</p>
             <p>After a reboot or <code>tmux kill-server</code>, run <code>kwt session restore --all</code> to rebuild your saved windows, pane layouts, and agent conversations. Add <code>--continue</code> to ask Codex and Claude Code to resume turns cut short by the shutdown (skipping turns waiting for approval or input and Claude Code turns stopped with <code>Esc</code>). For Claude Code or Codex panes started without hooks, run <code>kwt session snapshot</code> while tmux and those agents are still running so kwt records them before shutdown.</p>
             <p><a href="/docs/workflows/agent-workspaces/#track-agent-status-with-hooks">Agent hooks and restore</a> · <a href="/docs/reference/cli/#kwt-agent-hook">kwt agent-hook</a> · <a href="/docs/reference/cli/#kwt-session">kwt session</a></p>
           </div>
@@ -196,7 +196,7 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
         <li class="guide-stop" id="inspect">
           <div class="guide-copy">
             <h2>Inspect changes</h2>
-            <p><code>kwt status</code> summarizes every worktree across your projects: branch, dirty files, ahead/behind counts, and recent activity. <code>kwt changes</code> lists changed files in one worktree, separating staged changes from working-tree edits, untracked files, renames, deletions, and conflicts.</p>
+            <p><code>kwt status</code> summarizes the current repository's worktrees: branch, uncommitted changes, ahead/behind counts, and recent activity. <code>kwt status --global</code> covers every repository's worktrees under <code>worktree.basedir</code>, but not checkouts elsewhere. <code>kwt changes</code> lists changed files in one worktree, separating staged changes from working-tree edits, untracked files, renames, deletions, and conflicts.</p>
             <p>Both commands are read-only. In JSON mode, every worktree carries a <code>generation</code> ID. Pass <code>--expected-generation</code> so kwt fails safely if the directory was replaced after you inspected it.</p>
             <p><a href="/docs/workflows/worktree-maintenance/#inspect-current-state">Inspect current state</a> · <a href="/docs/reference/cli/#kwt-changes">kwt changes</a> · <a href="/docs/reference/cli/#kwt-list">kwt list</a></p>
           </div>
@@ -286,7 +286,7 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
         <li class="guide-stop" id="extend">
           <div class="guide-copy">
             <h2>Embed kwt</h2>
-            <p>Start with the CLI and its JSON output for scripts, editors, and remote shells. Go applications can call <code>go.kenn.io/kwt</code> for inventory, removal, inspection, and SSH services, <code>go.kenn.io/kwt/worktree</code> for locked Git worktree lifecycle operations, or <code>go.kenn.io/kwt/rex</code> to create, reattach to, rename, close, and kill Rex shells and sessions.</p>
+            <p>Start with the CLI and its JSON output for scripts, editors, and remote shells. Go applications can call <code>go.kenn.io/kwt</code> for inventory, removal, inspection, and SSH services, <code>go.kenn.io/kwt/worktree</code> for locked Git worktree lifecycle operations, <code>go.kenn.io/kwt/rex</code> to create, reattach to, rename, close, and kill Rex shells and sessions, or <code>go.kenn.io/kwt/herdrcore</code> to manage local Herdr Core terminals and stream PTYs without a TTY.</p>
             <p>Terminal front ends can attach to tmux or Herdr Core workspace endpoints, stream <a href="/docs/reference/cli/#kwt-herdr"><code>kwt herdr list --watch</code></a>, follow and manage whole <a href="/docs/reference/cli/#kwt-rex">Rex</a> sessions locally or over the network, and lease reviewed OpenSSH routes including native Win32-OpenSSH and multi-connection pools. Ghosthub embeds these interfaces across local and SSH hosts.</p>
             <p><a href="/docs/integrations/embedding/">Embed and connect kwt</a> · <a href="/docs/design/">Design notes</a> · <a href="https://pkg.go.dev/go.kenn.io/kwt">Go package docs</a></p>
           </div>
@@ -320,7 +320,7 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
       <nav class="footer-links" aria-label="Footer navigation">
         <a href="/guide.md">Markdown</a>
         <a href="/llms.txt">llms.txt</a>
-        <a href="https://discord.gg/fDnmxB8Wkq">Discord</a>
+        <a href="https://discord.gg/nEB7VaAnU9">Discord</a>
         <a href="https://github.com/kenn-io/kwt/blob/main/LICENSE">License</a>
       </nav>
     </footer>

@@ -50,7 +50,7 @@ creation unsurprising:
 
 - ref and branch values are passed as arguments, never shell source;
 - automated checkout disables configured hooks, filters, and recursive
-  submodule updates;
+  submodule updates, and they stay off until the owner opens the worktree;
 - imported existing branches do not automatically run `copy_files`, layouts,
   or pane commands, and run `setup_commands` only when the repository's trusted
   configuration sets `setup_unreviewed_checkouts = true`; and
@@ -71,7 +71,10 @@ workspace and run any trusted layout or pane commands.
 
 `kwt` bearer tokens, token-file locations, and credential-bearing remote URLs
 must not be exposed to repository-controlled processes, printed, persisted in
-shared state, or published to fleet. Fleet configuration is global-only, and
+shared state, or published to fleet. There is one exception: `kwt config`
+commands that the owner runs can show the token file's location, since the path
+is not the secret. They never show the token that this file or the
+`fleet.token_env` variable holds. Fleet configuration is global-only, and
 non-loopback fleet transport requires HTTPS.
 
 Only the global config can trust PR merge drivers. Git can run an allowed
@@ -79,6 +82,14 @@ driver on contributor-controlled files that pull request attributes select.
 
 Ordinary developer credentials and environment variables outside `kwt`'s own
 credential surfaces remain the user's responsibility.
+
+## Sync hub authority
+
+The hub listens on a fixed loopback port, which another account on its machine
+can take while the hub is stopped. A client therefore proves the hub with a
+challenge before it sends the bearer token or a manifest. The check runs before
+every such request. It does not cover another account that takes the port in the
+moment between the check and the request.
 
 ## Local daemon authority
 
@@ -225,6 +236,9 @@ tmux-server sessions are outside this authority and are neither probed as
 project endpoints nor killed.
 
 Public service descriptors never contain an unexpected error's private cause.
+They say only when that cause is a full disk or a used-up disk quota. The client
+that launches a daemon also receives its start-up error, redacted and capped like
+the log diagnostic described below.
 HTTP detail keys are selected by stable code and type-checked before
 serialization; arbitrary cause metadata is not forwarded. The owner-private
 daemon log records the route, stable code, and a diagnostic capped at 1024

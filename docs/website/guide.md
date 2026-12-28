@@ -17,8 +17,8 @@ There is no init step. Run `kwt` inside any Git repository and kwt registers it
 automatically. The dashboard opens on that repository's checkouts while
 refreshing your other registered projects in the background. Plain folders that
 are not Git repositories work too as directory workspaces with tmux sessions.
-Registrations live in `registry.json` under `KWT_HOME`. kwt writes nothing into
-your repository.
+Registrations live in `~/.config/kwt/config.toml`, or `$KWT_HOME/config.toml`.
+kwt writes nothing into your repository.
 
 See [Quickstart](https://kwt.sh/docs/get-started/quickstart/),
 [Install](https://kwt.sh/docs/get-started/install/), and
@@ -64,11 +64,11 @@ and [kwt open](https://kwt.sh/docs/reference/cli/#kwt-open).
 
 ## 5. Track agents and restore sessions
 
-Run `kwt agent-hook install` to wire up hooks for Claude Code, Codex, and
-Antigravity CLI (`agy`) whenever their config directories exist. Hooks report
-`working`, `approval`, `input`, or `done` onto tmux panes, Rex panes, and Herdr
-Core terminals while leaving hooks managed by other tools intact unless you pass
-`--replace`. After a reboot or `tmux kill-server`, run
+Run `kwt agent-hook install` to wire up hooks for Claude Code, Codex,
+Antigravity CLI (`agy`), and ten other agents whenever their config directories
+exist. Hooks report `working`, `approval`, `input`, or `done` onto tmux panes,
+Rex panes, and Herdr Core terminals while leaving hooks managed by other tools
+intact unless you pass `--replace`. After a reboot or `tmux kill-server`, run
 `kwt session restore --all` to rebuild your saved windows, pane layouts, and
 agent conversations. Add `--continue` to ask Codex and Claude Code to resume
 turns cut short by the shutdown (skipping turns waiting for approval or input
@@ -82,10 +82,11 @@ See [Track agent status with hooks](https://kwt.sh/docs/workflows/agent-workspac
 
 ## 6. Inspect changes
 
-`kwt status` summarizes every worktree across your projects. `kwt changes` lists
-changed files in one worktree, separating staged changes from working-tree
-edits, untracked files, renames, deletions, and conflicts. Both commands are
-read-only. In JSON mode, every worktree carries a `generation` ID. Pass
+`kwt status` summarizes the current repository's worktrees. `kwt status --global`
+covers every repository's worktrees under `worktree.basedir`, but not checkouts
+elsewhere. `kwt changes` lists changed files in one worktree, separating staged
+changes from working-tree edits, untracked files, renames, deletions, and
+conflicts. Both commands are read-only. In JSON mode, every worktree carries a `generation` ID. Pass
 `--expected-generation` so kwt fails safely if the directory was replaced after
 you inspected it.
 
@@ -145,8 +146,9 @@ See [Multi-machine sync](https://kwt.sh/docs/multi-machine-sync/) and
 Start with the CLI and its JSON output for scripts, editors, and remote shells.
 Go applications can call `go.kenn.io/kwt` for inventory, removal, inspection,
 and SSH services, `go.kenn.io/kwt/worktree` for locked Git worktree lifecycle
-operations, or `go.kenn.io/kwt/rex` to create, reattach to, rename, close, and
-kill Rex shells and sessions. Terminal front ends can attach to tmux or Herdr
+operations, `go.kenn.io/kwt/rex` to create, reattach to, rename, close, and
+kill Rex shells and sessions, or `go.kenn.io/kwt/herdrcore` to manage local
+Herdr Core terminals and stream PTYs without a TTY. Terminal front ends can attach to tmux or Herdr
 Core workspace endpoints, stream [`kwt herdr list --watch`](https://kwt.sh/docs/reference/cli/#kwt-herdr),
 follow and manage whole [Rex](https://kwt.sh/docs/reference/cli/#kwt-rex)
 sessions locally or over the network, and lease reviewed OpenSSH routes

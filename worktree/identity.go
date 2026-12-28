@@ -62,7 +62,7 @@ func (s *Scope) EnsureIdentity(ctx context.Context, path string, identity Identi
 		return "", err
 	}
 	if reserved != "" && comparableWorktreePath(path) == comparableWorktreePath(reserved) {
-		return "", errors.New("worktree creation in progress")
+		return "", ErrCreationInProgress
 	}
 	dir, err := s.repo.registration(ctx, path)
 	if err != nil {
@@ -168,13 +168,43 @@ func (s *Scope) WithIdentity(ctx context.Context, path string, expected Identity
 		return err
 	}
 	if reserved != "" {
-		return errors.New("worktree creation in progress")
+		return ErrCreationInProgress
 	}
 	value, err := s.ReadIdentity(ctx, path, expected.FileName)
 	if err != nil || value != expected.Value {
 		return &ConditionError{Reason: ReasonGenerationChanged, Path: path}
 	}
 	return fn(s)
+}
+
+// ConfirmEntry verifies that a linked worktree listed before the lock was taken
+// still has the same registration, path, and generation. It reads only that
+// registration's administrative files, so a stalled sibling checkout cannot
+// block it. It does not inspect the checkout itself.
+func (s *Scope) ConfirmEntry(ctx context.Context, entry Entry) error {
+	if err := s.check(ctx); err != nil {
+		return err
+	}
+	changed := &ConditionError{Reason: ReasonGenerationChanged, Path: entry.Path}
+	if entry.GitDir == "" || entry.Generation == "" || entry.IsMain {
+		return changed
+	}
+	generation, err := s.readIdentityFromDir(ctx, entry.GitDir, generationFileName)
+	if errors.Is(err, ErrWorktreeGenerationNotFound) {
+		return changed
+	}
+	if err != nil {
+		return err
+	}
+	registered, ok, err := readWorktreeAdminBacklink(entry.GitDir)
+	if err != nil {
+		return err
+	}
+	if !ok || generation != entry.Generation ||
+		lexicalProbeKey(registered) != lexicalProbeKey(entry.Path) && pathKey(registered) != pathKey(entry.Path) {
+		return changed
+	}
+	return nil
 }
 
 // ValidateWorktreeGeneration checks the existing persisted generation format.

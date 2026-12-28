@@ -14,10 +14,16 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 )
 
-const defaultFleetClientTimeout = 2 * time.Second
+const (
+	defaultFleetClientTimeout = 2 * time.Second
+	// manifestBuildTimeout is longer than a send because the build runs Git in
+	// every project and worktree.
+	manifestBuildTimeout = 5 * time.Second
+)
 
 // ClientOptions configures a fleet hub HTTP client.
 type ClientOptions struct {
@@ -84,11 +90,9 @@ func NewClient(opts ClientOptions) *Client {
 	client.httpClient = &http.Client{
 		Timeout:   timeout,
 		Transport: fleetTransport(),
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			return validateBearerHubURL(req.URL.String())
+		// The proof covers only the server that hub_url names.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("the sync hub answers with a redirect; set fleet.hub_url to its final address")
 		},
 	}
 	return client
@@ -113,6 +117,9 @@ func (c *Client) Publish(ctx context.Context, manifest Manifest) error {
 		return fmt.Errorf("encode sync manifest: %w", err)
 	}
 
+	if err := c.proveHub(ctx); err != nil {
+		return err
+	}
 	req, err := c.newRequest(
 		ctx,
 		http.MethodPost,
@@ -137,6 +144,9 @@ func (c *Client) Publish(ctx context.Context, manifest Manifest) error {
 
 // State reads the current fleet state from the hub.
 func (c *Client) State(ctx context.Context, etag string) (FleetState, string, bool, error) {
+	if err := c.proveHub(ctx); err != nil {
+		return FleetState{}, "", false, err
+	}
 	req, err := c.newRequest(ctx, http.MethodGet, "/api/v1/fleet/state", nil)
 	if err != nil {
 		return FleetState{}, "", false, err
@@ -168,6 +178,9 @@ func (c *Client) State(ctx context.Context, etag string) (FleetState, string, bo
 
 // Forget removes one host from the fleet hub state.
 func (c *Client) Forget(ctx context.Context, hostID string) error {
+	if err := c.proveHub(ctx); err != nil {
+		return err
+	}
 	req, err := c.newRequest(ctx, http.MethodDelete, "/api/v1/fleet/hosts/"+url.PathEscape(hostID), nil)
 	if err != nil {
 		return err
@@ -193,7 +206,7 @@ func PublishBestEffort(ctx context.Context, cfg *models.Config, builder Manifest
 		ctx = context.Background()
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, defaultFleetClientTimeout)
+	ctx, cancel := context.WithTimeout(ctx, manifestBuildTimeout+defaultFleetClientTimeout)
 	defer cancel()
 
 	result := make(chan error, 1)
@@ -230,7 +243,9 @@ func publishBestEffort(ctx context.Context, cfg *models.Config, builder Manifest
 	if builder == nil {
 		return errors.New("sync manifest builder is not configured")
 	}
-	manifest, err := builder.Build(ctx, cfg)
+	buildCtx, cancel := context.WithTimeout(ctx, manifestBuildTimeout)
+	defer cancel()
+	manifest, err := builder.Build(buildCtx, cfg)
 	if err != nil {
 		return err
 	}
@@ -244,7 +259,17 @@ func publishBestEffort(ctx context.Context, cfg *models.Config, builder Manifest
 	}).Publish(ctx, *manifest)
 }
 
+// newRequest returns a request with the token, for a hub that proved itself.
 func (c *Client) newRequest(ctx context.Context, method string, path string, body io.Reader) (*http.Request, error) {
+	req, err := c.newRequestWithoutToken(ctx, method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	return req, nil
+}
+
+func (c *Client) newRequestWithoutToken(ctx context.Context, method string, path string, body io.Reader) (*http.Request, error) {
 	if c == nil {
 		return nil, errors.New("sync client is not configured")
 	}
@@ -262,7 +287,6 @@ func (c *Client) newRequest(ctx context.Context, method string, path string, bod
 	if err != nil {
 		return nil, fmt.Errorf("create sync request: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
 	return req, nil
 }
 
@@ -321,5 +345,5 @@ func writeFleetWarning(warn io.Writer, err error) {
 	if warn == nil || err == nil {
 		return
 	}
-	_, _ = fmt.Fprintf(warn, "warning: sync publish failed: %v\n", err)
+	_, _ = fmt.Fprintf(warn, "warning: sync publish failed: %s\n", utils.PrintableText(err.Error()))
 }

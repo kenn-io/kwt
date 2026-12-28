@@ -15,7 +15,9 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"go.kenn.io/kwt/internal/url"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 )
@@ -38,6 +40,7 @@ const (
 	confirmDelete
 	confirmKill
 	confirmUnregister
+	confirmQuit
 )
 
 type confirmState struct {
@@ -45,18 +48,10 @@ type confirmState struct {
 	row   Row
 	text  string
 	force bool
-}
-
-type rowsMsg struct {
-	rows     []Row
-	warnings []string
-	err      error
-}
-
-type fastRowsMsg struct {
-	rows     []Row
-	warnings []string
-	err      error
+	// handoff is what the dashboard hands the terminal to when the user
+	// confirms quitting.
+	handoff Handoff
+	session SessionDeletion
 }
 
 type inventoryMsg struct {
@@ -96,8 +91,13 @@ type actionDoneMsg struct {
 }
 
 type removalJob struct {
-	row              Row
+	// row is what the user saw. It must still match when the deletion starts.
+	row Row
+	// label names the row as the user confirmed it. Removing the other of two
+	// same-named repositories must not change what the outcome is called.
+	label            string
 	force            bool
+	session          SessionDeletion
 	key              string
 	projectIdentity  string
 	workingDirectory string
@@ -223,7 +223,7 @@ func launchPerspective(rows []Row, anchorPath string) string {
 // anchorRowIndex resolves the row the anchor path belongs to: an exact path
 // match (repo root or workspace), else the row whose directory contains the
 // anchor. Containment is resolved from row paths rather than the collected
-// status's IsCurrent flag so the fast load, which has no statuses, resolves
+// status's IsCurrent flag so cached rows, which have no statuses, resolve
 // the anchor as well as the full load does.
 func anchorRowIndex(rows []Row, anchorPath string) (int, bool) {
 	if index, ok := identityRowIndex(rows, anchorPath); ok {
@@ -248,12 +248,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		return m, nil
-	case fastRowsMsg:
-		return m.applyFastRows(msg)
 	case inventoryMsg:
-		return m.applyInventory(msg)
-	case rowsMsg:
-		return m.applyRows(msg, true)
+		return m.applyInventoryAndResumeRemovals(msg)
 	case fleetRowsMsg:
 		return m.applyFleetRows(msg)
 	case actionDoneMsg:
@@ -299,7 +295,7 @@ func (m Model) View() tea.View {
 		b.WriteString(m.renderFooter())
 	}
 
-	view := tea.NewView(b.String())
+	view := tea.NewView(utils.PrintableFrame(b.String()))
 	view.AltScreen = true
 	return view
 }
@@ -324,41 +320,6 @@ func (m Model) filteredRows() []Row {
 		),
 		m.filter,
 	)
-}
-
-func (m Model) applyFastRows(msg fastRowsMsg) (Model, tea.Cmd) {
-	pendingRefresh := m.pendingRefresh
-	initialAnchor := m.anchorPath
-	hadRows := len(m.rows) > 0
-	m.pendingRefresh = false
-	next, _ := m.applyRows(rowsMsg{
-		rows:     carryEnrichment(msg.rows, m.rows),
-		warnings: msg.warnings,
-		err:      msg.err,
-	}, false)
-	if !hadRows && initialAnchor != "" {
-		_, exact := identityRowIndex(next.rows, initialAnchor)
-		_, contained := containingRowIndex(next.rows, initialAnchor)
-		if !exact && !contained {
-			next.anchorPath = initialAnchor
-		}
-	}
-	next.inventoryCurrent = false
-	next = next.cancelFleetMerge()
-	next.fleetPending = false
-	if msg.err != nil {
-		// applyRows could not act on the queued refresh because it was cleared
-		// above, and no full load follows a failed fast load, so run it here or
-		// the completed action's result never reaches the dashboard.
-		next.pendingRefresh = pendingRefresh
-		return next.startPendingRefresh()
-	}
-	if pendingRefresh {
-		next.pendingRefresh = false
-		return next.startFetch()
-	}
-	next.fetching = true
-	return next, next.fetchRowsCmd()
 }
 
 func (m Model) applyInventory(msg inventoryMsg) (Model, tea.Cmd) {
@@ -434,6 +395,12 @@ func (m Model) applyInventory(msg inventoryMsg) (Model, tea.Cmd) {
 		}
 		return m.startFleetMerge()
 	case InventoryCurrentDashboard:
+		if msg.result.Layouts != nil {
+			m.layouts = msg.result.Layouts
+			if !slices.Contains(m.layouts, m.selectedLayout) {
+				m.selectedLayout = ""
+			}
+		}
 		if msg.request.CollectStatuses {
 			m = m.replaceInventoryRows(msg.result.Rows, msg.result.Warnings, msg.result.Current)
 			m = m.markProjectsFresh(msg.result.Rows, msg.result.ObservedAt, msg.result.Current)
@@ -450,6 +417,24 @@ func (m Model) applyInventory(msg inventoryMsg) (Model, tea.Cmd) {
 		m.err = fmt.Errorf("unknown inventory scope %d", msg.request.Scope)
 		return m, nil
 	}
+}
+
+func (m Model) applyInventoryAndResumeRemovals(msg inventoryMsg) (Model, tea.Cmd) {
+	if msg.seq != m.inventorySeq {
+		return m, nil
+	}
+	m, cmd := m.applyInventory(msg)
+	if msg.request.Scope == InventoryCurrentRepository {
+		// Another reload would end the same way, so stop waiting.
+		switch {
+		case msg.err != nil:
+			m = m.refuseQueuedRemovals(msg.request.ProjectIdentity, projectRefreshErrorMessage(msg.err))
+		case !msg.result.Current:
+			m = m.refuseQueuedRemovals(msg.request.ProjectIdentity, "the reloaded project inventory is not current")
+		}
+	}
+	m, removalCmd := m.startNextRemoval()
+	return m, tea.Batch(cmd, removalCmd)
 }
 
 func projectRefreshErrorMessage(err error) string {
@@ -477,12 +462,17 @@ func (m Model) replaceInventoryRows(rows []Row, warnings []string, current bool)
 	}
 	filtered := m.filteredRows()
 	if m.anchorPath != "" {
-		if index, ok := anchorRowIndex(filtered, m.anchorPath); ok {
+		index, found := identityRowIndex(filtered, m.anchorPath)
+		if !found && !m.pendingRefresh {
+			index, found = anchorRowIndex(filtered, m.anchorPath)
+		}
+		if found {
 			m.cursor = index
 		} else {
 			m.cursor = anchorCursorByPath(oldRows, oldCursor, filtered)
 		}
-		if hadRows || len(rows) > 0 {
+		// Cached rows, and rows loaded before a queued refresh, can lack the anchor.
+		if found || current && !m.pendingRefresh && (hadRows || len(rows) > 0) {
 			m.anchorPath = ""
 		}
 	} else {
@@ -545,7 +535,9 @@ func (m Model) mergeStructuralDashboard(rows []Row, warnings []string) Model {
 		markStale(previous)
 		markStale(rows[index])
 	}
-	return m.replaceInventoryRows(rows, warnings, false)
+	// This load reads no repository, so it cannot repeat or clear what an
+	// earlier repository load reported.
+	return m.replaceInventoryRows(rows, appendUniqueStrings(m.warnings, warnings...), false)
 }
 
 func sameGeneration(left, right Row) bool {
@@ -613,67 +605,6 @@ func (m Model) startFleetMerge() (Model, tea.Cmd) {
 	return m, m.fleetRowsCmd(ctx, m.loadSeq, m.rows)
 }
 
-// carryEnrichment keeps what a fast load cannot know. ListFast is authoritative
-// about which worktrees exist locally, but it collects no statuses and no hub
-// state, so rows it lists keep the status and fleet overlay the last full load
-// gave them, and remote-only rows survive until a fleet merge revises them.
-// Without this a refresh would strip a populated dashboard back to bare rows,
-// and a full load that then failed would leave it that way.
-func carryEnrichment(fast, previous []Row) []Row {
-	// An empty fast load is not a shortcut: a machine with nothing checked out
-	// locally still knows the remote-only rows it learned from the hub.
-	if len(previous) == 0 {
-		return fast
-	}
-	enriched := make(map[string]Row, len(previous))
-	for _, row := range previous {
-		if path := rowPath(row); path != "" {
-			enriched[path] = row
-		}
-	}
-
-	rows := make([]Row, 0, len(fast))
-	discovered := make(map[string]bool, len(fast))
-	onDisk := make(map[string]bool, len(fast))
-	for _, row := range fast {
-		if key := FleetKeyForRow(row); key != "" {
-			discovered[key] = true
-		}
-		if path := rowPath(row); path != "" {
-			onDisk[path] = true
-		}
-		if before, ok := enriched[rowPath(row)]; ok && sameCheckout(before, row) {
-			if before.Status != nil {
-				row.Status = before.Status
-			}
-			row.Fleet = before.Fleet
-		}
-		rows = append(rows, row)
-	}
-
-	for _, row := range previous {
-		// A row the fast load just found needs nothing carried: its local shape
-		// supersedes whatever the hub said about it.
-		if discovered[FleetKeyForRow(row)] {
-			continue
-		}
-		if isRemoteOnly(row) {
-			rows = append(rows, row)
-			continue
-		}
-		// Matching on path, not on the fleet key: the key is derived from Fleet
-		// for a row that has one and from the entry otherwise, so the two shapes
-		// of one worktree do not always agree. Its path does.
-		if onDisk[rowPath(row)] {
-			continue
-		}
-		if projected, ok := remoteProjection(row); ok {
-			rows = append(rows, projected)
-		}
-	}
-	return rows
-}
-
 func mergeRepositoryRows(previous, current []Row, project string) []Row {
 	oldByCheckout := make(map[string]Row)
 	merged := make([]Row, 0, len(previous)+len(current))
@@ -732,35 +663,6 @@ func preserveDashboardFields(previous, current Row) Row {
 	return current
 }
 
-// remoteProjection reduces a row that was local to what the hub still says about
-// it, for use when the fast load no longer finds it on disk. Deleting the local
-// worktree of something that also lives on other hosts should not hide those
-// hosts, which is what dropping the row outright would do until a fleet merge
-// re-derived it — and none follows a full load that fails.
-//
-// The projection keeps no local state and offers no sync: the hub reading it
-// came from is now a load older than the row it replaced, so it is worth
-// displaying but not worth acting on until the next merge confirms it.
-func remoteProjection(row Row) (Row, bool) {
-	if row.Fleet == nil {
-		return Row{}, false
-	}
-	hosts := make([]string, 0, len(row.Fleet.Hosts))
-	for _, host := range row.Fleet.Hosts {
-		if host != "" && host != "local" {
-			hosts = append(hosts, host)
-		}
-	}
-	if len(hosts) == 0 {
-		return Row{}, false
-	}
-	fleetInfo := *row.Fleet
-	fleetInfo.Hosts = hosts
-	fleetInfo.Local = false
-	fleetInfo.CanMaterialize = false
-	return Row{Fleet: &fleetInfo}, true
-}
-
 // sameCheckout reports whether two rows describe the same local checkout.
 // Branch, generation, and HEAD can all change while the path stays fixed.
 func sameCheckout(before, now Row) bool {
@@ -777,81 +679,6 @@ func entryCommit(row Row) string {
 		return ""
 	}
 	return row.Entry.CommitHash
-}
-
-func (m Model) applyRows(msg rowsMsg, refreshLayouts bool) (Model, tea.Cmd) {
-	m.fetching = false
-	m.inventoryMessage = ""
-	if msg.err != nil {
-		m.err = msg.err
-		m.stickyError = false
-		return m.startPendingRefresh()
-	}
-	if refreshLayouts {
-		m.layouts = m.backend.LayoutNames()
-		if m.selectedLayout != "" && !slices.Contains(m.layouts, m.selectedLayout) {
-			m.selectedLayout = ""
-		}
-	}
-	m.warnings = msg.warnings
-
-	oldRows := m.filteredRows()
-	oldCursor := m.cursor
-	hadRows := len(m.rows) > 0
-	rows := append([]Row(nil), msg.rows...)
-	rows = mergeCreatingRows(rows, m.rows, m.creating)
-	sortRows(rows)
-	m.rows = rows
-	m.inventoryCurrent = true
-	m = m.markProjectsFresh(rows, m.now(), true)
-	if !hadRows && m.anchorPath != "" {
-		m.projectPerspective = launchPerspective(rows, m.anchorPath)
-	}
-	newRows := m.filteredRows()
-
-	if m.anchorPath != "" {
-		// An anchor set by a completed action holds the path the backend
-		// computed, which Git may report back at its resolved spelling.
-		if index, ok := identityRowIndex(newRows, m.anchorPath); ok {
-			m.cursor = index
-			m.anchorPath = ""
-		} else if m.pendingRefresh {
-			m.cursor = anchorCursorByPath(oldRows, oldCursor, newRows)
-		} else if !hadRows {
-			// An initial anchor pointing inside a worktree selects that
-			// worktree; one that matches nothing keeps the first-load behavior
-			// of selecting the current worktree.
-			anchor := m.anchorPath
-			m.anchorPath = ""
-			if index, ok := anchorRowIndex(newRows, anchor); ok {
-				m.cursor = index
-			} else {
-				m.cursor = anchorCursorByPath(oldRows, oldCursor, newRows)
-			}
-		} else {
-			m.cursor = 0
-			m.anchorPath = ""
-		}
-	} else if !hadRows {
-		if index, ok := currentRowIndex(newRows); ok {
-			m.cursor = index
-		} else {
-			m.cursor = anchorCursorByPath(oldRows, oldCursor, newRows)
-		}
-	} else {
-		m.cursor = anchorCursorByPath(oldRows, oldCursor, newRows)
-	}
-	m.cursor = clampCursor(m.cursor, len(newRows))
-	if !m.stickyError {
-		m.err = nil
-	}
-	if m.pendingRefresh {
-		return m.startPendingRefresh()
-	}
-	m.fleetPending = true
-	ctx, cancel := context.WithCancel(context.Background())
-	m.fleetCancel = cancel
-	return m, m.fleetRowsCmd(ctx, m.loadSeq, m.rows)
 }
 
 func (m Model) applyFleetRows(msg fleetRowsMsg) (Model, tea.Cmd) {
@@ -895,8 +722,12 @@ func (m Model) applyActionDone(msg actionDoneMsg) (Model, tea.Cmd) {
 		if msg.pendingPath != "" {
 			m = m.dropPendingRow(msg.pendingPath)
 		}
-		m.err = msg.err
-		m.stickyError = msg.refresh
+		if m.stickyError {
+			m = m.keepError(msg.err)
+		} else {
+			m.err = msg.err
+			m.stickyError = msg.refresh
+		}
 		m.message = ""
 	} else {
 		if msg.pendingPath != "" && msg.anchorPath != "" && msg.pendingPath != msg.anchorPath {
@@ -904,8 +735,9 @@ func (m Model) applyActionDone(msg actionDoneMsg) (Model, tea.Cmd) {
 			// cannot outlive the creation it stood in for.
 			m = m.dropPendingRow(msg.pendingPath)
 		}
-		m.err = nil
-		m.stickyError = false
+		if !m.stickyError {
+			m.err = nil
+		}
 		m.message = msg.message
 		if msg.anchorPath != "" {
 			m.anchorPath = msg.anchorPath
@@ -932,6 +764,26 @@ func (m Model) applyActionDone(msg actionDoneMsg) (Model, tea.Cmd) {
 	return m, nil
 }
 
+// dismissError clears the error once the user acts on the plain dashboard. Help
+// hides the error, and a key pressed in a question or prompt belongs to that.
+func (m Model) dismissError() Model {
+	if !m.showHelp && m.confirm.kind == confirmNone && m.inputMode == inputNone {
+		m.err = nil
+		m.stickyError = false
+	}
+	return m
+}
+
+// keepError shows err until dismissError, below any error already kept.
+func (m Model) keepError(err error) Model {
+	if m.stickyError {
+		err = errors.Join(m.err, err)
+	}
+	m.err = err
+	m.stickyError = true
+	return m
+}
+
 func (m Model) applyOpenResidentReady(msg openResidentReadyMsg) (Model, tea.Cmd) {
 	if msg.err != nil {
 		return m.applyActionDone(actionDoneMsg{err: msg.err})
@@ -951,8 +803,10 @@ func (m Model) applyBranchList(msg branchListMsg) (Model, tea.Cmd) {
 	}
 	m.branchesLoading = false
 	if msg.err != nil {
+		if m.stickyError {
+			return m.keepError(msg.err), nil
+		}
 		m.err = msg.err
-		m.stickyError = false
 		return m, nil
 	}
 	m.branches = append([]models.Branch(nil), msg.branches...)
@@ -995,6 +849,7 @@ func (m Model) startFetch() (Model, tea.Cmd) {
 			m.projectFresh[project] = freshness
 		} else {
 			m.globalFresh.Current = false
+			m.warnings = nil
 		}
 		return m.startInventory(request)
 	}
@@ -1088,10 +943,7 @@ func (m Model) cancelFleetMerge() Model {
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
-	if m.err != nil {
-		m.err = nil
-		m.stickyError = false
-	}
+	m = m.dismissError()
 
 	if m.showHelp {
 		m.showHelp = false
@@ -1119,7 +971,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		key.Matches(msg, m.keys.Existing) ||
 		key.Matches(msg, m.keys.Delete) ||
 		key.Matches(msg, m.keys.Sync) ||
-		key.Matches(msg, m.keys.Kill)) && !m.selectedScopeCurrent() {
+		key.Matches(msg, m.keys.Kill)) && !m.selectedScopeCurrent() &&
+		(!key.Matches(msg, m.keys.Delete) || !m.removalCanWait(m.selectedRow())) {
 		if m.selectedRow().Workspace != nil {
 			m.inventoryMessage = "global inventory is refreshing; wait for current results"
 		} else {
@@ -1130,7 +983,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 
 	switch {
 	case key.Matches(msg, m.keys.Quit):
-		return m, quitCmd()
+		return m.requestQuit(Handoff{})
 	case key.Matches(msg, m.keys.Down):
 		m.cursor = clampCursor(m.cursor+1, len(m.filteredRows()))
 	case key.Matches(msg, m.keys.Up):
@@ -1222,6 +1075,9 @@ func (m Model) rowScopeCurrent(row Row) bool {
 }
 
 func (m Model) handleInputKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
+	if msg.String() == "ctrl+c" {
+		return m.requestQuit(Handoff{})
+	}
 	if m.inputMode == inputProjectSwitch {
 		return m.handleProjectSwitchKey(msg)
 	}
@@ -1305,8 +1161,7 @@ func (m Model) startCreateWorktree(
 	}
 	planned, err := m.backend.PreviewWorktree(row, branch)
 	if err != nil {
-		m.err = err
-		m.stickyError = false
+		m = m.keepError(err)
 		m.message = ""
 		return m, nil
 	}
@@ -1343,10 +1198,7 @@ func (m Model) startCreateWorktree(
 }
 
 func (m Model) handlePaste(msg tea.PasteMsg) (Model, tea.Cmd) {
-	if m.err != nil {
-		m.err = nil
-		m.stickyError = false
-	}
+	m = m.dismissError()
 	if m.showHelp || m.confirm.kind != confirmNone || m.inputMode == inputNone {
 		return m, nil
 	}
@@ -1407,10 +1259,6 @@ func (m Model) handleProjectSwitchKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if msg.String() == "ctrl+c" {
-		return m, quitCmd()
-	}
-
 	return m.appendProjectSwitchText(msg.Key().Text), nil
 }
 
@@ -1461,9 +1309,6 @@ func (m Model) handleExistingBranchKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if msg.String() == "ctrl+c" {
-		return m, quitCmd()
-	}
 	return m.appendExistingBranchText(msg.Key().Text), nil
 }
 
@@ -1505,14 +1350,27 @@ func (m Model) handleConfirmKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		m.message = "cancelled"
 		return m, nil
 	}
-	if !key.Matches(msg, m.keys.Yes) {
+	quitAgain := m.confirm.kind == confirmQuit && msg.String() == "ctrl+c"
+	if !key.Matches(msg, m.keys.Yes) && !quitAgain {
 		return m, nil
 	}
 
 	row := m.confirm.row
 	kind := m.confirm.kind
 	force := m.confirm.force
+	session := m.confirm.session
+	handoff := m.confirm.handoff
+	if quitAgain {
+		handoff = Handoff{}
+	}
 	m.confirm = confirmState{}
+	switch kind {
+	case confirmQuit:
+		m.handoff = handoff
+		return m, quitCmd()
+	case confirmDelete:
+		return m.enqueueRemoval(row, force, session)
+	}
 	current, ok := m.currentConfirmationRow(row)
 	if !ok {
 		m.message = "selection changed; review the current row and try again"
@@ -1520,8 +1378,6 @@ func (m Model) handleConfirmKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	}
 	row = current
 	switch kind {
-	case confirmDelete:
-		return m.enqueueRemoval(row, force)
 	case confirmKill:
 		return m, m.killSessionCmd(row)
 	case confirmUnregister:
@@ -1595,14 +1451,12 @@ func (m Model) openSelected() (Model, tea.Cmd) {
 		if m.backend.AttachesResident() {
 			return m, m.openExistingResidentCmd(row)
 		}
-		m.handoff = Handoff{Kind: HandoffAttach, Row: row, ExistingOnly: true}
-		return m, quitCmd()
+		return m.requestQuit(Handoff{Kind: HandoffAttach, Row: row, ExistingOnly: true})
 	}
 	if m.backend.AttachesResident() {
 		return m, m.openResidentCmd(row)
 	}
-	m.handoff = Handoff{Kind: HandoffAttach, Row: row, LayoutName: m.selectedLayout}
-	return m, quitCmd()
+	return m.requestQuit(Handoff{Kind: HandoffAttach, Row: row, LayoutName: m.selectedLayout})
 }
 
 func (m Model) shellSelected() (Model, tea.Cmd) {
@@ -1623,8 +1477,7 @@ func (m Model) shellSelected() (Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	m.handoff = Handoff{Kind: HandoffShell, Row: row}
-	return m, quitCmd()
+	return m.requestQuit(Handoff{Kind: HandoffShell, Row: row})
 }
 
 var validateShellDirectory = defaultValidateShellDirectory
@@ -1680,7 +1533,7 @@ func (m Model) startNewBranch() (Model, tea.Cmd) {
 	}
 	m.inputMode = inputNewBranch
 	m.branchRow = row
-	m.input.Prompt = fmt.Sprintf("new branch in %s: ", rowRepoName(row))
+	m.input.Prompt = fmt.Sprintf("new branch in %s: ", utils.Printable(rowRepoName(row)))
 	m.input.SetValue("")
 	return m, m.input.Focus()
 }
@@ -1789,7 +1642,7 @@ func (m Model) startDelete() (Model, tea.Cmd) {
 		m.confirm = confirmState{
 			kind: confirmUnregister,
 			row:  row,
-			text: fmt.Sprintf("unregister workspace %s? (directory is kept) [y/N]", row.Workspace.Name),
+			text: fmt.Sprintf("unregister workspace %s? (directory is kept) [y/N]", utils.Printable(row.Workspace.Name)),
 		}
 		return m, nil
 	}
@@ -1805,12 +1658,40 @@ func (m Model) startDelete() (Model, tea.Cmd) {
 		return m, nil
 	}
 	dirty := rowHasUncommittedChanges(row)
-	text := fmt.Sprintf("delete %s and stop any matching workspace sessions? [y/N]", rowLabel(row))
-	if dirty {
-		text = fmt.Sprintf("discard changes, delete %s, and stop any matching workspace sessions? [y/N]", rowLabel(row))
-	}
-	m.confirm = confirmState{kind: confirmDelete, row: row, text: text, force: dirty}
+	text, session := m.deletionQuestion(row, dirty)
+	m.confirm = confirmState{kind: confirmDelete, row: row, text: text, force: dirty, session: session}
 	return m, nil
+}
+
+// sessionLookupTimeout bounds how long the deletion question waits for tmux.
+const sessionLookupTimeout = 2 * time.Second
+
+func (m Model) deletionQuestion(row Row, dirty bool) (string, SessionDeletion) {
+	label := m.rowLabel(row)
+	question := "delete " + label
+	closing := question + " and close its running session"
+	if dirty {
+		question = "discard changes and delete " + label
+		closing = "discard changes, delete " + label + ", and close its running session"
+	}
+	if !row.SessionLive {
+		return question + "? [y/N]", SessionDeletion{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sessionLookupTimeout)
+	defer cancel()
+	session := m.backend.DescribeDeletion(ctx, row)
+	switch {
+	case session.HoldsDashboard:
+		return question + "? this dashboard runs in its session, so kwt may refuse; use another terminal [y/N]", session
+	case !session.Closes:
+		return question + "? its session is running; kwt may refuse until you close it with K [y/N]", session
+	case len(session.WorkingAgents) == 1:
+		return fmt.Sprintf("%s, where %s is at work? [y/N]", closing, session.WorkingAgents[0]), session
+	case len(session.WorkingAgents) > 1:
+		return fmt.Sprintf("%s, where %s are at work? [y/N]", closing, strings.Join(session.WorkingAgents, " and ")), session
+	default:
+		return closing + "? [y/N]", session
+	}
 }
 
 func rowHasUncommittedChanges(row Row) bool {
@@ -1847,17 +1728,9 @@ func (m Model) startKill() (Model, tea.Cmd) {
 	m.confirm = confirmState{
 		kind: confirmKill,
 		row:  row,
-		text: fmt.Sprintf("kill workspace for %s? [y/N]", rowLabel(row)),
+		text: fmt.Sprintf("kill workspace for %s? [y/N]", m.rowLabel(row)),
 	}
 	return m, nil
-}
-
-func (m Model) fetchRowsCmd() tea.Cmd {
-	backend := m.backend
-	return func() tea.Msg {
-		rows, warnings, err := backend.List(context.Background())
-		return rowsMsg{rows: rows, warnings: warnings, err: err}
-	}
 }
 
 func (m Model) fetchInventoryCmd(request InventoryRequest, seq int) tea.Cmd {
@@ -1901,7 +1774,7 @@ func (m Model) createWorktreeCmd(
 			source,
 		)
 		if err != nil {
-			return actionDoneMsg{err: err, pendingPath: pendingPath}
+			return actionDoneMsg{err: err, refresh: actionRefreshRequired(err), pendingPath: pendingPath}
 		}
 		message := fmt.Sprintf("created %s", display)
 		if source != "" {
@@ -1934,7 +1807,52 @@ func (m Model) materializeWorktreeCmd(row Row) tea.Cmd {
 	}
 }
 
-func (m Model) enqueueRemoval(row Row, force bool) (Model, tea.Cmd) {
+// removalCanWait reports whether a deletion of row may be confirmed before the
+// running reload ends. The row must show a real status from an earlier load,
+// because the reload is checked against what the user saw.
+func (m Model) removalCanWait(row Row) bool {
+	freshness := m.projectFresh[projectFreshnessKey(rowProjectKey(row))]
+	return m.fetching && row.Entry != nil && row.Status != nil &&
+		row.Status.Status != models.WorktreeStatusUnknown &&
+		!freshness.ObservedAt.IsZero() && freshness.Diagnostic == nil
+}
+
+const removalRowChanged = "it changed since you were asked; review the current row and try again"
+
+// currentRemovalRow returns the current row only if deleting it loses exactly
+// what the user agreed to lose.
+func (m Model) currentRemovalRow(confirmed Row, force bool) (Row, bool) {
+	row, ok := m.currentConfirmationRow(confirmed)
+	if !ok || formatChanges(confirmed.Status) != formatChanges(row.Status) {
+		return Row{}, false
+	}
+	// Another edit to an already changed file keeps the counts.
+	if force && confirmed.Status.ChangeFingerprint != row.Status.ChangeFingerprint {
+		return Row{}, false
+	}
+	return row, true
+}
+
+func (m Model) refuseRemoval(label, reason string) Model {
+	m.message = ""
+	return m.keepError(fmt.Errorf("%s was not deleted: %s", label, reason))
+}
+
+func (m Model) refuseQueuedRemovals(project, reason string) Model {
+	kept := make([]removalJob, 0, len(m.removalQueue))
+	for _, job := range m.removalQueue {
+		if equalProjectKey(job.projectIdentity, project) {
+			m = m.refuseRemoval(job.label, reason)
+			continue
+		}
+		kept = append(kept, job)
+	}
+	m.removalQueue = kept
+	m.rows = m.applyRemovalState(m.rows)
+	return m
+}
+
+func (m Model) enqueueRemoval(row Row, force bool, session SessionDeletion) (Model, tea.Cmd) {
 	key := removalKey(row)
 	if key == "" || m.removalQueued(key) {
 		m.message = "worktree removal is already queued"
@@ -1942,7 +1860,8 @@ func (m Model) enqueueRemoval(row Row, force bool) (Model, tea.Cmd) {
 	}
 	project := rowProjectKey(row)
 	job := removalJob{
-		row: row, force: force, key: key, projectIdentity: project,
+		row: row, label: m.rowLabel(row), force: force, session: session,
+		key: key, projectIdentity: project,
 		workingDirectory: m.removalRefreshAnchor(project, rowPath(row)),
 	}
 	for index := range m.rows {
@@ -1983,19 +1902,41 @@ func (m Model) removalRefreshAnchor(project, fallback string) string {
 	return fallback
 }
 
+// startNextRemoval starts the oldest queued deletion if its row is still what the
+// user saw. When the project is not current, the deletion keeps its place until
+// a reload ends, and starts that reload if none runs.
 func (m Model) startNextRemoval() (Model, tea.Cmd) {
-	if m.removalActive != nil || len(m.removalQueue) == 0 {
-		return m, nil
+	for m.removalActive == nil && len(m.removalQueue) > 0 {
+		job := m.removalQueue[0]
+		if !m.rowScopeCurrent(job.row) {
+			if m.fetching {
+				return m, nil
+			}
+			if len(m.removalRefreshQueue) == 0 {
+				m.removalRefreshQueue = append(m.removalRefreshQueue, InventoryRequest{
+					Scope: InventoryCurrentRepository, ProjectIdentity: job.projectIdentity,
+					WorkingDirectory: job.workingDirectory, CollectStatuses: true,
+				})
+			}
+			return m.startNextRemovalRefresh()
+		}
+		m.removalQueue = m.removalQueue[1:]
+		row, ok := m.currentRemovalRow(job.row, job.force)
+		if !ok {
+			m = m.refuseRemoval(job.label, removalRowChanged)
+			m.rows = m.applyRemovalState(m.rows)
+			continue
+		}
+		job.row = row
+		m.removalActive = &job
+		return m, m.removeWorktreeCmd(job)
 	}
-	job := m.removalQueue[0]
-	m.removalQueue = m.removalQueue[1:]
-	m.removalActive = &job
-	return m, m.removeWorktreeCmd(job)
+	return m, nil
 }
 
 func (m Model) removeWorktreeCmd(job removalJob) tea.Cmd {
 	return func() tea.Msg {
-		err := m.backend.RemoveWorktree(context.Background(), job.row, job.force)
+		err := m.backend.RemoveWorktree(context.Background(), job.row, job.force, job.session)
 		return removalDoneMsg{
 			job: job, err: err,
 			removed: err == nil || worktreeWasRemoved(err),
@@ -2004,8 +1945,29 @@ func (m Model) removeWorktreeCmd(job removalJob) tea.Cmd {
 	}
 }
 
+// rescheduleFetch queues the running load again, because the outcome of a
+// deletion in project discards its result. Nothing else would repeat it, and
+// its rows would refuse every action until a manual refresh.
+func (m Model) rescheduleFetch(project string) Model {
+	switch request := m.fetchingRequest; {
+	case !m.fetching:
+	case request.Scope == InventoryCurrentRepository:
+		if !equalProjectKey(request.ProjectIdentity, project) {
+			m.removalRefreshQueue = append(m.removalRefreshQueue, request)
+		}
+	case request.Scope == InventoryCurrentDashboard && request.CollectStatuses:
+		m.pendingRefresh = true
+	case request.Scope == InventoryCurrentDashboard:
+		m.backgroundGlobalStarted = false
+	}
+	return m
+}
+
 func (m Model) applyRemovalDone(msg removalDoneMsg) (Model, tea.Cmd) {
 	m.removalActive = nil
+	if msg.refresh {
+		m = m.rescheduleFetch(msg.job.projectIdentity)
+	}
 	if msg.removed {
 		m.inventorySeq++
 		m.fetching = false
@@ -2024,11 +1986,10 @@ func (m Model) applyRemovalDone(msg removalDoneMsg) (Model, tea.Cmd) {
 		}
 	}
 	if msg.err != nil {
-		m.err = msg.err
-		m.stickyError = msg.refresh
+		m = m.keepError(fmt.Errorf("%s: %w", msg.job.label, msg.err))
 		m.message = ""
 	} else {
-		m.message = fmt.Sprintf("removed %s", rowLabel(msg.job.row))
+		m.message = fmt.Sprintf("removed %s", msg.job.label)
 	}
 	projectIdentity := msg.job.projectIdentity
 	if projectIdentity == "" {
@@ -2044,10 +2005,23 @@ func (m Model) applyRemovalDone(msg removalDoneMsg) (Model, tea.Cmd) {
 			WorkingDirectory: workingDirectory, CollectStatuses: true,
 		})
 	}
-	if next, cmd := m.startNextRemoval(); cmd != nil {
-		return next, cmd
+	// Queued rows may have changed while this deletion ran, so each needs a new
+	// load of its project before its turn.
+	for _, job := range m.removalQueue {
+		m.markProjectStale(job.projectIdentity)
+	}
+	m, cmd := m.startNextRemoval()
+	if cmd != nil || (m.fetching && !msg.refresh) {
+		return m, cmd
 	}
 	return m.startNextRemovalRefresh()
+}
+
+func (m Model) markProjectStale(project string) {
+	key := projectFreshnessKey(project)
+	freshness := m.projectFresh[key]
+	freshness.Current = false
+	m.projectFresh[key] = freshness
 }
 
 func (m Model) startNextRemovalRefresh() (Model, tea.Cmd) {
@@ -2056,10 +2030,7 @@ func (m Model) startNextRemovalRefresh() (Model, tea.Cmd) {
 	}
 	request := m.removalRefreshQueue[0]
 	m.removalRefreshQueue = m.removalRefreshQueue[1:]
-	project := projectFreshnessKey(request.ProjectIdentity)
-	freshness := m.projectFresh[project]
-	freshness.Current = false
-	m.projectFresh[project] = freshness
+	m.markProjectStale(request.ProjectIdentity)
 	return m.startInventory(request)
 }
 
@@ -2078,11 +2049,12 @@ func (m Model) unregisterWorkspaceCmd(row Row) tea.Cmd {
 }
 
 func (m Model) killSessionCmd(row Row) tea.Cmd {
+	label := m.rowLabel(row)
 	return func() tea.Msg {
 		if err := m.backend.KillSession(row); err != nil {
-			return actionDoneMsg{err: err}
+			return actionDoneMsg{err: err, refresh: actionRefreshRequired(err)}
 		}
-		return actionDoneMsg{message: fmt.Sprintf("killed workspace for %s", rowLabel(row)), refresh: true}
+		return actionDoneMsg{message: fmt.Sprintf("killed workspace for %s", label), refresh: true}
 	}
 }
 
@@ -2109,14 +2081,84 @@ func (m Model) openExistingResidentCmd(row Row) tea.Cmd {
 	}
 }
 
+// requestQuit leaves the dashboard for handoff. While confirmed deletions or
+// creations still run it asks first, because they end with the process.
+func (m Model) requestQuit(handoff Handoff) (Model, tea.Cmd) {
+	if m.unfinishedWork() == "" {
+		m.handoff = handoff
+		return m, quitCmd()
+	}
+	// The question shows on the status line, which the pickers replace.
+	m.inputMode = inputNone
+	m.input.Blur()
+	m.input.SetValue("")
+	m.branches = nil
+	m.branchRow = Row{}
+	m.branchesLoading = false
+	m.confirm = confirmState{kind: confirmQuit, handoff: handoff}
+	return m, nil
+}
+
+func (m Model) unfinishedWork() string {
+	var deleting, creating []string
+	if m.removalActive != nil {
+		deleting = append(deleting, m.removalActive.label)
+	}
+	for _, job := range m.removalQueue {
+		deleting = append(deleting, job.label)
+	}
+	for _, path := range m.creating {
+		label := abbreviateHome(path)
+		if index, ok := identityRowIndex(m.rows, path); ok {
+			label = m.rowLabel(m.rows[index])
+		}
+		creating = append(creating, label)
+	}
+	var work []string
+	if len(deleting) > 0 {
+		work = append(work, "deleting "+listSome(deleting))
+	}
+	if len(creating) > 0 {
+		work = append(work, "creating "+listSome(creating))
+	}
+	return strings.Join(work, "; ")
+}
+
+// listSome names the first labels and counts the rest, so that long names or a
+// long list leave room for the question in a short terminal.
+func listSome(labels []string) string {
+	const shown, width = 3, 40
+	var names []string
+	for _, label := range labels[:min(shown, len(labels))] {
+		names = append(names, truncateWithEllipsis(label, width))
+	}
+	list := strings.Join(names, ", ")
+	if len(labels) > shown {
+		list += fmt.Sprintf(" and %d more", len(labels)-shown)
+	}
+	return list
+}
+
+func (m Model) confirmText() string {
+	if m.confirm.kind != confirmQuit {
+		return m.confirm.text
+	}
+	work := m.unfinishedWork()
+	if work == "" {
+		return "all work has finished; quit? [y/N]"
+	}
+	return fmt.Sprintf("still %s. quit and leave this unfinished? [y/N]", work)
+}
+
 func quitCmd() tea.Cmd {
 	return func() tea.Msg { return tea.Quit() }
 }
 
 func (m Model) renderHeader() string {
 	repoCount := make(map[string]bool)
+	names := newRepositoryNames(m.rows)
 	for _, row := range m.rows {
-		repoCount[rowRepoName(row)] = true
+		repoCount[names.of(row)] = true
 	}
 	spinner := ""
 	if m.fetching && len(m.rows) == 0 {
@@ -2143,14 +2185,15 @@ func (m Model) renderHeader() string {
 func (m Model) renderRows() string {
 	rows := m.filteredRows()
 	if len(m.rows) == 0 && !m.fetching {
-		return fmt.Sprintf("no worktrees under %s — create one with kwt add", m.baseDir)
+		return fmt.Sprintf("no worktrees under %s — create one with kwt add", utils.Printable(m.baseDir))
 	}
 	if len(rows) == 0 {
 		return "no matching worktrees"
 	}
 
 	var b strings.Builder
-	columns := dashboardColumnsForWidth(m.width)
+	names := newRepositoryNames(m.rows)
+	columns := dashboardColumnsForWidth(m.width, names.width())
 	b.WriteString(renderDashboardHeader(columns))
 	b.WriteString("\n")
 	now := timeNow()
@@ -2162,7 +2205,9 @@ func (m Model) renderRows() string {
 		if i == selected {
 			cursor = "▸"
 		}
-		line := cursor + " " + renderDashboardCells(columns, dashboardCellValues(row, now), m.dashboardCellStyles(row))
+		values := dashboardCellValues(row, now)
+		values[dashboardColumnRepo] = names.of(row)
+		line := cursor + " " + renderDashboardCells(columns, values, m.dashboardCellStyles(row))
 		if i == selected {
 			line = m.theme.cursor.Render(line)
 		}
@@ -2187,7 +2232,7 @@ func (m Model) availableRowCount() int {
 	if m.height <= 0 {
 		return len(m.filteredRows())
 	}
-	fixedLines := 5 + m.footerHelpLines()
+	fixedLines := 3 + max(2, m.warningLines()+lipgloss.Height(m.renderStatusLine())) + m.footerHelpLines()
 	count := m.height - fixedLines
 	if count < 1 {
 		return 1
@@ -2223,33 +2268,116 @@ func (m Model) renderWarnings() string {
 	if len(m.warnings) == 0 {
 		return ""
 	}
-	return m.theme.warning.Render("warning: " + strings.Join(m.warnings, "; "))
+	const maxLines = 3
+	lines := strings.Split(m.wrap("warning: "+utils.PrintableText(strings.Join(m.warnings, "; "))), "\n")
+	if len(lines) > maxLines {
+		lines = lines[:maxLines]
+		lines[maxLines-1] = truncateWithEllipsis(lines[maxLines-1]+"...", m.width)
+	}
+	return m.theme.warning.Render(strings.Join(lines, "\n"))
+}
+
+func (m Model) warningLines() int {
+	if len(m.warnings) == 0 {
+		return 0
+	}
+	return lipgloss.Height(m.renderWarnings())
 }
 
 func (m Model) renderStatusLine() string {
+	prompt := ""
+	if m.confirm.kind != confirmNone {
+		prompt = m.wrap(m.confirmText())
+	} else if m.inputMode != inputNone {
+		prompt = m.input.View()
+	}
+	if m.err != nil {
+		if prompt != "" {
+			prompt = "\n" + prompt
+		}
+		// The header takes three lines and the table keeps at least one row.
+		room := m.height - 4 - m.footerHelpLines() - strings.Count(prompt, "\n") - m.warningLines()
+		return m.renderErrors(room) + prompt
+	}
+	if prompt != "" {
+		return prompt
+	}
+	return m.wrap(m.statusText())
+}
+
+// renderErrors shows as many errors as fit in room lines and counts the rest. A
+// first error that is too long is cut, because part of it is better than none.
+func (m Model) renderErrors(room int) string {
+	if m.height <= 0 {
+		return m.wrap(m.theme.error.Render(utils.PrintableText(m.err.Error())))
+	}
+	errs := errorList(m.err)
+	var lines []string
+	for i, err := range errs {
+		next := strings.Split(m.wrap(utils.PrintableText(err.Error())), "\n")
+		left := len(errs) - i
+		fit := max(room, 1) - len(lines)
+		if left > 1 {
+			fit--
+		}
+		if len(next) > fit {
+			if i == 0 && fit > 0 {
+				lines = next[:fit]
+				lines[fit-1] = truncateWithEllipsis(lines[fit-1]+"...", m.width)
+				left--
+			}
+			if left > 0 {
+				lines = append(lines, fmt.Sprintf("and %d more", left))
+			}
+			break
+		}
+		lines = append(lines, next...)
+	}
+	for i := range lines {
+		lines[i] = m.theme.error.Render(lines[i])
+	}
+	return strings.Join(lines, "\n")
+}
+
+// errorList returns the errors that keepError joined.
+func errorList(err error) []error {
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return []error{err}
+	}
+	var errs []error
+	for _, part := range joined.Unwrap() {
+		errs = append(errs, errorList(part)...)
+	}
+	return errs
+}
+
+func (m Model) wrap(text string) string {
+	if m.width <= 0 {
+		return text
+	}
+	return lipgloss.Wrap(text, m.width, `/\`)
+}
+
+func (m Model) rowLabel(row Row) string {
+	return newRepositoryNames(m.rows).of(row) + ":" + rowDisplayBranch(row)
+}
+
+func (m Model) statusText() string {
 	project := rowProjectKey(m.selectedRow())
 	if project == "" {
 		project = m.projectPerspective
 	}
 	projectDiagnostic := m.projectFresh[projectFreshnessKey(project)].Diagnostic
 	switch {
-	case m.err != nil:
-		return m.theme.error.Render(m.err.Error())
-	case m.confirm.kind != confirmNone:
-		return m.confirm.text
-	case m.inputMode != inputNone:
-		if m.inputMode == inputProjectSwitch {
-			return ""
-		}
-		return m.input.View()
 	case projectDiagnostic != nil:
-		return m.theme.warning.Render(projectRefreshErrorMessage(projectDiagnostic))
+		return m.theme.warning.Render(utils.PrintableText(projectRefreshErrorMessage(projectDiagnostic)))
 	case m.globalFresh.Diagnostic != nil:
-		return m.theme.warning.Render(m.globalFreshnessDiagnostic())
+		return m.theme.warning.Render(utils.PrintableText(m.globalFreshnessDiagnostic()))
 	case m.inventoryMessage != "":
-		return m.theme.warning.Render(m.inventoryMessage)
+		return m.theme.warning.Render(utils.PrintableText(m.inventoryMessage))
 	case m.message != "":
-		return m.theme.success.Render(m.message)
+		return m.theme.success.Render(utils.PrintableText(m.message))
 	default:
 		return m.renderSelectionDetails()
 	}
@@ -2271,15 +2399,15 @@ func (m Model) globalFreshnessDiagnostic() string {
 func (m Model) renderSelectionDetails() string {
 	row := m.selectedRow()
 	if row.Removing {
-		return fmt.Sprintf("removing %s\n%s", rowLabel(row), abbreviateHome(rowPath(row)))
+		return fmt.Sprintf("removing %s\n%s", m.rowLabel(row), abbreviateHome(rowPath(row)))
 	}
 	if row.Creating {
-		return fmt.Sprintf("creating %s\n%s", rowLabel(row), abbreviateHome(rowPath(row)))
+		return fmt.Sprintf("creating %s\n%s", m.rowLabel(row), abbreviateHome(rowPath(row)))
 	}
 	if row.Entry == nil && row.Fleet != nil {
 		location := "remote"
 		if row.Fleet.MaterializeHost != "" {
-			location = "remote on " + row.Fleet.MaterializeHost
+			location = "remote on " + utils.Printable(row.Fleet.MaterializeHost)
 		}
 		detail := location
 		if row.Fleet.RemotePath != "" {
@@ -2289,7 +2417,7 @@ func (m Model) renderSelectionDetails() string {
 			detail += "\npress s to sync (branch must be pushed/fetched here)"
 		}
 		if row.Fleet.RemoteAhead > 0 {
-			upstream := strings.TrimSpace(row.Fleet.RemoteUpstream)
+			upstream := utils.Printable(strings.TrimSpace(row.Fleet.RemoteUpstream))
 			if upstream == "" {
 				upstream = "upstream"
 			}
@@ -2299,7 +2427,7 @@ func (m Model) renderSelectionDetails() string {
 				upstream,
 			)
 		}
-		return fmt.Sprintf("selected %s · %s", rowLabel(row), detail)
+		return fmt.Sprintf("selected %s · %s", m.rowLabel(row), detail)
 	}
 	path := rowPath(row)
 	if path == "" {
@@ -2315,7 +2443,7 @@ func (m Model) renderSelectionDetails() string {
 			workspace = "Core " + row.Endpoint.Address
 		}
 	}
-	detail := fmt.Sprintf("selected %s · layout %s", rowLabel(row), m.renderLayoutLabel())
+	detail := fmt.Sprintf("selected %s · layout %s", m.rowLabel(row), m.renderLayoutLabel())
 	if workspace != "" {
 		detail += " · " + workspace
 	}
@@ -2429,10 +2557,10 @@ func (m Model) projectPerspectiveLabel() string {
 	}
 	for _, option := range m.projectSwitchOptionsForQuery("") {
 		if option.key == m.projectPerspective {
-			return option.display
+			return utils.Printable(option.display)
 		}
 	}
-	return m.projectPerspective
+	return utils.Printable(m.projectPerspective)
 }
 
 func (m Model) projectSwitchOptionRows() []projectSwitchOption {
@@ -2533,8 +2661,8 @@ func (m Model) renderProjectSwitchView() string {
 	b.WriteString(m.theme.header.Render("Project"))
 	b.WriteString("\n\n")
 
-	if m.err != nil {
-		b.WriteString(m.theme.error.Render(m.err.Error()))
+	if errs := m.projectSwitchErrors(); errs != "" {
+		b.WriteString(errs)
 		b.WriteString("\n\n")
 	}
 
@@ -2581,7 +2709,7 @@ func (m Model) renderProjectSwitchView() string {
 func (m Model) renderExistingBranchView() string {
 	var b strings.Builder
 	b.WriteString("Add existing branch")
-	if name := rowRepoName(m.branchRow); name != "" {
+	if name := utils.Printable(rowRepoName(m.branchRow)); name != "" {
 		b.WriteString(" in ")
 		b.WriteString(name)
 	}
@@ -2590,13 +2718,19 @@ func (m Model) renderExistingBranchView() string {
 	b.WriteString("\n\n")
 
 	options := m.branchOptions()
-	switch {
-	case m.err != nil:
-		b.WriteString(m.theme.error.Render(m.err.Error()))
+	errorLines := 0
+	if m.err != nil {
+		// Keep the title, the input, one branch, its position, and the key hints.
+		text := m.renderErrors(m.height - 7 - helpLines(inputHelpRows(inputExistingBranch), m.width))
+		errorLines = lipgloss.Height(text)
+		b.WriteString(text)
 		b.WriteString("\n")
+	}
+	switch {
 	case m.branchesLoading:
 		b.WriteString(m.theme.dim.Render("  Loading available branches…"))
 		b.WriteString("\n")
+	case len(options) == 0 && m.err != nil:
 	case len(options) == 0:
 		b.WriteString(m.theme.dim.Render("  No matching available branches"))
 		b.WriteString("\n")
@@ -2605,7 +2739,7 @@ func (m Model) renderExistingBranchView() string {
 		visibleRows := len(options)
 		if m.height > 0 {
 			footerLines := helpLines(inputHelpRows(inputExistingBranch), m.width)
-			visibleRows = m.height - 6 - footerLines
+			visibleRows = m.height - 6 - errorLines - footerLines
 			if visibleRows < 1 {
 				visibleRows = 1
 			}
@@ -2627,7 +2761,7 @@ func (m Model) renderExistingBranchView() string {
 			if index == selected {
 				cursor = "▸"
 			}
-			label := branchDisplayLabel(branch)
+			label := utils.Printable(branchDisplayLabel(branch))
 			location := "local"
 			if branch.IsRemote {
 				location = "remote"
@@ -2655,8 +2789,8 @@ func (m Model) renderExistingBranchView() string {
 }
 
 func branchDisplayLabel(branch models.Branch) string {
-	if label := strings.TrimSpace(branch.Label); label != "" {
-		return label
+	if strings.TrimSpace(branch.Label) != "" {
+		return branch.Label
 	}
 	if branch.IsRemote {
 		source := strings.TrimPrefix(branch.Source, "refs/remotes/")
@@ -2667,12 +2801,24 @@ func branchDisplayLabel(branch models.Branch) string {
 	return branch.Name
 }
 
+// projectSwitchErrors keeps the title, the search, one project, its position,
+// and the key hints visible.
+func (m Model) projectSwitchErrors() string {
+	if m.err == nil {
+		return ""
+	}
+	return m.renderErrors(m.height - 7 - helpLines(inputHelpRows(inputProjectSwitch), m.width))
+}
+
 func (m Model) projectSwitchVisibleRows() int {
 	if m.height <= 0 {
 		return len(m.projectSwitchOptions())
 	}
 	footerLines := helpLines(inputHelpRows(inputProjectSwitch), m.width)
 	count := m.height - 5 - footerLines
+	if errs := m.projectSwitchErrors(); errs != "" {
+		count -= lipgloss.Height(errs) + 1
+	}
 	if count < 1 {
 		return 1
 	}
@@ -2698,7 +2844,7 @@ func projectSwitchDisplayName(option projectSwitchOption) string {
 	if option.key == "" {
 		return "All"
 	}
-	return option.display
+	return utils.Printable(option.display)
 }
 
 func indexProjectSwitchOption(options []projectSwitchOption, targetKey string) int {
@@ -2715,7 +2861,8 @@ func (m Model) renderHelp() string {
 		"kwt help",
 		"",
 		"↑/k ↓/j move    g/G top/bottom",
-		"enter attach    L layout    n new    b branch    d delete    s sync    c shell    K kill workspace",
+		"enter attach    L layout    n new    b branch    d delete",
+		"s sync          c shell     K kill workspace",
 		"P project       p filter    / search    r refresh    esc cancel/clear    q quit",
 		"",
 		"Press any key to close help.",

@@ -76,6 +76,14 @@ func (r *recordingSessionManagerCommand) KillSession(sessionName string) error {
 	return nil
 }
 
+func (r *recordingSessionManagerCommand) KillSessionIfPresentContext(_ context.Context, sessionName string) error {
+	return r.KillSession(sessionName)
+}
+
+func (r *recordingSessionManagerCommand) InspectSessionContext(context.Context, string) (SessionInstance, error) {
+	return SessionInstance{}, nil
+}
+
 func (r *recordingSessionManagerCommand) HasSession(sessionName string) bool {
 	r.calls = append(r.calls, "has-session:"+sessionName)
 	return r.has
@@ -106,7 +114,7 @@ func (r *recordingSessionManagerCommand) ServerPIDContext(context.Context) (stri
 func TestSessionManagerCreatesOnlyOnKWTServer(t *testing.T) {
 	kwtServer := &recordingSessionManagerCommand{}
 	defaultServer := &recordingSessionManagerCommand{}
-	manager := newSessionManagerWithCommands(DefaultSessionConfig(), kwtServer, defaultServer)
+	manager := newSessionManagerWithCommands(kwtServer, defaultServer)
 
 	session, err := manager.CreateSession(t.Context(), SessionOptions{
 		Context: "run", Identifier: "test", WorkingDir: "/work",
@@ -121,7 +129,7 @@ func TestSessionManagerCreatesOnlyOnKWTServer(t *testing.T) {
 func TestSessionManagerNormalizesDollarSignsInGeneratedSessionName(t *testing.T) {
 	kwtServer := &recordingSessionManagerCommand{}
 	manager := newSessionManagerWithCommands(
-		DefaultSessionConfig(), kwtServer, &recordingSessionManagerCommand{},
+		kwtServer, &recordingSessionManagerCommand{},
 	)
 
 	session, err := manager.CreateSession(t.Context(), SessionOptions{
@@ -143,7 +151,7 @@ func TestSessionManagerRejectsWorkspaceNamespaceContexts(t *testing.T) {
 		t.Run(sessionContext, func(t *testing.T) {
 			kwtServer := &recordingSessionManagerCommand{}
 			manager := newSessionManagerWithCommands(
-				DefaultSessionConfig(), kwtServer, &recordingSessionManagerCommand{},
+				kwtServer, &recordingSessionManagerCommand{},
 			)
 
 			_, err := manager.CreateSession(t.Context(), SessionOptions{
@@ -163,7 +171,7 @@ func TestSessionManagerUnionsKWTAndDefaultServerEndpoints(t *testing.T) {
 	defaultServer := &recordingSessionManagerCommand{detailed: []*SessionInfo{{
 		Name: "kwt-run-default-20260101120000",
 	}}}
-	manager := newSessionManagerWithCommands(DefaultSessionConfig(), kwtServer, defaultServer)
+	manager := newSessionManagerWithCommands(kwtServer, defaultServer)
 
 	sessions, err := manager.ListSessions()
 
@@ -176,7 +184,6 @@ func TestSessionManagerUnionsKWTAndDefaultServerEndpoints(t *testing.T) {
 func TestSessionManagerKeepsEqualNamesFromBothEndpoints(t *testing.T) {
 	info := &SessionInfo{Name: "kwt-run-same-20260101120000"}
 	manager := newSessionManagerWithCommands(
-		DefaultSessionConfig(),
 		&recordingSessionManagerCommand{detailed: []*SessionInfo{info}},
 		&recordingSessionManagerCommand{detailed: []*SessionInfo{info}},
 	)
@@ -190,7 +197,6 @@ func TestSessionManagerKeepsEqualNamesFromBothEndpoints(t *testing.T) {
 
 func TestSessionManagerFailsWhenDefaultServerInventoryIsIncomplete(t *testing.T) {
 	manager := newSessionManagerWithCommands(
-		DefaultSessionConfig(),
 		&recordingSessionManagerCommand{},
 		&recordingSessionManagerCommand{listErr: errors.New("permission denied")},
 	)
@@ -203,7 +209,7 @@ func TestSessionManagerFailsWhenDefaultServerInventoryIsIncomplete(t *testing.T)
 func TestSessionManagerAttachAndKillUseSelectedEndpoint(t *testing.T) {
 	kwtServer := &recordingSessionManagerCommand{has: true}
 	defaultServer := &recordingSessionManagerCommand{has: true}
-	manager := newSessionManagerWithCommands(DefaultSessionConfig(), kwtServer, defaultServer)
+	manager := newSessionManagerWithCommands(kwtServer, defaultServer)
 	manager.tmuxEnvironment = func() string { return "" }
 	adoptedSession := &Session{
 		SessionName: "adopted",
@@ -218,7 +224,7 @@ func TestSessionManagerAttachAndKillUseSelectedEndpoint(t *testing.T) {
 
 func TestSessionManagerStripsConfiguredCredentialFromEveryAttachPath(t *testing.T) {
 	t.Setenv("CUSTOM_FLEET_TOKEN", "secret")
-	manager := NewSessionManager(nil, "CUSTOM_FLEET_TOKEN")
+	manager := NewSessionManager("CUSTOM_FLEET_TOKEN")
 
 	for endpoint, rawCommand := range map[string]sessionManagerCommand{
 		"kwt":     manager.kwtServer,
@@ -249,7 +255,7 @@ func TestSessionManagerStripsConfiguredCredentialFromEveryAttachPath(t *testing.
 func TestSessionManagerNestsAttachmentAcrossServers(t *testing.T) {
 	canonical := &recordingSessionManagerCommand{has: true, serverPID: "43"}
 	manager := newSessionManagerWithCommands(
-		DefaultSessionConfig(), canonical, &recordingSessionManagerCommand{},
+		canonical, &recordingSessionManagerCommand{},
 	)
 	manager.tmuxEnvironment = func() string { return "/tmp/default,42,0" }
 
@@ -262,7 +268,7 @@ func TestSessionManagerNestsAttachmentAcrossServers(t *testing.T) {
 }
 
 func TestParseWorkspaceSession(t *testing.T) {
-	sm := NewSessionManager(nil)
+	sm := NewSessionManager()
 	info := &SessionInfo{
 		Name:           "kwt-wt-kwt-feature-foo-abcd1234",
 		Created:        "1700000000",
@@ -280,7 +286,7 @@ func TestParseWorkspaceSession(t *testing.T) {
 }
 
 func TestParseDirWorkspaceSession(t *testing.T) {
-	sm := NewSessionManager(nil)
+	sm := NewSessionManager()
 	info := &SessionInfo{
 		Name:    "kwt-workspace-dir-notes-abcd1234",
 		Created: "1700000000",
@@ -294,7 +300,7 @@ func TestParseDirWorkspaceSession(t *testing.T) {
 }
 
 func TestParseLegacySessionStillWorks(t *testing.T) {
-	sm := NewSessionManager(nil)
+	sm := NewSessionManager()
 	info := &SessionInfo{
 		Name:    "kwt-review-pr123-20240101120000",
 		Created: "1700000000",
@@ -303,10 +309,12 @@ func TestParseLegacySessionStillWorks(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Equal(t, "review", got.Context)
 	assert.Equal(t, "pr123", got.Identifier)
+	// The name's timestamp has no time zone, so StartTime comes from tmux.
+	assert.Equal(t, time.Unix(1700000000, 0), got.StartTime)
 }
 
 func TestNonKwtSessionIgnored(t *testing.T) {
-	sm := NewSessionManager(nil)
+	sm := NewSessionManager()
 	assert.Nil(t, sm.parseSessionFromTmux(&SessionInfo{Name: "random-session"}))
 }
 

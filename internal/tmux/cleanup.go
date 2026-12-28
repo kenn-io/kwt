@@ -104,7 +104,9 @@ func killWorkspaceSessionIfMatching(
 	if !validLowerHex(observedIdentity, identityLength) {
 		return workspaceCleanupSafetyError(request.SessionName, malformedReason)
 	}
-	if observedIdentity != expectedIdentity {
+	if observedIdentity != expectedIdentity &&
+		(markerOption != workspaceIdentityOption ||
+			!matchesWorkspaceIdentity(observedIdentity, request.SessionName, request.WorkspacePath)) {
 		return workspaceCleanupSafetyError(request.SessionName, mismatchReason)
 	}
 
@@ -113,7 +115,7 @@ func killWorkspaceSessionIfMatching(
 		request.SessionName,
 		identity.SessionID,
 		markerOption,
-		expectedIdentity,
+		observedIdentity,
 	)
 	if err != nil {
 		return err
@@ -351,4 +353,45 @@ func quoteTmuxCommandArgument(value string) string {
 
 func quotePOSIXShellArgument(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
+}
+
+// SessionInstance identifies one session of one running server. tmux reuses
+// session IDs on a new server, so all three fields together name it.
+type SessionInstance struct {
+	ServerPID string
+	SessionID string
+	Created   string
+}
+
+// InspectSessionContext identifies the live session with this exact name. It
+// fails when there is none.
+func (t *TmuxCommand) InspectSessionContext(ctx context.Context, session string) (SessionInstance, error) {
+	output, err := t.RunCommandOutputContext(ctx, "display-message", "-p",
+		"-t", exactSessionTarget(session)+":", "#{pid} #{session_id} #{session_created}")
+	if err != nil {
+		return SessionInstance{}, err
+	}
+	fields := strings.Fields(output)
+	if len(fields) != 3 {
+		return SessionInstance{}, fmt.Errorf("tmux session %q was not found", session)
+	}
+	return SessionInstance{ServerPID: fields[0], SessionID: fields[1], Created: fields[2]}, nil
+}
+
+// InspectSession identifies the session Kill and KillMatching would end.
+func (s *WorkspaceSessions) InspectSession(ctx context.Context, endpoint SessionEndpoint) (SessionInstance, error) {
+	command, err := s.servers.commandForEndpoint(endpoint)
+	if err != nil {
+		return SessionInstance{}, err
+	}
+	return command.InspectSessionContext(ctx, endpoint.SessionName)
+}
+
+// InspectSession identifies the session KillSessionDirect would end.
+func (sm *SessionManager) InspectSession(ctx context.Context, session *Session) (SessionInstance, error) {
+	command, err := sm.commandForSession(session)
+	if err != nil {
+		return SessionInstance{}, err
+	}
+	return command.InspectSessionContext(ctx, session.SessionName)
 }

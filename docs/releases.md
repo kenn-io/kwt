@@ -13,10 +13,10 @@ upgrade notes in the changelog call out anything that requires action.
 
 ## How releases work
 
-Install v0.11.0 with Go:
+Install v0.12.0 with Go:
 
 ```sh
-go install go.kenn.io/kwt/cmd/kwt@v0.11.0
+go install go.kenn.io/kwt/cmd/kwt@v0.12.0
 ```
 
 Versioned [GitHub Releases](https://github.com/kenn-io/kwt/releases) include

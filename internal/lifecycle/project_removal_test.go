@@ -239,42 +239,60 @@ func TestProjectRemovalAcceptsEquivalentRepositoryCase(t *testing.T) {
 	assert.Equal(t, "github.com/acme/widget", result.Project.Repository)
 }
 
-func TestProjectRemovalAcceptsPublishedLiveIdentityForLegacyRegistration(t *testing.T) {
-	home := t.TempDir()
-	repository := t.TempDir()
-	command := exec.CommandContext(t.Context(), "git", "init", "-b", "main", repository)
-	require.NoError(t, command.Run())
-	command = exec.CommandContext(
-		t.Context(),
-		"git", "-C", repository, "remote", "add", "origin",
-		"git@github.com:acme/widget.git",
-	)
-	require.NoError(t, command.Run())
-	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(
-		"[[projects]]\nrepository = 'legacy identity'\nname = 'widget'\npath = '"+repository+"'\n",
-	), 0o600))
-	expansion := testExpansion(t)
-	inventory, err := NewSource(SourceOptions{Home: home}).Load(
-		t.Context(),
-		Request{
-			View: ViewProjects, Expansion: expansion,
-			UntrustedConfig: IgnoreUntrustedConfig,
+func TestProjectRemovalAcceptsListedIdentityAfterRemoteIsAdded(t *testing.T) {
+	for name, test := range map[string]struct {
+		stored func(path string) string
+		listed func(stored string) string
+	}{
+		"legacy registration": {
+			stored: func(string) string { return "legacy identity" },
+			listed: func(string) string { return "github.com/acme/widget" },
 		},
-	)
-	require.NoError(t, err)
-	require.Len(t, inventory.Snapshot.Projects, 1)
-	assert.Equal(t, "github.com/acme/widget", inventory.Snapshot.Projects[0].Repository)
-	probe := &projectRemovalProbe{state: tmux.ProtectedSessionAbsent}
-	remover := newProjectRemovalService(home, probe.probe)
+		"local registration": {
+			stored: func(path string) string {
+				identity, err := pathLifecycleIdentity(path)
+				require.NoError(t, err)
+				return identity
+			},
+			listed: func(stored string) string { return stored },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repository := t.TempDir()
+			command := exec.CommandContext(t.Context(), "git", "init", "-b", "main", repository)
+			require.NoError(t, command.Run())
+			command = exec.CommandContext(
+				t.Context(),
+				"git", "-C", repository, "remote", "add", "origin",
+				"git@github.com:acme/widget.git",
+			)
+			require.NoError(t, command.Run())
+			stored := test.stored(repository)
+			fixture := newProjectRemovalFixture(t, repository, stored)
+			inventory, err := NewSource(SourceOptions{Home: fixture.home}).Load(
+				t.Context(),
+				Request{
+					View: ViewProjects, Expansion: fixture.expansion,
+					UntrustedConfig: IgnoreUntrustedConfig,
+				},
+			)
+			require.NoError(t, err)
+			require.Len(t, inventory.Snapshot.Projects, 1)
+			listed := inventory.Snapshot.Projects[0].Repository
+			assert.Equal(t, test.listed(stored), listed)
+			// An import records the live identity.
+			fixture.identity = "github.com/acme/widget"
+			fixture.writeProvenance()
 
-	result, err := remover.RemoveProject(t.Context(), ProjectRemovalRequest{
-		Path: repository, ExpectedRepository: inventory.Snapshot.Projects[0].Repository,
-		ExpectedRegistration: inventory.Snapshot.Projects[0].RegistrationFingerprint,
-		Expansion:            expansion,
-	})
+			request := fixture.request()
+			request.ExpectedRepository = listed
+			result, err := fixture.service.RemoveProject(t.Context(), request)
 
-	require.NoError(t, err)
-	assert.Equal(t, "github.com/acme/widget", result.Project.Repository)
+			require.NoError(t, err)
+			assert.Equal(t, listed, result.Project.Repository)
+			assert.Len(t, fixture.probe.sockets, 1)
+		})
+	}
 }
 
 func TestProjectRemovalRejectsLiveProtectedSession(t *testing.T) {

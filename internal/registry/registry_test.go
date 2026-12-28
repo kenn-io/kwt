@@ -1120,3 +1120,129 @@ func TestRegistryLegacyCleanupPreservesProvisionalCreation(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "active-creation", entry.CreationToken)
 }
+
+func TestLoadRejectsDuplicatePaths(t *testing.T) {
+	for _, raw := range []string{
+		`[{"path":"/test/path","unreviewed_remote_source":true},{"path":"/test/path"}]`,
+		`[{"path":"/test/path"},{"path":"/test/path","unreviewed_remote_source":true}]`,
+		`[null]`,
+	} {
+		home := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(home, "registry.json"), []byte(raw), 0600))
+		_, err := NewAt(home)
+		require.Error(t, err)
+	}
+}
+
+func TestRegistryPreservesUnknownFieldsOnMutation(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "registry.json")
+	raw := `[{"path":"/one","branch":"old","future_field":{"nested":[1,2]}},{"path":"/two","future_field":"other"}]`
+	require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
+	reg, err := NewAt(home)
+	require.NoError(t, err)
+	entry, ok := reg.Get("/one")
+	require.True(t, ok)
+	updated := *entry
+	updated.Branch = "new"
+	swapped, err := reg.CompareAndSwap("/one", entry, &updated)
+	require.NoError(t, err)
+	require.True(t, swapped)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var entries []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &entries))
+	for _, e := range entries {
+		var name string
+		require.NoError(t, json.Unmarshal(e["path"], &name))
+		if name == "/one" {
+			require.JSONEq(t, `{"nested":[1,2]}`, string(e["future_field"]))
+		}
+		if name == "/two" {
+			require.JSONEq(t, `"other"`, string(e["future_field"]))
+		}
+	}
+}
+
+func TestRegistryCompareAndSwapDetectsUnknownFieldChange(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "registry.json")
+	require.NoError(t, os.WriteFile(path, []byte(`[{"path":"/one","future":1}]`), 0600))
+	reg, err := NewAt(home)
+	require.NoError(t, err)
+	entry, ok := reg.Get("/one")
+	require.True(t, ok)
+	require.NoError(t, os.WriteFile(path, []byte(`[{"path":"/one","future":2}]`), 0600))
+	replacement := *entry
+	replacement.Branch = "new"
+	swapped, err := reg.CompareAndSwap("/one", entry, &replacement)
+	require.NoError(t, err)
+	require.False(t, swapped)
+}
+
+func TestRegisterPreservesUnknownFieldsForExistingPath(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "registry.json")
+	require.NoError(t, os.WriteFile(path, []byte(`[{"path":"/one","generation":"one","future":{"version":2}}]`), 0600))
+	reg, err := NewAt(home)
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(&WorktreeEntry{Path: "/one", Generation: "one", Branch: "new"}))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var entries []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &entries))
+	require.JSONEq(t, `{"version":2}`, string(entries[0]["future"]))
+}
+
+func TestCompareAndSwapPreservesUnknownFieldsOnReplacement(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "registry.json")
+	require.NoError(t, os.WriteFile(path, []byte(`[{"path":"/one","generation":"g","future":{"v":2}}]`), 0600))
+	reg, err := NewAt(home)
+	require.NoError(t, err)
+	old, ok := reg.Get("/one")
+	require.True(t, ok)
+	replacement := &WorktreeEntry{Path: "/one", Generation: "g", Branch: "new"}
+	swapped, err := reg.CompareAndSwap("/one", old, replacement)
+	require.NoError(t, err)
+	require.True(t, swapped)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var entries []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &entries))
+	require.JSONEq(t, `{"v":2}`, string(entries[0]["future"]))
+}
+
+func TestRegisterRejectsConflictingUnknownAliasFields(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "registry.json")
+	raw := `[{"path":"/one","future":1},{"path":"/one/.","future":2}]`
+	require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
+	reg, err := NewAt(home)
+	require.NoError(t, err)
+	require.Error(t, reg.Register(&WorktreeEntry{Path: "/one", Branch: "new"}))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, raw, string(data))
+}
+
+func TestCompareAndSwapAliasesPreservesUnknownFields(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "registry.json")
+	raw := `[{"path":"/one","future_a":1},{"path":"/one/.","future_b":2}]`
+	require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
+	reg, err := NewAt(home)
+	require.NoError(t, err)
+	entries := reg.List()
+	require.Len(t, entries, 2)
+	swapped, err := reg.CompareAndSwapAliases(entries, entries[0])
+	require.NoError(t, err)
+	require.True(t, swapped)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var after []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &after))
+	require.Len(t, after, 1)
+	require.JSONEq(t, `1`, string(after[0]["future_a"]))
+	require.JSONEq(t, `2`, string(after[0]["future_b"]))
+}

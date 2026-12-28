@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -212,6 +213,15 @@ func (c *Controller) startLocked(ctx context.Context) (Observation, error) {
 func (c *Controller) launchAndWait(ctx context.Context) (Observation, error) {
 	startupCtx, cancel := context.WithTimeout(ctx, c.options.StartTimeout)
 	defer cancel()
+	free, err := c.waitForOwnerLock(startupCtx)
+	if err != nil {
+		return Observation{}, service.NewError(
+			service.DaemonStartFailed, "another kwt daemon owner is active", true, nil, err,
+		)
+	}
+	if !free {
+		return c.waitUntilReady(startupCtx, nil)
+	}
 	var childExited <-chan error
 	var launchErr error
 	if c.options.Launch != nil {
@@ -231,6 +241,33 @@ func (c *Controller) launchAndWait(ctx context.Context) (Observation, error) {
 		)
 	}
 	return c.waitUntilReady(startupCtx, childExited)
+}
+
+// ownerLockAttempt is how long waitForOwnerLock waits before it looks for a
+// daemon again.
+const ownerLockAttempt = 100 * time.Millisecond
+
+// waitForOwnerLock waits until a new daemon can take the owner lock. A stopping
+// daemon removes its runtime record first and then lets go of the lock, so the
+// lock can be held although Inspect finds no daemon. It returns false when a
+// daemon appears instead, such as one that runs in the foreground.
+func (c *Controller) waitForOwnerLock(ctx context.Context) (bool, error) {
+	for {
+		attempt, cancel := context.WithTimeout(ctx, ownerLockAttempt)
+		release, err := RuntimeStore(c.options.Home).AcquireOwnerLock(attempt)
+		cancel()
+		if err == nil {
+			release()
+			return true, nil
+		}
+		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+			return false, err
+		}
+		observation, err := c.options.Inspect(ctx)
+		if err != nil || observation.State != RuntimeAbsent {
+			return false, err
+		}
+	}
 }
 
 func (c *Controller) waitForReady(ctx context.Context) (Observation, error) {
@@ -287,9 +324,15 @@ func (c *Controller) handleChildExit(
 			}
 		}
 	}
+	message := "kwt daemon exited before becoming ready"
+	if reason, ok := errors.AsType[startFailure](exitErr); ok {
+		message += ": " + string(reason)
+	} else {
+		message += "; see " + filepath.Join(c.options.Home, backgroundLogName)
+	}
 	return Observation{}, service.NewError(
 		service.DaemonStartFailed,
-		"kwt daemon exited before becoming ready",
+		message,
 		true,
 		nil,
 		exitErr,
@@ -436,26 +479,69 @@ func daemonBuildOrderUnknownError() error {
 	)
 }
 
+// startFailure is the reason a daemon child gave before it exited.
+type startFailure string
+
+func (f startFailure) Error() string { return string(f) }
+
+// ReportStartFailure tells the client that launched this daemon child why the
+// child is exiting. The log cannot carry the reason when the disk is full.
+//
+// The child's standard input is the write end of the client's pipe. Go ends a
+// process that writes to a broken standard output or error, but not one that
+// writes to a broken standard input, so a client that has gone does no harm.
+// The message fits in an empty pipe, so the write cannot block either.
+func ReportStartFailure(home string, err error) {
+	if err == nil {
+		return
+	}
+	message := privateDiagnostic(
+		err,
+		processDiagnosticSecrets("", configuredFleetTokenEnvironment(home)),
+	)
+	if isDiskFull(err) {
+		// The daemon writes only below home, and worktrees can be on another disk.
+		message += "; free space on the disk that holds " + home
+	}
+	_, _ = os.Stdin.WriteString(message)
+}
+
 func (c *Controller) launchDetached(ctx context.Context, exited chan<- error) error {
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = devNull.Close() }()
-	return kitdaemon.StartDetached(ctx, kitdaemon.StartDetachedOptions{
+	failure, childFailure, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = childFailure.Close() }()
+	err = kitdaemon.StartDetached(ctx, kitdaemon.StartDetachedOptions{
 		Executable: c.options.Executable,
+		Dir:        c.options.Home, // Do not keep the invoking worktree busy.
 		Args:       []string{"serve", "--daemon-child"},
 		Env: environmentWithCanonicalHome(
 			c.options.Environment,
 			c.options.Home,
 		),
+		Stdin:           childFailure, // See ReportStartFailure.
 		Stdout:          devNull,
 		Stderr:          devNull,
 		RefuseEphemeral: !c.options.AllowEphemeral,
 		Exited: func(err error) {
+			reason := make([]byte, 2*maximumDiagnosticBytes)
+			if size, _ := failure.Read(reason); size > 0 {
+				err = startFailure(reason[:size])
+			}
+			_ = failure.Close()
 			exited <- err
 		},
 	})
+	if err != nil {
+		_ = failure.Close()
+	}
+	return err
 }
 
 func requestShutdown(
@@ -526,13 +612,13 @@ func (c *Controller) buildOrder(observation Observation) BuildOrder {
 }
 
 func environmentWithCanonicalHome(environment []string, home string) []string {
-	result := make([]string, 0, len(environment)+1)
+	result := make([]string, 0, len(environment)+2)
 	for _, value := range environment {
 		name, _, ok := strings.Cut(value, "=")
-		if ok && strings.EqualFold(name, "KWT_HOME") {
+		if ok && (strings.EqualFold(name, "KWT_HOME") || name == "PWD") {
 			continue
 		}
 		result = append(result, value)
 	}
-	return append(result, "KWT_HOME="+home)
+	return append(result, "KWT_HOME="+home, "PWD="+home)
 }

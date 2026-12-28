@@ -1,9 +1,12 @@
 package rex
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -67,4 +70,18 @@ func TestFindServerReportsWhyNoServerIsAvailable(t *testing.T) {
 		_, err = FindServer(t.Context(), nil)
 		require.ErrorContains(t, err, "http://", endpoint)
 	}
+}
+
+// A redirect would send the terminal's input to a server nobody named.
+func TestDialRefusesRedirects(t *testing.T) {
+	var reached atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Store(true) }))
+	defer other.Close()
+	redirecting := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer redirecting.Close()
+
+	_, err := Dial(t.Context(), redirecting.URL)
+
+	require.Error(t, err)
+	assert.False(t, reached.Load())
 }

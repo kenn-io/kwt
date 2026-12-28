@@ -150,6 +150,7 @@ func (t Tmux) Run(ctx context.Context, args ...string) (string, error) {
 	// saves split tmux's output on tabs.
 	full := append([]string{"-u", "-S", t.Socket.Path}, args...)
 	cmd := exec.CommandContext(ctx, executable, full...)
+	cmd.Dir = kwttmux.ServerDirectory()
 	cmd.Env = slices.DeleteFunc(kwttmux.SanitizedEnviron(os.Environ()), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
 		return slices.ContainsFunc(t.StripNames, func(s string) bool { return strings.EqualFold(s, name) })

@@ -7,7 +7,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
+
+	"go.kenn.io/kwt/internal/utils"
 )
 
 // TmuxInterface defines the contract for tmux operations
@@ -21,18 +25,6 @@ type TmuxInterface interface {
 	ListSessionsDetailed() ([]*SessionInfo, error)
 	KillSession(sessionName string) error
 	AttachSession(sessionName string) error
-	HasSession(sessionName string) bool
-}
-
-// SessionManagerInterface defines the contract for session management
-type SessionManagerInterface interface {
-	CreateSession(ctx context.Context, opts SessionOptions) (*Session, error)
-	ListSessions() ([]*Session, error)
-	GetSession(id string) (*Session, error)
-	KillSession(id string) error
-	KillSessionDirect(session *Session) error
-	AttachSession(id string) error
-	AttachSessionDirect(session *Session) error
 	HasSession(sessionName string) bool
 }
 
@@ -279,9 +271,17 @@ func (t *TmuxCommand) ServerPIDContext(ctx context.Context) (string, error) {
 	return strings.TrimSpace(output), err
 }
 
+// ListSessionsDetailed lists panes rather than sessions, because list-sessions
+// describes only the active pane, which need not be the session's first one.
 func (t *TmuxCommand) ListSessionsDetailed() ([]*SessionInfo, error) {
-	format := "#{session_name}:#{session_created}:#{session_activity}:#{session_attached}:#{pane_current_command}:#{pane_current_path}"
-	args := []string{"list-sessions", "-F", format}
+	const sep = "\x1f"
+	format := strings.Join([]string{
+		"#{session_name}", "#{session_created}", "#{session_activity}", "#{session_attached}",
+		"#{window_active}#{pane_active}", "#{pane_id}", "#{pane_dead}", "#{pane_dead_status}", "#{pane_current_command}",
+		// A pane whose command has ended has no current path, only a start path.
+		"#{?pane_current_path,#{pane_current_path},#{pane_start_path}}",
+	}, sep)
+	args := []string{"list-panes", "-a", "-F", format}
 	output, stderr, err := t.runCommandOutputContextWithStderr(
 		context.Background(),
 		args...,
@@ -293,38 +293,53 @@ func (t *TmuxCommand) ListSessionsDetailed() ([]*SessionInfo, error) {
 			return []*SessionInfo{}, nil
 		}
 		return nil, fmt.Errorf(
-			"tmux list-sessions failed: %w, stderr: %s",
+			"tmux list-panes failed: %w, stderr: %s",
 			err,
 			strings.TrimSpace(stderr),
 		)
 	}
 
-	lines := strings.Split(strings.TrimSpace(output), "\n")
 	var sessions []*SessionInfo
-	for _, line := range lines {
-		if line == "" {
+	byName := map[string]*SessionInfo{}
+	firstPanes := map[string]int{}
+	for line := range strings.SplitSeq(strings.TrimSpace(output), "\n") {
+		parts := strings.SplitN(line, sep, 10)
+		if len(parts) < 10 {
+			continue
+		}
+		paneID, err := strconv.Atoi(strings.TrimPrefix(parts[5], "%"))
+		if err != nil {
 			continue
 		}
 
-		parts := strings.Split(line, ":")
-		if len(parts) < 6 {
-			continue
+		name := parts[0]
+		info := byName[name]
+		if info == nil {
+			info = &SessionInfo{
+				Name:     name,
+				Created:  parts[1],
+				Activity: parts[2],
+				Attached: parts[3],
+			}
+			byName[name] = info
+			sessions = append(sessions, info)
 		}
-
-		sessionInfo := &SessionInfo{
-			Name:           parts[0],
-			Created:        parts[1],
-			Activity:       parts[2],
-			Attached:       parts[3],
-			CurrentCommand: parts[4],
-			WorkingDir:     parts[5],
+		// Pane IDs only grow, so the lowest one is the session's first pane.
+		if first, ok := firstPanes[name]; !ok || paneID < first {
+			firstPanes[name] = paneID
+			info.FirstPaneDead = parts[6] == "1"
+			info.FirstPaneExitStatus = parts[7]
 		}
-
-		sessions = append(sessions, sessionInfo)
+		if parts[4] == "11" {
+			info.CurrentCommand = parts[8]
+			info.WorkingDir = parts[9]
+		}
 	}
 	return sessions, nil
 }
 
+// SessionInfo describes one tmux session. CurrentCommand and WorkingDir come
+// from its active pane.
 type SessionInfo struct {
 	Name           string
 	Created        string
@@ -332,6 +347,10 @@ type SessionInfo struct {
 	Attached       string
 	CurrentCommand string
 	WorkingDir     string
+	FirstPaneDead  bool
+	// FirstPaneExitStatus is empty while the pane runs, and when a signal
+	// ended its command.
+	FirstPaneExitStatus string
 }
 
 func (t *TmuxCommand) KillSession(sessionName string) error {
@@ -562,6 +581,10 @@ func (t *TmuxCommand) RunCommandContext(ctx context.Context, args ...string) err
 func (t *TmuxCommand) RunCommandOutputContext(ctx context.Context, args ...string) (string, error) {
 	stdout, stderr, err := t.runCommandOutputContextWithStderr(ctx, args...)
 	if err != nil {
+		// Output means that the server ran at least a part of the command.
+		if stdout == "" && isServerExitedDiagnostic(stderr) {
+			return "", fmt.Errorf("tmux command failed: %w, stderr: %w", err, errServerExited)
+		}
 		return "", fmt.Errorf("tmux command failed: %w, stderr: %s", err, stderr)
 	}
 	return stdout, nil
@@ -685,8 +708,24 @@ func (t *TmuxCommand) globalOptionContext(
 // predate context plumbing pass context.Background().
 func (t *TmuxCommand) newCmd(ctx context.Context, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, t.command, t.socketArgs(args)...)
+	if t.socketName != "" {
+		cmd.Dir = ServerDirectory()
+	}
 	cmd.Env = t.socketEnvironment(SanitizedEnviron(os.Environ()))
 	return cmd
+}
+
+// ServerDirectory is where kwt runs commands that can start one of its tmux
+// servers. A server keeps its working directory for life, so starting it in
+// the caller's worktree would keep that worktree busy.
+func ServerDirectory() string {
+	home, err := filepath.Abs(utils.KWTHome())
+	if err == nil {
+		if info, statErr := os.Stat(home); statErr == nil && info.IsDir() {
+			return home
+		}
+	}
+	return string(filepath.Separator)
 }
 
 // newAttachCmd builds a new client attached to an existing server. It never
@@ -704,12 +743,15 @@ func (t *TmuxCommand) newAttachCmd(ctx context.Context, args []string) *exec.Cmd
 	return cmd
 }
 
+// socketArgs selects the server. -u makes tmux print names as UTF-8: without
+// a UTF-8 locale it prints "_" for other characters, and kwt would not
+// recognize its own sessions.
 func (t *TmuxCommand) socketArgs(args []string) []string {
-	if t.socketName == "" {
-		return args
+	prefixed := make([]string, 0, len(args)+3)
+	prefixed = append(prefixed, "-u")
+	if t.socketName != "" {
+		prefixed = append(prefixed, "-L", t.socketName)
 	}
-	prefixed := make([]string, 0, len(args)+2)
-	prefixed = append(prefixed, "-L", t.socketName)
 	return append(prefixed, args...)
 }
 

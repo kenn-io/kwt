@@ -76,25 +76,25 @@ func TestRowDisplayBranch(t *testing.T) {
 		{
 			name: "detached full hash",
 			row: func() Row {
-				row := testRow("kwt", "HEAD", "/w/kwt/detached")
+				row := testRow("kwt", "HEAD", "/w/kwt/fix-parser")
 				row.Entry.CommitHash = fullHash
 				return row
 			}(),
-			want: "detached@be094b1b",
+			want: "detached fix-parser@be094b1b",
 		},
 		{
 			name: "detached short hash",
 			row: func() Row {
-				row := testRow("kwt", "HEAD", "/w/kwt/detached")
+				row := testRow("kwt", "HEAD", "/w/kwt/fix-parser")
 				row.Entry.CommitHash = "abc123"
 				return row
 			}(),
-			want: "detached@abc123",
+			want: "detached fix-parser@abc123",
 		},
 		{
 			name: "detached missing hash",
-			row:  testRow("kwt", "HEAD", "/w/kwt/detached"),
-			want: "detached",
+			row:  testRow("kwt", "HEAD", "/w/kwt/fix-parser"),
+			want: "detached fix-parser",
 		},
 		{
 			name: "detached primary checkout",
@@ -164,14 +164,14 @@ func TestDisplayBranchDoesNotReplaceRawBranchIdentity(t *testing.T) {
 func TestFilterRowsMatchesDisplayBranch(t *testing.T) {
 	primary := testRow("kwt", "main", "/w/kwt/main")
 	primary.Entry.IsMain = true
-	detached := testRow("kwt", "HEAD", "/w/kwt/detached")
+	detached := testRow("kwt", "HEAD", "/w/kwt/fix-parser")
 	detached.Entry.CommitHash = "be094b1bdf4471ea60db4656f06d8fb2551ffd3d"
 	rows := []Row{primary, detached}
 
 	require.Len(t, filterRows(rows, "primary"), 1)
 	assert.Equal(t, primary.Entry.Path, rowPath(filterRows(rows, "primary")[0]))
-	require.Len(t, filterRows(rows, "detached@be094b1b"), 1)
-	assert.Equal(t, detached.Entry.Path, rowPath(filterRows(rows, "detached@be094b1b")[0]))
+	require.Len(t, filterRows(rows, "detached fix-parser@be094b1b"), 1)
+	assert.Equal(t, detached.Entry.Path, rowPath(filterRows(rows, "detached fix-parser@be094b1b")[0]))
 }
 
 func TestSortRowsByRepoThenBranch(t *testing.T) {
@@ -397,7 +397,7 @@ func TestRenderRowsAlignsBodyToHeaderColumns(t *testing.T) {
 	row.Status.GitStatus.Ahead = 2
 	row.Status.GitStatus.Behind = 1
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	lines := strings.Split(stripANSI(viewContent(model)), "\n")
 	header := findLineContaining(lines, "REPO")
@@ -411,7 +411,7 @@ func TestRenderRowsAlignsBodyToHeaderColumns(t *testing.T) {
 func TestRenderRowsShowsLocalOnlyWhenPushPullIsZero(t *testing.T) {
 	row := testRow("kwt", "main", "/w/kwt/main")
 	model := NewModel(&fakeBackend{}, "/worktrees")
-	model, _ = updateModel(t, model, rowsMsg{rows: []Row{row}})
+	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
 
 	lines := strings.Split(stripANSI(viewContent(model)), "\n")
 	body := findLineContaining(lines, "main")
@@ -483,4 +483,33 @@ func TestCoreWorkspaceStateUsesExistingColumn(t *testing.T) {
 	assert.Equal(t, "core live", formatWorkspace(row))
 	row.SessionLive = false
 	assert.Equal(t, "core off", formatWorkspace(row))
+}
+
+func TestDashboardShowsInvisibleCharactersInNames(t *testing.T) {
+	row := Row{Entry: &discovery.GlobalWorktreeEntry{Branch: "topic\u202egnp", Path: "/w/topic"}}
+	values := dashboardCellValues(row, time.Now())
+	assert.Equal(t, `topic\u202egnp`, values[dashboardColumnBranch])
+	assert.NotContains(t, rowLabel(row), "\u202e")
+	for _, entry := range []discovery.GlobalWorktreeEntry{{Branch: "HEAD"}, {Unreadable: true}} {
+		entry.Path = "/w/hidden\x1b[8m"
+		assert.Contains(t, rowDisplayBranch(Row{Entry: &entry}), `hidden\x1b[8m`)
+	}
+}
+
+// The dashboard shows a local worktree and a hub row with the same key as one.
+func TestFleetKeyMatchesOnlyTheSameWorktree(t *testing.T) {
+	const commit = "0f1e2d3c4b5a69788796a5b4c3d2e1f0a1b2c3d4"
+	for _, tc := range []struct {
+		local, branch, hub, kind, ref string
+		same                          bool
+	}{
+		{"github.com/example/kwt", "topic", "github.com/Example/KWT", "branch", "topic", true},
+		{"git.example.com/srv/kwt", "topic", "git.example.com/srv/KWT", "branch", "topic", false},
+		{"github.com/example/kwt", "topic", "github.com/example/kwt", "branch", "Topic", false},
+		{"github.com/example/kwt", "HEAD", "github.com/example/kwt", "detached", commit, true},
+	} {
+		row := testRow("kwt", tc.branch, "/w/kwt")
+		row.Entry.RepositoryInfo.FullPath, row.Entry.CommitHash = tc.local, commit
+		assert.Equal(t, tc.same, FleetKeyForRow(row) == FleetKey(tc.hub, tc.kind, tc.ref), "%+v", tc)
+	}
 }

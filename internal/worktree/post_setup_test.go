@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/pkg/models"
 )
 
@@ -205,6 +206,47 @@ func TestUnreviewedSetupRunsOptedInCommands(t *testing.T) {
 	want, _ := filepath.EvalSymlinks(dir)
 	if got, _ := filepath.EvalSymlinks(strings.TrimSpace(string(cwd))); got != want {
 		t.Fatalf("cwd = %q, want %q", got, want)
+	}
+}
+
+func TestQuietSetupFailureNamesFileWithOutput(t *testing.T) {
+	m, dir := unreviewedSetupFixture(t, "echo out; echo cause >&2; exit 3")
+	var problems []string
+	m.QuietSetup(func(message string) { problems = append(problems, message) })
+
+	m.RunUnreviewedSetup(t.Context(), "work", dir)
+
+	_, path, _ := strings.Cut(strings.Join(problems, "\n"), "output saved in ")
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "out\ncause\n" {
+		t.Fatalf("problems = %q; output = %q, %v", problems, got, err)
+	}
+}
+
+func TestSetupHoldsPathLockBeforeLeavingProject(t *testing.T) {
+	m, dir := unreviewedSetupFixture(t, "true")
+	reg, err := registry.NewAt(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.openRemoteSourceState = func() (remoteSourceState, error) { return reg, nil }
+	locked := func() bool {
+		active, err := reg.CreationActive(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return active
+	}
+	released, lockedAtRelease := false, false
+	m.ReleaseProjectDuringSetup(func() { released, lockedAtRelease = true, locked() })
+
+	m.RunUnreviewedSetup(t.Context(), "work", dir)
+
+	if !released || !lockedAtRelease {
+		t.Fatalf("released project = %v with the path locked = %v, want both", released, lockedAtRelease)
+	}
+	if locked() {
+		t.Fatal("the path stays locked after setup")
 	}
 }
 

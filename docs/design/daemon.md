@@ -25,6 +25,9 @@ unresponsive owner is preserved; kwt never starts a competing writer.
 serve` runs the same host in the foreground, disables idle exit, and refuses to
 replace an existing owner. Background logs are written to
 `<kwt-home>/daemon.log`, rotate at 10 MiB, and retain three owner-only backups.
+A background daemon that fails to start also sends the reason to the client that
+launched it, redacted like the log, over a pipe that is its standard input. This
+works when the disk that holds the log is full.
 
 Compatible clients share the newest running daemon. Build order uses an exact
 full source revision first, then differing semantic versions, then the source
@@ -58,19 +61,21 @@ enforce the refresh timeout even when an underlying source load ignores context
 cancellation, so a stalled refresh fails with `inventory_timeout` and lets later
 requests start fresh.
 
-The API schema is `1.12.0`. It exposes authenticated status, graceful shutdown,
+The API schema is `1.13.0`. It exposes authenticated status, graceful shutdown,
 worktree inventory, repository-config approval, guarded worktree and project
 removal, operation events, and SSH route and lease lifecycle under `/api/v1`.
 It exposes proof-capable liveness at `/api/ping` and credential-free OpenAPI at
 `/openapi.json`. Inventory clients require the
-`worktree.inventory.v2` capability. Foreground change inspection additionally
-requires `worktree.inventory.config.v1`, which guarantees that repository
-inventory carries the effective global configuration used to derive protected
-environment-variable names. A client fails closed rather than running Git when
-that capability or configuration is absent. Guarded unregistration requires
-`project.removal.v1`, SSH route resolution requires `ssh.resolve.v1`, and
-daemon-owned connection leases require `ssh.lifecycle.v1`. Worktree removal
-uses `worktree.removal.v2` for session, branch, and HEAD guards. Clients that bind
+`worktree.inventory.v2` capability. Repository inventory carries the effective
+global configuration used to derive protected environment-variable names, and
+foreground change inspection fails closed rather than running Git without it.
+Daemons still advertise `worktree.inventory.config.v1` and
+`worktree.removal.v1`, because released clients require them. Guarded
+unregistration requires `project.removal.v1`, SSH route resolution requires
+`ssh.resolve.v1`, and daemon-owned connection leases require `ssh.lifecycle.v1`.
+Worktree removal requires `worktree.removal.v2`. The dashboard
+closes a worktree's session only with `worktree.removal.v3`, which can check
+processes last; without it, the client leaves that field out. Clients that bind
 short commands to a connection-owned hold additionally require
 `ssh.lease.hold.v1`; stale development daemons fail capability negotiation
 before acquiring a lease rather than falling back to periodic touches.
@@ -89,9 +94,7 @@ instead of being guessed. Detail keys are allowlisted per code: draining may
 carry an RFC3339 `drain_deadline`, repository trust interaction carries
 its typed digest-bound prompt fields, and lock-contended timeout or cancellation
 failures may carry `lock_holder_pid` and redacted `lock_holder_command`. Within API major 1, draining responses
-also mirror the deadline in the legacy top-level `drain_deadline` field, and
-clients recognize a legacy `busy` response only when it carries a valid drain
-deadline.
+also mirror the deadline in the legacy top-level `drain_deadline` field.
 
 The daemon and inventory paths currently emit these stable codes:
 
@@ -130,7 +133,7 @@ The daemon and inventory paths currently emit these stable codes:
 | `ssh_connection_changed`                  | A generation-bound lease is no longer usable.                             |
 | `ssh_control_path_occupied`               | A verified private control path is occupied unexpectedly.                 |
 | `ssh_cleanup_failed`                      | Verified SSH connection cleanup did not complete.                         |
-| `internal`                                | An unexpected failure was withheld from the public response.              |
+| `internal`                                | An unexpected failure; its message names only a full disk as the cause.   |
 
 `operation_journal_unavailable` remains reserved until kwt has a durable
 operation journal. The current operation stream is deliberately in-memory and
@@ -169,7 +172,9 @@ result is `operation_outcome_unknown`, never a safely retryable capacity
 rejection. A new operation has five seconds to gain its first subscriber.
 Afterward, losing the final subscriber starts the same five-second reconnect
 grace before the worker is canceled. A client retries one interrupted stream
-against the same proof-verified daemon. Daemon loss, retention loss, or
+against the same proof-verified daemon. The client repeats that proof for every
+new connection, so another process that takes the port of a stopped daemon
+receives neither the bearer nor the request. Daemon loss, retention loss, or
 replacement of the runtime owner returns
 `operation_outcome_unknown`; the client never repeats the domain mutation to
 guess its result. Every unknown-outcome descriptor is non-retryable because the
@@ -230,7 +235,7 @@ repository directly and requests its current inventory before refreshing the
 global dashboard in the background. A cached parent directory workspace cannot
 override the launch repository, and a global refresh failure does not block
 actions on its current rows. Outside a repository, the TUI may paint immediately
-from the derived last-known-good cache at `<kwt-home>/cache/inventory-v3.json`,
+from the derived last-known-good cache at `<kwt-home>/cache/inventory-v5.json`,
 then requests current inventory. Failure to initialize or publish the disposable
 cache is diagnostic;
 current inventory remains available without it. Only dashboard snapshots with

@@ -1,0 +1,76 @@
+package sessions
+
+import (
+	"testing"
+
+	"github.com/spf13/viper"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/cmd/cmdtest"
+	"go.kenn.io/kwt/internal/tmux"
+)
+
+type recordingTmuxAttachSessionManager struct {
+	sessions []*tmux.Session
+	attached *tmux.Session
+}
+
+func (m *recordingTmuxAttachSessionManager) ListSessions() ([]*tmux.Session, error) {
+	return m.sessions, nil
+}
+
+func (m *recordingTmuxAttachSessionManager) AttachSessionDirect(session *tmux.Session) error {
+	m.attached = session
+	return nil
+}
+
+func TestRunTmuxAttachPassesConfiguredProtectedNames(t *testing.T) {
+	cmdtest.InitConfig(t, t.TempDir())
+	t.Setenv("CUSTOM_FLEET_TOKEN", "secret")
+	viper.Set("fleet.token_env", "CUSTOM_FLEET_TOKEN")
+	manager := &recordingTmuxAttachSessionManager{sessions: []*tmux.Session{{
+		SessionName: "workspace",
+	}}}
+	var protectedNames []string
+	previousManager := newTmuxAttachSessionManager
+	previousInteractive := tmuxAttachInteractive
+	t.Cleanup(func() {
+		newTmuxAttachSessionManager = previousManager
+		tmuxAttachInteractive = previousInteractive
+	})
+	newTmuxAttachSessionManager = func(names ...string) attachSessionManager {
+		protectedNames = append([]string(nil), names...)
+		return manager
+	}
+	tmuxAttachInteractive = false
+
+	err := runTmuxAttach(tmuxAttachCmd, []string{"workspace"})
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{
+		"KWT_GITHUB_TOKEN",
+		"KWT_FLEET_TOKEN",
+		"CUSTOM_FLEET_TOKEN",
+	}, protectedNames)
+	assert.Same(t, manager.sessions[0], manager.attached)
+}
+
+func TestFindMatchingSessionsPrefersExactMatch(t *testing.T) {
+	sessions := []*tmux.Session{
+		{SessionName: "kwt-run-run-auth-20260101120000", Context: "run", Identifier: "run-auth"},
+		{SessionName: "kwt-run-auth-impl-20260101120000", Context: "run", Identifier: "auth-impl"},
+		{SessionName: "kwt-run-auth-20260101120000", Context: "run", Identifier: "auth"},
+		{SessionName: "kwt-run-v1-2-20260101120000", Context: "run", Identifier: "v1-2"},
+	}
+	for _, tc := range []struct {
+		pattern string
+		want    []*tmux.Session
+	}{
+		{"auth", sessions[2:3]},
+		{"run/auth", sessions[2:3]},
+		{"v1.2", sessions[3:]},
+		{"AUTH", sessions[:3]},
+	} {
+		assert.Equal(t, tc.want, findMatchingSessions(sessions, tc.pattern), tc.pattern)
+	}
+}

@@ -98,8 +98,8 @@
     <main id="main">
       <section class="hero" aria-labelledby="hero-title">
         <a class="hero-kicker" href="/docs/changelog/">
-          <strong>v0.11.0</strong>
-          <span>Herdr Core backend, Rex lifecycle &amp; Go client, config trust, unreadable-worktree isolation</span>
+          <strong>v0.12.0</strong>
+          <span>Worktree expirations, landing &amp; diff checks, remote &amp; disposable exec, herdrcore Go client</span>
         </a>
         <h1 id="hero-title">A workspace engine for local and remote coding agents.</h1>
         <p class="lede">One Go binary and local daemon for parallel AI-assisted development: isolated Git worktrees and plain folders, tmux, Herdr Core, and Rex sessions, live coding-agent status and reboot-safe conversation recovery (Claude Code, Codex, Antigravity), safe pull-request checkouts, and reviewed OpenSSH connections across machines. Use the built-in dashboard and JSON CLI directly, or embed it in front ends and Go tools.</p>
@@ -128,11 +128,11 @@
             <button class="button install-copy" type="button" data-install-copy>Copy</button>
           </div>
         </div>
-        <p class="install-hint">Single Go binary. Prebuilt macOS, Linux, and Windows archives with checksums are on <a href="https://github.com/kenn-io/kwt/releases">GitHub Releases</a>. Needs Git 2.20+ and tmux 2.1+ (tmux 3.0+ for pane mode and conversation restore) or Herdr Core. See <a href="/docs/get-started/install/">all install options</a>.<span data-install-status aria-live="polite"></span></p>
+        <p class="install-hint">Single Go binary. Prebuilt macOS, Linux, and Windows archives with checksums are on <a href="https://github.com/kenn-io/kwt/releases">GitHub Releases</a>. Needs Git 2.20+ and tmux 2.6+ (tmux 3.0+ for pane mode and conversation restore) or Herdr Core. See <a href="/docs/get-started/install/">all install options</a>.<span data-install-status aria-live="polite"></span></p>
         <div class="actions">
           <a class="button primary" href="/guide/">Read the guide</a>
           <a class="button" href="/docs/">Documentation</a>
-          <a class="button" href="/docs/changelog/">What's new in 0.11</a>
+          <a class="button" href="/docs/changelog/">What's new in 0.12</a>
         </div>
       </section>
 
@@ -163,7 +163,7 @@
           <pre><code><span class="ps1">$</span> <span class="cmd">kwt agent-hook install --dry-run</span>
 <span class="out">claude  ~/.claude/settings.json      would install</span>
 <span class="out">codex   ~/.codex/hooks.json          would install</span>
-<span class="out">agy     ~/.gemini/settings.json      would install</span>
+<span class="out">agy     ~/.gemini/config/hooks.json  would install</span>
 <span class="ps1">$</span> <span class="cmd">kwt agent-hook install</span>
 
 <span class="cm"># after a reboot or tmux kill-server:</span>
@@ -287,7 +287,7 @@
             <ul class="interface-list">
               <li><strong>Terminal dashboard</strong><span><code>kwt</code> or <code>kwt tui</code>. Manage every local repo, folder workspace, and remote fleet host.</span></li>
               <li><strong>JSON CLI</strong><span>Stable schemas, error envelopes, and exit codes for agents, editors, and shell scripts.</span></li>
-              <li><strong>Go packages</strong><span><code>go.kenn.io/kwt</code> for inventory, removal, inspection, and SSH; <code>go.kenn.io/kwt/worktree</code> for locked Git worktrees; <code>go.kenn.io/kwt/rex</code> for reconnectable Rex shells and sessions.</span></li>
+              <li><strong>Go packages</strong><span><code>go.kenn.io/kwt</code> for inventory, removal, inspection, and SSH; <code>go.kenn.io/kwt/worktree</code> for locked Git worktrees; <code>go.kenn.io/kwt/rex</code> for reconnectable Rex shells and sessions; <code>go.kenn.io/kwt/herdrcore</code> for local Herdr Core terminals and PTY streaming.</span></li>
               <li><strong>Terminal and SSH endpoints</strong><span><code>kwt open --start-session</code>, <code>kwt herdr list --watch</code>, <code>kwt rex control --session</code>, and <code>kwt ssh lease --json</code> for custom front ends.</span></li>
             </ul>
             <div class="actions">
@@ -321,7 +321,7 @@
       <nav class="footer-links" aria-label="Footer navigation">
         <a href="/index.md">Markdown</a>
         <a href="/llms.txt">llms.txt</a>
-        <a href="https://discord.gg/fDnmxB8Wkq">Discord</a>
+        <a href="https://discord.gg/nEB7VaAnU9">Discord</a>
         <a href="https://github.com/kenn-io/kwt/blob/main/LICENSE">License</a>
       </nav>
     </footer>

@@ -2,11 +2,14 @@
 package registry
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,6 +20,8 @@ import (
 	"github.com/gofrs/flock"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
+	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 // WorktreeEntry represents a registered worktree.
@@ -31,6 +36,44 @@ type WorktreeEntry struct {
 	Generation             string     `json:"generation,omitempty"`
 	CreationToken          string     `json:"creation_token,omitempty"`
 	UnreviewedRemoteSource bool       `json:"unreviewed_remote_source,omitempty"`
+	unknownFields          map[string]json.RawMessage
+}
+
+// Preserve fields written by newer versions across read-modify-write operations.
+type worktreeEntryJSON WorktreeEntry
+
+func (e *WorktreeEntry) UnmarshalJSON(data []byte) error {
+	var decoded worktreeEntryJSON
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for _, key := range []string{"repository", "branch", "path", "hash", "is_main", "registered_at", "expires_at", "generation", "creation_token", "unreviewed_remote_source"} {
+		delete(fields, key)
+	}
+	*e = WorktreeEntry(decoded)
+	if len(fields) > 0 {
+		e.unknownFields = fields
+	}
+	return nil
+}
+
+func (e WorktreeEntry) MarshalJSON() ([]byte, error) {
+	data, err := json.Marshal(worktreeEntryJSON(e))
+	if err != nil || len(e.unknownFields) == 0 {
+		return data, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	for key, value := range e.unknownFields {
+		fields[key] = value
+	}
+	return json.Marshal(fields)
 }
 
 // IsExpired returns true if the worktree has an expiration date that has passed.
@@ -55,19 +98,41 @@ const (
 
 // New creates a new registry instance.
 func New() (*Registry, error) {
+	return NewAt(currentDir())
+}
+
+// NewForLocks opens the registry only for its creation locks, which do not
+// depend on registry.json. It works when that file cannot be read.
+func NewForLocks() (*Registry, error) {
+	return openDir(currentDir())
+}
+
+func currentDir() string {
 	registryDir := os.Getenv("KWT_HOME")
 	if registryDir != "" {
 		if expanded, err := utils.ExpandPath(registryDir); err == nil {
 			registryDir = expanded
 		}
 	} else {
-		registryDir = platformRegistryDir()
+		userHome, _ := os.UserHomeDir()
+		registryDir = platformRegistryDir(userHome, os.Getenv)
 	}
-	return NewAt(registryDir)
+	return registryDir
 }
 
 // NewAt opens the registry rooted at an explicit kwt home.
 func NewAt(registryDir string) (*Registry, error) {
+	r, err := openDir(registryDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.load(); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func openDir(registryDir string) (*Registry, error) {
 	if registryDir == "" {
 		return nil, fmt.Errorf("registry home is empty")
 	}
@@ -78,24 +143,38 @@ func NewAt(registryDir string) (*Registry, error) {
 		return nil, fmt.Errorf("failed to create registry directory: %w", err)
 	}
 
-	registryPath := filepath.Join(registryDir, "registry.json")
-	r := &Registry{
+	return &Registry{
 		entries: make(map[string]*WorktreeEntry),
-		path:    registryPath,
-	}
-
-	if err := r.load(); err != nil {
-		return nil, err
-	}
-
-	return r, nil
+		path:    filepath.Join(registryDir, "registry.json"),
+	}, nil
 }
 
-func platformRegistryDir() string {
-	configDir, err := os.UserConfigDir()
-	if err != nil {
-		home, _ := os.UserHomeDir()
-		configDir = filepath.Join(home, ".config")
+// DirFor returns the registry folder of a process that uses the kwt home. The
+// user's home folder and the environment are that process's, so the daemon
+// finds the folder its caller uses. Without KWT_HOME, the registry is in the
+// platform's config folder, unlike everything else in the kwt home.
+func DirFor(home, userHome string, getenv func(string) string) string {
+	if getenv("KWT_HOME") != "" ||
+		PathKey(home) != PathKey(filepath.Join(userHome, ".config", "kwt")) {
+		return home
+	}
+	return platformRegistryDir(userHome, getenv)
+}
+
+// platformRegistryDir follows os.UserConfigDir for another process's
+// environment.
+func platformRegistryDir(userHome string, getenv func(string) string) string {
+	var configDir string
+	switch runtime.GOOS {
+	case "darwin":
+		configDir = filepath.Join(userHome, "Library", "Application Support")
+	case "windows":
+		configDir = getenv("AppData")
+	default:
+		configDir = getenv("XDG_CONFIG_HOME")
+	}
+	if !filepath.IsAbs(configDir) {
+		configDir = filepath.Join(userHome, ".config")
 	}
 	return filepath.Join(configDir, "kwt")
 }
@@ -133,6 +212,12 @@ func loadEntries(path string) (map[string]*WorktreeEntry, error) {
 
 	result := make(map[string]*WorktreeEntry, len(entries))
 	for _, entry := range entries {
+		if entry == nil {
+			return nil, errors.New("registry contains a null entry")
+		}
+		if _, exists := result[entry.Path]; exists {
+			return nil, fmt.Errorf("registry contains duplicate path %q", entry.Path)
+		}
 		result[entry.Path] = entry
 	}
 	return result, nil
@@ -231,12 +316,26 @@ func (r *Registry) Register(entry *WorktreeEntry) error {
 	if copied.RegisteredAt.IsZero() {
 		copied.RegisteredAt = time.Now()
 	}
-	return r.mutate(func(entries map[string]*WorktreeEntry) bool {
-		for _, key := range matchingRegistryKeys(entries, copied.Path) {
+	return r.mutateChecked(func(entries map[string]*WorktreeEntry) (bool, error) {
+		keys := matchingRegistryKeys(entries, copied.Path)
+		fields := maps.Clone(copied.unknownFields)
+		for _, key := range keys {
+			for name, value := range entries[key].unknownFields {
+				if previous, exists := fields[name]; exists && !bytes.Equal(previous, value) {
+					return false, fmt.Errorf("conflicting unknown registry field %q", name)
+				}
+				if fields == nil {
+					fields = make(map[string]json.RawMessage)
+				}
+				fields[name] = value
+			}
+		}
+		copied.unknownFields = fields
+		for _, key := range keys {
 			delete(entries, key)
 		}
 		entries[copied.Path] = &copied
-		return true
+		return true, nil
 	})
 }
 
@@ -269,6 +368,9 @@ func (r *Registry) CompareAndSwap(
 				!sameWorktreeEntry(entries[keys[0]], expected) {
 				return false
 			}
+		}
+		if copied != nil && len(keys) == 1 && copied.unknownFields == nil {
+			copied.unknownFields = entries[keys[0]].unknownFields
 		}
 		for _, key := range keys {
 			delete(entries, key)
@@ -314,16 +416,16 @@ func (r *Registry) CompareAndSwapAliases(
 		copied = &value
 	}
 	replaced := false
-	err := r.mutate(func(entries map[string]*WorktreeEntry) bool {
+	err := r.mutateChecked(func(entries map[string]*WorktreeEntry) (bool, error) {
 		keys := matchingRegistryKeys(entries, groupPath)
 		if len(keys) != len(expected) {
-			return false
+			return false, nil
 		}
 		matched := make([]bool, len(expected))
 		for _, key := range keys {
 			current := entries[key]
 			if current == nil || current.CreationToken != "" {
-				return false
+				return false, nil
 			}
 			found := false
 			for index, wanted := range expected {
@@ -334,8 +436,23 @@ func (r *Registry) CompareAndSwapAliases(
 				}
 			}
 			if !found {
-				return false
+				return false, nil
 			}
+		}
+		if copied != nil {
+			fields := maps.Clone(copied.unknownFields)
+			for _, key := range keys {
+				for name, value := range entries[key].unknownFields {
+					if previous, exists := fields[name]; exists && !bytes.Equal(previous, value) {
+						return false, fmt.Errorf("conflicting unknown registry field %q", name)
+					}
+					if fields == nil {
+						fields = make(map[string]json.RawMessage)
+					}
+					fields[name] = value
+				}
+			}
+			copied.unknownFields = fields
 		}
 		for _, key := range keys {
 			delete(entries, key)
@@ -344,7 +461,7 @@ func (r *Registry) CompareAndSwapAliases(
 			entries[copied.Path] = copied
 		}
 		replaced = true
-		return true
+		return true, nil
 	})
 	return replaced, err
 }
@@ -413,11 +530,7 @@ func (r *Registry) AcquireCreation(
 			err,
 		)
 	}
-	pathHash := sha256.Sum256([]byte(PathKey(path)))
-	lockPath := filepath.Join(
-		filepath.Dir(r.path),
-		fmt.Sprintf("%s%x%s", creationLockPrefix, pathHash, creationLockSuffix),
-	)
+	lockPath := r.creationLockPath(path)
 	lock, acquired, err := acquireCreationLock(lockPath)
 	if err != nil {
 		return nil, false, fmt.Errorf("lock worktree creation: %w", err)
@@ -426,6 +539,25 @@ func (r *Registry) AcquireCreation(
 		return nil, false, nil
 	}
 	return func() error { return releaseCreationLock(lock, lockPath) }, true, nil
+}
+
+func (r *Registry) creationLockPath(path string) string {
+	// Creation makes the path exist while the lock is held, so the lock name
+	// must not depend on the spelling that the volume reports afterward.
+	pathHash := sha256.Sum256([]byte(utils.RecordedPathKey(resolveExistingAncestor(path))))
+	return filepath.Join(
+		filepath.Dir(r.path),
+		fmt.Sprintf("%s%x%s", creationLockPrefix, pathHash, creationLockSuffix),
+	)
+}
+
+// MayBeLocked reports whether a creation or removal may own path. Unlike
+// CreationActive it only looks for the lock file, because a removal tries the
+// lock once and would fail if this check held it. A file that a crash left
+// behind, or that Windows keeps, also counts.
+func (r *Registry) MayBeLocked(path string) bool {
+	_, err := os.Lstat(r.creationLockPath(path))
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 func acquireCreationLock(lockPath string) (*flock.Flock, bool, error) {
@@ -544,6 +676,11 @@ func creationLockName(name string) bool {
 // CreationActive reports whether another process currently owns path's
 // creation lock. A persisted token without a lock is abandoned state.
 func (r *Registry) CreationActive(path string) (bool, error) {
+	// Taking the lock would create its file, which Windows then keeps, and
+	// MayBeLocked would report the path as locked from then on.
+	if !r.MayBeLocked(path) {
+		return false, nil
+	}
 	release, acquired, err := r.AcquireCreation(path)
 	if err != nil {
 		return false, err
@@ -688,7 +825,8 @@ func sameWorktreeEntry(left *WorktreeEntry, right *WorktreeEntry) bool {
 		sameOptionalTime(left.ExpiresAt, right.ExpiresAt) &&
 		left.Generation == right.Generation &&
 		left.CreationToken == right.CreationToken &&
-		left.UnreviewedRemoteSource == right.UnreviewedRemoteSource
+		left.UnreviewedRemoteSource == right.UnreviewedRemoteSource &&
+		maps.EqualFunc(left.unknownFields, right.unknownFields, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
 }
 
 func sameOptionalTime(left *time.Time, right *time.Time) bool {
@@ -741,6 +879,34 @@ func (r *Registry) List() []*WorktreeEntry {
 	}
 
 	return entries
+}
+
+// KnownWorktrees returns a function that lists the linked worktree folders of
+// every repository kwt knows: those in this registry and those that Git records
+// for projects. Each call reads both again, without the registry lock, so that
+// removal can call it while holding that lock. What cannot be read is left out, and
+// a nil registry lists only what Git records.
+func (r *Registry) KnownWorktrees(ctx context.Context, projects []models.Project) func(context.Context) []string {
+	roots := make([]string, len(projects))
+	for i, project := range projects {
+		roots[i] = project.Path
+	}
+	// Wait for a project that does not answer here, before the caller holds any
+	// locks. Later calls skip it.
+	shared.RegisteredPaths(ctx, roots)
+	return func(ctx context.Context) []string {
+		paths := shared.RegisteredPaths(ctx, roots)
+		if r == nil {
+			return paths
+		}
+		entries, _ := loadEntries(r.path)
+		for _, entry := range entries {
+			if !entry.IsMain {
+				paths = append(paths, entry.Path)
+			}
+		}
+		return paths
+	}
 }
 
 // ListByRepository returns worktrees for a specific repository.
@@ -838,6 +1004,13 @@ func PathKey(path string) string {
 	if path == "" {
 		return ""
 	}
+	return utils.PathKey(resolveExistingAncestor(path))
+}
+
+func resolveExistingAncestor(path string) string {
+	if path == "" {
+		return ""
+	}
 	if absolute, err := filepath.Abs(path); err == nil {
 		path = absolute
 	}
@@ -848,11 +1021,11 @@ func PathKey(path string) string {
 			for i := len(missing) - 1; i >= 0; i-- {
 				resolved = filepath.Join(resolved, missing[i])
 			}
-			return utils.PathKey(resolved)
+			return resolved
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
-			return utils.PathKey(path)
+			return filepath.Clean(path)
 		}
 		missing = append(missing, filepath.Base(current))
 		current = parent

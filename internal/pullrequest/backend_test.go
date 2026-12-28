@@ -15,6 +15,7 @@ import (
 	managedworktree "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/internal/config"
 	gitadapter "go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -137,9 +138,16 @@ func newRealBackendImport(t *testing.T) (string, *GitBackend, PullRequest) {
 	return repo, backend, pr
 }
 
+func importTestPR(t *testing.T, backend *GitBackend, pr PullRequest) (Workspace, error) {
+	t.Helper()
+	planned, err := backend.PlanWorkspace("pr-17-feature-widgets")
+	require.NoError(t, err)
+	return backend.ImportPullRequest(t.Context(), pr, planned)
+}
+
 func TestGitBackendImportsVerifiedHeadAndIdentity(t *testing.T) {
 	repo, backend, pr := newRealBackendImport(t)
-	workspace, err := backend.ImportPullRequest(t.Context(), pr, "pr-17-feature-widgets")
+	workspace, err := importTestPR(t, backend, pr)
 	require.NoError(t, err)
 	assert.Contains(t, filepath.ToSlash(workspace.Path), "github.com/acme/widget/pr-17-feature-widgets")
 	assert.Equal(t, "pr-17-feature-widgets", workspace.Branch)
@@ -176,7 +184,7 @@ func importConflictingWorktree(t *testing.T, repo string, backend *GitBackend, f
 	runGit(t, repo, "remote", "set-url", "--push", "origin", "https://github.com/acme/widget.git")
 	pr := testPR(17, false)
 	pr.HeadSHA = head
-	workspace, err := backend.ImportPullRequest(t.Context(), pr, "pr-17-feature-widgets")
+	workspace, err := importTestPR(t, backend, pr)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.Rollback(context.WithoutCancel(t.Context()), workspace) })
 	merge := exec.CommandContext(t.Context(), "git", "merge", "--no-edit", "main")
@@ -216,6 +224,24 @@ func TestGitBackendImportedWorktreePreservesMergeConflictContents(t *testing.T) 
 	assert.Contains(t, string(contents), ">>>>>>> other")
 	assert.Contains(t, string(contents), featureContent)
 	assert.Contains(t, string(contents), mainContent)
+}
+
+func TestGitBackendImportedWorktreeRefusesToStoreFilteredFilesRaw(t *testing.T) {
+	repo, backend, pr := newRealBackendImport(t)
+	runGit(t, repo, "config", "filter.crypt.clean", "sed s/^/ENC:/")
+	runGit(t, repo, "config", "filter.crypt.required", "true")
+	workspace, err := importTestPR(t, backend, pr)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(workspace.Path, ".gitattributes"), []byte("secret filter=crypt\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(workspace.Path, "secret"), []byte("private\n"), 0o644))
+	add := exec.CommandContext(t.Context(), "git", "add", "-A")
+	add.Dir = workspace.Path
+	output, err := add.CombinedOutput()
+	require.Error(t, err, "the file would be stored without its filter")
+	assert.Contains(t, string(output), "filter.crypt")
+	runGit(t, workspace.Path, "config", "--worktree", "--remove-section", "filter.crypt")
+	runGit(t, workspace.Path, "add", "-A")
+	assert.Equal(t, "ENC:private", runGit(t, workspace.Path, "show", ":secret"))
 }
 
 func TestGitBackendImportedWorktreeTrustedMergeDriver(t *testing.T) {
@@ -289,7 +315,7 @@ func TestGitBackendSameRepositoryImportRejectsBroadPush(t *testing.T) {
 			runGit(t, repo, "config", tc.key, tc.value)
 			path, err := backend.manager.PreparePathForRepository("", "pr-17-feature-widgets", backend.project.Identity)
 			require.NoError(t, err)
-			workspace, err := backend.ImportPullRequest(t.Context(), pr, "pr-17-feature-widgets")
+			workspace, err := importTestPR(t, backend, pr)
 			assertErrorCode(t, err, CodeWorkspaceCreation)
 			assert.Empty(t, workspace.Path)
 			assert.NoDirExists(t, path)
@@ -306,9 +332,15 @@ func TestGitBackendForkImportWithoutTrackingRejectsExplicitOriginPush(t *testing
 	request.Source.Repository.CloneURL = fork
 	request.HeadSHA = runGit(t, repo, "rev-parse", "HEAD")
 	runGit(t, repo, "update-ref", "refs/pull/17/head", request.HeadSHA)
+	// The source branch can be deleted while the pull request is still open.
+	_, err := importTestPR(t, backend, request)
+	assertErrorCode(t, err, CodeInaccessibleHead)
+	// A source branch that no longer matches the pull request is not tracked.
+	runGit(t, repo, "commit", "--allow-empty", "-m", "later work")
+	runGit(t, repo, "push", fork, "HEAD:refs/heads/feature/widgets")
 	runGit(t, repo, "config", "push.default", "current")
 	runGit(t, repo, "config", "remote.origin.push", "HEAD:refs/heads/main")
-	workspace, err := backend.ImportPullRequest(t.Context(), request, "pr-17-feature-widgets")
+	workspace, err := importTestPR(t, backend, request)
 	assertErrorCode(t, err, CodeWorkspaceCreation)
 	require.ErrorContains(t, err, "failed to validate pull-request push routing")
 	assert.Empty(t, workspace.Path)
@@ -442,7 +474,7 @@ func TestSafeGitEnvironmentRemovesKWTSecrets(t *testing.T) {
 	assert.Equal(t, []string{"PATH=/bin", "VISIBLE=yes"}, got)
 }
 
-func TestGitBackendListWorkspacesOmitsMissingRegistrations(t *testing.T) {
+func TestGitBackendListWorkspacesMarksMissingRegistrations(t *testing.T) {
 	repo, backend := newBackendRepo(t)
 	path := filepath.Join(t.TempDir(), "missing")
 	runGit(t, repo, "worktree", "add", "-b", "missing-worktree", path)
@@ -451,9 +483,59 @@ func TestGitBackendListWorkspacesOmitsMissingRegistrations(t *testing.T) {
 	workspaces, err := backend.ListWorkspaces(t.Context())
 
 	require.NoError(t, err)
+	states := make(map[string]string)
 	for _, candidate := range workspaces {
-		assert.NotEqual(t, path, candidate.Path)
+		states[filepath.Base(candidate.Path)] = candidate.State
 	}
+	assert.Equal(t, workspaceMissing, states["missing"])
+}
+
+func TestListFindsWorktreeTrackingPullRequestSource(t *testing.T) {
+	repo, backend := newBackendRepo(t)
+	runGit(t, repo, "remote", "set-url", "origin", "git@github-work:acme/widget.git")
+	runGit(t, repo, "config", "extensions.worktreeConfig", "true")
+	addWorktree := func(branch, upstream string) string {
+		path := filepath.Join(t.TempDir(), "checkout")
+		runGit(t, repo, "worktree", "add", "-b", branch, path)
+		runGit(t, path, "config", "--worktree", "branch."+branch+".remote", "origin")
+		runGit(t, path, "config", "--worktree", "branch."+branch+".merge", "refs/heads/"+upstream)
+		return path
+	}
+	tracked := addWorktree("feature/widgets", "feature/widgets")
+	addWorktree("fork-deleted", "another-name")
+	addWorktree("started-from-main", "main")
+	imported := addWorktree("imported", "imported")
+
+	tracksMain := testPR(33, false)
+	tracksMain.Source.Name = "started-from-main"
+	// The record protects this checkout although it is for another source branch.
+	fromImport := testPR(34, false)
+	fromImport.Source.Name = "imported"
+	forkDeleted := testPR(35, true)
+	forkDeleted.Source = Branch{Name: "fork-deleted"}
+	store := newMemoryStore()
+	store.records[fromImport.ID] = Provenance{
+		PullRequestID: fromImport.ID, Project: testProject(),
+		Workspace:  Workspace{Path: imported, Branch: "imported"},
+		SourceRepo: testProject().Identity, SourceBranch: "old-name",
+	}
+	service := newTestService(&fakeProvider{prs: []PullRequest{
+		testPR(31, false), testPR(32, true), tracksMain, fromImport, forkDeleted,
+	}}, backend, store)
+
+	got, err := service.List(t.Context(), testProject(), "open")
+
+	require.NoError(t, err)
+	require.Len(t, got, 5)
+	require.NotNil(t, got[0].Workspace)
+	assert.Equal(t, utils.CanonicalPath(tracked), utils.CanonicalPath(got[0].Workspace.Path))
+	assert.Equal(t, models.TmuxAttachNone, got[0].Workspace.TmuxAttachMode)
+	assert.Empty(t, got[0].Workspace.SessionName)
+	assert.False(t, got[0].Imported)
+	assert.Nil(t, got[1].Workspace, "a fork's branch with the same name")
+	assert.Nil(t, got[2].Workspace, "a branch that tracks another branch")
+	assert.Nil(t, got[3].Workspace, "a checkout with an import record")
+	assert.Nil(t, got[4].Workspace, "a branch without a matching upstream and a deleted fork")
 }
 
 func TestMapSharedChangeRequestErrorPreservesUnknownErrors(t *testing.T) {
@@ -466,7 +548,7 @@ func TestGitBackendImportRejectsInvalidMergeDriverPolicy(t *testing.T) {
 	policyErr := errors.New("invalid policy")
 	backend.loadTrustedMergeDrivers = func() ([]string, error) { return nil, policyErr }
 	before := runGit(t, repo, "worktree", "list", "--porcelain")
-	workspace, err := backend.ImportPullRequest(t.Context(), testPR(17, false), "pr-17-feature-widgets")
+	workspace, err := importTestPR(t, backend, testPR(17, false))
 	require.ErrorIs(t, err, policyErr)
 	assert.Empty(t, workspace.Path)
 	assert.Equal(t, before, runGit(t, repo, "worktree", "list", "--porcelain"))

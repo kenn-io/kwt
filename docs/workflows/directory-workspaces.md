@@ -24,7 +24,8 @@ directory updates its name. Paths cannot contain `#`, which tmux reserves for
 format expansion.
 
 Running `kwt` from inside a plain directory also registers and selects it
-automatically (except for your home directory).
+automatically (except for your home directory). If the name is already taken,
+the dashboard shows a warning; add the folder with `--name` instead.
 
 ## Browse folders before registering
 
@@ -55,6 +56,10 @@ session names before creating or repairing a session.
 In the dashboard, select the directory row and press `enter`. Git-specific
 columns show `-`. Press `K` to stop its live session.
 
+A folder inside an imported pull request does not open as a directory workspace,
+because its files come from a contributor. Use `kwt pr attach` for the import
+instead.
+
 ## Choose a layout
 
 Directory workspaces use the same layouts as worktrees. They start with one
@@ -82,13 +87,15 @@ kwt workspace list --json
 JSON returns each workspace's `name`, canonical absolute `path`, effective
 `session_name`, `session_live`, `tmux_socket_name`, and `tmux_attach_mode`
 (plus `workspace_runtime`, `workspace_address`, and `workspace_created_ms` for
-Herdr Core). Entries with a `.kwt.toml` also include `config_trust`
+Herdr Core). An entry whose session kwt cannot use has `session_error` with the
+reason. Entries with a `.kwt.toml` also include `config_trust`
 (`trusted`, `untrusted`, or `unsafe`); entries without the file omit it. An
 empty registry returns `[]`.
 
 You do not need a running tmux server first. When no server is running,
 `workspace list` reports `session_live: false`, and `open --start-session`
-starts the server and creates the session automatically.
+starts the server and creates the session automatically. It fails when the
+workspace's folder is missing and no session for it is running.
 
 To start the workspace detached for another terminal client:
 

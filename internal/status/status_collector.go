@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -39,6 +40,27 @@ type StatusCollector struct {
 	runHead         func(context.Context, string) (string, error)
 }
 
+// ErrWorktreeMissing reports a recorded worktree whose folder does not exist or
+// is no longer a checkout.
+var ErrWorktreeMissing = errors.New("worktree folder is missing or has no valid .git file")
+
+// CheckWorktreeRoot returns ErrWorktreeMissing when path has no valid .git of its
+// own. Git then searches the parent folders, so with a worktree base directory
+// inside a repository it would answer from that repository's checkout.
+func CheckWorktreeRoot(ctx context.Context, path string) error {
+	gitDir, err := shared.ReadWorktreeBacklink(ctx, path)
+	if err != nil {
+		return err
+	}
+	if gitDir == "" {
+		return ErrWorktreeMissing
+	}
+	if _, err := os.Stat(gitDir); errors.Is(err, os.ErrNotExist) {
+		return ErrWorktreeMissing
+	}
+	return nil
+}
+
 type Diagnostic struct {
 	Path string
 	Err  error
@@ -52,6 +74,7 @@ type Collection struct {
 type porcelainStatus struct {
 	GitStatus models.GitStatus
 	Paths     []string
+	Records   []string // one per path, with the staged mode and object ID
 	Head      string
 	Upstream  string
 }
@@ -91,13 +114,19 @@ func (c *StatusCollector) CollectAll(ctx context.Context, worktrees []*models.Wo
 		return Collection{}, err
 	}
 	currentPath, _ := os.Getwd()
-	for index, worktreeStatus := range result.Statuses {
-		if worktreeStatus == nil || worktrees[index].Unreadable {
+	// Worktrees can nest. Every checkout containing currentPath lies on one
+	// ancestor chain, so the innermost is the one inside all the others.
+	innermost := -1
+	for index, worktree := range worktrees {
+		if worktree.Unreadable || !utils.IsSameOrChildPath(currentPath, worktree.Path) {
 			continue
 		}
-		if utils.IsSameOrChildPath(currentPath, worktrees[index].Path) {
-			worktreeStatus.IsCurrent = true
+		if innermost < 0 || utils.IsSameOrChildPath(worktree.Path, worktrees[innermost].Path) {
+			innermost = index
 		}
+	}
+	if innermost >= 0 {
+		result.Statuses[innermost].IsCurrent = true
 	}
 	return result, nil
 }
@@ -193,6 +222,10 @@ func (c *StatusCollector) collectOne(ctx context.Context, worktree *models.Workt
 	}
 
 	porcelain, err := c.collectPorcelain(ctx, g)
+	// Checked after Git ran so a folder replaced while Git reads it counts too.
+	if rootErr := CheckWorktreeRoot(ctx, worktree.Path); rootErr != nil {
+		return nil, rootErr
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -203,13 +236,14 @@ func (c *StatusCollector) collectOne(ctx context.Context, worktree *models.Workt
 	status.GitStatus = porcelain.GitStatus
 	status.Status = c.determineWorktreeState(&porcelain.GitStatus)
 
-	lastActivity, err := c.lastActivity(ctx, worktree.Path, porcelain.Paths)
+	lastActivity, fingerprint, err := c.lastActivity(ctx, worktree.Path, porcelain)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
 	} else {
 		status.LastActivity = lastActivity
+		status.ChangeFingerprint = fingerprint
 		if time.Since(lastActivity) > c.staleThreshold {
 			status.Status = models.WorktreeStatusStale
 		}
@@ -241,7 +275,8 @@ func repositoryFullPathIdentity(info *url.RepositoryInfo) string {
 func (c *StatusCollector) collectPorcelain(ctx context.Context, g *git.Git) (porcelainStatus, error) {
 	gitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	args := []string{"status", "--porcelain=v2", "--branch", "-uall", "-z"}
+	// Without optional locks, status cannot make a concurrent commit fail on index.lock.
+	args := []string{"--no-optional-locks", "status", "--porcelain=v2", "--branch", "-uall", "-z"}
 	if !c.fetchRemote {
 		args = append(args, "--no-ahead-behind")
 	}
@@ -315,7 +350,8 @@ func parsePorcelainV2(output string) (porcelainStatus, error) {
 			if len(fields) != 11 || len(fields[1]) != 2 {
 				return porcelainStatus{}, fmt.Errorf("parse porcelain v2 unmerged record %q: expected 11 fields", record)
 			}
-			xy, path = fields[1], fields[10]
+			// An unmerged slot is not a staged or working tree change.
+			path = fields[10]
 			result.GitStatus.Conflicts++
 		case '?':
 			if !strings.HasPrefix(record, "? ") {
@@ -341,15 +377,14 @@ func parsePorcelainV2(output string) (porcelainStatus, error) {
 			case 'D':
 				result.GitStatus.Deleted++
 			case 'U':
-				if record[0] != 'u' {
-					result.GitStatus.Conflicts++
-				}
+				result.GitStatus.Conflicts++
 			}
 		}
 		if path == "" {
 			return porcelainStatus{}, fmt.Errorf("parse porcelain v2 record %q: empty path", record)
 		}
 		result.Paths = append(result.Paths, path)
+		result.Records = append(result.Records, record)
 	}
 	return result, nil
 }
@@ -367,13 +402,13 @@ func (c *StatusCollector) determineWorktreeState(status *models.GitStatus) model
 	return models.WorktreeStatusClean
 }
 
-func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed []string) (time.Time, error) {
+func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed porcelainStatus) (time.Time, uint64, error) {
 	if err := ctx.Err(); err != nil {
-		return time.Time{}, err
+		return time.Time{}, 0, err
 	}
 	root, err := os.Stat(path)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, 0, err
 	}
 	latest := root.ModTime().UTC()
 
@@ -383,17 +418,23 @@ func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed
 	if err == nil {
 		seconds, parseErr := strconv.ParseInt(strings.TrimSpace(head), 10, 64)
 		if parseErr == nil {
-			headTime := time.Unix(seconds, 0)
+			headTime := utils.JSONTime(time.Unix(seconds, 0))
 			if headTime.After(latest) {
 				latest = headTime
 			}
 		}
 	}
-	for _, relative := range changed {
+	fingerprint := fnv.New64a()
+	for index, relative := range changed.Paths {
 		if err := ctx.Err(); err != nil {
-			return time.Time{}, err
+			return time.Time{}, 0, err
 		}
 		info, statErr := os.Stat(filepath.Join(path, filepath.FromSlash(relative)))
+		_, _ = fmt.Fprintf(fingerprint, "%q\n", changed.Records[index])
+		// Git tracks a symlink itself, not the file it leads to.
+		if own, err := os.Lstat(filepath.Join(path, filepath.FromSlash(relative))); err == nil {
+			_, _ = fmt.Fprintf(fingerprint, "%d %d\n", own.ModTime().UnixNano(), own.Size())
+		}
 		if statErr == nil && info.ModTime().After(latest) {
 			latest = info.ModTime().UTC()
 		} else if statErr != nil {
@@ -403,7 +444,7 @@ func (c *StatusCollector) lastActivity(ctx context.Context, path string, changed
 			}
 		}
 	}
-	return latest, ctx.Err()
+	return latest, fingerprint.Sum64(), ctx.Err()
 }
 
 func nearestExistingParentTime(root, relative string) time.Time {

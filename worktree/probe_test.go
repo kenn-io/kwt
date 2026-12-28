@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -835,4 +836,42 @@ func TestProbeTrackerUsesSingleDeadlineAcrossSlotWaitAndExecution(t *testing.T) 
 			assert.True(t, healthy.exists)
 		})
 	})
+}
+
+// A stalled checkout elsewhere in the repository must not hold the repository
+// lock while a replaced record is removed.
+func TestPruneReplacedProbesOtherCheckoutsBeforeLocking(t *testing.T) {
+	root, repo := newProbeTestRepo(t)
+	other, _ := newProbeTestRepo(t)
+	base := probeTestResolvedDir(t)
+	topic, sibling := filepath.Join(base, "topic"), filepath.Join(base, "sibling")
+	runProbeTestGit(t, root, "worktree", "add", "-b", "topic", topic)
+	runProbeTestGit(t, root, "worktree", "add", "-b", "sibling", sibling)
+	require.NoError(t, os.RemoveAll(topic))
+	runProbeTestGit(t, other, "worktree", "add", "-b", "topic", topic)
+	inventory, err := repo.Inspect(t.Context())
+	require.NoError(t, err)
+	i := slices.IndexFunc(inventory.Entries, func(entry Entry) bool { return entry.StaleGitDir != "" })
+	require.GreaterOrEqual(t, i, 0)
+	reviewed := inventory.Entries[i]
+
+	lock := repo.coordinator.lock(filepath.Join(repo.lockDir, repo.coordinator.policy.FileName))
+	var probedUnderLock atomic.Bool
+	repo.probeTracker = newProbeFlightTracker(8, 16, func(path string) checkoutProbe {
+		if lexicalProbeKey(path) == lexicalProbeKey(sibling) {
+			if lock.local.TryAcquire(1) {
+				lock.local.Release(1)
+			} else {
+				probedUnderLock.Store(true)
+			}
+		}
+		return doProbeCheckout(path)
+	})
+
+	require.NoError(t, repo.PruneReplaced(t.Context(), reviewed, func(prune func() error) error { return prune() }))
+
+	require.False(t, probedUnderLock.Load())
+	require.NoDirExists(t, reviewed.StaleGitDir)
+	require.DirExists(t, filepath.Join(root, ".git", "worktrees", "sibling"))
+	require.FileExists(t, filepath.Join(topic, ".git"))
 }

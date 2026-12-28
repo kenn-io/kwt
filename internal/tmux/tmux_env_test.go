@@ -105,7 +105,7 @@ func TestSocketCommandPrefixesEveryInvocationWithSocketName(t *testing.T) {
 		[]string{"attach-session", "-t", "workspace"},
 	)
 
-	wantPrefix := []string{"tmux", "-L", "kwt-pr-0123456789abcdef"}
+	wantPrefix := []string{"tmux", "-u", "-L", "kwt-pr-0123456789abcdef"}
 	if len(cmd.Args) < len(wantPrefix) || !slices.Equal(cmd.Args[:len(wantPrefix)], wantPrefix) {
 		t.Fatalf("newCmd args = %v, want prefix %v", cmd.Args, wantPrefix)
 	}
@@ -159,8 +159,8 @@ func TestUnqualifiedRemovalGuardUsesCanonicalDefaultSocket(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, [][]string{
-		{"tmux", "-L", "kwt", "list-sessions"},
-		{"tmux", "list-sessions"},
+		{"tmux", "-u", "-L", "kwt", "list-sessions"},
+		{"tmux", "-u", "list-sessions"},
 	}, inspected)
 }
 
@@ -178,8 +178,8 @@ func TestRemovalCommandsStripRequestProtectedNames(t *testing.T) {
 		{
 			name: "shared sockets",
 			wantArgs: [][]string{
-				{"tmux", "-L", "kwt", "list-sessions"},
-				{"tmux", "list-sessions"},
+				{"tmux", "-u", "-L", "kwt", "list-sessions"},
+				{"tmux", "-u", "list-sessions"},
 			},
 			wantDirectories: []string{"", ""},
 		},
@@ -187,9 +187,9 @@ func TestRemovalCommandsStripRequestProtectedNames(t *testing.T) {
 			name:   "protected socket",
 			socket: "protected",
 			wantArgs: [][]string{
-				{"tmux", "-L", "kwt", "list-sessions"},
-				{"tmux", "list-sessions"},
-				{"tmux", "-L", "protected", "list-sessions"},
+				{"tmux", "-u", "-L", "kwt", "list-sessions"},
+				{"tmux", "-u", "list-sessions"},
+				{"tmux", "-u", "-L", "protected", "list-sessions"},
 			},
 			wantDirectories: []string{"", "", ""},
 		},
@@ -198,10 +198,10 @@ func TestRemovalCommandsStripRequestProtectedNames(t *testing.T) {
 			socket:    "protected",
 			directory: "/chosen/tmux",
 			wantArgs: [][]string{
-				{"tmux", "-L", "kwt", "list-sessions"},
-				{"tmux", "list-sessions"},
-				{"tmux", "-L", "protected", "list-sessions"},
-				{"tmux", "-L", "protected", "list-sessions"},
+				{"tmux", "-u", "-L", "kwt", "list-sessions"},
+				{"tmux", "-u", "list-sessions"},
+				{"tmux", "-u", "-L", "protected", "list-sessions"},
+				{"tmux", "-u", "-L", "protected", "list-sessions"},
 			},
 			wantDirectories: []string{"", "/chosen/tmux", "", "/chosen/tmux"},
 		},
@@ -361,7 +361,7 @@ func TestAttachPathsUseFullStripSanitizer(t *testing.T) {
 		"switch-client":  tc.switchClientCmd("x").Env,
 	}
 	for name, args := range cmds {
-		wantArgs := []string{"tmux", name, "-t", "=x"}
+		wantArgs := []string{"tmux", "-u", name, "-t", "=x"}
 		if !slices.Equal(args, wantArgs) {
 			t.Errorf("%s cmd args = %v, want %v", name, args, wantArgs)
 		}
@@ -386,7 +386,7 @@ func TestProtectedAttachDisablesTmuxEnvironmentUpdate(t *testing.T) {
 	)
 
 	want := []string{
-		"tmux", "-L", "kwt-pr-0123456789abcdef",
+		"tmux", "-u", "-L", "kwt-pr-0123456789abcdef",
 		"attach-session", "-E", "-t", "=workspace",
 	}
 	if !slices.Equal(cmd.Args, want) {
@@ -439,7 +439,7 @@ func TestDirectNestedAttachStripsParentIdentityWithoutProtectedFlag(t *testing.T
 	cmd := tc.attachSessionNestedCmd(t.Context(), "workspace")
 
 	want := []string{
-		"tmux", "-L", KWTServerSocketName,
+		"tmux", "-u", "-L", KWTServerSocketName,
 		"attach-session", "-t", "=workspace",
 	}
 	if !slices.Equal(cmd.Args, want) {
@@ -527,7 +527,7 @@ func TestExternalAttachReplacesCurrentProcess(t *testing.T) {
 				return tc.AttachSession("workspace")
 			},
 			wantArgs: []string{
-				executable, "-L", "kwt-test-socket",
+				executable, "-u", "-L", "kwt-test-socket",
 				"attach-session", "-t", "=workspace",
 			},
 			wantGone: []string{"EDITOR", "KWT_GITHUB_TOKEN"},
@@ -541,7 +541,7 @@ func TestExternalAttachReplacesCurrentProcess(t *testing.T) {
 				)
 			},
 			wantArgs: []string{
-				executable, "-L", "kwt-test-socket",
+				executable, "-u", "-L", "kwt-test-socket",
 				"attach-session", "-E", "-t", "=workspace",
 			},
 			wantGone: []string{
@@ -649,11 +649,11 @@ func TestClientFeaturesApplyOnlyToNewAttachments(t *testing.T) {
 		command *exec.Cmd
 		want    []string
 	}{
-		{"ordinary", tc.attachSessionCmd("work"), []string{"tmux", "-L", "kwt", "-T", "hyperlinks,RGB", "attach-session", "-t", "=work"}},
-		{"nested", tc.AttachSessionNestedCommand(t.Context(), "work"), []string{"tmux", "-L", "kwt", "-T", "hyperlinks,RGB", "attach-session", "-t", "=work"}},
-		{"protected", tc.attachSessionWithoutEnvironmentCmd(t.Context(), "work"), []string{"tmux", "-L", "kwt", "-T", "hyperlinks,RGB", "attach-session", "-E", "-t", "=work"}},
-		{"inventory", tc.newCmd(t.Context(), []string{"list-sessions"}), []string{"tmux", "-L", "kwt", "list-sessions"}},
-		{"existing client", tc.switchClientCmd("work"), []string{"tmux", "-L", "kwt", "switch-client", "-t", "=work"}},
+		{"ordinary", tc.attachSessionCmd("work"), []string{"tmux", "-u", "-L", "kwt", "-T", "hyperlinks,RGB", "attach-session", "-t", "=work"}},
+		{"nested", tc.AttachSessionNestedCommand(t.Context(), "work"), []string{"tmux", "-u", "-L", "kwt", "-T", "hyperlinks,RGB", "attach-session", "-t", "=work"}},
+		{"protected", tc.attachSessionWithoutEnvironmentCmd(t.Context(), "work"), []string{"tmux", "-u", "-L", "kwt", "-T", "hyperlinks,RGB", "attach-session", "-E", "-t", "=work"}},
+		{"inventory", tc.newCmd(t.Context(), []string{"list-sessions"}), []string{"tmux", "-u", "-L", "kwt", "list-sessions"}},
+		{"existing client", tc.switchClientCmd("work"), []string{"tmux", "-u", "-L", "kwt", "switch-client", "-t", "=work"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			require.Equal(t, test.want, test.command.Args)
@@ -667,7 +667,7 @@ func TestClientFeaturesApplyOnlyToNewAttachments(t *testing.T) {
 func TestEmptyClientFeaturesKeepOrdinaryAttachment(t *testing.T) {
 	t.Setenv("KWT_TMUX_CLIENT_FEATURES", "")
 	command := NewTmuxCommand("tmux").attachSessionCmd("work")
-	require.Equal(t, []string{"tmux", "attach-session", "-t", "=work"}, command.Args)
+	require.Equal(t, []string{"tmux", "-u", "attach-session", "-t", "=work"}, command.Args)
 }
 
 func TestGlobalEnvironmentPreservesCommandErrors(t *testing.T) {

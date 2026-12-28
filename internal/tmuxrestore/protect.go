@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/pullrequest"
 	kwttmux "go.kenn.io/kwt/internal/tmux"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 // ProtectedWorkspace is a pull-request workspace as its provenance records
@@ -73,7 +74,7 @@ func loadProtection(ctx context.Context, protection Protection) protectedSet {
 	for _, w := range workspaces {
 		if w.Path != "" {
 			set.identities[kwttmux.WorkspacePathIdentity(w.Path)] = true
-			set.roots = append(set.roots, resolvePath(w.Path))
+			set.roots = append(set.roots, utils.CanonicalPath(w.Path))
 		}
 		if w.Generation != "" {
 			set.generations[w.Generation] = true
@@ -99,7 +100,7 @@ func (p protectedSet) dir(ctx context.Context, dir string) bool {
 	if p.failed {
 		return true
 	}
-	resolved := resolvePath(dir)
+	resolved := utils.CanonicalPath(dir)
 	for _, root := range p.roots {
 		rel, err := filepath.Rel(root, resolved)
 		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -131,16 +132,6 @@ func checkoutGeneration(ctx context.Context, dir string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
-}
-
-func resolvePath(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
-	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
-	return path
 }
 
 // apply removes protected sessions and the program records of panes in

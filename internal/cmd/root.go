@@ -6,17 +6,28 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
-	"runtime/debug"
-	"sync/atomic"
-	"syscall"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+	"go.kenn.io/kwt/internal/cmd/agents"
+	"go.kenn.io/kwt/internal/cmd/checkout"
+	"go.kenn.io/kwt/internal/cmd/cli"
+	"go.kenn.io/kwt/internal/cmd/daemonctl"
+	"go.kenn.io/kwt/internal/cmd/dashboard"
+	"go.kenn.io/kwt/internal/cmd/hub"
+	"go.kenn.io/kwt/internal/cmd/inspect"
+	"go.kenn.io/kwt/internal/cmd/maintain"
+	"go.kenn.io/kwt/internal/cmd/pr"
+	"go.kenn.io/kwt/internal/cmd/remote"
+	"go.kenn.io/kwt/internal/cmd/sessions"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/lifecycle"
+	"go.kenn.io/kwt/internal/shell"
 	internalssh "go.kenn.io/kwt/internal/ssh"
-	"golang.org/x/term"
+	"go.kenn.io/kwt/internal/ui"
 )
 
+// External builds set these through -ldflags -X, so they stay in this package.
 var (
 	version      = "dev"
 	commit       = "none"
@@ -25,18 +36,12 @@ var (
 )
 
 var (
-	mergeCwdLocal  = config.MergeCwdLocal
-	configInitErr  error
 	skipConfigInit bool
+	// quietConfigInit leaves out the warning about unknown settings and skips
+	// the repository's .kwt.toml, which could ask for trust.
+	quietConfigInit bool
 
-	stdinIsTerminal = func() bool {
-		return term.IsTerminal(int(os.Stdin.Fd()))
-	}
-	stdoutIsTerminal = func() bool {
-		return term.IsTerminal(int(os.Stdout.Fd()))
-	}
-	runRootTUI    = runTUI
-	readBuildInfo = debug.ReadBuildInfo
+	runRootTUI = dashboard.Run
 )
 
 // rootCmd represents the base command when called without any subcommands.
@@ -49,17 +54,16 @@ It manages isolated Git worktrees, plain directory workspaces, tmux and Rex
 sessions, coding-agent status hooks and reboot-safe conversation recovery,
 pull-request checkouts, reviewed OpenSSH leases, and multi-machine sync behind
 one terminal dashboard, JSON CLI, and local daemon.`,
-	Version:      getVersionString(),
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		if err := requireConfigInitialization(); err != nil {
+		if err := cli.RequireConfig(); err != nil {
 			return err
 		}
-		if cmd == cmd.Root() {
+		if cmd == cmd.Root() || quietConfigInit {
 			return nil
 		}
-		return mergeCwdLocal()
+		return cli.MergeCwdLocal()
 	},
 	RunE: runRoot,
 }
@@ -76,17 +80,25 @@ func Execute() {
 		}
 		return
 	}
+	quietConfigInit = hidesConfigWarnings(os.Args[1:])
 	// Agent hooks and the Core command helper must not initialize config.
 	// The helper runs before the repository shell and must not read checkout
 	// configuration; an agent hook has a short lifecycle timeout.
-	// Global config initialization can wait on config.toml.lock, and a hook
-	// killed while waiting loses its state change, so the hook skips it.
-	// Folder browsing is read-only and must also skip initialization and migration.
+	// Folder browsing also works without the global config.
+	// A command group, not runnable until rejectUnknownSubcommands below, only
+	// prints help or an error.
 	if cmd, _, err := rootCmd.Find(os.Args[1:]); err == nil &&
-		(cmd == agentHookRunCmd || cmd == workspaceBrowseCmd || sessionSkipsConfig(cmd) || isHerdrRunHelper(cmd)) {
+		(!cmd.Runnable() || cmd == agents.AgentHookRunCmd || cmd == sessions.WorkspaceBrowseCmd || cmd == inspect.LandCmd || sessions.SessionSkipsConfig(cmd) || agents.IsHerdrRunHelper(cmd)) {
 		skipConfigInit = true
 	}
-	err := rootCmd.Execute()
+	rejectUnknownSubcommands(rootCmd)
+	ui.PrintErrorsSafely(rootCmd)
+	// Dashboard actions run under their own contexts, so this never writes over
+	// its screen.
+	ctx := lifecycle.WithWaitNotice(context.Background(), func(waitingFor string) {
+		fmt.Fprintf(os.Stderr, "kwt: waiting for %s\n", waitingFor)
+	})
+	err := rootCmd.ExecuteContext(ctx)
 	exitCode := 0
 	if err != nil {
 		exitCode = 1
@@ -100,71 +112,65 @@ func Execute() {
 	}
 }
 
-type signalExitError struct {
-	code  int
-	cause error
-}
-
-func (e *signalExitError) Error() string {
-	if e.cause != nil {
-		return e.cause.Error()
+// hidesConfigWarnings reports whether args run a completion command, which each
+// new shell or Tab press starts, or an agent-hook command, which does not use
+// config.toml.
+func hidesConfigWarnings(args []string) bool {
+	if len(args) > 0 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd) {
+		return true
 	}
-	return "command interrupted"
+	cmd, _, err := rootCmd.Find(args)
+	return err == nil && (cmd.Parent() == shell.CompletionCommand || cmd.Parent() == agents.AgentHookCmd)
 }
 
-func (e *signalExitError) Unwrap() error { return e.cause }
-func (e *signalExitError) ExitCode() int { return e.code }
-
-func withGracefulSignals(
-	run func(*cobra.Command, []string) error,
-) func(*cobra.Command, []string) error {
-	return func(cmd *cobra.Command, args []string) error {
-		parent := cmd.Context()
-		ctx, cancel := context.WithCancel(parent)
-		cmd.SetContext(ctx)
-
-		signals := make(chan os.Signal, 1)
-		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-		done := make(chan struct{})
-		handlerDone := make(chan struct{})
-		var signalExitCode atomic.Int32
-		go func() {
-			defer close(handlerDone)
-			select {
-			case received := <-signals:
-				switch received {
-				case os.Interrupt:
-					signalExitCode.Store(130)
-				case syscall.SIGTERM:
-					signalExitCode.Store(143)
-				}
-				signal.Stop(signals)
-				cancel()
-			case <-done:
-			}
-		}()
-
-		err := run(cmd, args)
-		signal.Stop(signals)
-		close(done)
-		<-handlerDone
-		cancel()
-		cmd.SetContext(parent)
-		if code := signalExitCode.Load(); code != 0 {
-			return &signalExitError{code: int(code), cause: err}
+// rejectUnknownSubcommands makes each command group fail on a word that names
+// no subcommand. Cobra checks arguments only for runnable commands, and shows
+// help with exit 0 for the rest. Returning ErrHelp from Args keeps a bare group
+// showing help before any configuration check or trust prompt.
+func rejectUnknownSubcommands(root *cobra.Command) {
+	for _, group := range root.Commands() {
+		if group.Runnable() || !group.HasSubCommands() {
+			continue
 		}
-		return err
+		validate := group.Args
+		if validate == nil {
+			validate = cobra.NoArgs
+		}
+		group.Args = func(cmd *cobra.Command, args []string) error {
+			if err := validate(cmd, args); err != nil {
+				return err
+			}
+			return pflag.ErrHelp
+		}
+		group.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
 	}
 }
 
 func init() {
+	cli.Version, cli.Commit, cli.Date, cli.RevisionTime = version, commit, date, revisionTime
+	rootCmd.Version = cli.VersionString()
 	cobra.OnInitialize(initConfig)
 
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
+	rootCmd.AddCommand(shell.CompletionCommand)
+	for _, commands := range [][]*cobra.Command{
+		agents.Commands(),
+		checkout.Commands(),
+		daemonctl.Commands(),
+		dashboard.Commands(),
+		hub.Commands(),
+		inspect.Commands(),
+		maintain.Commands(),
+		pr.Commands(),
+		remote.Commands(),
+		sessions.Commands(),
+	} {
+		rootCmd.AddCommand(commands...)
+	}
 }
 
 func runRoot(cmd *cobra.Command, args []string) error {
-	if stdinIsTerminal() && stdoutIsTerminal() {
+	if cli.StdinIsTerminal() && cli.StdoutIsTerminal() {
 		return runRootTUI(cmd, args)
 	}
 	return cmd.Help()
@@ -175,88 +181,11 @@ func runRoot(cmd *cobra.Command, args []string) error {
 // propagate the stored failure without terminating the process directly.
 func initConfig() {
 	// Cobra parses the preview flag after Execute's initial skip decision.
-	if skipConfigInit || agentHookDryRun {
+	if skipConfigInit || agents.AgentHookDryRun {
 		return
 	}
-	configInitErr = config.Init()
-}
-
-func requireConfigInitialization() error {
-	if configInitErr != nil {
-		return fmt.Errorf("initialize configuration: %w", configInitErr)
-	}
-	return nil
-}
-
-func globalOnlyPreRun(*cobra.Command, []string) error {
-	return requireConfigInitialization()
-}
-
-type buildInfo struct {
-	Version      string
-	Revision     string
-	RevisionTime string
-	Date         string
-	Display      string
-}
-
-func currentBuildInfo() buildInfo {
-	buildVersion, buildRevision := version, commit
-	buildRevisionTime, buildDate := revisionTime, date
-	info, ok := readBuildInfo()
-	if ok {
-		var vcsRevision, vcsTime string
-		var vcsModified bool
-		if buildVersion == "dev" &&
-			info.Main.Version != "" && info.Main.Version != "(devel)" {
-			buildVersion = info.Main.Version
-		}
-		for _, setting := range info.Settings {
-			switch setting.Key {
-			case "vcs.revision":
-				vcsRevision = setting.Value
-			case "vcs.time":
-				vcsTime = setting.Value
-				if buildDate == "unknown" && setting.Value != "" {
-					buildDate = setting.Value
-				}
-			case "vcs.modified":
-				vcsModified = setting.Value == "true"
-			}
-		}
-		if buildRevision == "none" && vcsRevision != "" {
-			buildRevision = vcsRevision
-		}
-		if buildRevisionTime == "" && vcsTime != "" &&
-			vcsRevision != "" && buildRevision == vcsRevision {
-			buildRevisionTime = vcsTime
-		}
-		if vcsModified {
-			if buildRevision == "" || buildRevision == "none" {
-				buildRevision = "dirty"
-			} else {
-				buildRevision += "-dirty"
-			}
-			buildRevisionTime = ""
-		}
-	}
-	displayRevision := buildRevision
-	if len(displayRevision) > 7 {
-		displayRevision = displayRevision[:7]
-	}
-	return buildInfo{
-		Version:      buildVersion,
-		Revision:     buildRevision,
-		RevisionTime: buildRevisionTime,
-		Date:         buildDate,
-		Display: fmt.Sprintf(
-			"%s (commit: %s, built: %s)",
-			buildVersion,
-			displayRevision,
-			buildDate,
-		),
+	cli.ConfigInitErr = config.Init()
+	if !quietConfigInit {
+		config.WarnUnknownSettings()
 	}
 }
-
-// getVersionString returns a formatted version string using build info.
-func getVersionString() string { return currentBuildInfo().Display }

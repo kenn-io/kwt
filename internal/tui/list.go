@@ -93,14 +93,22 @@ func rowDisplayBranch(row Row) string {
 
 	if detached {
 		branch = "detached"
+		if row.Entry != nil && !primary {
+			// Several worktrees can be detached at the same commit, as when
+			// rebases onto one base stop on conflicts.
+			branch += " " + filepath.Base(row.Entry.Path)
+		}
 		if short := shortCommitHash(commit); short != "" {
 			branch += "@" + short
 		}
 	}
+	if row.Entry != nil && row.Entry.Unreadable && rowBranch(row) == "" {
+		branch = "unreadable " + filepath.Base(row.Entry.Path)
+	}
 	if primary {
 		branch += primaryBranchSuffix
 	}
-	return branch
+	return utils.Printable(branch)
 }
 
 // FleetKey identifies one worktree for matching hub state against what is on
@@ -148,12 +156,6 @@ func FleetKeyForRow(row Row) string {
 	return FleetKey(identity, "branch", branch)
 }
 
-// isRemoteOnly reports whether a row exists only as hub state, with nothing on
-// this machine behind it.
-func isRemoteOnly(row Row) bool {
-	return row.Entry == nil && row.Workspace == nil && row.Fleet != nil
-}
-
 func rowPath(row Row) string {
 	if row.Workspace != nil {
 		return row.Workspace.Path
@@ -168,7 +170,73 @@ func rowPath(row Row) string {
 }
 
 func rowLabel(row Row) string {
-	return rowRepoName(row) + ":" + rowDisplayBranch(row)
+	return utils.Printable(rowRepoName(row)) + ":" + rowDisplayBranch(row)
+}
+
+// repositoryNames maps a folded project key to the name the dashboard shows
+// for it. It holds only projects that share their short name with another one.
+type repositoryNames map[string]string
+
+func newRepositoryNames(rows []Row) repositoryNames {
+	keysByName := make(map[string]map[string]string)
+	for _, row := range rows {
+		if row.Workspace != nil {
+			continue
+		}
+		name, key := rowRepoName(row), rowProjectKey(row)
+		if keysByName[name] == nil {
+			keysByName[name] = make(map[string]string)
+		}
+		if folded := projectFreshnessKey(key); keysByName[name][folded] == "" {
+			keysByName[name][folded] = key
+		}
+	}
+	names := make(repositoryNames)
+	for _, keys := range keysByName {
+		if len(keys) < 2 {
+			continue
+		}
+		for folded, key := range keys {
+			names[folded] = utils.Printable(shortestDistinctName(key, keys))
+		}
+	}
+	return names
+}
+
+// shortestDistinctName returns the owner and repository from key, with as many
+// leading parts as it takes to differ from every other key.
+func shortestDistinctName(key string, keys map[string]string) string {
+	parts := strings.Split(key, "/")
+	for start := len(parts) - 2; start > 0; start-- {
+		name := strings.Join(parts[start:], "/")
+		matches := 0
+		for _, other := range keys {
+			if strings.HasSuffix("/"+other, "/"+name) {
+				matches++
+			}
+		}
+		if matches == 1 {
+			return name
+		}
+	}
+	return key
+}
+
+func (names repositoryNames) of(row Row) string {
+	if row.Workspace == nil {
+		if name := names[projectFreshnessKey(rowProjectKey(row))]; name != "" {
+			return name
+		}
+	}
+	return utils.Printable(rowRepoName(row))
+}
+
+func (names repositoryNames) width() int {
+	width := 0
+	for _, name := range names {
+		width = max(width, runewidth.StringWidth(name))
+	}
+	return width
 }
 
 func sortRows(rows []Row) {
@@ -465,6 +533,9 @@ func formatRowSync(row Row) string {
 	if pushPull, ok := formatPushPullStatus(row.Status); ok {
 		return pushPull
 	}
+	if row.HubUnavailable {
+		return "unknown"
+	}
 	return "local only"
 }
 
@@ -617,12 +688,23 @@ var dashboardColumnSpecs = []tableColumnSpec{
 	{key: dashboardColumnWorkspace, header: "WORKSPACE", minWidth: 9, maxWidth: 9},
 }
 
-func dashboardColumnsForWidth(width int) []tableColumn {
+// maxQualifiedRepoWidth bounds how far names with an owner widen the REPO
+// column at the expense of BRANCH.
+const maxQualifiedRepoWidth = 20
+
+// dashboardColumnsForWidth fits the columns into width. qualifiedRepoWidth is
+// the widest repository name that needs its owner to be told apart, or zero.
+func dashboardColumnsForWidth(width, qualifiedRepoWidth int) []tableColumn {
 	specs := make([]tableColumnSpec, 0, len(dashboardColumnSpecs))
 	showWideColumns := width <= 0 || width >= 118
 	for _, spec := range dashboardColumnSpecs {
 		if spec.wideOnly && !showWideColumns {
 			continue
+		}
+		if spec.key == dashboardColumnRepo {
+			needed := min(qualifiedRepoWidth, maxQualifiedRepoWidth)
+			spec.minWidth = max(spec.minWidth, needed)
+			spec.maxWidth = max(spec.maxWidth, needed)
 		}
 		specs = append(specs, spec)
 	}
@@ -781,9 +863,9 @@ func renderDashboardHeader(columns []tableColumn) string {
 
 func dashboardCellValues(row Row, now time.Time) map[string]string {
 	return map[string]string{
-		dashboardColumnRepo:      rowRepoName(row),
+		dashboardColumnRepo:      utils.Printable(rowRepoName(row)),
 		dashboardColumnBranch:    rowDisplayBranch(row),
-		dashboardColumnMachines:  formatMachines(row),
+		dashboardColumnMachines:  utils.Printable(formatMachines(row)),
 		dashboardColumnChanges:   formatRowChanges(row),
 		dashboardColumnHeads:     formatRowSync(row),
 		dashboardColumnActivity:  formatRowActivity(row, now),
@@ -845,7 +927,7 @@ func indexByPath(rows []Row, path string) int {
 // containingRowIndex returns the row whose directory contains target,
 // preferring the deepest match so a nested worktree wins over the repository
 // that holds it. Containment uses the same canonicalizing comparison the status
-// collector uses to set IsCurrent, so the statusless fast load resolves a
+// collector uses to set IsCurrent, so cached rows without statuses resolve a
 // launch directory exactly as the full load would.
 func containingRowIndex(rows []Row, target string) (int, bool) {
 	best := -1
@@ -939,7 +1021,10 @@ func truncateWithEllipsis(s string, width int) string {
 	return b.String() + "..."
 }
 
-func abbreviateHome(path string) string {
+// abbreviateHome prepares a path for the screen.
+func abbreviateHome(path string) string { return utils.Printable(homeRelative(path)) }
+
+func homeRelative(path string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return path

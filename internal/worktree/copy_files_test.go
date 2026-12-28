@@ -3,8 +3,10 @@ package worktree
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/filesystem"
 )
 
@@ -31,6 +33,20 @@ func TestCopyFilesWithGlob(t *testing.T) {
 				"config/a.json",
 				"config/b.json",
 			},
+		},
+		{
+			name: "leading dot slash on files, folders, and globs",
+			dirs: []string{"templates/subfolder", "config"},
+			files: map[string]string{
+				".env":                          "local settings",
+				"templates/subfolder/page.tmpl": "page",
+				"config/local.json":             "{}",
+				"config/skip.txt":               "ignore",
+				"unrelated.txt":                 "ignore",
+			},
+			patterns:    []string{"./.env", "./templates", "./config/*.json"},
+			expected:    []string{".env", "templates/subfolder/page.tmpl", "config/local.json"},
+			notExpected: []string{"config/skip.txt", "unrelated.txt"},
 		},
 		{
 			name: "double star recursive",
@@ -89,7 +105,7 @@ func TestCopyFilesWithGlob(t *testing.T) {
 			}
 
 			fs := filesystem.NewStandardFileSystem()
-			errs := CopyFilesWithGlob(fs, srcDir, dstDir, tt.patterns)
+			errs := CopyFilesWithGlob(fs, srcDir, dstDir, tt.patterns, CopyProtection{})
 			if len(errs) != 0 {
 				t.Errorf("expected no errors, got %v", errs)
 			}
@@ -110,5 +126,77 @@ func TestCopyFilesWithGlob(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCopyFilesStayInsideDestination(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	for _, tc := range []struct {
+		name, link string
+		inside     bool
+	}{
+		{"internal directory link", "alias", true},
+		{"external directory link", "alias", false},
+		{"external file link", "alias/file", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, dst, outside := t.TempDir(), t.TempDir(), t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(src, "alias"), 0755))
+			require.NoError(t, os.WriteFile(filepath.Join(src, "alias", "file"), []byte("copied"), 0644))
+			require.NoError(t, os.WriteFile(filepath.Join(outside, "file"), []byte("original"), 0644))
+			require.NoError(t, os.Mkdir(filepath.Join(dst, "real"), 0755))
+			target := outside
+			switch {
+			case tc.inside:
+				target = "real"
+			case tc.link == "alias/file":
+				require.NoError(t, os.Mkdir(filepath.Join(dst, "alias"), 0755))
+				target = filepath.Join(outside, "file")
+			}
+			require.NoError(t, os.Symlink(target, filepath.Join(dst, tc.link)))
+
+			errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"alias/*"}, CopyProtection{})
+			if tc.inside {
+				require.Empty(t, errs)
+				got, err := os.ReadFile(filepath.Join(dst, "real", "file"))
+				require.NoError(t, err)
+				require.Equal(t, "copied", string(got))
+			} else {
+				require.Len(t, errs, 1)
+			}
+			got, err := os.ReadFile(filepath.Join(outside, "file"))
+			require.NoError(t, err)
+			require.Equal(t, "original", string(got))
+		})
+	}
+}
+
+func TestCopyFilesKeepsPrivateFilesPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permissions")
+	}
+	src, dst := t.TempDir(), t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(src, "secrets", "nested"), 0700))
+	for name, mode := range map[string]os.FileMode{
+		"local.toml": 0600, "secrets/key": 0600, "secrets/nested/tool": 0700, "read-only": 0400,
+	} {
+		file := filepath.Join(src, filepath.FromSlash(name))
+		require.NoError(t, os.WriteFile(file, []byte("content"), 0600))
+		require.NoError(t, os.Chmod(file, mode))
+	}
+
+	errs := CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"local.toml", "secrets/**", "read-only"}, CopyProtection{})
+
+	require.Empty(t, errs)
+	for name, want := range map[string]os.FileMode{
+		"local.toml": 0600, "secrets": 0700, "secrets/key": 0600, "secrets/nested": 0700, "secrets/nested/tool": 0700,
+		// The owner can still edit the copy.
+		"read-only": 0600,
+	} {
+		info, err := os.Stat(filepath.Join(dst, filepath.FromSlash(name)))
+		require.NoError(t, err)
+		require.Equal(t, want, info.Mode().Perm(), name)
 	}
 }

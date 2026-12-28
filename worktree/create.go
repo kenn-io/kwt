@@ -211,13 +211,17 @@ func (s *Scope) finalize(ctx context.Context, result CreateResult) (CreateResult
 	return result, nil
 }
 
+// ErrCreationInProgress reports that another worktree creation holds the
+// repository's creation reservation.
+var ErrCreationInProgress = errors.New("worktree creation in progress")
+
 func (s *Scope) rejectCreation() error {
 	reserved, err := s.activeCreation()
 	if err != nil {
 		return err
 	}
 	if reserved != "" {
-		return errors.New("worktree creation in progress")
+		return ErrCreationInProgress
 	}
 	return nil
 }

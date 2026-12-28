@@ -141,23 +141,6 @@ func TestStandardExecutor_ExecuteInDir(t *testing.T) {
 	}
 }
 
-func TestStandardExecutor_ExecuteInDirWithOutput(t *testing.T) {
-	executor := NewStandardExecutor()
-	ctx := t.Context()
-
-	// Create a temporary directory for testing
-	tmpDir := t.TempDir()
-
-	command, args := helperCommand("pwd")
-	output, err := executor.ExecuteInDirWithOutput(ctx, tmpDir, command, args...)
-	if err != nil {
-		t.Fatalf("ExecuteInDirWithOutput() error = %v", err)
-	}
-
-	// The output should contain the temp directory path
-	assertOutputContainsDir(t, output, tmpDir)
-}
-
 func TestStandardExecutor_ExecuteWithStreams(t *testing.T) {
 	executor := NewStandardExecutor()
 	ctx := t.Context()
@@ -227,26 +210,6 @@ func TestStandardExecutor_ExecuteWithOptions(t *testing.T) {
 	}
 
 	assertOutputContainsDir(t, stdout.String(), tmpDir)
-}
-
-func TestStandardExecutor_ExecuteWithOptionsAndOutput(t *testing.T) {
-	executor := NewStandardExecutor()
-	ctx := t.Context()
-
-	tmpDir := t.TempDir()
-
-	opts := &CommandOptions{
-		WorkingDir:  tmpDir,
-		Environment: []string{"TEST_VAR=test_value"},
-	}
-
-	command, args := helperCommand("pwd")
-	output, err := executor.ExecuteWithOptionsAndOutput(ctx, command, args, opts)
-	if err != nil {
-		t.Errorf("ExecuteWithOptionsAndOutput() error = %v", err)
-	}
-
-	assertOutputContainsDir(t, output, tmpDir)
 }
 
 func TestStandardExecutor_CancelledContext(t *testing.T) {

@@ -3,6 +3,7 @@ package tmuxrestore
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -100,12 +101,28 @@ func Save(ctx context.Context, deps SaveDeps) (SaveResult, error) {
 			}
 		}
 		discover(ctx, &snap, deps.Processes, deps.ClaudeDir, now())
+		// Discovery can add a conversation to a pane that was cleared above.
+		protected.apply(ctx, &snap)
 		reconcile(ctx, &snap, previous, deps.Processes, now())
+		snap.dropFinished()
 		snap.SavedAt = now().UnixMilli()
 		f.Live = &snap
 		return nil
 	})
 	return result, err
+}
+
+// dropFinished leaves out sessions that remain-on-exit keeps after every
+// command in them ended, because a restore would open an empty shell. A pane
+// whose conversation reconcile still holds is not finished.
+func (s *Snapshot) dropFinished() {
+	s.Sessions = slices.DeleteFunc(s.Sessions, func(session Session) bool {
+		return !slices.ContainsFunc(session.Windows, func(ref WindowRef) bool {
+			return slices.ContainsFunc(s.Windows[ref.Key].Panes, func(p Pane) bool {
+				return !p.Dead || p.Resume != nil
+			})
+		})
+	})
 }
 
 // carryDiscovered keeps the conversations earlier saves read from running

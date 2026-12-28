@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"go.kenn.io/kit/fslink"
+
+	"go.kenn.io/kwt/internal/utils"
 )
 
 type adminRegistration struct {
@@ -182,6 +183,75 @@ func (a *adminSnapshot) resolveWithProbe(
 	)
 }
 
+// replacedRegistration returns this repository's one registration for path when
+// another repository verifiably owns the checkout there. Anything less certain
+// returns "", so callers keep treating the mismatch as an error.
+func (a *adminSnapshot) replacedRegistration(
+	path string,
+	probe checkoutProbe,
+	probes map[string]checkoutProbe,
+) string {
+	if a.err != nil || probe.owner == nil {
+		return ""
+	}
+	matches := a.matchingAdminDirs(probe.comparableKey, lexicalProbeKey(path), probes)
+	if len(matches) != 1 {
+		return ""
+	}
+	// Directories are compared by file identity because one repository can be
+	// reachable at two paths, such as through a bind mount.
+	own, err := os.Stat(a.commonDir)
+	if err != nil || os.SameFile(own, probe.owner) {
+		return ""
+	}
+	return matches[0]
+}
+
+// checkoutOwner returns the common directory of the repository that owns the
+// probed checkout. A .git file alone proves nothing, because a damaged one can
+// name any repository. The result is nil unless .git is itself the repository,
+// or names a registration that names the checkout in return. It reads that
+// repository's files, which can stall, so only a bounded probe may call it.
+func checkoutOwner(probe checkoutProbe) os.FileInfo {
+	gitDir, commonDir := probe.dotGitTarget, probe.dotGitTarget
+	data, err := fslink.ReadFile(filepath.Join(gitDir, "commondir"))
+	switch {
+	case err == nil:
+		registered, ok, backlinkErr := readWorktreeAdminBacklink(gitDir)
+		if backlinkErr != nil || !ok || comparableWorktreePath(registered) != probe.comparableKey {
+			return nil
+		}
+		commonDir = strings.TrimSpace(string(data))
+		if !filepath.IsAbs(commonDir) {
+			commonDir = filepath.Join(gitDir, commonDir)
+		}
+		if probe.dotGitTargetParentKey != pathKey(filepath.Join(commonDir, "worktrees")) {
+			return nil
+		}
+	case errors.Is(err, os.ErrNotExist):
+		info, statErr := os.Lstat(filepath.Join(probe.path, ".git"))
+		if statErr != nil || !info.IsDir() {
+			return nil
+		}
+	default:
+		return nil
+	}
+	owner, err := os.Stat(commonDir)
+	if err != nil {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(commonDir, "HEAD")); err != nil {
+		return nil
+	}
+	objects, err := os.Stat(filepath.Join(commonDir, "objects"))
+	// Windows can read a file's identity on first comparison; do that here,
+	// while the read is still bounded.
+	if err != nil || !objects.IsDir() || !os.SameFile(owner, owner) {
+		return nil
+	}
+	return owner
+}
+
 func (r *Repository) registration(ctx context.Context, path string) (string, error) {
 	probe, err := r.probeCheckoutFresh(ctx, path)
 	if err != nil {
@@ -247,22 +317,16 @@ func readWorktreeAdminBacklink(adminDir string) (string, bool, error) {
 // pathKey preserves the existing inventory identity comparison; lock recipes
 // deliberately resolve paths separately.
 func pathKey(path string) string {
-	if absolute, err := filepath.Abs(path); err == nil {
-		path = absolute
-	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
-	path = filepath.Clean(path)
-	if runtime.GOOS == "windows" {
-		return strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
-	}
-	return path
+	return utils.PathKey(path)
 }
 
+// comparableWorktreePath resolves the nearest ancestor of path that can be
+// reached and keeps the rest as written, so a missing or unreadable folder on
+// the way does not hide where a path recorded through a symlink really lies.
 func comparableWorktreePath(path string) string {
-	if _, err := os.Stat(path); err == nil {
+	parent := filepath.Dir(path)
+	if _, err := os.Stat(path); err == nil || parent == path {
 		return pathKey(path)
 	}
-	return pathKey(filepath.Join(pathKey(filepath.Dir(path)), filepath.Base(path)))
+	return pathKey(filepath.Join(comparableWorktreePath(parent), filepath.Base(path)))
 }

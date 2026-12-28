@@ -103,7 +103,9 @@ panes = ["agent:codex", "agent:roborev", ""]
 ```
 
 An empty string opens a plain shell pane. Agent commands can include flags;
-keep approval or sandbox overrides as explicit local settings.
+keep approval or sandbox overrides as explicit local settings. With tmux's
+default pane sizes, `main-vertical` and `main-horizontal` start with the main
+pane taking half of the window.
 
 Layouts are opt-in. Pick one with `--layout`, `--select-layout`, the dashboard
 `L` key, or `layouts.default`. Without a selection, kwt starts one blank pane.
@@ -138,10 +140,12 @@ Run commands inside a worktree without attaching to tmux:
 kwt exec fix/flaky-status -- go test ./internal/status
 ```
 
-Check status across every project or list exact changed files in one checkout:
+Check the status of the current repository's worktrees, or of every worktree
+under `worktree.basedir`, or list exact changed files in one checkout:
 
 ```sh
 kwt status
+kwt status --global
 kwt changes "$(kwt get fix/flaky-status)"
 ```
 
@@ -185,6 +189,16 @@ verified matching session already running on the default server. Upgrade
 cooperating clients together so an older client does not start a duplicate
 session there.
 
+After `git worktree move`, `kwt open` on the new path returns to the worktree's
+running tmux session. The session keeps its old name, and new windows in it
+start in your home directory, because tmux still has the old folder as the
+session's directory. A copy of the folder gets its own session while the original
+is in place.
+
+If tmux stops after a move, `kwt session restore` skips that session. `kwt open`
+restores it, but only if you had opened the worktree at its new path before tmux
+stopped.
+
 The JSON result returns `session_name`, `tmux_socket_name`, and
 `tmux_attach_mode`. Always read all three fields together. Core endpoints add
 `workspace_runtime`, `workspace_address`, and `workspace_created_ms`; see
@@ -205,10 +219,27 @@ kwt agent-hook install
 ```
 
 Without `--agent`, kwt installs hooks for every supported agent whose config
-directory already exists on the machine: Claude Code, Codex, and Antigravity
-CLI (`agy`). Hooks managed by another tool (such as Skillshare or dotfiles) are
-left intact and named unless you pass `--replace`. Pass `--agent <name>` to
-target one agent, `status --json` to inspect installed and foreign hooks, or
+directory already exists on the machine:
+
+| Agent              | `--agent` name |
+| ------------------ | -------------- |
+| Antigravity CLI    | `agy`          |
+| Claude Code        | `claude`       |
+| Codex              | `codex`        |
+| GitHub Copilot CLI | `copilot`      |
+| Cursor             | `cursor`       |
+| Factory Droid      | `droid`        |
+| Gemini CLI         | `gemini`       |
+| Hermes Agent       | `hermes`       |
+| Muse Code          | `muse`         |
+| omp                | `omp`          |
+| OpenCode           | `opencode`     |
+| Pi                 | `pi`           |
+| Qwen Code          | `qwen`         |
+
+Hooks managed by another tool (such as Skillshare or dotfiles) are left intact
+and named unless you pass `--replace`. Pass `--agent <name>` to target one
+agent, `status --json` to inspect installed and foreign hooks, or
 `uninstall --dry-run` to preview removal.
 
 See [`kwt agent-hook`](../reference/cli.md#kwt-agent-hook) for the exact pane

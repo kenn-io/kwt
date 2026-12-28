@@ -43,21 +43,6 @@ func (e *StandardExecutor) ExecuteInDir(ctx context.Context, dir, name string, a
 	return cmd.Run()
 }
 
-// ExecuteInDirWithOutput runs a command in a specific directory and returns output
-func (e *StandardExecutor) ExecuteInDirWithOutput(ctx context.Context, dir, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	if err != nil {
-		return "", fmt.Errorf("command failed: %w, stderr: %s", err, stderr.String())
-	}
-	return stdout.String(), nil
-}
-
 // ExecuteWithStreams runs a command with custom input/output streams
 func (e *StandardExecutor) ExecuteWithStreams(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -83,8 +68,7 @@ func (e *StandardExecutor) ExecuteWithEnvInDir(ctx context.Context, env []string
 }
 
 // applyOptions applies CommandOptions to an exec.Cmd.
-// If captureOutput is true, stdout and stderr from opts are ignored (for output capture).
-func applyOptions(cmd *exec.Cmd, opts *CommandOptions, captureOutput bool) {
+func applyOptions(cmd *exec.Cmd, opts *CommandOptions) {
 	if opts == nil {
 		return
 	}
@@ -98,36 +82,17 @@ func applyOptions(cmd *exec.Cmd, opts *CommandOptions, captureOutput bool) {
 	if opts.Stdin != nil {
 		cmd.Stdin = opts.Stdin
 	}
-	if !captureOutput {
-		if opts.Stdout != nil {
-			cmd.Stdout = opts.Stdout
-		}
-		if opts.Stderr != nil {
-			cmd.Stderr = opts.Stderr
-		}
+	if opts.Stdout != nil {
+		cmd.Stdout = opts.Stdout
+	}
+	if opts.Stderr != nil {
+		cmd.Stderr = opts.Stderr
 	}
 }
 
 // ExecuteWithOptions runs a command with comprehensive options
 func (e *StandardExecutor) ExecuteWithOptions(ctx context.Context, name string, args []string, opts *CommandOptions) error {
 	cmd := exec.CommandContext(ctx, name, args...)
-	applyOptions(cmd, opts, false)
+	applyOptions(cmd, opts)
 	return cmd.Run()
-}
-
-// ExecuteWithOptionsAndOutput runs a command with options and returns output
-func (e *StandardExecutor) ExecuteWithOptionsAndOutput(ctx context.Context, name string, args []string, opts *CommandOptions) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	applyOptions(cmd, opts, true)
-
-	err := cmd.Run()
-	if err != nil {
-		return "", fmt.Errorf("command failed: %w, stderr: %s", err, stderr.String())
-	}
-	return stdout.String(), nil
 }

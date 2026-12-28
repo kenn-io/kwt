@@ -290,3 +290,19 @@ func TestIsCheckoutAbsentClassifiesGitErrors(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, worktree.IsCheckoutAbsent(err), "a real empty gitfile error: %v", err)
 }
+
+func TestObserveWorktreeRequiresLiveRegistration(t *testing.T) {
+	root, linked := fixture(t)
+	repo := open(t, root, kwtPolicy())
+	for _, path := range []string{root, linked} {
+		got, err := repo.ObserveWorktree(t.Context(), path)
+		require.NoError(t, err)
+		require.True(t, got.Live)
+		require.Equal(t, worktree.GenerationMissing, got.GenerationStatus)
+		require.Equal(t, filepath.FromSlash(git(t, path, "rev-parse", "--absolute-git-dir")), got.GitDir)
+	}
+	require.NoError(t, os.Remove(filepath.Join(linked, ".git")))
+	got, err := repo.ObserveWorktree(t.Context(), linked)
+	require.NoError(t, err)
+	require.False(t, got.Live)
+}

@@ -2,11 +2,13 @@ package tmux
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/url"
+	"go.kenn.io/kwt/internal/utils"
 )
 
 // Session is KWT's internal observation of one managed tmux session. Wire
@@ -22,6 +24,10 @@ type Session struct {
 	StartTime   time.Time
 	HistorySize int
 	Metadata    map[string]string
+	// Finished reports that the command of a kwt tmux run session has ended.
+	Finished bool
+	// ExitStatus is nil until the command ends, and when a signal ended it.
+	ExitStatus *int
 }
 
 type SessionOptions struct {
@@ -29,13 +35,10 @@ type SessionOptions struct {
 	Identifier string
 	WorkingDir string
 	Command    string
+	// KeepOnExit keeps the session, with its output and exit status, after
+	// Command ends.
+	KeepOnExit bool
 	Metadata   map[string]string
-}
-
-type SessionConfig struct {
-	Enabled      bool   `toml:"enabled" json:"enabled"`
-	TmuxCommand  string `toml:"tmux_command" json:"tmux_command"`
-	HistoryLimit int    `toml:"history_limit" json:"history_limit"`
 }
 
 // SessionEndpointLabel returns the human-readable server identity for a KWT
@@ -45,14 +48,6 @@ func SessionEndpointLabel(session *Session) string {
 		return "default"
 	}
 	return session.SocketName
-}
-
-func DefaultSessionConfig() *SessionConfig {
-	return &SessionConfig{
-		Enabled:      true,
-		TmuxCommand:  "tmux",
-		HistoryLimit: 50000,
-	}
 }
 
 // WorkspaceSessionName returns a stable, collision-resistant, tmux-safe session
@@ -75,6 +70,9 @@ func MatchesWorkspaceSessionName(
 	previousRaw := previousWorkspaceSessionNameRaw(info, branch, worktreePath)
 	return name == sanitizeTmuxName(currentRaw) ||
 		name == sanitizeTmuxName(previousRaw) ||
+		// compat(kag1): pre-hash tmux session names
+		name == sanitizeTmuxNameBeforeHashNormalization(currentRaw) ||
+		name == sanitizeTmuxNameBeforeHashNormalization(previousRaw) ||
 		// compat(kag1): pre-dollar tmux session names
 		name == sanitizeTmuxNameBeforeDollarNormalization(currentRaw) ||
 		name == sanitizeTmuxNameBeforeDollarNormalization(previousRaw)
@@ -124,8 +122,15 @@ func IsKWTWorktreeSessionName(name string) bool {
 // sanitizeTmuxName replaces characters that are disallowed or not preserved
 // consistently in tmux session names, plus path separators and whitespace,
 // with '-'. tmux 3.4 rewrites '$' during new-session, which makes later
-// commands unable to target the requested spelling.
+// commands unable to target the requested spelling. new-session also expands
+// '#' as format syntax, so "#P" would become a pane number.
 func sanitizeTmuxName(s string) string {
+	return strings.ReplaceAll(sanitizeTmuxNameBeforeHashNormalization(s), "#", "-")
+}
+
+// compat(kag1): pre-hash tmux session names. A protected pull-request record
+// keeps the name its session was created with, which must still verify.
+func sanitizeTmuxNameBeforeHashNormalization(s string) string {
 	return strings.NewReplacer(
 		".", "-", ":", "-", "$", "-", "/", "-", " ", "-", "\t", "-",
 	).Replace(s)
@@ -166,4 +171,21 @@ func MatchDirWorkspaceSession(sessions []string, path string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// matchesWorkspaceIdentity reports whether identity, read from session, marks
+// the workspace at path.
+func matchesWorkspaceIdentity(identity, session, path string) bool {
+	if identity == WorkspacePathIdentity(path) {
+		return true
+	}
+	// compat(kag1): directory sessions marked with the path as it was typed.
+	// The registered path keeps that spelling, and so does the session name.
+	// WorkspacePathIdentity uses another spelling only after os.SameFile
+	// confirms that both name one folder.
+	if _, ok := MatchDirWorkspaceSession([]string{session}, path); !ok {
+		return false
+	}
+	typed, err := filepath.EvalSymlinks(path)
+	return err == nil && identity == hashPathKey(utils.RecordedPathKey(typed))
 }

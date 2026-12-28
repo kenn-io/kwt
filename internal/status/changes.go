@@ -66,14 +66,18 @@ func CollectChanges(
 	path string,
 	protectedNames []string,
 ) (ChangeSet, error) {
-	return collectChanges(ctx, path, protectedNames, runCollectChangesGit)
+	return collectChanges(ctx, path, protectedNames, func(ctx context.Context, path string, names []string) ([]byte, error) {
+		return runCollectChangesGit(ctx, path, names)
+	})
 }
 
 func runCollectChangesGit(
 	ctx context.Context,
 	path string,
 	protectedNames []string,
+	extra ...string,
 ) ([]byte, error) {
+	args := append([]string{"status", "--porcelain=v2", "-z", "--untracked-files=all"}, extra...)
 	return git.NewForInventory(
 		ctx,
 		path,
@@ -83,10 +87,7 @@ func runCollectChangesGit(
 			"GIT_OPTIONAL_LOCKS": "0",
 			"LC_ALL":             "C",
 		},
-		"status",
-		"--porcelain=v2",
-		"-z",
-		"--untracked-files=all",
+		args...,
 	)
 }
 
