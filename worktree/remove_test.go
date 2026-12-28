@@ -718,6 +718,33 @@ func TestRemovalRefusesToDeleteNestedWorktree(t *testing.T) {
 	}
 }
 
+func TestRemovalDeletesOnlyTheNestedWorktreesThatWereNamed(t *testing.T) {
+	t.Parallel()
+	root, path := fixture(t)
+	named, other := filepath.Join(path, "agents", "named"), filepath.Join(path, "agents", "other")
+	nestWorktree(t, root, named)
+	work := nestWorktree(t, root, other)
+	git(t, root, "worktree", "lock", named)
+	repo := open(t, root, kwtPolicy())
+
+	req := worktree.RemovalRequest{Path: path, Force: true, Nested: []string{named}}
+	_, err := repo.Remove(t.Context(), req)
+	requireNestedRefusal(t, err, path, "'"+filepath.Join("agents", "other")+"'")
+	require.NotContains(t, err.Error(), "named")
+	require.FileExists(t, work)
+
+	// Naming a folder that contains a worktree does not name the worktree.
+	req.Nested = []string{filepath.Join(path, "agents")}
+	_, err = repo.Remove(t.Context(), req)
+	requireNestedRefusal(t, err, path, "'"+filepath.Join("agents", "named")+"'")
+
+	req.Nested = []string{named, other}
+	result, err := repo.Remove(t.Context(), req)
+	require.NoError(t, err)
+	require.True(t, result.CheckoutRemoved)
+	require.NoDirExists(t, path)
+}
+
 func requireNestedRefusal(t *testing.T, err error, path, shown string) {
 	t.Helper()
 	var condition *worktree.ConditionError
