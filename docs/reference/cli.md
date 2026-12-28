@@ -2,7 +2,7 @@
 type: Reference
 title: CLI reference
 description: The CLI reference documents command behavior, JSON fields, exit status, and automation contracts.
-generated: { by: "human:salmonumbrella", at: "2026-12-18T21:30:49Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-28T10:19:19Z" }
 ---
 
 # CLI reference

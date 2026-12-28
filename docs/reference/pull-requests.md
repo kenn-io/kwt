@@ -2,7 +2,7 @@
 type: Reference
 title: Pull-request automation
 description: Discover and import GitHub pull requests into isolated worktrees with protected workspace attachment.
-generated: { by: "human:mariusvniekerk", at: "2026-12-10T21:39:48Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-28T10:19:19Z" }
 ---
 
 # Pull-request automation

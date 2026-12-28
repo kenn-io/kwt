@@ -2,7 +2,7 @@
 type: Reference
 title: Releases
 description: Kwt uses semantic versions and publishes releases through multiple distribution channels.
-generated: { by: claude-code/claude-opus-5-5, at: "2026-12-13T19:30:42Z" }
+generated: { by: "process:kenn-hound", at: "2026-12-28T09:25:37Z" }
 ---
 
 # Releases

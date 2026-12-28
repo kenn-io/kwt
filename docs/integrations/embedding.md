@@ -2,7 +2,7 @@
 type: Guide
 title: Embed and connect kwt
 description: Integrate kwt through Go packages, its daemon, workspace endpoints, and SSH connections.
-generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-06T20:26:41Z" }
+generated: { by: "process:kenn-hound", at: "2026-12-28T09:25:37Z" }
 ---
 
 # Embed and connect kwt

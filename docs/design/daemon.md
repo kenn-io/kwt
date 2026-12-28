@@ -2,7 +2,7 @@
 type: Explanation
 title: Local service daemon
 description: The local daemon owns worktree inventory, repository approvals, removals, and SSH leases.
-generated: { by: antigravity/gemini-4-neon, at: "2026-12-06T16:28:59Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-27T17:20:44Z" }
 ---
 
 # Local service daemon

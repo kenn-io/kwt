@@ -2,7 +2,7 @@
 type: Explanation
 title: Threat model
 description: The threat model distinguishes trusted local state from untrusted inputs and repository automation.
-generated: { by: antigravity/gemini-4-neon-high, at: "2026-11-30T15:13:32Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-27T20:57:16Z" }
 ---
 
 # Threat model

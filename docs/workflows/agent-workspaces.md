@@ -2,7 +2,7 @@
 type: Guide
 title: Agent workspaces
 description: Create isolated coding-agent workspaces, configure layouts, track status, and restore sessions.
-generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-06T20:26:41Z" }
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-27T17:34:19Z" }
 ---
 
 # Agent workspaces
