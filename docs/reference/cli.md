@@ -655,7 +655,9 @@ until its setup ends.
 `kwt add --from <remote-ref> <branch>` when a remote candidate must become a
 local tracking branch. Shorthand such as `origin/topic` is accepted, but kwt
 verifies it against fetched refs and passes the full `refs/remotes/...` identity
-to Git. If `kwt add <branch>` finds no local branch but a fetched remote has it,
+to Git. `--from` also accepts the `source` that `kwt branches --json` reports for
+a local branch, so `kwt add --from refs/heads/topic topic` is the same as
+`kwt add topic`. If `kwt add <branch>` finds no local branch but a fetched remote has it,
 the error shows the `--from` command. Neither existing-branch path copies files or launches a workspace;
 `--layout` and `--select-layout` are rejected. They run repository
 `setup_commands` only when the repository sets
