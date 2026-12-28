@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Contributing
+description: Contributor guidance covers repository layout, local checks, documentation, releases, and test discipline.
+generated: { by: "process:kenn-hound", at: "2026-12-28T09:25:37Z" }
+---
+
 # Contributing
 
 `kwt` is a Go CLI/TUI project. Keep changes small, terminal-friendly, and

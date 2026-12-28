@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: TUI and Project Registry
+description: The dashboard uses a global project registry and freshness checks to manage worktrees across repositories.
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-26T21:12:55Z" }
+---
+
 # TUI and Project Registry
 
 The dashboard is the primary `kwt` surface. It should let a user steer worktrees

@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Install kwt
+description: Install kwt with Homebrew, Go, PyPI, a release archive, or a source build.
+generated: { by: "process:kenn-hound", at: "2026-12-28T09:25:37Z" }
+---
+
 # Install kwt
 
 Choose Homebrew, a Go install, PyPI, a prebuilt release archive, or a source

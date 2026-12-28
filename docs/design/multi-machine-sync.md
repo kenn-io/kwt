@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Multi-machine Sync Architecture
+description: Multi-machine sync combines worktree observations across trusted hosts without transferring files.
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-25T20:07:49Z" }
+---
+
 # Multi-machine Sync Architecture
 
 Multi-machine sync is the opt-in layer for coordinating active Git worktrees

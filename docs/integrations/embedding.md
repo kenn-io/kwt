@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Embed and connect kwt
+description: Integrate kwt through Go packages, its daemon, workspace endpoints, and SSH connections.
+generated: { by: "process:kenn-hound", at: "2026-12-28T09:25:37Z" }
+---
+
 # Embed and connect kwt
 
 kwt exposes the same worktree lifecycle used by its dashboard to scripts,

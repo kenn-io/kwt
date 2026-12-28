@@ -1,3 +1,10 @@
+---
+type: Reference
+title: Pull-request automation
+description: Discover and import GitHub pull requests into isolated worktrees with protected workspace attachment.
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-28T10:19:19Z" }
+---
+
 # Pull-request automation
 
 Use kwt to discover a GitHub pull request, import it into an isolated inert

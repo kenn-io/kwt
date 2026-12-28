@@ -1,3 +1,10 @@
+---
+type: Reference
+title: Releases
+description: Kwt uses semantic versions and publishes releases through multiple distribution channels.
+generated: { by: "process:kenn-hound", at: "2026-12-28T09:25:37Z" }
+---
+
 # Releases
 
 kwt uses semantic versions in `vMAJOR.MINOR.PATCH` form. Because the project is

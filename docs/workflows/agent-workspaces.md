@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Agent workspaces
+description: Create isolated coding-agent workspaces, configure layouts, track status, and restore sessions.
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-27T17:34:19Z" }
+---
+
 # Agent workspaces
 
 Give each coding agent its own branch, worktree, and persistent workspace so parallel

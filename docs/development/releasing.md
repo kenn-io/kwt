@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Releasing kwt
+description: Release guidance covers publication preparation, build identity, and artifact verification.
+generated: { by: codex/gpt-6-astra, at: "2026-10-08T03:40:10Z" }
+---
+
 # Releasing kwt
 
 Coordinate publication with the release operator. This repository does not

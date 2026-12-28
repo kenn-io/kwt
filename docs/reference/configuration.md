@@ -1,3 +1,10 @@
+---
+type: Reference
+title: Configuration
+description: Global and repository configuration covers worktree paths, layouts, agents, setup, and trust.
+generated: { by: "human:cxi09l", at: "2026-12-27T18:23:05Z" }
+---
+
 # Configuration
 
 Use global configuration for machine-wide worktree paths, layouts, agents,

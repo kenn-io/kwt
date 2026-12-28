@@ -1,3 +1,10 @@
+---
+type: Guide
+title: Worktree lifecycle and maintenance
+description: Create, inspect, repair, prune, and remove worktrees with kwt.
+generated: { by: claude-code/claude-opus-5-6, at: "2026-12-27T17:33:26Z" }
+---
+
 # Worktree lifecycle and maintenance
 
 Use kwt's core commands to create, inspect, repair, prune, and remove
