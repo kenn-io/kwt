@@ -43,10 +43,10 @@ kwt version
 
 ## Install with Go
 
-Install v0.11.0:
+Install v0.12.0:
 
 ```sh
-go install go.kenn.io/kwt/cmd/kwt@v0.11.0
+go install go.kenn.io/kwt/cmd/kwt@v0.12.0
 ```
 
 Go places the binary in `$(go env GOPATH)/bin` by default. Make sure that
@@ -87,7 +87,7 @@ uv tool upgrade kwt   # or: pip install --upgrade kwt
 ## Download a release archive
 
 The [GitHub Releases](https://github.com/kenn-io/kwt/releases) page provides
-v0.11.0 archives for:
+v0.12.0 archives for:
 
 - macOS 13 or newer on Apple silicon and Intel
 - Linux on ARM64 and AMD64

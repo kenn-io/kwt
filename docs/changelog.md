@@ -5,6 +5,222 @@ description: Release history for kwt
 
 # Changelog
 
+## 0.12.0
+
+<small>2026-12-28</small>
+
+kwt 0.12.0 adds worktree expiration management (`kwt expire`), fast-forward
+landing checks (`kwt land --check`), seeding new worktrees from staged or
+on-disk edits (`kwt add -b --take`), parallel `setup_commands` across worktrees,
+scoped worktree diffs (`kwt diff`), remote, subdirectory-relative, and
+disposable execution (`kwt exec --on`, `--relative`, and `--temp`), structured
+JSON and agent-status output for `kwt herdr`, the `go.kenn.io/kwt/herdrcore` Go
+client, and broad safety and reliability hardening across removal, pruning,
+doctor, configuration, tmux, session restore, SSH, daemon, and multi-machine
+sync.
+
+### Worktree creation, expiration, diffing, and landing
+
+- Manage worktree expirations with `kwt expire <worktree> <duration|never>`,
+  accepting an exact branch in the current repository or an absolute path.
+  `kwt list --json` now reports `expires_at`, and `kwt add --expires` and
+  `kwt expire` reject overly large day counts that previously wrapped into the
+  past. `kwt prune --expired` now keeps detached worktrees whose commit is
+  unreachable from any branch, tag, or stash (reporting `unreachable_commit`,
+  even with `--force`) and names the live branch or commit in reports.
+- Check for fast-forward blockers between two registered worktrees of the same
+  repository with `kwt land --check <source> --into <target>`. It reports
+  uncommitted changes in the source checkout and target edits that overlap paths
+  changed by the source's commits.
+- Seed a new worktree with selected changes from your current checkout using
+  `kwt add -b <branch> --take :PATH` (staged) or `--take .:PATH` (on disk). The
+  new branch starts at `HEAD`, changes arrive unstaged without modifying the
+  source checkout, private file permissions are preserved, and `--take` is
+  refused inside unreviewed checkouts or imported pull requests.
+- Set up several worktrees of one project in parallel. `kwt add` releases the
+  project claim while `setup_commands` run so setups execute side by side and
+  `kwt open` on sibling worktrees proceeds without waiting. `kwt add` also
+  prints each setup command as it starts, streams its output, returns cleanly
+  even if a command backgrounds a child process, and logs failed setup output.
+- Compare selected paths in a worktree against a local commit with
+  `kwt diff --from <commit> --path <dir>` using `--stat` or `--patch`. Output
+  includes committed, staged, and untracked changes and counts changed paths
+  outside the filter.
+
+### Remote, relative, and disposable execution
+
+- Run a command in an existing worktree on another host over SSH with
+  `kwt exec --on <host> project:branch -- <command>`, returning its output and
+  exit status (requires `kwt` on the remote `PATH`; pass secrets on stdin).
+- Start commands in the matching subdirectory of the target worktree with
+  `kwt exec --relative` when both worktrees belong to the same repository.
+- Run commands in a disposable detached checkout with
+  `kwt exec --temp [--rev <rev>] [--keep] -- <command>`. kwt removes the
+  checkout on exit unless `--keep` is passed, and `kwt sync publish` skips
+  temporary checkouts.
+- `kwt exec` now sets `PWD` to the selected worktree, leaves `Ctrl+C` handling
+  to the child process, omits redundant `Error: exit status 1` trailers, and
+  fails explicitly when `--stay` cannot start its shell.
+
+### Herdr Core terminals and Go client
+
+- Added the [`go.kenn.io/kwt/herdrcore`](https://pkg.go.dev/go.kenn.io/kwt/herdrcore)
+  Go package so Go applications can manage local Herdr Core terminals and stream
+  input, output, and resizes without a TTY.
+- Detached `kwt herdr run`, `rename`, and `kill` now support `--json`. When kwt
+  loses Core's reply to a mutation, `--json` exits with status `4` without
+  retrying so callers can inspect `kwt herdr list --all` first.
+- `kwt herdr list --watch --agent-status` surfaces agent progress and status
+  changes while a terminal stays live, and JSON output adds `status_ms`,
+  `reported`, and `progress`.
+- `kwt herdr attach`, `kill`, and `rename` treat Core addresses such as `t7`
+  strictly (use `--pattern` to match address-like labels), prefer exact
+  identifiers or names over partial matches, handle restarted names alongside
+  finished records, and leave pending launches untouched (pointing to `hc get`).
+  `kwt list` now warns when Herdr Core cannot be read.
+
+### Safety, selection, and removal hardening
+
+- Commands now act strictly on the worktree named: exact branches,
+  `project:branch`, and absolute paths win over partial matches without falling
+  back. `exec`, `cd`, `get`, and `open` reject extra or empty names, and `list`
+  and `status` reject positional arguments.
+- `kwt remove` deletes without asking only on an exact branch name or absolute
+  path; partial matches open the picker (or list candidates and exit `1` without
+  a terminal). `kwt remove` now works outside a repository, refuses empty names
+  and `--force-delete-branch` without `-b`, stops the worktree's own session on
+  `--force`, deletes only the selected branch under `-b`, and clearly explains
+  every refusal and how to clear it.
+- `kwt remove` and `kwt prune` now refuse to delete a worktree that contains a
+  nested registered worktree (same or another registered repository, even with
+  `--force`), has a rebase, merge, cherry-pick, revert, bisect, or `git am` in
+  progress, or holds edits to files marked `--skip-worktree` or
+  `--assume-unchanged`. `kwt remove` also catches untracked files even when
+  `status.showUntrackedFiles=no`, and `kwt prune` skips worktrees used by a live
+  process and reports a skip reason for every kept entry.
+- Deleting a worktree with `d` in the dashboard now closes its running tmux
+  session once all other removal checks pass, keeps queued deletions and error
+  messages visible, and asks before quitting while mutations are still in
+  flight.
+- Protected private files, tokens, and encrypted checkouts: `copy_files` and
+  `--take` preserve restrictive file modes; kwt strips its own tokens
+  (`KWT_GITHUB_TOKEN`, `KWT_FLEET_TOKEN`, and configured fleet token variables)
+  from setup commands, hooks, `exec`, and launched shells; credentials embedded
+  in remote URLs are redacted from output and daemon state; `gh` is queried
+  specifically for `github.com`; and Git-filtered files in unreviewed checkouts
+  cannot be committed unfiltered.
+- `copy_files` now accepts leading `./`, preserves executable bits, copies
+  matched directories recursively, skips overwriting tracked files or reading
+  named pipes, and warns on unmatched patterns. A relative `basedir` in
+  `repository_settings` now resolves from the main checkout and refuses `.git`,
+  `.bare`, and committed symlinks.
+- Hardened pull-request imports: `kwt pr` accepts `ssh.github.com:443` and
+  `github.com:22`, bounds GitHub API waits (30s) and fetch stalls (2m) without
+  blocking other repositories, records review on `kwt pr attach` so
+  `kwt exec --on` works smoothly, keeps moved, copied, and nested imports
+  protected, supports re-binding moved checkouts via `kwt pr attach <new-path>`,
+  and cleans up interrupted imports that left no directory behind.
+- Hardened `kwt doctor` and discovery: one unresponsive repository (such as a
+  sleeping network share) is bounded to one 12-second wait and shown as
+  unreadable instead of emptying listings; moved or recreated folders without a
+  valid `.git` file are refused instead of reading a parent checkout; worktrees
+  taken over by another clone no longer break listings; and `kwt doctor` caches
+  per-repository inspection, formats copy-pasteable commands on single lines,
+  replaces outdated registry entries on `--fix`, and keeps unreachable or
+  single-copy worktrees under **Needs review**.
+
+### Sessions, tmux, configuration, daemon, SSH, and sync
+
+- `kwt session restore` now preserves agent launch limits: unknown launch flags
+  drop permissive approval flags and report both, and Codex sandbox/approval
+  flags tighten to the last turn's policy (`-a on-failure` becomes
+  `-a on-request`) and never loosen. Restores also survive moved worktrees
+  (`git worktree move`), renamed branches, tabs/newlines in folder names, and
+  `#(command)` strings in names, and refuse another account's tmux socket
+  folder on shared machines.
+- `kwt tmux run` runs detached by default (`--no-detach` attaches), keeps
+  finished sessions until `kwt tmux kill` unless `--auto-cleanup` is passed,
+  and works with trailing `#` comments and `#` in folder names (while still
+  refusing `#[`). `kwt tmux list` adds a `STATUS` column (`finished` and
+  `exit_status` in JSON and CSV), `--watch` rejects `--json`/`--csv`, and
+  `kwt tmux kill` fails non-interactively without `--yes`.
+- Stricter configuration handling: kwt warns on stderr about unknown keys in
+  `config.toml`, reports file and line numbers on syntax errors, refuses
+  unitless durations (except bare `0`), empty `worktree.basedir`, and invalid
+  `naming.template` values, skips symlinked `.kwt.toml` files, applies only the
+  first matching `repository_settings` entry (exact global, then trusted local
+  `.kwt.toml`, then global wildcard), allows dots in `[agents]` names (such as
+  `gpt-4.1`), avoids rewriting `config.toml` on read-only commands, and formats
+  the `.kwt.toml` trust prompt with line numbers, invisible-character escapes,
+  and a 4 KiB review cap.
+- `kwt status` now reports `clean` instead of `up to date`, displays `PATH` for
+  global or detached rows and `AHEAD/BEHIND` when non-zero, appends five columns
+  to CSV output (`untracked`, `staged`, `conflicts`, `repository`, `path`),
+  validates `--filter` and `--sort`, skips taking Git's index lock, and keeps
+  listing siblings when a worktree folder is missing. `kwt open --json` now
+  returns the standard structured `error` object on failure.
+- Daemon, SSH, sync, and shell improvements: clients verify daemon identity on
+  every connection; daemon restarts wait cleanly for the previous owner; full
+  disks report which filesystem needs space; SSH prompts prefix the prompting
+  host (`[host] Prompt:`) and close cleanly on daemon shutdown; `kwt sync`
+  verifies the hub holds the bearer token before sending it, rejects redirects,
+  closes stalled hub requests, uses a persistent `machine-id` file, and
+  improves `kwt sync forget` errors; `kwt rex` refuses HTTP redirects; tab
+  completion skips shell-syntax names, never triggers trust prompts, and bounds
+  slow drives to 5 seconds; invisible control/bidirectional characters are
+  escaped in human output; macOS matches case and Unicode variants; and Codex
+  hooks now show human-readable names.
+
+### Upgrade notes
+
+- **Multi-machine sync:** update `kwt` on the hub machine before updating
+  clients. Updated clients check that the hub holds the same token before
+  sending it and do not sync with older hubs. If `hub_url` redirects, point it
+  at the final URL.
+- **Configuration validation:** `config.toml` files containing unitless
+  durations (such as `idle_timeout = 7200`), an empty `worktree.basedir`, or an
+  invalid `naming.template` now fail fast instead of silently falling back. Fix
+  them with `kwt config set` (for example `kwt config set daemon.idle_timeout 2h`).
+- **Scripts using `kwt remove`, `kwt tmux`, or `kwt status --csv`:**
+  - Pass an exact branch name or absolute path to `kwt remove`; partial matches
+    no longer delete non-interactively.
+  - Pass `--yes` to `kwt tmux kill` in scripts; piped input such as `echo y |`
+    no longer confirms. `kwt tmux run` now starts detached by default
+    (`--no-detach` attaches) and keeps finished sessions unless `--auto-cleanup`
+    is set; `kwt tmux list --csv` adds `finished` and `exit_status` columns.
+  - `kwt status --csv` adds `untracked`, `staged`, `conflicts`, `repository`,
+    and `path` after `last_activity`; update parsers that expect 8 columns.
+- **Parallel `setup_commands`:** `kwt add` no longer serializes `setup_commands`
+  across worktrees of the same project. Add your own locking if setup commands
+  modify shared state such as a database or the main checkout.
+- **Herdr Core and Rex:** `kwt herdr kill`, `rename`, and `attach` treat
+  Core addresses strictly once gone; pass `--pattern` to search labels for
+  address-like text. `kwt rex` and `go.kenn.io/kwt/rex` refuse HTTP redirects;
+  set `REX_SERVER` to the final URL.
+- **Dashboard, hooks, and non-default state directories:** restart or allow the
+  daemon to upgrade so dashboard `d` can close running sessions; reinstall
+  Codex hooks (`kwt agent-hook uninstall --agent codex && kwt agent-hook install --agent codex`)
+  to pick up named hooks (and rerun `kwt agent-hook install` on Windows if the
+  path to `kwt` has a space or apostrophe); and run `kwt doctor --fix` if
+  earlier removals on macOS, Windows, or custom `XDG_CONFIG_HOME` left stale
+  registry entries behind.
+
+### Dependencies
+
+- Updated `go.kenn.io/kit` to `v0.74.0`.
+
+### Contributors
+
+Thanks to everyone who contributed to 0.12.0:
+[@cpcloud](https://github.com/cpcloud),
+[@cxi09l](https://github.com/cxi09l),
+[@mariusvniekerk](https://github.com/mariusvniekerk),
+[@rodboev](https://github.com/rodboev),
+[@salmonumbrella](https://github.com/salmonumbrella), and
+[@wesm](https://github.com/wesm).
+
+[Compare v0.11.1...v0.12.0](https://github.com/kenn-io/kwt/compare/v0.11.1...v0.12.0)
+
 ## 0.11.0
 
 <small>2026-12-06</small>

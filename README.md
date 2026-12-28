@@ -60,10 +60,10 @@ On macOS and Linux, install with Homebrew:
 brew install kenn-io/tap/kwt
 ```
 
-Or install v0.11.0 with Go:
+Or install v0.12.0 with Go:
 
 ```sh
-go install go.kenn.io/kwt/cmd/kwt@v0.11.0
+go install go.kenn.io/kwt/cmd/kwt@v0.12.0
 ```
 
 Or install from [PyPI](https://pypi.org/project/kwt/):
@@ -210,8 +210,11 @@ inspections := kwt.NewInspectionService(kwt.InspectionServiceOptions{
 
 Applications that need only locked Git worktree creation, inspection, recovery,
 and warm spares can import [`go.kenn.io/kwt/worktree`](https://pkg.go.dev/go.kenn.io/kwt/worktree)
-directly. Go applications that create, reattach to, rename, close, or kill Rex
-shells and sessions can import [`go.kenn.io/kwt/rex`](https://pkg.go.dev/go.kenn.io/kwt/rex).
+directly. Go applications can also import [`go.kenn.io/kwt/rex`](https://pkg.go.dev/go.kenn.io/kwt/rex)
+to create, reattach to, rename, close, or kill Rex shells and sessions, or
+[`go.kenn.io/kwt/herdrcore`](https://pkg.go.dev/go.kenn.io/kwt/herdrcore) to
+manage local Herdr Core terminals and stream their input, output, and resizes
+without a TTY.
 See the [package documentation](https://pkg.go.dev/go.kenn.io/kwt)
 and [Embed and connect kwt](docs/integrations/embedding.md) to pick between the
 CLI, Go packages, local daemon, workspace endpoints, Rex bridge, and SSH leases.
@@ -253,6 +256,7 @@ make docs-preview
 
 Thanks to everyone who has contributed code, fixes, and docs to kwt, including
 [@cpcloud](https://github.com/cpcloud),
+[@cxi09l](https://github.com/cxi09l),
 [@fmcmac](https://github.com/fmcmac),
 [@mariusvniekerk](https://github.com/mariusvniekerk),
 [@mempko](https://github.com/mempko),

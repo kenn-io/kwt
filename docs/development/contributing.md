@@ -15,6 +15,7 @@ to learn how to become one, report a bug, or request a feature.
 | `kwt.go`, `ssh.go`     | Public embeddable service surface.                                 |
 | `worktree`             | Public Git worktree lifecycle package (`go.kenn.io/kwt/worktree`). |
 | `rex`                  | Rex terminal listing, attachment, and layout control bridge.       |
+| `herdrcore`            | Public local Herdr Core terminal client and PTY stream (`go.kenn.io/kwt/herdrcore`). |
 | `service`              | Shared operation and typed-error contracts.                        |
 | `internal/cmd`         | Root command, wiring, and tests of the whole program.              |
 | `internal/cmd/cli`     | Configuration, signal, selection, and error helpers for commands.  |

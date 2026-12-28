@@ -12,7 +12,8 @@ can use them directly.
 | CLI and JSON              | An agent, script, or remote shell can invoke `kwt` for each action.                                              |
 | Go services               | Your Go app wants inventory, removal, change inspection, or SSH services in process (`go.kenn.io/kwt`).          |
 | Go worktree package       | Your Go app wants locked Git worktree creation, recovery, warm spares, and cleanup (`go.kenn.io/kwt/worktree`).  |
-| Go Rex client             | Your Go app wants to create, reattach to, rename, close, or kill Rex shells and sessions (`go.kenn.io/kwt/rex`). |
+| Go Rex client             | Your Go app wants to create, reattach to, rename, close, or kill Rex shells and sessions (`go.kenn.io/kwt/rex`).    |
+| Go Herdr Core client      | Your Go app wants to manage local Herdr Core terminals and stream PTYs without a TTY (`go.kenn.io/kwt/herdrcore`).  |
 | Local daemon              | A separate same-machine process needs shared live inventory, one lifecycle owner, or streamed operation events.  |
 | Workspace and Rex bridges | Your terminal client owns rendering and needs kwt to prepare tmux or Core workspaces or bridge Rex sessions.     |
 
@@ -26,6 +27,13 @@ creates (`IdempotencyKey`) require a Rex server that negotiates API revision 31
 (Rex 1.0.1 or newer). Save the returned session and block IDs and pass them to
 `Attach` on reconnect. Cancel the attach context or close its input channel to
 detach and leave the shell running.
+
+Go clients can import [`go.kenn.io/kwt/herdrcore`](https://pkg.go.dev/go.kenn.io/kwt/herdrcore)
+to manage local Herdr Core terminals over a local socket (`Dial` or `NewClient`)
+and stream terminal input, output, and resizes without a TTY (`Attach`).
+Closing `AttachOptions.In` or canceling the context detaches without stopping
+the terminal. When a reply to a mutating RPC is lost, the call wraps
+`ErrOutcomeUncertain`; inspect live terminals before retrying.
 
 ## Use the Go packages in process
 
@@ -73,6 +81,9 @@ Supporting packages:
 
 - [`go.kenn.io/kwt/rex`](https://pkg.go.dev/go.kenn.io/kwt/rex): create,
   reattach to, control, rename, close, and kill Rex shells and sessions.
+- [`go.kenn.io/kwt/herdrcore`](https://pkg.go.dev/go.kenn.io/kwt/herdrcore):
+  manage local Herdr Core terminals, subscribe to events, and stream PTYs
+  without a TTY.
 - [`go.kenn.io/kwt/service`](https://pkg.go.dev/go.kenn.io/kwt/service): stable
   error descriptors and operation-event contracts.
 - [`go.kenn.io/kwt/pkg/models`](https://pkg.go.dev/go.kenn.io/kwt/pkg/models):
