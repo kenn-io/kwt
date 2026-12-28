@@ -506,8 +506,8 @@ func TestListFindsWorktreeTrackingPullRequestSource(t *testing.T) {
 	addWorktree("started-from-main", "main")
 	imported := addWorktree("imported", "imported")
 
-	fromMain := testPR(33, false)
-	fromMain.Source.Name = "main"
+	tracksMain := testPR(33, false)
+	tracksMain.Source.Name = "started-from-main"
 	// The record protects this checkout although it is for another source branch.
 	fromImport := testPR(34, false)
 	fromImport.Source.Name = "imported"
@@ -520,7 +520,7 @@ func TestListFindsWorktreeTrackingPullRequestSource(t *testing.T) {
 		SourceRepo: testProject().Identity, SourceBranch: "old-name",
 	}
 	service := newTestService(&fakeProvider{prs: []PullRequest{
-		testPR(31, false), testPR(32, true), fromMain, fromImport, forkDeleted,
+		testPR(31, false), testPR(32, true), tracksMain, fromImport, forkDeleted,
 	}}, backend, store)
 
 	got, err := service.List(t.Context(), testProject(), "open")
@@ -533,7 +533,7 @@ func TestListFindsWorktreeTrackingPullRequestSource(t *testing.T) {
 	assert.Empty(t, got[0].Workspace.SessionName)
 	assert.False(t, got[0].Imported)
 	assert.Nil(t, got[1].Workspace, "a fork's branch with the same name")
-	assert.Nil(t, got[2].Workspace, "a branch that was started from the source branch")
+	assert.Nil(t, got[2].Workspace, "a branch that tracks another branch")
 	assert.Nil(t, got[3].Workspace, "a checkout with an import record")
 	assert.Nil(t, got[4].Workspace, "a branch without a matching upstream and a deleted fork")
 }
