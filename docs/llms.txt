@@ -40,11 +40,11 @@ suffix. The Markdown versions are canonical for machine readers.
   worktree state across machines through a loopback hub
 - [Embed and connect kwt](https://kwt.sh/docs/integrations/embedding.md):
   choosing between the CLI, `go.kenn.io/kwt`, `go.kenn.io/kwt/worktree`,
-  `go.kenn.io/kwt/rex`, local daemon, workspace endpoints, Rex bridge, and SSH
-  leases
+  `go.kenn.io/kwt/rex`, `go.kenn.io/kwt/herdrcore`, local daemon, workspace
+  endpoints, Rex bridge, and SSH leases
 - [CLI reference](https://kwt.sh/docs/reference/cli.md): commands, JSON fields,
-  exit status, `kwt agent-hook`, `kwt session`, `kwt rex`, `kwt herdr`,
-  `kwt config trust`, and SSH leases
+  exit status, `kwt expire`, `kwt land`, `kwt diff`, `kwt agent-hook`,
+  `kwt session`, `kwt rex`, `kwt herdr`, `kwt config trust`, and SSH leases
 - [Pull-request automation](https://kwt.sh/docs/reference/pull-requests.md):
   discover, import, inspect, and attach through the isolated PR boundary
 - [Configuration](https://kwt.sh/docs/reference/configuration.md):
@@ -53,7 +53,7 @@ suffix. The Markdown versions are canonical for machine readers.
   settings
 - [Releases](https://kwt.sh/docs/releases.md): versioning and release artifacts
 - [Changelog](https://kwt.sh/docs/changelog.md): release history through
-  v0.11.0 and contributor acknowledgments
+  v0.12.0 and contributor acknowledgments
 - [Contributing](https://kwt.sh/docs/development/contributing.md): repository
   layout, test runner, and docs build commands
 - [Threat model](https://kwt.sh/docs/development/threat-model.md): trusted
@@ -81,4 +81,5 @@ suffix. The Markdown versions are canonical for machine readers.
 - [GitHub repository](https://github.com/kenn-io/kwt): source, issues,
   releases
 - [Go package documentation](https://pkg.go.dev/go.kenn.io/kwt): public Go
-  services, `go.kenn.io/kwt/worktree`, and `go.kenn.io/kwt/rex`
+  services, `go.kenn.io/kwt/worktree`, `go.kenn.io/kwt/rex`, and
+  `go.kenn.io/kwt/herdrcore`

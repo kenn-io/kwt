@@ -139,8 +139,9 @@ See [Multi-machine sync](https://kwt.sh/docs/multi-machine-sync/) and
 Start with the CLI and its JSON output for scripts, editors, and remote shells.
 Go applications can call `go.kenn.io/kwt` for inventory, removal, inspection,
 and SSH services, `go.kenn.io/kwt/worktree` for locked Git worktree lifecycle
-operations, or `go.kenn.io/kwt/rex` to create, reattach to, rename, close, and
-kill Rex shells and sessions. Terminal front ends can attach to tmux or Herdr
+operations, `go.kenn.io/kwt/rex` to create, reattach to, rename, close, and
+kill Rex shells and sessions, or `go.kenn.io/kwt/herdrcore` to manage local
+Herdr Core terminals and stream PTYs without a TTY. Terminal front ends can attach to tmux or Herdr
 Core workspace endpoints, stream [`kwt herdr list --watch`](https://kwt.sh/docs/reference/cli/#kwt-herdr),
 follow and manage whole [Rex](https://kwt.sh/docs/reference/cli/#kwt-rex)
 sessions locally or over the network, and lease reviewed OpenSSH routes

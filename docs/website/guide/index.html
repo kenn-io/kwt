@@ -286,7 +286,7 @@ panes   = [<span class="str">"agent:codex"</span>, <span class="str">"agent:robo
         <li class="guide-stop" id="extend">
           <div class="guide-copy">
             <h2>Embed kwt</h2>
-            <p>Start with the CLI and its JSON output for scripts, editors, and remote shells. Go applications can call <code>go.kenn.io/kwt</code> for inventory, removal, inspection, and SSH services, <code>go.kenn.io/kwt/worktree</code> for locked Git worktree lifecycle operations, or <code>go.kenn.io/kwt/rex</code> to create, reattach to, rename, close, and kill Rex shells and sessions.</p>
+            <p>Start with the CLI and its JSON output for scripts, editors, and remote shells. Go applications can call <code>go.kenn.io/kwt</code> for inventory, removal, inspection, and SSH services, <code>go.kenn.io/kwt/worktree</code> for locked Git worktree lifecycle operations, <code>go.kenn.io/kwt/rex</code> to create, reattach to, rename, close, and kill Rex shells and sessions, or <code>go.kenn.io/kwt/herdrcore</code> to manage local Herdr Core terminals and stream PTYs without a TTY.</p>
             <p>Terminal front ends can attach to tmux or Herdr Core workspace endpoints, stream <a href="/docs/reference/cli/#kwt-herdr"><code>kwt herdr list --watch</code></a>, follow and manage whole <a href="/docs/reference/cli/#kwt-rex">Rex</a> sessions locally or over the network, and lease reviewed OpenSSH routes including native Win32-OpenSSH and multi-connection pools. Ghosthub embeds these interfaces across local and SSH hosts.</p>
             <p><a href="/docs/integrations/embedding/">Embed and connect kwt</a> · <a href="/docs/design/">Design notes</a> · <a href="https://pkg.go.dev/go.kenn.io/kwt">Go package docs</a></p>
           </div>

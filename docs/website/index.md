@@ -7,8 +7,8 @@ Antigravity), safe pull-request checkouts, and reviewed OpenSSH connections
 across machines. Use the built-in dashboard and JSON CLI directly, or embed it
 in front ends and Go tools.
 
-Latest release: [v0.11.0](https://kwt.sh/docs/changelog/) (Herdr Core backend,
-Rex lifecycle and Go client, config trust, unreadable-worktree isolation).
+Latest release: [v0.12.0](https://kwt.sh/docs/changelog/) (worktree expirations,
+landing & diff checks, remote & disposable exec, `herdrcore` Go client).
 
 ```sh
 brew install kenn-io/tap/kwt               # macOS and Linux
@@ -138,7 +138,8 @@ interfaces.
   editors, and shell scripts.
 - Go packages: `go.kenn.io/kwt` for inventory, removal, inspection, and SSH;
   `go.kenn.io/kwt/worktree` for locked Git worktrees; `go.kenn.io/kwt/rex` for
-  reconnectable Rex shells and sessions.
+  reconnectable Rex shells and sessions; `go.kenn.io/kwt/herdrcore` for local
+  Herdr Core terminals and PTY streaming.
 - Terminal and SSH endpoints: `kwt open --start-session`,
   `kwt herdr list --watch`, `kwt rex control --session`, and
   `kwt ssh lease --json` for custom front ends.
