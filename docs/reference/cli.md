@@ -2351,6 +2351,10 @@ for pull-request clients. kwt owns provider calls, ref handling, branch and
 workspace naming, normal worktree creation and setup, push configuration,
 provenance, and session naming. See [Pull-request
 automation](pull-requests.md) for the JSON and exit-status contract.
+`kwt pr list` also reports the ordinary worktree on a pull request's source
+branch, with `imported: false` and `tmux_attach_mode: "none"`; use `kwt open`
+for it. See [Find the worktree of a pull request you
+opened](pull-requests.md#find-the-worktree-of-a-pull-request-you-opened).
 Every imported workspace record includes `tmux_attach_mode: "protected"`.
 An attachable record also includes `tmux_socket_name`; an empty socket means the
 protected endpoint is unresolved, not that the default tmux server should be
