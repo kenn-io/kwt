@@ -178,6 +178,8 @@ func (f *fakeWorkspaceBackend) ListWorkspaces(context.Context) ([]Workspace, err
 	return append([]Workspace(nil), f.workspaces...), nil
 }
 
+func (f *fakeWorkspaceBackend) UpstreamRepository(context.Context, string) string { return "" }
+
 func (f *fakeWorkspaceBackend) PlanWorkspace(branch string) (Workspace, error) {
 	return Workspace{
 		ID:          "github.com/acme/widget:" + branch,

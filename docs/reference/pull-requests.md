@@ -41,6 +41,26 @@ session, or with `workspace.backend = "herdr-core"` a Core terminal. It also
 records your review, so `kwt exec --on` can then run commands in the workspace
 from another machine.
 
+## Find the worktree of a pull request you opened
+
+You don't need to import a pull request that you opened from a kwt worktree.
+Once the branch is pushed with an upstream, `kwt pr list` reports that worktree
+as the pull request's `workspace`:
+
+```sh
+git push -u origin my-feature
+gh pr create
+kwt pr list --project github.com/acme/widget
+```
+
+The worktree's branch must have the same name as the pull request's source
+branch and track it in the source repository, which is the fork for a pull
+request from a fork. kwt reads this from Git each time and stores nothing.
+
+The worktree stays ordinary: `imported` is `false`, `tmux_attach_mode` is
+`none`, and `session_name` is empty. Open it with `kwt open`, not
+`kwt pr attach`. `kwt pr import` still creates a separate protected worktree.
+
 ## Working with `gh stack`
 
 An import initially checks out a generated local branch, such as

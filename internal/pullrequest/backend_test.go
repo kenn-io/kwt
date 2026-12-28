@@ -15,6 +15,7 @@ import (
 	managedworktree "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/internal/config"
 	gitadapter "go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -487,6 +488,53 @@ func TestGitBackendListWorkspacesMarksMissingRegistrations(t *testing.T) {
 		states[filepath.Base(candidate.Path)] = candidate.State
 	}
 	assert.Equal(t, workspaceMissing, states["missing"])
+}
+
+func TestListFindsWorktreeTrackingPullRequestSource(t *testing.T) {
+	repo, backend := newBackendRepo(t)
+	runGit(t, repo, "remote", "set-url", "origin", "git@github-work:acme/widget.git")
+	addWorktree := func(branch, upstream string) string {
+		path := filepath.Join(t.TempDir(), "checkout")
+		runGit(t, repo, "worktree", "add", "-b", branch, path)
+		runGit(t, repo, "config", "branch."+branch+".remote", "origin")
+		runGit(t, repo, "config", "branch."+branch+".merge", "refs/heads/"+upstream)
+		return path
+	}
+	tracked := addWorktree("feature/widgets", "feature/widgets")
+	addWorktree("fork-deleted", "another-name")
+	addWorktree("started-from-main", "main")
+	imported := addWorktree("imported", "imported")
+
+	fromMain := testPR(33, false)
+	fromMain.Source.Name = "main"
+	// The record protects this checkout although it is for another source branch.
+	fromImport := testPR(34, false)
+	fromImport.Source.Name = "imported"
+	forkDeleted := testPR(35, true)
+	forkDeleted.Source = Branch{Name: "fork-deleted"}
+	store := newMemoryStore()
+	store.records[fromImport.ID] = Provenance{
+		PullRequestID: fromImport.ID, Project: testProject(),
+		Workspace:  Workspace{Path: imported, Branch: "imported"},
+		SourceRepo: testProject().Identity, SourceBranch: "old-name",
+	}
+	service := newTestService(&fakeProvider{prs: []PullRequest{
+		testPR(31, false), testPR(32, true), fromMain, fromImport, forkDeleted,
+	}}, backend, store)
+
+	got, err := service.List(t.Context(), testProject(), "open")
+
+	require.NoError(t, err)
+	require.Len(t, got, 5)
+	require.NotNil(t, got[0].Workspace)
+	assert.Equal(t, utils.CanonicalPath(tracked), utils.CanonicalPath(got[0].Workspace.Path))
+	assert.Equal(t, models.TmuxAttachNone, got[0].Workspace.TmuxAttachMode)
+	assert.Empty(t, got[0].Workspace.SessionName)
+	assert.False(t, got[0].Imported)
+	assert.Nil(t, got[1].Workspace, "a fork's branch with the same name")
+	assert.Nil(t, got[2].Workspace, "a branch that was started from the source branch")
+	assert.Nil(t, got[3].Workspace, "a checkout with an import record")
+	assert.Nil(t, got[4].Workspace, "a branch without a matching upstream and a deleted fork")
 }
 
 func TestMapSharedChangeRequestErrorPreservesUnknownErrors(t *testing.T) {

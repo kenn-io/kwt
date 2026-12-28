@@ -146,6 +146,30 @@ func (b *GitBackend) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
 	return result, nil
 }
 
+// UpstreamRepository implements WorkspaceBackend.
+func (b *GitBackend) UpstreamRepository(ctx context.Context, branch string) string {
+	root, err := b.git.GetMainRepositoryPath()
+	if err != nil {
+		return ""
+	}
+	g := gitadapter.NewWithContext(ctx, root)
+	upstream, err := g.BranchUpstream(branch)
+	if err != nil || upstream.Branch != branch {
+		return ""
+	}
+	identity, _ := urlutil.CanonicalRepositoryIdentityFromRemote(upstream.RepositoryURL)
+	host, path, _ := strings.Cut(identity, "/")
+	// The project is on GitHub, so the host that its origin uses is too, even
+	// when that is an SSH alias.
+	originURL, _ := g.GetRepositoryURL()
+	origin, _ := urlutil.CanonicalRepositoryIdentityFromRemote(originURL)
+	if originHost, _, ok := strings.Cut(origin, "/"); ok && originHost == host {
+		host, _, _ = strings.Cut(b.project.Identity, "/")
+		return host + "/" + path
+	}
+	return identity
+}
+
 func (b *GitBackend) openWorktrees(ctx context.Context) (*shared.Repository, gitcmd.Runner, error) {
 	root, err := b.git.GetMainRepositoryPath()
 	if err != nil {

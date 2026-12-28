@@ -27,6 +27,9 @@ type Provider interface {
 
 type WorkspaceBackend interface {
 	ListWorkspaces(context.Context) ([]Workspace, error)
+	// UpstreamRepository returns the identity of the repository whose branch of
+	// the same name a local branch tracks, or "" when it tracks no such branch.
+	UpstreamRepository(ctx context.Context, branch string) string
 	// PlanWorkspace returns the workspace an import of branch would create,
 	// including its generation, without creating it.
 	PlanWorkspace(branch string) (Workspace, error)
@@ -71,7 +74,8 @@ func NewService(
 }
 
 // List includes pull requests whose head repository is gone. Their
-// Source.Repository is empty and they cannot be imported.
+// Source.Repository is empty and they cannot be imported. A pull request that is
+// not imported still gets the Workspace whose branch tracks its source branch.
 func (s *Service) List(ctx context.Context, project Project, state string) ([]PullRequest, error) {
 	repository, err := RepositoryFromProject(project)
 	if err != nil {
@@ -109,8 +113,52 @@ func (s *Service) List(ctx context.Context, project Project, state string) ([]Pu
 				prs[i].Workspace = &workspace
 			}
 		}
+		if !prs[i].Imported && prs[i].Source.Repository.Identity != "" {
+			prs[i].Workspace = s.trackingWorkspace(ctx, workspaces, records, prs[i])
+		}
 	}
 	return prs, nil
+}
+
+// trackingWorkspace returns the ordinary worktree on pr's source branch. The
+// local branch must have the same name: a branch started from the source branch
+// often tracks it too, but holds other work.
+func (s *Service) trackingWorkspace(
+	ctx context.Context, workspaces []Workspace, records map[string]Provenance, pr PullRequest,
+) *Workspace {
+	for _, workspace := range workspaces {
+		if workspace.Branch == "" || workspace.Branch != pr.Source.Name ||
+			workspace.State == workspaceMissing || hasImportRecord(records, workspace) {
+			continue
+		}
+		upstream := s.backend.UpstreamRepository(ctx, workspace.Branch)
+		if !EqualRepositoryIdentity(upstream, pr.Source.Repository.Identity) &&
+			// The remote may still have the repository's name from before a transfer.
+			(pr.Source.IsFork || !s.hasProjectIdentity(upstream)) {
+			continue
+		}
+		// kwt open finds the session of an ordinary worktree; it can differ from
+		// the name computed for an import.
+		workspace.SessionName = ""
+		workspace.TmuxAttachMode = models.TmuxAttachNone
+		return &workspace
+	}
+	return nil
+}
+
+// hasImportRecord reports whether any import record protects workspace, even one
+// that no longer matches its pull request.
+func hasImportRecord(records map[string]Provenance, workspace Workspace) bool {
+	for _, record := range records {
+		if record.Workspace.Generation != "" {
+			if record.Workspace.Generation == workspace.Generation {
+				return true
+			}
+		} else if utils.CanonicalPath(record.Workspace.Path) == utils.CanonicalPath(workspace.Path) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) Import(ctx context.Context, project Project, selector string) (result ImportResult, err error) {
