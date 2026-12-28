@@ -28,8 +28,8 @@ type Provider interface {
 type WorkspaceBackend interface {
 	ListWorkspaces(context.Context) ([]Workspace, error)
 	// UpstreamRepository returns the identity of the repository whose branch of
-	// the same name a local branch tracks, or "" when it tracks no such branch.
-	UpstreamRepository(ctx context.Context, branch string) string
+	// the same name a workspace's branch tracks, or "" when it tracks none.
+	UpstreamRepository(context.Context, Workspace) string
 	// PlanWorkspace returns the workspace an import of branch would create,
 	// including its generation, without creating it.
 	PlanWorkspace(branch string) (Workspace, error)
@@ -131,7 +131,7 @@ func (s *Service) trackingWorkspace(
 			workspace.State == workspaceMissing || hasImportRecord(records, workspace) {
 			continue
 		}
-		upstream := s.backend.UpstreamRepository(ctx, workspace.Branch)
+		upstream := s.backend.UpstreamRepository(ctx, workspace)
 		if !EqualRepositoryIdentity(upstream, pr.Source.Repository.Identity) &&
 			// The remote may still have the repository's name from before a transfer.
 			(pr.Source.IsFork || !s.hasProjectIdentity(upstream)) {

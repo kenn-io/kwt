@@ -493,11 +493,12 @@ func TestGitBackendListWorkspacesMarksMissingRegistrations(t *testing.T) {
 func TestListFindsWorktreeTrackingPullRequestSource(t *testing.T) {
 	repo, backend := newBackendRepo(t)
 	runGit(t, repo, "remote", "set-url", "origin", "git@github-work:acme/widget.git")
+	runGit(t, repo, "config", "extensions.worktreeConfig", "true")
 	addWorktree := func(branch, upstream string) string {
 		path := filepath.Join(t.TempDir(), "checkout")
 		runGit(t, repo, "worktree", "add", "-b", branch, path)
-		runGit(t, repo, "config", "branch."+branch+".remote", "origin")
-		runGit(t, repo, "config", "branch."+branch+".merge", "refs/heads/"+upstream)
+		runGit(t, path, "config", "--worktree", "branch."+branch+".remote", "origin")
+		runGit(t, path, "config", "--worktree", "branch."+branch+".merge", "refs/heads/"+upstream)
 		return path
 	}
 	tracked := addWorktree("feature/widgets", "feature/widgets")

@@ -147,20 +147,20 @@ func (b *GitBackend) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
 }
 
 // UpstreamRepository implements WorkspaceBackend.
-func (b *GitBackend) UpstreamRepository(ctx context.Context, branch string) string {
-	root, err := b.git.GetMainRepositoryPath()
-	if err != nil {
-		return ""
-	}
-	g := gitadapter.NewWithContext(ctx, root)
-	upstream, err := g.BranchUpstream(branch)
-	if err != nil || upstream.Branch != branch {
+func (b *GitBackend) UpstreamRepository(ctx context.Context, workspace Workspace) string {
+	// A worktree can have its own configuration, so ask from inside it.
+	g := gitadapter.NewWithContext(ctx, workspace.Path)
+	upstream, err := g.BranchUpstream(workspace.Branch)
+	if err != nil || upstream.Branch != workspace.Branch {
 		return ""
 	}
 	identity, _ := urlutil.CanonicalRepositoryIdentityFromRemote(upstream.RepositoryURL)
+	if scheme, _, ok := strings.Cut(upstream.RepositoryURL, "://"); ok && scheme != "ssh" {
+		return identity
+	}
+	// The host may be an SSH alias. The project is on GitHub, so an alias that
+	// its origin uses stands for GitHub too.
 	host, path, _ := strings.Cut(identity, "/")
-	// The project is on GitHub, so the host that its origin uses is too, even
-	// when that is an SSH alias.
 	originURL, _ := g.GetRepositoryURL()
 	origin, _ := urlutil.CanonicalRepositoryIdentityFromRemote(originURL)
 	if originHost, _, ok := strings.Cut(origin, "/"); ok && originHost == host {
