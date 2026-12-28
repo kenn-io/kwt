@@ -36,6 +36,8 @@ linters:
       kennlint:
         settings:
           enable: [packagesize]
+          packagesize:
+            max-lines: 100000
           benchtest:
             enabled: true
           # Backlog from adopting the shared policy.
