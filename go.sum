@@ -153,8 +153,8 @@ github.com/xo/terminfo v1.0.0/go.mod h1:RbqR21r5mrJuqunuUZ/Dhy/avygyECGrLceyNeo4
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
 github.com/yusufpapurcu/wmi v1.2.4 h1:zFUKzehAFReQwLys1b/iSMl+JQGSCSjtVqQn9bBrPo0=
 github.com/yusufpapurcu/wmi v1.2.4/go.mod h1:SBZ9tNy3G9/m5Oi98Zks0QjeHVDvuK0qfxQmPyzfmi0=
-go.kenn.io/kit v0.74.1 h1:cB02+ZssUynJ57QFIlk0RRm+GM7SdtoDOV2KAXjijZA=
-go.kenn.io/kit v0.74.1/go.mod h1:TIAzh78tDJp07PRuBDWZ2KWEMU/u3+HmIFiP9RmeicQ=
+go.kenn.io/kit v0.76.0 h1:1yynSArwgUaagCKSHvF5eawjS0tBGcUpHOFM7eJLzdM=
+go.kenn.io/kit v0.76.0/go.mod h1:MVFLR5YWX3cwJXITay94pfXHEHDM76fmpwhhTQmGziU=
 go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
 go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
 go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
@@ -219,5 +219,3 @@ hegel.dev/go/hegel v0.11.5 h1:lF2uPvayqDEO4Uq5InaTFUdZhQ5efjPCAnx1te4QX54=
 hegel.dev/go/hegel v0.11.5/go.mod h1:xdph8WaOn+lLsWN0niXDviWSSl2Q2Q9m7PaZTm8heE4=
 mvdan.cc/sh/v3 v3.15.0 h1:qGePM7p8RUmyazU6Gi9meJgKEahtiYny1/+3mTyUmsA=
 mvdan.cc/sh/v3 v3.15.0/go.mod h1:aw88YuG4RsL9nGYgFX6kUamy1LoPBE6nS8enb4agjRI=
-pgregory.net/rapid v1.3.0 h1:vBvO0VSqti75J1jjYqpgPNBLKMd1+gxa9fYo7vk/Exc=
-pgregory.net/rapid v1.3.0/go.mod h1:dPlE4OBBxgXPqkP79flB6sJL1dx5azpI7HQ9MY9Z7uk=
