@@ -444,6 +444,8 @@ func TestAddExistingLocalBranchDefersWorkspaceLaunchUntilReview(t *testing.T) {
 	cmdtest.Git(t, repoPath, "checkout", "-b", "feature/local")
 	cmdtest.Git(t, repoPath, "checkout", "main")
 	t.Chdir(repoPath)
+	// The source that kwt branches --json reports for this branch.
+	addFrom = "refs/heads/feature/local"
 
 	runner := &cmdtest.RecordingRunner{}
 	oldNewRunner := newAddWorkspaceRunner

@@ -225,6 +225,11 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			if len(args) > 1 {
 				path = args[1]
 			}
+			// Clients pass back the source that kwt branches --json reports,
+			// which for a local branch is its own full ref.
+			if remoteSource == "refs/heads/"+branch {
+				remoteSource = ""
+			}
 		}
 
 		if path != "" && !addForce {
