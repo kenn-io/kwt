@@ -311,6 +311,14 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.80.0
 
+      - name: Install mise tools
+        uses: jdx/mise-action@v5.6.2
+        with:
+          cache_save_post: "true"
+
+      - name: Check that mise.lock matches mise.toml
+        run: mise lock --check
+
       - name: golangci-lint
         run: make lint DOWNLOAD_RETRY="kit-retry 3 5"
 

@@ -12,7 +12,7 @@
   "packageRules": [
     {
       "matchManagers": ["mise"],
-      "matchPackageNames": ["!j178/prek"],
+      "matchPackageNames": ["!j178/prek", "!go.kenn.io/**"],
       "enabled": false
     },
     {
@@ -40,6 +40,13 @@
       "matchPackageNames": ["kenn-io/**", "github.com/kenn-io/**", "go.kenn.io/**", "@kenn-io/**"],
       "groupName": "kenn-io dependencies",
       "groupSlug": "kenn-io-dependencies"
+    },
+    {
+      "description": ["Each fastgcl release supports one golangci-lint version, so it joins the shared golangci-lint group."],
+      "matchManagers": ["mise"],
+      "matchPackageNames": ["go.kenn.io/fastgcl"],
+      "groupName": "golangci-lint",
+      "groupSlug": "golangci-lint"
     }
   ]
 }

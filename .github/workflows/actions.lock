@@ -9,6 +9,7 @@ workflows:
         - 'actions/setup-go@v7.0.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'astral-sh/setup-uv@v10.3.3'
+        - 'jdx/mise-action@v5.6.2'
         - 'kenn-io/actions@main'
         - 'kenn-io/kit@v0.80.0'
     '.github/workflows/race.yml':
@@ -60,6 +61,11 @@ dependencies:
         commit: 'sha1-6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee'
         owner_id: 9919
         repo_id: 259445878
+    'jdx/mise-action@v5.6.2':
+        ref: 'v5.6.2'
+        commit: 'sha1-409a78585f16b1cb5a75497118d8054c35839b01'
+        owner_id: 216188
+        repo_id: 738284564
     'kenn-io/actions@main':
         ref: 'main'
         commit: 'sha1-dd712a31dea1a9573a033bc09c42fa00903e8c17'
