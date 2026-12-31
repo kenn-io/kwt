@@ -109,8 +109,11 @@ The versioned HTTP API serves live worktree inventory, repository-config trust,
 worktree and project removal, operation event streams, and reviewed SSH route
 and lease management, alongside status (including `oldest_active_work_seconds`
 when work is active) and graceful shutdown endpoints. Check the daemon's
-advertised capabilities before using an optional feature (for example
-`ssh.lease.connections.v1`). Stalled inventory refreshes fail with
+advertised capabilities before using an optional feature: require
+`ssh.lease.connections.v1` when leasing an extra OpenSSH master with a nonzero
+connection index, and require `workspace.core.v1` for inventory or worktree and
+project removal when `workspace.core_socket` is configured so the daemon checks
+Herdr Core terminals. Stalled inventory refreshes fail with
 `inventory_timeout` so subsequent requests start fresh, and contended
 `kwt-worktree.lock` timeouts include `lock_holder_pid` and redacted
 `lock_holder_command` details.
