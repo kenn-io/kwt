@@ -79,6 +79,10 @@ processes last; without it, the client leaves that field out. Clients that bind
 short commands to a connection-owned hold additionally require
 `ssh.lease.hold.v1`; stale development daemons fail capability negotiation
 before acquiring a lease rather than falling back to periodic touches.
+Clients requesting an additional OpenSSH master for a route with a nonzero
+connection index require `ssh.lease.connections.v1`. Clients querying inventory
+or removing a worktree or project while `workspace.core_socket` is configured
+require `workspace.core.v1` so the daemon checks Herdr Core terminals.
 Daemons advertise `operation.stream.v1` when they can
 carry ordered domain-operation events and bound prompt responses. Advertising
 that transport capability does not start a domain operation or move any
