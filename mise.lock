@@ -33,9 +33,9 @@ backend = "go:go.kenn.io/fastgcl"
 specifiers = ["v0.0.6"]
 
 [[tools."go:go.kenn.io/kit/cmd/kennlint"]]
-version = "0.72.0"
+version = "0.82.0"
 backend = "go:go.kenn.io/kit/cmd/kennlint"
-specifiers = ["v0.72.0"]
+specifiers = ["v0.82.0"]
 
 [[tools.golangci-lint]]
 version = "2.16.0"

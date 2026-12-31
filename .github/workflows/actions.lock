@@ -11,7 +11,7 @@ workflows:
         - 'astral-sh/setup-uv@v10.3.3'
         - 'jdx/mise-action@v5.6.2'
         - 'kenn-io/actions@main'
-        - 'kenn-io/kit@v0.80.0'
+        - 'kenn-io/kit@v0.82.0'
     '.github/workflows/race.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
@@ -75,9 +75,9 @@ dependencies:
             - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
             - 'actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e'
             - 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1'
-    'kenn-io/kit@v0.80.0':
-        ref: 'v0.80.0'
-        commit: 'sha1-c40a24425ce7a70be71cb62dea0ae56d08b9888d'
+    'kenn-io/kit@v0.82.0':
+        ref: 'v0.82.0'
+        commit: 'sha1-c71f15a0ab2f09da2b2136456cc431793746112d'
         owner_id: 259885253
         repo_id: 1238000987
     'step-security/jactionlint@v2.2.0':
