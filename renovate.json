@@ -11,15 +11,23 @@
   },
   "packageRules": [
     {
-      "matchManagers": ["mise"],
-      "matchPackageNames": ["!j178/prek", "!go.kenn.io/**"],
-      "enabled": false
-    },
-    {
       "matchManagers": ["gomod"],
       "groupName": "Go dependencies",
       "groupSlug": "go-dependencies",
       "postUpdateOptions": ["gomodTidy"]
+    },
+    {
+      "description": ["CI builds with the Go in go.mod and developers with the Go in mise.toml, so they move together."],
+      "matchDepNames": ["go"],
+      "groupName": "Go dependencies",
+      "groupSlug": "go-dependencies"
+    },
+    {
+      "description": ["Renovate leaves a go line alone while the new release satisfies it. This rule moves it with mise.toml. The modules under tools/ keep their own minimum."],
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["go.mod"],
+      "matchDepTypes": ["golang"],
+      "rangeStrategy": "bump"
     },
     {
       "matchPackageNames": ["github.com/google/go-github/**"],
@@ -42,9 +50,8 @@
       "groupSlug": "kenn-io-dependencies"
     },
     {
-      "description": ["Each fastgcl release supports one golangci-lint version, so it joins the shared golangci-lint group."],
-      "matchManagers": ["mise"],
-      "matchPackageNames": ["go.kenn.io/fastgcl"],
+      "description": ["Each fastgcl release supports one golangci-lint version, so it joins the shared golangci-lint group, which also updates .custom-gcl.yml and the golangci-lint in mise.toml."],
+      "matchDepNames": ["go:go.kenn.io/fastgcl"],
       "groupName": "golangci-lint",
       "groupSlug": "golangci-lint"
     }
