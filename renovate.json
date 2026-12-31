@@ -3,7 +3,7 @@
   "addLabels": ["dependencies"],
   "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
   "timezone": "America/New_York",
-  "enabledManagers": ["github-actions", "gomod", "mise", "custom.regex"],
+  "enabledManagers": ["github-actions", "gomod", "mise", "pep621", "custom.regex"],
   "osvVulnerabilityAlerts": true,
   "prCreation": "not-pending",
   "constraints": {
@@ -29,6 +29,11 @@
       "matchManagers": ["github-actions"],
       "groupName": "GitHub Actions",
       "groupSlug": "github-actions"
+    },
+    {
+      "matchManagers": ["pep621"],
+      "groupName": "Docs dependencies",
+      "groupSlug": "docs-dependencies"
     },
     {
       "description": ["Group kenn-io releases. The shared release-age preset lets them skip the wait and the weekly window."],
