@@ -773,6 +773,20 @@ func TestRemovalKeepsWhatReplacedANamedNestedWorktree(t *testing.T) {
 			require.NoError(t, os.WriteFile(work, []byte("keep"), 0o600))
 			return work
 		}},
+		{name: "another repository after git worktree move", replace: func(t *testing.T, root, named string) string {
+			git(t, root, "worktree", "move", named, filepath.Join(resolvedTempDir(t), "moved"))
+			git(t, filepath.Dir(named), "init", named)
+			work := filepath.Join(named, "uncommitted.txt")
+			require.NoError(t, os.WriteFile(work, []byte("keep"), 0o600))
+			return work
+		}},
+		{name: "a renamed worktree", replace: func(t *testing.T, root, named string) string {
+			other := filepath.Join(resolvedTempDir(t), "other")
+			nestWorktree(t, root, other)
+			require.NoError(t, os.Rename(named, filepath.Join(resolvedTempDir(t), "moved")))
+			require.NoError(t, os.Rename(other, named))
+			return filepath.Join(named, "uncommitted.txt")
+		}},
 		{name: "a symlink to another worktree inside", replace: func(t *testing.T, root, named string) string {
 			git(t, root, "worktree", "remove", "--force", named)
 			other := filepath.Join(filepath.Dir(named), "other")

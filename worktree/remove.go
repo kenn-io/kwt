@@ -341,7 +341,11 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 // and callers also set it without the user naming, or knowing about, the nested
 // worktree. Only req.Nested does.
 func (s *Scope) rejectNestedWorktrees(ctx context.Context, inventory Inventory, probes map[string]checkoutProbe, req RemovalRequest, target Entry, targetKey string) error {
+	inside := func(key string) bool {
+		return keyInside(key, targetKey) || keyInside(key, lexicalProbeKey(req.Path))
+	}
 	var nested []Entry
+	registered := make(map[string]bool)
 	for _, entry := range inventory.Entries {
 		if !entry.Exists && !entry.Unreadable {
 			continue
@@ -350,11 +354,20 @@ func (s *Scope) rejectNestedWorktrees(ctx context.Context, inventory Inventory, 
 		// target's spelling in the request. An unrelated stalled worktree must not
 		// block this removal.
 		key := probeKeyFor(entry.Path, probes)
-		if !keyInside(key, targetKey) && !keyInside(key, lexicalProbeKey(req.Path)) {
+		if !inside(key) {
 			continue
 		}
+		registered[key] = true
 		if !s.agreedToLose(ctx, req.Nested, entry, key, probes) {
 			nested = append(nested, entry)
+		}
+	}
+	// A named worktree can be gone, but a folder that Git no longer lists at its
+	// path is something the user was not asked about.
+	for _, named := range req.Nested {
+		probe, key := probes[lexicalProbeKey(named.Path)], probeKeyFor(named.Path, probes)
+		if (probe.exists || probe.unreadable) && inside(key) && !registered[key] {
+			nested = append(nested, Entry{Path: named.Path, registrationError: ErrWorktreeNotFound})
 		}
 	}
 	if len(nested) > 0 {
@@ -366,7 +379,7 @@ func (s *Scope) rejectNestedWorktrees(ctx context.Context, inventory Inventory, 
 // agreedToLose reports whether entry is still a worktree that the user agreed to
 // lose. The path alone does not show that: another checkout can be there now.
 func (s *Scope) agreedToLose(ctx context.Context, agreed []NestedWorktree, entry Entry, key string, probes map[string]checkoutProbe) bool {
-	if entry.Unreadable || entry.registrationError != nil {
+	if entry.Unreadable || entry.registrationError != nil || pathKey(entry.DotGitTarget) != pathKey(entry.GitDir) {
 		return false
 	}
 	return slices.ContainsFunc(agreed, func(nested NestedWorktree) bool {
