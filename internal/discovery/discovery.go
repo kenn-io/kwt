@@ -366,7 +366,7 @@ func scanGlobalTreeBounded(
 		}
 		subdirs := make([]string, 0, len(entries))
 		for _, entry := range entries {
-			if !entry.IsDir() || entry.Name() == ".git" {
+			if !entry.IsDir() || entry.Name() == ".git" || entry.Name() == ".kwt-trash" || entry.Name() == "kwt-trash" {
 				continue
 			}
 			subdirs = append(subdirs, filepath.Join(dir, entry.Name()))
@@ -485,8 +485,8 @@ func scanGlobalTreeWithHooks(
 			return nil
 		}
 
-		// Skip .git directories themselves
-		if info.Name() == ".git" {
+		// Skip .git and same-filesystem trash directories themselves
+		if info.Name() == ".git" || info.Name() == ".kwt-trash" || info.Name() == "kwt-trash" {
 			return filepath.SkipDir
 		}
 

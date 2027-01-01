@@ -1892,6 +1892,31 @@ result so fleet publication, TUI refresh, and session cleanup still run. If the
 postcondition cannot be observed, the client reports an indeterminate transport
 failure and requests fleet/UI refresh without claiming removal or killing tmux.
 
+When opted in (`[recovery] enabled = true`, default `false`), `kwt remove` and
+`kwt prune` move removed worktrees into a same-filesystem trash folder and pin
+`HEAD` under `refs/kwt/trash/<id>` until expiry (default `14d`), preserving
+uncommitted changes, ignored files, submodules, and imported pull-request
+metadata intact.
+
+## `kwt recover`
+
+```sh
+kwt recover
+kwt recover list [--json]
+kwt recover <id> [--to <path>] [--dry-run] [--json]
+kwt recover delete <id>
+kwt recover prune [--older-than <duration> | --all] [--dry-run] [--json]
+```
+
+Lists, restores, or purges worktrees moved to same-filesystem trash on removal.
+Restoring moves the checkout and its Git administrative directory back into
+place under the same creation lease and repository lock used by worktree
+creation, recreates the deleted branch if absent (or detaches `HEAD` if the
+branch moved or is checked out elsewhere), repairs submodule links, and
+restores registry review flags and pull-request provenance. Expired entries
+are purged automatically during `kwt recover list`, `kwt recover prune`, and
+subsequent removals.
+
 ## `kwt disk`
 
 List the largest Git-ignored folders and their disk sizes in each worktree so
@@ -1908,7 +1933,6 @@ Inside a Git repository, `kwt disk` inspects that repository's worktrees unless
 `worktree.basedir`, the same as `kwt list`. `--top` limits how many ignored
 folders are listed per worktree (default `5`; pass `0` for all). Symlinks are
 not followed and hard-linked files are counted once per folder.
-
 ## `kwt doctor`
 
 Requires Git 2.31 or newer.

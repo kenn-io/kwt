@@ -532,6 +532,8 @@ var allowedProblemDetailTypes = map[service.Code]map[string]problemDetailType{
 		"path": detailString, "branch": detailString, "reason": detailString,
 		"worktree_removed": detailBool, "branch_deleted": detailBool,
 		"registry_unregistered": detailBool, "only_processes": detailBool,
+		"trash_id": detailString, "trash_expires_at": detailString,
+		"detached_rescued": detailBool, "head_commit": detailString,
 	},
 	service.ConnectionChanged: {
 		"path": detailString, "branch": detailString, "reason": detailString,
@@ -548,7 +550,9 @@ var allowedProblemDetailTypes = map[service.Code]map[string]problemDetailType{
 		"path": detailString, "branch": detailString, "reason": detailString,
 		"worktree_removed": detailBool, "branch_deleted": detailBool,
 		"registry_unregistered": detailBool,
-		"lock_holder_pid":       detailNumber, "lock_holder_command": detailString,
+		"trash_id":              detailString, "trash_expires_at": detailString,
+		"detached_rescued": detailBool, "head_commit": detailString,
+		"lock_holder_pid": detailNumber, "lock_holder_command": detailString,
 	},
 	service.ProtectedEndpointInventoryIncomplete: {
 		"lock_holder_pid": detailNumber, "lock_holder_command": detailString,
@@ -559,10 +563,14 @@ var allowedProblemDetailTypes = map[service.Code]map[string]problemDetailType{
 	service.Internal: {
 		"path": detailString, "branch": detailString, "worktree_removed": detailBool,
 		"branch_deleted": detailBool, "registry_unregistered": detailBool,
+		"trash_id": detailString, "trash_expires_at": detailString,
+		"detached_rescued": detailBool, "head_commit": detailString,
 	},
 	service.RemovalFailed: {
 		"path": detailString, "branch": detailString, "worktree_removed": detailBool,
 		"branch_deleted": detailBool, "registry_unregistered": detailBool,
+		"trash_id": detailString, "trash_expires_at": detailString,
+		"detached_rescued": detailBool, "head_commit": detailString,
 	},
 	service.ProtectedSessionLive: {
 		"session_name": detailString, "socket_name": detailString,

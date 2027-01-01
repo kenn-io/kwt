@@ -48,6 +48,12 @@ func (r *creationReservation) release() error {
 	return errors.Join(err, r.lock.Unlock())
 }
 
+// RejectCreation returns ErrCreationInProgress when another worktree creation
+// reservation is active on this repository.
+func (s *Scope) RejectCreation() error {
+	return s.rejectCreation()
+}
+
 func (r *Repository) createReentrant(ctx context.Context, req CreateRequest) (result CreateResult, err error) {
 	if err := r.validateCreation(req.Git.ProjectRoot, req.Git.SetupScript, req.Identity); err != nil {
 		return result, err

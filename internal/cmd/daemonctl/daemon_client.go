@@ -43,6 +43,18 @@ func coreWorkspaceConfigured() (bool, error) {
 	return snapshot.Config.Workspace.CoreSocket != "", nil
 }
 
+func recoveryEnabledGlobally() bool {
+	home, err := config.CanonicalHome()
+	if err != nil {
+		return false
+	}
+	snapshot, err := config.LoadGlobalSnapshotAt(home)
+	if err != nil {
+		return false
+	}
+	return snapshot.Config.Recovery.IsEnabled()
+}
+
 var RemoveWorktree = removeWorktreeThroughDaemon
 var AcquireSSH = func(
 	ctx context.Context,
@@ -305,6 +317,7 @@ func removeWorktreeThroughDaemon(
 	if err != nil {
 		return kwt.RemovalResult{}, err
 	}
+	trashRequired := recoveryEnabledGlobally()
 	result, err := backoff.Retry(ctx, func() (kwt.RemovalResult, error) {
 		observation, err := controller.Start(ctx)
 		if err != nil {
@@ -315,6 +328,15 @@ func removeWorktreeThroughDaemon(
 			return kwt.RemovalResult{}, backoff.Permanent(service.NewError(
 				service.DaemonIncompatible,
 				"the running kwt daemon does not provide the required worktree removal contract",
+				false,
+				nil,
+				nil,
+			))
+		}
+		if trashRequired && !slices.Contains(observation.Status.Capabilities, kwtdaemon.CapabilityTrashRecovery) {
+			return kwt.RemovalResult{}, backoff.Permanent(service.NewError(
+				service.DaemonIncompatible,
+				"the running kwt daemon does not support trash recovery; restart the daemon or set [recovery] enabled = false",
 				false,
 				nil,
 				nil,

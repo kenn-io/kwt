@@ -60,6 +60,7 @@ type pruneMergedCandidate struct {
 
 type pruneMergedMutationResult struct {
 	worktreeRemoved bool
+	trashID         string
 	cleanupProblems []string
 	cleanupMessage  string
 }
@@ -243,8 +244,11 @@ func removePruneMergedCandidate(
 								return guardErr
 							}
 							effects, err := remove()
+							if effects.Trash != nil {
+								result.trashID = finalizePruneTrash(ctx, cfg, effects.Trash)
+							}
 							if effects.RegistrationRemoved {
-								residualWarning = errors.Join(err, cleanup(), removePruneScratchDir(candidate.Policy.Generation))
+								residualWarning = errors.Join(residualWarning, err, cleanup(), removePruneScratchDir(candidate.Policy.Generation))
 								return nil
 							}
 							if err != nil {
@@ -485,6 +489,12 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 			)
 		}
 		removedWorktrees++
+		if outcome.Evidence == nil {
+			outcome.Evidence = map[string]string{}
+		}
+		if mutation.trashID != "" {
+			outcome.Evidence["trash_id"] = mutation.trashID
+		}
 		if len(mutation.cleanupProblems) > 0 {
 			outcome.Reason = prunepolicy.CleanupIncomplete
 			outcome.Message = "worktree was removed but matching state cleanup did not complete"
@@ -556,7 +566,17 @@ func defaultRemovePruneMergedWorktree(
 	if err != nil {
 		return false, err
 	}
-	result, err := repo.Remove(ctx, shared.RemovalRequest{Path: candidate.Policy.Path, Force: force, ProtectHiddenChanges: true, Conditions: &conditions,
+	trashOpts, err := pruneTrashOptions(
+		candidate.RepositoryRoot,
+		candidate.Policy.Path,
+		candidate.RegistryEntry,
+		candidate.ProvenanceKey,
+		candidate.Policy.Provenance,
+	)
+	if err != nil {
+		return false, err
+	}
+	result, err := repo.Remove(ctx, shared.RemovalRequest{Path: candidate.Policy.Path, Force: force, ProtectHiddenChanges: true, Conditions: &conditions, Trash: trashOpts,
 		Claim: func(_ context.Context, _ func() error, remove func() (shared.RemovalResult, error)) (bool, error) {
 			return claim(remove)
 		}})

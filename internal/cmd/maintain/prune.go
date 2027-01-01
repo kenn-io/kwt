@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/cmd/cli"
@@ -18,6 +19,8 @@ import (
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/prunepolicy"
+	"go.kenn.io/kwt/internal/pullrequest"
+	"go.kenn.io/kwt/internal/recovery"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/utils"
@@ -45,13 +48,102 @@ var (
 		if err != nil {
 			return false, err
 		}
-		result, err := repo.Remove(ctx, shared.RemovalRequest{Path: path, Force: force, Conditions: &conditions,
+		repoRoot, err := g.GetMainRepositoryPath()
+		if err != nil {
+			return false, fmt.Errorf("resolve main repository before removal: %w", err)
+		}
+		meta := pruneTrashMetaFromContext(ctx)
+		trashOpts, err := pruneTrashOptions(repoRoot, path, meta.regEntry, meta.provKey, meta.prov)
+		if err != nil {
+			return false, err
+		}
+		result, err := repo.Remove(ctx, shared.RemovalRequest{Path: path, Force: force, Conditions: &conditions, Trash: trashOpts,
 			Claim: func(_ context.Context, _ func() error, remove func() (shared.RemovalResult, error)) (bool, error) {
 				return claim(remove)
 			}})
 		return result.Claimed, err
 	}
 )
+
+type pruneTrashMetaKey struct{}
+
+type pruneTrashMeta struct {
+	regEntry *registry.WorktreeEntry
+	provKey  string
+	prov     *pullrequest.Provenance
+}
+
+func withPruneTrashMeta(ctx context.Context, entry *registry.WorktreeEntry, provKey string, prov *pullrequest.Provenance) context.Context {
+	return context.WithValue(ctx, pruneTrashMetaKey{}, pruneTrashMeta{
+		regEntry: entry,
+		provKey:  provKey,
+		prov:     prov,
+	})
+}
+
+func pruneTrashMetaFromContext(ctx context.Context) pruneTrashMeta {
+	if ctx == nil {
+		return pruneTrashMeta{}
+	}
+	meta, _ := ctx.Value(pruneTrashMetaKey{}).(pruneTrashMeta)
+	return meta
+}
+
+func pruneTrashOptions(
+	repoRoot, wtPath string,
+	regEntry *registry.WorktreeEntry,
+	provKey string,
+	prov *pullrequest.Provenance,
+) (*shared.TrashOptions, error) {
+	home, err := config.CanonicalHome()
+	if err != nil {
+		return nil, err
+	}
+	snap, err := config.LoadGlobalSnapshotAt(home)
+	if err != nil {
+		return nil, err
+	}
+	if !snap.Config.Recovery.IsEnabled() {
+		return nil, nil
+	}
+	store := recovery.OpenStore(home)
+	if err := store.CheckWritable(); err != nil {
+		return nil, fmt.Errorf("prepare recovery trash store (worktree kept): %w", err)
+	}
+	opts, err := recovery.NewTrashOptions(time.Now())
+	if err != nil {
+		return nil, err
+	}
+	retention := recovery.EffectiveRetention(snap.Config)
+	opts.BeforeMove = func(planned shared.TrashResult) error {
+		manifest := recovery.ManifestFromTrash(time.Now(), retention, repoRoot, wtPath, &planned)
+		if regEntry != nil {
+			manifest.RegistryRepository = regEntry.Repository
+			manifest.UnreviewedRemoteSource = regEntry.UnreviewedRemoteSource
+		}
+		if prov != nil {
+			cp := *prov
+			manifest.ProvenanceKey = provKey
+			manifest.Provenance = &cp
+		}
+		return store.Record(manifest)
+	}
+	trashID := opts.ID
+	opts.RollbackMove = func() {
+		_ = store.RemoveManifest(trashID)
+	}
+	return opts, nil
+}
+
+func finalizePruneTrash(ctx context.Context, cfg *models.Config, trashRes *shared.TrashResult) string {
+	if trashRes == nil {
+		return ""
+	}
+	if home, err := config.CanonicalHome(); err == nil {
+		recovery.OpenStore(home).PruneExpiredBestEffort(ctx, credentials.ProtectedNames(cfg))
+	}
+	return trashRes.ID
+}
 
 var (
 	pruneExpired bool
@@ -259,8 +351,9 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 		if candidate.eligible {
 			outcome = func() prunepolicy.Outcome {
 				var residualWarning error
+				var trashID string
 				removed, removeErr := removePruneExpiredWorktree(
-					cmd.Context(), candidate.git, entry.Path, pruneForce, candidate.conditions,
+					withPruneTrashMeta(cmd.Context(), entry, "", nil), candidate.git, entry.Path, pruneForce, candidate.conditions,
 					func(remove func() (shared.RemovalResult, error)) (bool, error) {
 						return reg.RemoveIfMatchAfter(entry.Path, entry, func() error {
 							cleanup, guardErr := preparePruneRemoval(cmd.Context(), cfg, entry.Path, entry.Generation)
@@ -268,8 +361,11 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 								return guardErr
 							}
 							effects, err := remove()
+							if effects.Trash != nil {
+								trashID = finalizePruneTrash(cmd.Context(), cfg, effects.Trash)
+							}
 							if effects.RegistrationRemoved {
-								residualWarning = errors.Join(err, cleanup(), removePruneScratchDir(entry.Generation))
+								residualWarning = errors.Join(residualWarning, err, cleanup(), removePruneScratchDir(entry.Generation))
 								return nil
 							}
 							if err != nil {
@@ -291,6 +387,9 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 						outcome.Evidence = map[string]string{
 							"worktree_removed": "true", "cleanup_error": removeErr.Error(),
 						}
+						if trashID != "" {
+							outcome.Evidence["trash_id"] = trashID
+						}
 						return outcome
 					}
 					return pruneOutcomeForError(entry.Path, entry.Branch, removeErr)
@@ -299,13 +398,18 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 					return expirationPolicyChangedOutcome(entry)
 				}
 				removedWorktrees++
+				if outcome.Evidence == nil {
+					outcome.Evidence = map[string]string{}
+				}
+				if trashID != "" {
+					outcome.Evidence["trash_id"] = trashID
+				}
 				if residualWarning != nil {
 					outcome.Reason = prunepolicy.CleanupIncomplete
 					outcome.Message = residualWarning.Error()
 					outcome.Remediation = "Inspect the path and remove it only if it contains leftovers from the removed worktree."
-					outcome.Evidence = map[string]string{
-						"worktree_removed": "true", "cleanup_error": residualWarning.Error(),
-					}
+					outcome.Evidence["worktree_removed"] = "true"
+					outcome.Evidence["cleanup_error"] = residualWarning.Error()
 				} else {
 					outcome.Reason = prunepolicy.Removed
 					outcome.Message = "expired worktree removed"
