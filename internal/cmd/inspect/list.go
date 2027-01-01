@@ -1,15 +1,18 @@
 package inspect
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
@@ -20,6 +23,7 @@ var (
 	listVerbose        bool
 	listJSON           bool
 	listGlobal         bool
+	listSize           bool
 	queryListInventory = daemonctl.QueryInventory
 )
 
@@ -67,6 +71,7 @@ func init() {
 	listCmd.Flags().BoolVarP(&listVerbose, "verbose", "v", false, "Show detailed information")
 	listCmd.Flags().BoolVar(&listJSON, "json", false, "Output in JSON format")
 	listCmd.Flags().BoolVarP(&listGlobal, "global", "g", false, "Show all worktrees from the configured base directory")
+	listCmd.Flags().BoolVar(&listSize, "size", false, "Measure disk size and idle time for each worktree")
 }
 
 func runList(cmd *cobra.Command, args []string) error {
@@ -105,6 +110,9 @@ func runList(cmd *cobra.Command, args []string) error {
 	for index, entry := range result.Snapshot.Entries {
 		worktrees[index] = listedWorktree(entry)
 	}
+	if listSize {
+		populateWorktreeUsage(cli.Context(cmd), worktrees, result.Snapshot.Entries)
+	}
 	if len(worktrees) == 0 && !listJSON && listGlobal {
 		ctx.Printer.PrintInfo("No worktrees found in " + ctx.Config.Worktree.BaseDir)
 		return nil
@@ -115,8 +123,30 @@ func runList(cmd *cobra.Command, args []string) error {
 		}
 		return ctx.Printer.PrintWorktreesJSON(worktrees)
 	}
-	ctx.Printer.PrintWorktrees(worktrees, listVerbose)
+	ctx.Printer.PrintWorktreesWithSize(worktrees, listVerbose, listSize)
 	return nil
+}
+
+func populateWorktreeUsage(ctx context.Context, worktrees []models.Worktree, entries []kwt.Entry) {
+	procs := lifecycle.SnapshotProcessCWDs(ctx)
+	now := time.Now()
+	for i := range worktrees {
+		wt := &worktrees[i]
+		if wt.Unreadable || wt.Path == "" {
+			continue
+		}
+		hasSession := wt.WorkspaceAddress != "" || (i < len(entries) && entries[i].SessionLive)
+		usage, err := lifecycle.MeasureWorktreeUsage(ctx, wt.Path, wt.CreatedAt, hasSession, procs, now)
+		if err != nil {
+			continue
+		}
+		size := usage.SizeBytes
+		idleSecs := int64(usage.Idle / time.Second)
+		active := usage.Active
+		wt.SizeBytes = &size
+		wt.IdleSeconds = &idleSecs
+		wt.Active = &active
+	}
 }
 
 // addWorktreeExpirations fills in recorded expirations. One recorded for an
