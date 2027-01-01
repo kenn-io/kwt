@@ -2,12 +2,12 @@ package lifecycle
 
 import (
 	"context"
-	"io/fs"
+	"errors"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/process"
+	"go.kenn.io/kit/fslink"
 	"go.kenn.io/kwt/internal/utils"
 )
 
@@ -58,11 +58,13 @@ func (s ProcessSnapshot) HasProcessIn(path string) bool {
 	return false
 }
 
-// MeasureDirSize returns the total byte size of regular files under root and
-// the newest observed modification time, without following symlinks and without
-// double-counting hard-linked inodes on Unix.
-func MeasureDirSize(ctx context.Context, root string) (sizeBytes int64, newestMod time.Time, err error) {
-	info, err := os.Lstat(root)
+// MeasureDirSize returns the total byte size of regular files under rootPath
+// and the newest observed non-Git-admin modification time, traversing through
+// os.Root without following symlinks and without double-counting hard-linked
+// inodes on Unix. Unreadable subtrees return an error rather than partial
+// totals; entries that vanish concurrently during traversal are skipped.
+func MeasureDirSize(ctx context.Context, rootPath string) (sizeBytes int64, newestMod time.Time, err error) {
+	info, err := os.Lstat(rootPath)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
@@ -77,38 +79,98 @@ func MeasureDirSize(ctx context.Context, root string) (sizeBytes int64, newestMo
 		return 0, newestMod, nil
 	}
 
+	root, err := fslink.OpenRoot(rootPath)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	defer func() { _ = root.Close() }()
+
 	seen := newInodeTracker()
-	walkErr := filepath.WalkDir(root, func(_ string, d fs.DirEntry, entryErr error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	size, mod, walkErr := measureRoot(ctx, root, seen, false, 0)
+	if walkErr != nil {
+		return 0, time.Time{}, walkErr
+	}
+	if mod.After(newestMod) {
+		newestMod = mod
+	}
+	return size, newestMod, nil
+}
+
+func measureRoot(
+	ctx context.Context,
+	root *os.Root,
+	seen *inodeTracker,
+	inGitAdmin bool,
+	depth int,
+) (sizeBytes int64, newestMod time.Time, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, time.Time{}, err
+	}
+	if depth > 128 {
+		return 0, time.Time{}, errors.New("directory nesting limit exceeded")
+	}
+	f, err := root.Open(".")
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	entries, readErr := f.ReadDir(-1)
+	_ = f.Close()
+	if readErr != nil {
+		return 0, time.Time{}, readErr
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return 0, time.Time{}, err
 		}
-		if entryErr != nil {
-			if os.IsNotExist(entryErr) || os.IsPermission(entryErr) {
-				return nil
-			}
-			return nil
+		name := entry.Name()
+		fi, statErr := root.Lstat(name)
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
 		}
-		if d.Type()&os.ModeSymlink != 0 {
+		if statErr != nil {
+			return 0, time.Time{}, statErr
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
 			// Never follow symlinks out of or within the worktree.
-			return nil
+			continue
 		}
-		fi, infoErr := d.Info()
-		if infoErr != nil {
-			return nil
+		childGitAdmin := inGitAdmin || name == ".git"
+		// Exclude Git administrative metadata (.git and its lock files such as
+		// .git/kwt-worktree.lock.holder) from idle activity timestamps so
+		// listing never resets a main checkout's idle time.
+		if !childGitAdmin {
+			if mod := fi.ModTime(); mod.After(newestMod) {
+				newestMod = mod
+			}
 		}
-		if mod := fi.ModTime(); mod.After(newestMod) {
-			newestMod = mod
+		if fi.IsDir() {
+			sub, openErr := fslink.OpenRootNoFollow(root, name)
+			if errors.Is(openErr, os.ErrNotExist) || errors.Is(openErr, fslink.ErrIsLink) {
+				continue
+			}
+			if openErr != nil {
+				return 0, time.Time{}, openErr
+			}
+			subSize, subMod, subErr := measureRoot(ctx, sub, seen, childGitAdmin, depth+1)
+			_ = sub.Close()
+			if subErr != nil {
+				return 0, time.Time{}, subErr
+			}
+			sizeBytes += subSize
+			if !childGitAdmin && subMod.After(newestMod) {
+				newestMod = subMod
+			}
+			continue
 		}
 		if !fi.Mode().IsRegular() {
-			return nil
+			continue
 		}
 		if seen.alreadyCounted(fi) {
-			return nil
+			continue
 		}
 		sizeBytes += fi.Size()
-		return nil
-	})
-	return sizeBytes, newestMod, walkErr
+	}
+	return sizeBytes, newestMod, nil
 }
 
 // MeasureWorktreeUsage computes disk size, last activity, and idle duration

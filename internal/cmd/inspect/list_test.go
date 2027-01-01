@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -103,9 +104,17 @@ func TestRunListWithSizeReportsBytesAndIdleTimeWithoutFollowingSymlinks(t *testi
 
 	worktreeDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(worktreeDir, "payload.bin"), make([]byte, 4096), 0o644))
+	gitAdminDir := filepath.Join(worktreeDir, ".git")
+	require.NoError(t, os.MkdirAll(gitAdminDir, 0o755))
+	oldTime := time.Now().Add(-2 * time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(worktreeDir, "payload.bin"), oldTime, oldTime))
+	require.NoError(t, os.Chtimes(worktreeDir, oldTime, oldTime))
+	// Simulate inventory lock activity inside .git/ — must NOT reset idle time.
+	require.NoError(t, os.WriteFile(filepath.Join(gitAdminDir, "kwt-worktree.lock.holder"), []byte("1"), 0o600))
 	outsideDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(outsideDir, "huge.bin"), make([]byte, 1024*1024), 0o644))
 	_ = os.Symlink(outsideDir, filepath.Join(worktreeDir, "outside-link"))
+	require.NoError(t, os.Chtimes(worktreeDir, oldTime, oldTime))
 	t.Chdir(t.TempDir())
 
 	originalQuery := queryListInventory
@@ -130,7 +139,8 @@ func TestRunListWithSizeReportsBytesAndIdleTimeWithoutFollowingSymlinks(t *testi
 	require.NotNil(t, rows[0].SizeBytes)
 	require.NotNil(t, rows[0].IdleSeconds)
 	require.NotNil(t, rows[0].Active)
-	assert.Equal(t, int64(4096), *rows[0].SizeBytes, "symlinks outside worktree must not inflate size")
+	assert.Equal(t, int64(4097), *rows[0].SizeBytes, "symlinks outside worktree must not inflate size")
+	assert.GreaterOrEqual(t, *rows[0].IdleSeconds, int64(3600), "Git admin writes inside .git/ must not reset idle time")
 	assert.False(t, *rows[0].Active)
 
 	// Live tmux session must mark the worktree active even with no process inside it.

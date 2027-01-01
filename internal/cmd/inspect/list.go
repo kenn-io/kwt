@@ -12,8 +12,10 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/registry"
+	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
@@ -111,7 +113,7 @@ func runList(cmd *cobra.Command, args []string) error {
 		worktrees[index] = listedWorktree(entry)
 	}
 	if listSize {
-		populateWorktreeUsage(cli.Context(cmd), worktrees, result.Snapshot.Entries)
+		populateWorktreeUsage(cli.Context(cmd), ctx.Config, worktrees, result.Snapshot.Entries)
 	}
 	if len(worktrees) == 0 && !listJSON && listGlobal {
 		ctx.Printer.PrintInfo("No worktrees found in " + ctx.Config.Worktree.BaseDir)
@@ -127,8 +129,10 @@ func runList(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func populateWorktreeUsage(ctx context.Context, worktrees []models.Worktree, entries []kwt.Entry) {
+func populateWorktreeUsage(ctx context.Context, cfg *models.Config, worktrees []models.Worktree, entries []kwt.Entry) {
 	procs := lifecycle.SnapshotProcessCWDs(ctx)
+	protectedNames := credentials.ProtectedNames(cfg)
+	tmuxTmpDir := os.Getenv("TMUX_TMPDIR")
 	now := time.Now()
 	for i := range worktrees {
 		wt := &worktrees[i]
@@ -136,6 +140,11 @@ func populateWorktreeUsage(ctx context.Context, worktrees []models.Worktree, ent
 			continue
 		}
 		hasSession := wt.WorkspaceAddress != "" || (i < len(entries) && entries[i].SessionLive)
+		if !hasSession && wt.TmuxAttachMode == models.TmuxAttachProtected && wt.SessionName != "" && wt.TmuxSocketName != "" {
+			if state, probeErr := tmux.ProbeProtectedSession(ctx, wt.TmuxSocketName, wt.SessionName, protectedNames, tmuxTmpDir); probeErr == nil && state == tmux.ProtectedSessionLive {
+				hasSession = true
+			}
+		}
 		usage, err := lifecycle.MeasureWorktreeUsage(ctx, wt.Path, wt.CreatedAt, hasSession, procs, now)
 		if err != nil {
 			continue
