@@ -48,6 +48,12 @@ func BranchLabel(branch string) string {
 
 // PrintWorktrees displays worktrees in a formatted table.
 func (p *Printer) PrintWorktrees(worktrees []models.Worktree, verbose bool) {
+	p.PrintWorktreesWithSize(worktrees, verbose, false)
+}
+
+// PrintWorktreesWithSize displays worktrees in a formatted table, optionally
+// including SIZE and IDLE columns when showSize is true.
+func (p *Printer) PrintWorktreesWithSize(worktrees []models.Worktree, verbose, showSize bool) {
 	if len(worktrees) == 0 {
 		fmt.Println("No worktrees found")
 		return
@@ -55,7 +61,11 @@ func (p *Printer) PrintWorktrees(worktrees []models.Worktree, verbose bool) {
 
 	var t *table.Builder
 	if verbose {
-		t = table.New().Headers("BRANCH", "PATH", "COMMIT", "FOLDER CHANGED", "TYPE")
+		headers := []string{"BRANCH", "PATH", "COMMIT", "FOLDER CHANGED", "TYPE"}
+		if showSize {
+			headers = append(headers, "SIZE", "IDLE")
+		}
+		t = table.New().Headers(headers...)
 		for _, wt := range worktrees {
 			wtType := models.WorktreeTypeWorktree
 			if wt.IsMain {
@@ -77,16 +87,24 @@ func (p *Printer) PrintWorktrees(worktrees []models.Worktree, verbose bool) {
 			if p.useTildeHome {
 				path = utils.TildePath(path)
 			}
-			t.Row(
+			row := []string{
 				branchWithMarker,
 				path,
 				p.truncateHash(wt.CommitHash),
 				p.formatTime(wt.CreatedAt),
 				wtType,
-			)
+			}
+			if showSize {
+				row = append(row, formatWorktreeSize(wt), formatWorktreeIdle(wt))
+			}
+			t.Row(row...)
 		}
 	} else {
-		t = table.New().Headers("BRANCH", "PATH")
+		headers := []string{"BRANCH", "PATH"}
+		if showSize {
+			headers = append(headers, "SIZE", "IDLE")
+		}
+		t = table.New().Headers(headers...)
 		for _, wt := range worktrees {
 			// Apply marker with consistent spacing
 			var branchWithMarker string
@@ -103,13 +121,34 @@ func (p *Printer) PrintWorktrees(worktrees []models.Worktree, verbose bool) {
 			if wt.Unreadable {
 				path += " (unreadable)"
 			}
-			t.Row(branchWithMarker, path)
+			row := []string{branchWithMarker, path}
+			if showSize {
+				row = append(row, formatWorktreeSize(wt), formatWorktreeIdle(wt))
+			}
+			t.Row(row...)
 		}
 	}
 
 	if err := t.Println(); err != nil {
 		fmt.Printf("Error printing table: %v\n", err)
 	}
+}
+
+func formatWorktreeSize(wt models.Worktree) string {
+	if wt.SizeBytes == nil {
+		return "-"
+	}
+	return utils.FormatBytes(*wt.SizeBytes)
+}
+
+func formatWorktreeIdle(wt models.Worktree) string {
+	if wt.Active != nil && *wt.Active {
+		return "active"
+	}
+	if wt.IdleSeconds == nil {
+		return "-"
+	}
+	return utils.FormatIdleDuration(time.Duration(*wt.IdleSeconds) * time.Second)
 }
 
 // PrintWorktreesJSON displays worktrees in JSON format.

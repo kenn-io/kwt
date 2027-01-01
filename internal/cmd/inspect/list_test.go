@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -90,4 +93,70 @@ func TestRunListGlobalEmptyJSONRemainsBareArray(t *testing.T) {
 	stdout, err := cmdtest.CaptureStdout(t, func() error { return runList(listCmd, nil) })
 	require.NoError(t, err)
 	assert.Equal(t, "[]\n", stdout)
+}
+
+func TestRunListWithSizeReportsBytesAndIdleTimeWithoutFollowingSymlinks(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	home := t.TempDir()
+	t.Setenv("KWT_HOME", home)
+	require.NoError(t, config.Init())
+
+	worktreeDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(worktreeDir, "payload.bin"), make([]byte, 4096), 0o644))
+	gitAdminDir := filepath.Join(worktreeDir, ".git")
+	require.NoError(t, os.MkdirAll(gitAdminDir, 0o755))
+	oldTime := time.Now().Add(-2 * time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(worktreeDir, "payload.bin"), oldTime, oldTime))
+	require.NoError(t, os.Chtimes(worktreeDir, oldTime, oldTime))
+	// Simulate inventory lock activity inside .git/ — must NOT reset idle time.
+	require.NoError(t, os.WriteFile(filepath.Join(gitAdminDir, "kwt-worktree.lock.holder"), []byte("1"), 0o600))
+	outsideDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outsideDir, "huge.bin"), make([]byte, 1024*1024), 0o644))
+	_ = os.Symlink(outsideDir, filepath.Join(worktreeDir, "outside-link"))
+	require.NoError(t, os.Chtimes(worktreeDir, oldTime, oldTime))
+	t.Chdir(t.TempDir())
+
+	originalQuery := queryListInventory
+	t.Cleanup(func() { queryListInventory = originalQuery })
+	queryListInventory = func(context.Context, kwt.Request, bool, io.Writer) (kwt.Result, error) {
+		return kwt.Result{Snapshot: kwt.Snapshot{Entries: []kwt.Entry{{
+			Path:           worktreeDir,
+			Branch:         "sized",
+			Repository:     kwt.Repository{FullPath: "github.com/acme/repo"},
+			TmuxAttachMode: models.TmuxAttachDirect,
+		}}}}, nil
+	}
+	previousJSON, previousGlobal, previousSize := listJSON, listGlobal, listSize
+	listJSON, listGlobal, listSize = true, false, true
+	t.Cleanup(func() { listJSON, listGlobal, listSize = previousJSON, previousGlobal, previousSize })
+
+	stdout, err := cmdtest.CaptureStdout(t, func() error { return runList(listCmd, nil) })
+	require.NoError(t, err)
+	var rows []models.Worktree
+	require.NoError(t, json.Unmarshal([]byte(stdout), &rows))
+	require.Len(t, rows, 1)
+	require.NotNil(t, rows[0].SizeBytes)
+	require.NotNil(t, rows[0].IdleSeconds)
+	require.NotNil(t, rows[0].Active)
+	assert.Equal(t, int64(4097), *rows[0].SizeBytes, "symlinks outside worktree must not inflate size")
+	assert.GreaterOrEqual(t, *rows[0].IdleSeconds, int64(3600), "Git admin writes inside .git/ must not reset idle time")
+	assert.False(t, *rows[0].Active)
+
+	// Live tmux session must mark the worktree active even with no process inside it.
+	queryListInventory = func(context.Context, kwt.Request, bool, io.Writer) (kwt.Result, error) {
+		return kwt.Result{Snapshot: kwt.Snapshot{Entries: []kwt.Entry{{
+			Path:           worktreeDir,
+			Branch:         "sized",
+			SessionLive:    true,
+			Repository:     kwt.Repository{FullPath: "github.com/acme/repo"},
+			TmuxAttachMode: models.TmuxAttachDirect,
+		}}}}, nil
+	}
+	stdout, err = cmdtest.CaptureStdout(t, func() error { return runList(listCmd, nil) })
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal([]byte(stdout), &rows))
+	require.Len(t, rows, 1)
+	require.NotNil(t, rows[0].Active)
+	assert.True(t, *rows[0].Active)
 }

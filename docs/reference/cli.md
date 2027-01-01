@@ -914,7 +914,11 @@ conventional `.bare/` plus `main/` layout, the `main/` checkout retains
 `is_main`, `created_at` (worktree directory mtime), `generation` (the durable
 identity for conditional removal), `repository` (the `host/owner/name` slug,
 or a `local/<path>` fallback for a repository without a usable remote, described
-below), `session_name`, `tmux_socket_name`, and `tmux_attach_mode`. When a
+below), `session_name`, `tmux_socket_name`, and `tmux_attach_mode`. Pass
+`--size` to measure each worktree's disk footprint (without following symlinks,
+and without double-counting hard links on Unix) and idle time; `--size` adds
+`SIZE` and `IDLE` columns to the table and optional `size_bytes`,
+`idle_seconds`, and `active` fields to `--json`, leaving plain `kwt list` fast. When a
 registered checkout, its `.git` backlink, or its repository cannot be read (for example due to
 permissions, I/O errors, or a timed-out probe such as a macOS TCC prompt), the
 entry remains in the list with `unreadable: true` and `unreadable_reason`

@@ -48,6 +48,9 @@ type Worktree struct {
 	Unreadable       bool           `json:"unreadable,omitempty"`        // Worktree checkout or .git backlink could not be read
 	UnreadableReason string         `json:"unreadable_reason,omitempty"` // Diagnostic reason when Unreadable is true
 	ExpiresAt        *time.Time     `json:"expires_at,omitempty"`        // When kwt prune --expired may remove this worktree; set only by kwt list --json
+	SizeBytes        *int64         `json:"size_bytes,omitempty"`        // Directory size in bytes; set only by kwt list --size
+	IdleSeconds      *int64         `json:"idle_seconds,omitempty"`      // Seconds since last activity; set only by kwt list --size
+	Active           *bool          `json:"active,omitempty"`            // Whether a process or session is currently active; set only by kwt list --size
 	Prunable         bool           `json:"-"`                           // Git reports this worktree entry as stale/prunable
 }
 
