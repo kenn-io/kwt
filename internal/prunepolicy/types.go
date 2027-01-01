@@ -13,6 +13,11 @@ const (
 	DirtyWorktree               Reason = "dirty_worktree"
 	UnreachableCommit           Reason = "unreachable_commit"
 	EligibleMerged              Reason = "eligible_merged"
+	EligibleLanded              Reason = "eligible_landed"
+	NotLanded                   Reason = "not_landed"
+	NoUniqueCommits             Reason = "no_unique_commits"
+	NoBaseBranch                Reason = "no_base_branch"
+	DetachedWorktree            Reason = "detached_worktree"
 	HeadAdvancedAfterPR         Reason = "head_advanced_after_pr"
 	NoAssociatedPR              Reason = "no_associated_pr"
 	PRNotMerged                 Reason = "pr_not_merged"
@@ -96,7 +101,7 @@ func (r Report) NeedAttention() int {
 	count := 0
 	for _, outcome := range r.Outcomes {
 		switch outcome.Reason {
-		case Removed, WouldRemove, WouldRequireConfirmation, ConfirmationDeclined, NoAssociatedPR, PRNotMerged, NoRemote:
+		case Removed, WouldRemove, WouldRequireConfirmation, ConfirmationDeclined, NoAssociatedPR, PRNotMerged, NoRemote, NotLanded, NoUniqueCommits:
 			continue
 		default:
 			count++

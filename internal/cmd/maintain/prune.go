@@ -56,6 +56,8 @@ var (
 var (
 	pruneExpired bool
 	pruneMerged  bool
+	pruneLanded  bool
+	pruneBase    string
 	pruneDryRun  bool
 	pruneForce   bool
 	pruneJSON    bool
@@ -66,8 +68,9 @@ var pruneCmd = &cobra.Command{
 	Short: "Remove live worktrees by an explicit policy",
 	Long: `Remove live worktrees only when an explicit policy confirms them.
 
-Use --expired for expiration-based removal or --merged for pull-request-based
-removal. Structural Git metadata and registry cleanup belong to
+Use --expired for expiration-based removal, --merged for pull-request-based
+removal, or --landed for local Git landed-work detection (without requiring a
+GitHub PR). Structural Git metadata and registry cleanup belong to
 kwt doctor --fix; bare kwt prune is no longer a mutation command. Prune
 policies require Git 2.31 or newer.`,
 	Example: `  # Preview expired worktrees
@@ -81,7 +84,11 @@ policies require Git 2.31 or newer.`,
 
   # Preview and remove clean worktrees for merged pull requests
   kwt prune --merged --dry-run
-  kwt prune --merged`,
+  kwt prune --merged
+
+  # Preview and remove clean worktrees whose branch already landed locally
+  kwt prune --landed --dry-run
+  kwt prune --landed [--base upstream/main]`,
 	Args: cobra.NoArgs,
 	PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 		// Prune operates across the global worktree fleet. Repository-local
@@ -100,30 +107,48 @@ func init() {
 
 	pruneCmd.Flags().BoolVar(&pruneExpired, "expired", false, "Remove expired live worktrees")
 	pruneCmd.Flags().BoolVar(&pruneMerged, "merged", false, "Remove clean worktrees for explicitly merged pull requests")
+	pruneCmd.Flags().BoolVar(&pruneLanded, "landed", false, "Remove clean worktrees whose branch has already landed on the base branch locally")
+	pruneCmd.Flags().StringVar(&pruneBase, "base", "", "Base reference for --landed comparison (default: upstream, origin, or local default branch)")
 	pruneCmd.Flags().BoolVar(&pruneDryRun, "dry-run", false, "Preview policy outcomes without removing")
 	pruneCmd.Flags().BoolVar(&pruneForce, "force", false, "Allow dirty expiration-policy removal")
 	pruneCmd.Flags().BoolVar(&pruneJSON, "json", false, "Output a machine-readable report")
 }
 
 func runPrune(cmd *cobra.Command, args []string) error {
-	if pruneExpired && pruneMerged {
+	selectedPolicies := 0
+	if pruneExpired {
+		selectedPolicies++
+	}
+	if pruneMerged {
+		selectedPolicies++
+	}
+	if pruneLanded {
+		selectedPolicies++
+	}
+	if selectedPolicies > 1 {
 		return writeMaintenanceError(
 			cmd, "prune", "incompatible_policies",
-			"--expired and --merged are mutually exclusive", 2, pruneJSON,
+			"--expired, --merged, and --landed are mutually exclusive", 2, pruneJSON,
 		)
 	}
-	if pruneMerged && pruneForce {
+	if (pruneMerged || pruneLanded) && pruneForce {
 		return writeMaintenanceError(
 			cmd, "prune", "incompatible_flags",
-			"--force is not available with --merged", 2, pruneJSON,
+			"--force is not available with --merged or --landed", 2, pruneJSON,
 		)
 	}
-	if !pruneExpired && !pruneMerged {
+	if pruneBase != "" && !pruneLanded {
+		return writeMaintenanceError(
+			cmd, "prune", "incompatible_flags",
+			"--base is only valid with --landed", 2, pruneJSON,
+		)
+	}
+	if selectedPolicies == 0 {
 		return writeMaintenanceError(
 			cmd,
 			"prune",
 			"policy_required",
-			"choose --expired or --merged for live removal; run kwt doctor --fix for structural metadata cleanup",
+			"choose --expired, --merged, or --landed for live removal; run kwt doctor --fix for structural metadata cleanup",
 			2,
 			pruneJSON,
 		)
@@ -133,6 +158,9 @@ func runPrune(cmd *cobra.Command, args []string) error {
 	}
 	if pruneExpired {
 		return runPruneExpired(cmd, args)
+	}
+	if pruneLanded {
+		return runPruneLanded(cmd, args)
 	}
 	return runPruneMerged(cmd, args)
 }

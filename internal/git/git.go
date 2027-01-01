@@ -85,6 +85,11 @@ func NewWithoutPrompts(workDir string) *Git {
 	return &Git{workDir: workDir, environment: append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS_REQUIRE=force")}
 }
 
+// WorkDir returns the working directory configured on this Git instance.
+func (g *Git) WorkDir() string {
+	return g.workDir
+}
+
 // Environment returns the environment that g's commands run in, for another
 // program in the same worktree, such as a setup command.
 func (g *Git) Environment() []string {
@@ -171,6 +176,37 @@ func (g *Git) RunCommandWithoutCredentials(
 // RunWithContext executes a git command with context support for cancellation and timeout.
 func (g *Git) RunWithContext(ctx context.Context, args ...string) (string, error) {
 	return g.runWithContext(ctx, args...)
+}
+
+// RunWithStdinToWriter executes a git command with stdin and writes stdout to dst.
+func (g *Git) RunWithStdinToWriter(ctx context.Context, stdin io.Reader, dst io.Writer, args ...string) error {
+	executable := g.executable
+	if executable == "" {
+		executable = "git"
+	}
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.WaitDelay = commandWaitDelay
+	if g.environment != nil {
+		cmd.Env = append([]string(nil), g.environment...)
+	}
+	if g.workDir != "" {
+		cmd.Dir = g.workDir
+	}
+	cmd.Stdin = stdin
+	cmd.Stdout = dst
+	stderr := boundedBuffer{limit: commandOutputLimit}
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if stderr.exceeded {
+		err = errors.Join(err, ErrStderrLimitExceeded)
+	}
+	if err != nil && !successfulAfterWaitDelay(cmd, err) {
+		if ctx.Err() != nil {
+			return fmt.Errorf("git %s: %w", strings.Join(args, " "), ctx.Err())
+		}
+		return fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, stderr.String())
+	}
+	return nil
 }
 
 // RunToWriterWithEnvironment streams Git stdout while keeping stderr bounded.
