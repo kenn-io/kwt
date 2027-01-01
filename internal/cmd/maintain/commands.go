@@ -5,5 +5,5 @@ import "github.com/spf13/cobra"
 
 // Commands returns the commands this package adds to the root command.
 func Commands() []*cobra.Command {
-	return []*cobra.Command{doctorCmd, projectsCmd, pruneCmd}
+	return []*cobra.Command{cleanCmd, doctorCmd, projectsCmd, pruneCmd}
 }

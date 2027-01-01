@@ -1892,6 +1892,31 @@ result so fleet publication, TUI refresh, and session cleanup still run. If the
 postcondition cannot be observed, the client reports an indeterminate transport
 failure and requests fleet/UI refresh without claiming removal or killing tmux.
 
+## `kwt clean`
+
+Clear configured build output directories from idle worktrees while keeping the
+checkouts intact, and optionally clear the shared Go build cache:
+
+```sh
+kwt clean --idle 3d --dry-run
+kwt clean -g --idle 3d [--json]
+kwt clean --go-cache --dry-run
+```
+
+Inside a Git repository, `kwt clean` targets that repository unless `-g` is
+passed. Outside a Git repository, it cleans across all registered repositories,
+the same as `-g`.
+
+Each repository declares clearable relative folders under
+`repository_settings.build_output` (for example `["node_modules", "target"]`).
+`kwt clean` deletes a folder only when Git ignores it, tracks zero files inside
+it, contains no nested repository, and no process, Core workspace, or live
+session is active in the worktree. Deletions are anchored to the worktree via
+`os.Root` and never follow symlinks. With `--go-cache` (or when
+`cleanup.go_cache_max_size` is exceeded), `go clean -cache` wipes the entire
+shared Go build cache (rather than selectively trimming entries), and runs only
+when no Go build process is active.
+
 ## `kwt doctor`
 
 Requires Git 2.31 or newer.

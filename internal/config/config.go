@@ -234,6 +234,8 @@ func mergeLocalConfig(store *TrustStore, prompter TrustPrompter, interactive boo
 			fmt.Fprintf(os.Stderr, "kwt: ignoring %q in %s: daemon settings are global-only\n", key, absPath)
 		case key == "ssh" || strings.HasPrefix(key, "ssh."):
 			fmt.Fprintf(os.Stderr, "kwt: ignoring %q in %s: SSH settings are global-only\n", key, absPath)
+		case key == "cleanup" || strings.HasPrefix(key, "cleanup."):
+			fmt.Fprintf(os.Stderr, "kwt: ignoring %q in %s: cleanup settings are global-only\n", key, absPath)
 		default:
 			viper.Set(key, localSetting(viper.GetViper(), localViper, key))
 		}
@@ -556,7 +558,8 @@ func loadForTarget(
 						key == "workspace" || strings.HasPrefix(key, "workspace."),
 						key == "fleet" || strings.HasPrefix(key, "fleet."),
 						key == "daemon" || strings.HasPrefix(key, "daemon."),
-						key == "ssh" || strings.HasPrefix(key, "ssh."):
+						key == "ssh" || strings.HasPrefix(key, "ssh."),
+						key == "cleanup" || strings.HasPrefix(key, "cleanup."):
 						continue
 					default:
 						target.Set(key, localSetting(target, local, key))

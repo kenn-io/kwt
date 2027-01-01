@@ -2,6 +2,9 @@ package utils
 
 import (
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -52,4 +55,49 @@ func FormatIdleDuration(d time.Duration) string {
 		}
 		return fmt.Sprintf("%dd%dh", days, hours)
 	}
+}
+
+// ParseByteSize parses human-readable byte sizes such as "50GB", "10MB", "1024".
+func ParseByteSize(raw string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, nil
+	}
+	s = strings.ToUpper(strings.ReplaceAll(s, " ", ""))
+	multipliers := []struct {
+		suffix string
+		mult   int64
+	}{
+		{"TIB", 1 << 40},
+		{"GIB", 1 << 30},
+		{"MIB", 1 << 20},
+		{"KIB", 1 << 10},
+		{"TB", 1000 * 1000 * 1000 * 1000},
+		{"GB", 1000 * 1000 * 1000},
+		{"MB", 1000 * 1000},
+		{"KB", 1000},
+		{"T", 1 << 40},
+		{"G", 1 << 30},
+		{"M", 1 << 20},
+		{"K", 1 << 10},
+		{"B", 1},
+	}
+	for _, m := range multipliers {
+		if numStr, ok := strings.CutSuffix(s, m.suffix); ok && numStr != "" {
+			v, err := strconv.ParseFloat(numStr, 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+				return 0, fmt.Errorf("invalid byte size %q", raw)
+			}
+			prod := v * float64(m.mult)
+			if math.IsInf(prod, 0) || prod >= float64(math.MaxInt64) {
+				return 0, fmt.Errorf("byte size %q exceeds maximum supported size", raw)
+			}
+			return int64(prod), nil
+		}
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || v < 0 {
+		return 0, fmt.Errorf("invalid byte size %q", raw)
+	}
+	return v, nil
 }

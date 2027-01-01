@@ -98,11 +98,18 @@ type WorkspaceConfig struct {
 // UsesCore reports whether workspaces run on Herdr Core.
 func (c WorkspaceConfig) UsesCore() bool { return c.Backend == WorkspaceBackendHerdrCore }
 
+// CleanupConfig controls build-output cleanup and shared Go build cache limits.
+type CleanupConfig struct {
+	KeepWarm       int    `mapstructure:"keep_warm" toml:"keep_warm"`                 // Keep N most-recently-used worktrees per repo warm
+	GoCacheMaxSize string `mapstructure:"go_cache_max_size" toml:"go_cache_max_size"` // Opt-in max Go build cache size, e.g. "50GB"
+}
+
 // Config represents the application configuration.
 type Config struct {
 	Workspace          WorkspaceConfig     `mapstructure:"workspace" toml:"workspace"`
 	Daemon             DaemonConfig        `mapstructure:"daemon" toml:"daemon"`
 	SSH                SSHConfig           `mapstructure:"ssh" toml:"ssh"`
+	Cleanup            CleanupConfig       `mapstructure:"cleanup" toml:"cleanup"`
 	Worktree           WorktreeConfig      `mapstructure:"worktree"`                     // Worktree-related configuration
 	Fleet              FleetConfig         `mapstructure:"fleet" toml:"fleet"`           // Multi-machine sync configuration
 	Cd                 CdConfig            `mapstructure:"cd"`                           // Cd command configuration
@@ -155,6 +162,7 @@ type RepositorySetting struct {
 	Repository    string   `mapstructure:"repository"`     // Path or pattern for repository
 	SetupCommands []string `mapstructure:"setup_commands"` // Commands to run in new worktree
 	CopyFiles     []string `mapstructure:"copy_files"`     // Files/globs to copy into new worktree
+	BuildOutput   []string `mapstructure:"build_output"`   // Relative ignored build output directories clearable by `kwt clean`
 	BaseDir       string   `mapstructure:"basedir"`        // Override global worktree.basedir for this repository
 
 	// SetupUnreviewedCheckouts also runs SetupCommands for existing-branch and PR-import worktrees.

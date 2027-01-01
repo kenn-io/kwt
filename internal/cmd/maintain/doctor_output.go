@@ -50,8 +50,12 @@ func renderDoctorHuman(report maintenance.Report, options doctorRenderOptions) s
 		options.Width = 100
 	}
 	if (report.Summary.Healthy || report.Summary.Findings == 0) && report.Summary.FixedFindings == 0 {
-		return doctorStyled(options.Color, lipgloss.NewStyle().Foreground(lipgloss.Color("10")).Bold(true),
+		out := doctorStyled(options.Color, lipgloss.NewStyle().Foreground(lipgloss.Color("10")).Bold(true),
 			"✓ Worktree maintenance is healthy.") + "\n" + doctorCreations(report, options)
+		if advisories := renderDoctorAdvisories(report, options, newDoctorStyles()); advisories != "" {
+			out += "\n" + advisories
+		}
+		return out
 	}
 
 	styles := newDoctorStyles()
@@ -96,7 +100,31 @@ func renderDoctorHuman(report maintenance.Report, options doctorRenderOptions) s
 	if creations := doctorCreations(report, options); creations != "" {
 		output.WriteString("\n" + creations)
 	}
+	if advisories := renderDoctorAdvisories(report, options, styles); advisories != "" {
+		output.WriteString("\n" + advisories)
+	}
 	return output.String()
+}
+
+func renderDoctorAdvisories(report maintenance.Report, options doctorRenderOptions, styles doctorStyles) string {
+	var advisoryRepos []maintenance.RepositoryReport
+	count := 0
+	for _, repo := range report.Repositories {
+		if len(repo.Advisories) == 0 {
+			continue
+		}
+		copyRepo := repo
+		copyRepo.Findings = repo.Advisories
+		advisoryRepos = append(advisoryRepos, copyRepo)
+		count += len(repo.Advisories)
+	}
+	if count == 0 {
+		return ""
+	}
+	var out strings.Builder
+	groups := doctorFindingGroups(maintenance.Report{Repositories: advisoryRepos})
+	renderDoctorSection(&out, "Recommendations", count, false, true, groups, options, styles)
+	return strings.TrimPrefix(out.String(), "\n")
 }
 
 func doctorCreations(report maintenance.Report, options doctorRenderOptions) string {
@@ -343,6 +371,7 @@ func doctorPresentation(code maintenance.FindingCode) doctorFindingPresentation 
 		maintenance.RepositoryIdentityMismatch:   {Rank: 40, Title: "Repository identity mismatch", Action: "Review the configured, registry, and live repository identities.", Known: true},
 		maintenance.UnverifiedRegistryEntry:      {Rank: 45, Title: "Unverified registry path", Action: "Review or remove the unverified registry policy manually.", Known: true},
 		maintenance.MissingGeneration:            {Rank: 50, Title: "Missing worktree generation", Action: "Initialize the Git generation from the verified repository, then rerun doctor.", Known: true},
+		maintenance.GoTrimpathDisabled:           {Rank: 60, Title: "Go -trimpath is not enabled", Action: "Run go env -w GOFLAGS=-trimpath so worktrees share one Go build cache.", Known: true},
 	}
 	if presentation, ok := presentations[code]; ok {
 		return presentation

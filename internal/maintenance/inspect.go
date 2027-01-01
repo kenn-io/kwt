@@ -13,9 +13,11 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/kwt/internal/cleanup"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/discovery"
 	gitadapter "go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/registry"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
@@ -37,6 +39,7 @@ type Inspector struct {
 	ReadDotGitTarget       func(string) (string, error)
 	PathExists             func(string) (bool, error)
 	CreationActive         func(string) (bool, error)
+	InspectGoEnv           func(context.Context) (cleanup.GoEnvInfo, error)
 	defaultInspectRepoFunc func(string) (RepositorySnapshot, error)
 
 	// CurrentPath is where doctor was started. A repository there that records an
@@ -429,6 +432,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	}
 	i.classifyRegistry(reports, liveRepositoryIdentities, knownUnreadable, unread,
 		uncheckedReplacementAdvice(reports, missingProjects, inventoryComplete))
+	i.checkGoTrimpath(ctx, reports)
 
 	result := Report{SchemaVersion: SchemaVersion, Command: "doctor"}
 	for _, report := range reports {
@@ -461,6 +465,7 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 				result.Summary.ManualFindings++
 			}
 		}
+		result.Summary.Advisories += len(report.Advisories)
 	}
 	result.Summary.Healthy = result.Summary.Findings == 0
 	return result, nil
@@ -1797,4 +1802,80 @@ func pathExists(path string) (bool, error) {
 
 func pathKey(path string) string {
 	return registry.PathKey(path)
+}
+
+// checkGoTrimpath warns when a Go repository (go.mod present) has more than one
+// live worktree and -trimpath is not enabled in GOFLAGS, showing the current Go
+// build cache size and the fix.
+func (i *Inspector) checkGoTrimpath(ctx context.Context, reports map[string]*RepositoryReport) {
+	var goRepos []*RepositoryReport
+	for _, report := range reports {
+		if report == nil || report.Root == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(report.Root, "go.mod")); err != nil {
+			continue
+		}
+		liveCount := 0
+		for _, wt := range report.Worktrees {
+			if wt.Exists && wt.StaleGitDir == "" {
+				liveCount++
+			}
+		}
+		if liveCount > 1 {
+			goRepos = append(goRepos, report)
+		}
+	}
+	if len(goRepos) == 0 {
+		return
+	}
+	inspectFn := i.InspectGoEnv
+	if inspectFn == nil {
+		inspectFn = cleanup.InspectGoEnv
+	}
+	envInfo, err := inspectFn(ctx)
+	if err != nil || envInfo.TrimpathActive {
+		return
+	}
+	var cacheSize int64
+	if envInfo.GoCache != "" && envInfo.GoCache != "off" {
+		cacheSize, _, _ = lifecycle.MeasureDirSize(ctx, envInfo.GoCache)
+	}
+	recommendedCmd := "go env -w GOFLAGS=-trimpath"
+	if existing := strings.TrimSpace(envInfo.GoFlags); existing != "" {
+		recommendedCmd = fmt.Sprintf(`go env -w GOFLAGS=%q`, existing+" -trimpath")
+	}
+	for _, report := range goRepos {
+		liveCount := 0
+		for _, wt := range report.Worktrees {
+			if wt.Exists && wt.StaleGitDir == "" {
+				liveCount++
+			}
+		}
+		msg := fmt.Sprintf("Go project has %d worktrees without -trimpath (Go build cache is %s)", liveCount, utils.FormatBytes(cacheSize))
+		addAdvisory(report, Finding{
+			Code:        GoTrimpathDisabled,
+			Severity:    SeverityWarning,
+			Path:        report.Root,
+			Message:     msg,
+			Remediation: fmt.Sprintf("Run %s so worktrees share one Go build cache without overwriting existing GOFLAGS. Debuggers may need a path mapping; see the maintenance docs.", recommendedCmd),
+			Commands:    []string{recommendedCmd},
+			Fixable:     false,
+			Evidence: map[string]string{
+				"worktree_count": fmt.Sprintf("%d", liveCount),
+				"gocache_path":   envInfo.GoCache,
+				"gocache_bytes":  fmt.Sprintf("%d", cacheSize),
+			},
+		})
+	}
+}
+
+func addAdvisory(report *RepositoryReport, advisory Finding) {
+	key := pathKey(advisory.Path)
+	for _, existing := range report.Advisories {
+		if existing.Code == advisory.Code && pathKey(existing.Path) == key {
+			return
+		}
+	}
+	report.Advisories = append(report.Advisories, advisory)
 }

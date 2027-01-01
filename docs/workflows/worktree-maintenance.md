@@ -267,3 +267,28 @@ to setup commands, launched tmux or Herdr Core workspaces, and `kwt exec`
 temporary artifacts there without leaving orphaned directories behind:
 `kwt remove --dry-run` and `kwt prune --dry-run` preview its size, and removal
 deletes it automatically with the worktree.
+
+## Shared Go build cache and `-trimpath`
+
+Without `-trimpath`, Go embeds absolute source paths in compiled packages, so
+every worktree compiles and stores its own separate copy of packages in
+`GOCACHE`. When a Go project (`go.mod`) has more than one worktree and
+`-trimpath` is not set in `GOFLAGS`, `kwt doctor` reports an advisory with the
+cache size and recommends:
+
+```sh
+go env -w GOFLAGS=-trimpath
+```
+
+**Debugger trade-off:** `-trimpath` strips local filesystem prefixes from DWARF
+debug info, so interactive debuggers such as Delve need a path substitution
+mapping (or a one-off `GOFLAGS=-trimpath=false` build) when stepping through
+source files.
+
+To cap total Go build cache growth from rapid edits across many worktrees, set
+`cleanup.go_cache_max_size` (for example `"50GB"`) in global `config.toml` and
+preview with `kwt clean --go-cache --dry-run`. Once the limit is exceeded (or
+when `--go-cache` is passed), `kwt clean` wipes the entire shared Go build
+cache with `go clean -cache`—it does not selectively trim older entries.
+Clearing the cache makes the next build in every worktree slower and is skipped
+whenever a Go build is running.
