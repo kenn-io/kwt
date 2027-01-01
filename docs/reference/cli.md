@@ -2069,9 +2069,12 @@ ancestry and isolated tree-equivalence (`git merge-tree --write-tree`, Git
 versions fall back to merge-commit ancestry). Tree-equivalence detection is
 disabled whenever merge config (`merge.default`, `merge.renormalize`,
 `attr.tree`) or attributes (`.gitattributes`, `info/attributes`) configure
-custom merge rules. A deleted upstream tracking branch is recorded only as a
-hint. `--landed` never deletes dirty, ignored-file-bearing, locked, active, or
-in-operation worktrees and pins the verified base ref through deletion.
+custom merge rules. If the base branch later edits the same lines that a
+squash-merged branch changed, `git merge-tree` conflicts and `--landed`
+conservatively reports `not_landed`. A deleted upstream tracking branch is
+recorded only as a hint. `--landed` never deletes dirty, ignored-file-bearing,
+locked, active, or in-operation worktrees, removes the worktree's
+`KWT_SCRATCH_DIR`, and pins the verified base ref through deletion.
 
 `--expired` evaluates registered expiration times. An expired entry whose path
 is already absent reports `doctor_required` and points to `kwt doctor --fix`;

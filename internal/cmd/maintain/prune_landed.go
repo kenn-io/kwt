@@ -191,7 +191,7 @@ func processPruneLandedCandidate(
 	if err := runPruneMergedProtectedOperation(ctx, cfg, guardCandidate, func() error {
 		return withPruneMergedOwnershipGuard(ctx, reg, provStore, guardCandidate, preflight)
 	}); err != nil {
-		next := pruneMergedOutcomeForError(guardCandidate, err)
+		next := pruneLandedOutcomeForError(guardCandidate, err)
 		mergePruneEvidence(&next, outcome.Evidence)
 		return next
 	}
@@ -199,6 +199,7 @@ func processPruneLandedCandidate(
 	if pruneDryRun {
 		outcome.Reason = prunepolicy.WouldRemove
 		outcome.Message = "landed worktree satisfies removal preconditions (" + outcome.Evidence["landed_method"] + " on " + outcome.Evidence["base_ref"] + ")"
+		addPruneScratchPreview(ctx, &outcome, generation)
 		return outcome
 	}
 
@@ -257,7 +258,7 @@ func processPruneLandedCandidate(
 						effects, err := remove()
 						if effects.RegistrationRemoved {
 							worktreeRemoved = true
-							residualWarning = errors.Join(err, cleanup())
+							residualWarning = errors.Join(err, cleanup(), removePruneScratchDir(generation))
 							return nil
 						}
 						return err
@@ -290,7 +291,7 @@ func processPruneLandedCandidate(
 	}
 
 	if removeErr != nil && !worktreeRemoved {
-		next := pruneMergedOutcomeForError(guardCandidate, removeErr)
+		next := pruneLandedOutcomeForError(guardCandidate, removeErr)
 		mergePruneEvidence(&next, outcome.Evidence)
 		return next
 	}
@@ -308,6 +309,18 @@ func processPruneLandedCandidate(
 	}
 	outcome.Reason = prunepolicy.Removed
 	outcome.Message = "landed worktree removed"
+	return outcome
+}
+
+func pruneLandedOutcomeForError(
+	candidate pruneMergedCandidate,
+	err error,
+) prunepolicy.Outcome {
+	outcome := pruneMergedOutcomeForError(candidate, err)
+	if outcome.Reason == prunepolicy.DirtyWorktree {
+		outcome.Message = "worktree has uncommitted, untracked, or ignored local files"
+		outcome.Remediation = "Commit, move, or discard the local files, then retry; landed pruning has no force mode."
+	}
 	return outcome
 }
 

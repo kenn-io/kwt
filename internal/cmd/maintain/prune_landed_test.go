@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/hub/hubtest"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/prunepolicy"
+	"go.kenn.io/kwt/internal/scratch"
 	shared "go.kenn.io/kwt/worktree"
 )
 
@@ -53,10 +54,17 @@ func TestPruneLandedRemovesSquashMergedAndPreservesNewAndUnlanded(t *testing.T) 
 
 	wtRepo, err := git.NewForInventory(t.Context(), repoPath, nil).WorktreeRepository(t.Context(), nil)
 	require.NoError(t, err)
+	var landedGen string
 	for _, p := range []string{wtLanded, wtNew, wtOpen} {
-		_, err := wtRepo.EnsureIdentity(t.Context(), p, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+		gen, err := wtRepo.EnsureIdentity(t.Context(), p, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 		require.NoError(t, err)
+		if p == wtLanded {
+			landedGen = gen
+		}
 	}
+	landedScratch, err := scratch.EnsureDir(os.Getenv("KWT_HOME"), landedGen)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(landedScratch, "cache.bin"), []byte("scratch-data"), 0o600))
 
 	// Dry-run first.
 	pruneExpired, pruneMerged, pruneLanded, pruneBase, pruneDryRun, pruneForce, pruneJSON = false, false, true, "", true, false, true
@@ -67,7 +75,15 @@ func TestPruneLandedRemovesSquashMergedAndPreservesNewAndUnlanded(t *testing.T) 
 	require.NoError(t, json.Unmarshal(out.Bytes(), &dryReport))
 	assert.Equal(t, "landed", dryReport.Policy)
 	assert.Equal(t, 1, dryReport.Summary.WouldRemove)
+	foundScratchPreview := false
+	for _, o := range dryReport.Outcomes {
+		if o.Reason == prunepolicy.WouldRemove && o.Evidence["scratch_bytes"] == "12" {
+			foundScratchPreview = true
+		}
+	}
+	assert.True(t, foundScratchPreview, "expected dry-run outcome to preview scratch_bytes")
 	assert.DirExists(t, wtLanded)
+	assert.DirExists(t, landedScratch)
 
 	// Real prune --landed.
 	pruneDryRun = false
@@ -78,6 +94,7 @@ func TestPruneLandedRemovesSquashMergedAndPreservesNewAndUnlanded(t *testing.T) 
 	require.NoError(t, json.Unmarshal(out.Bytes(), &report))
 	assert.Equal(t, 1, report.Summary.Removed)
 	assert.NoDirExists(t, wtLanded)
+	assert.NoDirExists(t, landedScratch)
 	assert.DirExists(t, wtNew)
 	assert.DirExists(t, wtOpen)
 
@@ -130,6 +147,10 @@ func TestPruneLandedPreservesIgnoredFiles(t *testing.T) {
 	var report prunepolicy.Report
 	require.NoError(t, json.Unmarshal(out.Bytes(), &report))
 	assert.Equal(t, 0, report.Summary.Removed)
+	require.Len(t, report.Outcomes, 1)
+	assert.Equal(t, prunepolicy.DirtyWorktree, report.Outcomes[0].Reason)
+	assert.Contains(t, report.Outcomes[0].Message, "ignored")
+	assert.Contains(t, report.Outcomes[0].Remediation, "landed pruning")
 	assert.DirExists(t, wtLanded)
 	assert.FileExists(t, filepath.Join(wtLanded, ".env"))
 }
