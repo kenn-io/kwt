@@ -679,6 +679,16 @@ func (s *Scope) removalPreflight(ctx context.Context, req RemovalRequest, probes
 			return check, &ConditionError{Reason: ReasonInitializedSubmodule, Path: req.Path}
 		}
 	}
+	if req.Conditions != nil && req.Conditions.ExpectedRef != "" {
+		out, err := s.repo.run(ctx, s.repo.commonDir, "rev-parse", "--verify", "--quiet", req.Conditions.ExpectedRef+"^{commit}")
+		if err != nil || strings.TrimSpace(string(out)) != req.Conditions.ExpectedRefOID {
+			return check, &ConditionError{
+				Reason:  ReasonRefChanged,
+				Path:    req.Path,
+				message: fmt.Sprintf("reference %s moved before removal", req.Conditions.ExpectedRef),
+			}
+		}
+	}
 	return check, nil
 }
 

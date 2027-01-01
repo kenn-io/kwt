@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,45 +18,19 @@ import (
 	"go.kenn.io/kwt/internal/prunepolicy"
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/registry"
+	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
 
 type pruneLandedCandidate struct {
-	Path           string
-	Branch         string
-	Head           string
-	Generation     string
-	ExpectedGitDir string
-	RepositoryRoot string
-	BaseRef        string
-	BaseOID        string
-	RegistryEntry  *registry.WorktreeEntry
-	ProvenanceKey  string
-	Provenance     *pullrequest.Provenance
-	ProtectedNames []string
-	Outcome        prunepolicy.Outcome
-	Eligible       bool
-}
-
-func (c pruneLandedCandidate) asMergedGuardCandidate() pruneMergedCandidate {
-	return pruneMergedCandidate{
-		Policy: prunepolicy.MergedCandidate{
-			Path:               c.Path,
-			Branch:             c.Branch,
-			Head:               c.Head,
-			Generation:         c.Generation,
-			MainRepositoryPath: c.RepositoryRoot,
-			Provenance:         c.Provenance,
-		},
-		RepositoryRoot:   c.RepositoryRoot,
-		ExpectedGitDir:   c.ExpectedGitDir,
-		ProvenanceKey:    c.ProvenanceKey,
-		RegistryExpected: c.RegistryEntry != nil,
-		RegistryEntry:    c.RegistryEntry,
-		ProtectedNames:   c.ProtectedNames,
-	}
+	Guard       pruneMergedCandidate
+	BaseRef     string
+	BaseFullRef string
+	BaseOID     string
+	Outcome     prunepolicy.Outcome
+	Eligible    bool
 }
 
 func runPruneLanded(cmd *cobra.Command, _ []string) error {
@@ -85,13 +60,40 @@ func runPruneLanded(cmd *cobra.Command, _ []string) error {
 		return writeMaintenanceError(cmd, "prune", "inspection_failed", fmt.Sprintf("read pull-request provenance: %v", err), 2, pruneJSON)
 	}
 
-	candidates, err := inspectPruneLandedCandidates(ctx, cfg, reg.List(), provRecords, pruneBase)
+	candidates, discoveredWorktrees, err := inspectPruneLandedCandidates(ctx, cfg, reg.List(), provRecords, pruneBase)
 	if err != nil {
 		progress.Pause()
 		return writeMaintenanceError(cmd, "prune", "inspection_failed", err.Error(), 2, pruneJSON)
 	}
 
-	otherWorktrees := safeguard.KnownWorktrees(ctx)
+	baseOtherWorktrees := safeguard.KnownWorktrees(ctx)
+	otherWorktrees := func(callCtx context.Context) []string {
+		known := baseOtherWorktrees(callCtx)
+		combined := make([]string, 0, len(known)+len(discoveredWorktrees))
+		seen := make(map[string]struct{}, len(known)+len(discoveredWorktrees))
+		for _, p := range known {
+			if p == "" {
+				continue
+			}
+			k := utils.PathKey(p)
+			if _, ok := seen[k]; !ok {
+				seen[k] = struct{}{}
+				combined = append(combined, p)
+			}
+		}
+		for _, p := range discoveredWorktrees {
+			if p == "" {
+				continue
+			}
+			k := utils.PathKey(p)
+			if _, ok := seen[k]; !ok {
+				seen[k] = struct{}{}
+				combined = append(combined, p)
+			}
+		}
+		return combined
+	}
+
 	protectedNames := credentials.ProtectedNames(cfg)
 	outcomes := make([]prunepolicy.Outcome, 0, len(candidates))
 	removedWorktrees := 0
@@ -150,23 +152,32 @@ func processPruneLandedCandidate(
 	removedWorktrees *int,
 ) prunepolicy.Outcome {
 	outcome := candidate.Outcome
-	guardCandidate := candidate.asMergedGuardCandidate()
-	repoGit := git.NewForInventory(ctx, candidate.RepositoryRoot, protectedNames)
+	guardCandidate := candidate.Guard
+	guardCandidate.OtherWorktrees = otherWorktrees
+	wtPath := guardCandidate.Policy.Path
+	branch := guardCandidate.Policy.Branch
+	head := guardCandidate.Policy.Head
+	generation := guardCandidate.Policy.Generation
+
+	repoGit := git.NewForInventory(ctx, guardCandidate.RepositoryRoot, protectedNames)
 	conditions := shared.RemovalConditions{
-		ExpectedGitDir:     candidate.ExpectedGitDir,
-		Generation:         candidate.Generation,
-		Branch:             candidate.Branch,
-		Head:               candidate.Head,
+		ExpectedGitDir:     guardCandidate.ExpectedGitDir,
+		Generation:         generation,
+		Branch:             branch,
+		Head:               head,
+		ExpectedRef:        candidate.BaseFullRef,
+		ExpectedRefOID:     candidate.BaseOID,
 		RequireClean:       true,
+		IncludeIgnored:     true,
 		RequireNoOperation: true,
 		OtherWorktrees:     otherWorktrees,
 	}
 
 	preflight := func() error {
-		if err := safeguard.InspectRemoval(ctx, repoGit, candidate.Path, conditions); err != nil {
+		if err := safeguard.InspectRemoval(ctx, repoGit, wtPath, conditions); err != nil {
 			return err
 		}
-		return checkCoreWorkspaceRemoval(ctx, cfg, candidate.Path, candidate.Generation)
+		return checkCoreWorkspaceRemoval(ctx, cfg, wtPath, generation)
 	}
 	if err := runPruneMergedProtectedOperation(ctx, cfg, guardCandidate, func() error {
 		return withPruneMergedOwnershipGuard(ctx, reg, provStore, guardCandidate, preflight)
@@ -188,45 +199,51 @@ func processPruneLandedCandidate(
 
 	removeErr := runPruneMergedProtectedOperation(ctx, cfg, guardCandidate, func() error {
 		return withPruneMergedOwnershipGuard(ctx, reg, provStore, guardCandidate, func() error {
+			// Revalidate base ref right before acquiring the removal transaction.
+			// If the base moved, re-evaluate landed status and pin the new ref
+			// OID on conditions so worktree.Repository.Remove re-verifies it
+			// at the very end of preflight under the repository mutation lock.
+			liveBaseRef, liveBaseOID, baseErr := prunepolicy.ResolveProjectBase(ctx, repoGit, pruneBase)
+			if baseErr != nil {
+				return fmt.Errorf("revalidate base ref before removal: %w", baseErr)
+			}
+			liveFullRef := resolveFullRefName(ctx, repoGit, liveBaseRef)
+			if liveBaseOID != candidate.BaseOID || liveFullRef != candidate.BaseFullRef {
+				recheck, recheckErr := prunepolicy.EvaluateLanded(ctx, repoGit, branch, head, liveBaseRef, liveBaseOID)
+				if recheckErr != nil {
+					return fmt.Errorf("re-evaluate landed status against moved base %s: %w", liveBaseRef, recheckErr)
+				}
+				if !recheck.Landed {
+					o := prunepolicy.Outcome{
+						Path:     wtPath,
+						Branch:   branch,
+						Reason:   recheck.Reason,
+						Message:  recheck.Message,
+						Evidence: map[string]string{"head_sha": head, "base_ref": liveBaseRef, "base_sha": liveBaseOID},
+					}
+					baseReevalOutcome = &o
+					return errors.New("branch is no longer landed after base ref moved")
+				}
+				conditions.ExpectedRef = liveFullRef
+				conditions.ExpectedRefOID = liveBaseOID
+				outcome.Evidence["base_ref"] = liveBaseRef
+				outcome.Evidence["base_sha"] = liveBaseOID
+			}
+
 			wtRepo, err := repoGit.WorktreeRepository(ctx, nil)
 			if err != nil {
 				return err
 			}
 			result, err := wtRepo.Remove(ctx, shared.RemovalRequest{
-				Path:                 candidate.Path,
+				Path:                 wtPath,
 				Force:                false,
 				ProtectHiddenChanges: true,
 				Conditions:           &conditions,
 				Claim: func(_ context.Context, _ func() error, remove func() (shared.RemovalResult, error)) (bool, error) {
-					return reg.RemoveIfMatchAfter(candidate.Path, candidate.RegistryEntry, func() error {
-						cleanup, guardErr := preparePruneRemoval(ctx, cfg, candidate.Path, candidate.Generation)
+					return reg.RemoveIfMatchAfter(wtPath, guardCandidate.RegistryEntry, func() error {
+						cleanup, guardErr := preparePruneRemoval(ctx, cfg, wtPath, generation)
 						if guardErr != nil {
 							return guardErr
-						}
-						// Revalidate the project base ref immediately before
-						// removal so a base that moved or was force-pushed
-						// during fleet inspection never authorizes deleting
-						// unlanded work.
-						liveBaseRef, liveBaseOID, baseErr := prunepolicy.ResolveProjectBase(ctx, repoGit, pruneBase)
-						if baseErr != nil {
-							return fmt.Errorf("revalidate base ref before removal: %w", baseErr)
-						}
-						if liveBaseOID != candidate.BaseOID {
-							recheck, recheckErr := prunepolicy.EvaluateLanded(ctx, repoGit, candidate.Branch, candidate.Head, liveBaseRef, liveBaseOID)
-							if recheckErr != nil {
-								return fmt.Errorf("re-evaluate landed status against moved base %s: %w", liveBaseRef, recheckErr)
-							}
-							if !recheck.Landed {
-								o := prunepolicy.Outcome{
-									Path:     candidate.Path,
-									Branch:   candidate.Branch,
-									Reason:   recheck.Reason,
-									Message:  recheck.Message,
-									Evidence: map[string]string{"head_sha": candidate.Head, "base_ref": liveBaseRef, "base_sha": liveBaseOID},
-								}
-								baseReevalOutcome = &o
-								return errors.New("branch is no longer landed after base ref moved")
-							}
 						}
 						effects, err := remove()
 						if effects.RegistrationRemoved {
@@ -247,8 +264,8 @@ func processPruneLandedCandidate(
 			if !result.Claimed {
 				return errors.New("worktree registry changed before removal")
 			}
-			if candidate.Provenance != nil {
-				removedProv, provErr := provStore.RemoveIfMatch(ctx, candidate.ProvenanceKey, *candidate.Provenance)
+			if guardCandidate.Policy.Provenance != nil {
+				removedProv, provErr := provStore.RemoveIfMatch(ctx, guardCandidate.ProvenanceKey, *guardCandidate.Policy.Provenance)
 				if provErr != nil {
 					residualWarning = errors.Join(residualWarning, fmt.Errorf("clean pull-request provenance: %w", provErr))
 				} else if !removedProv {
@@ -285,94 +302,192 @@ func processPruneLandedCandidate(
 	return outcome
 }
 
+func resolveFullRefName(ctx context.Context, repoGit *git.Git, ref string) string {
+	out, err := repoGit.RunWithContext(ctx, "rev-parse", "--symbolic-full-name", ref)
+	if err == nil {
+		if trimmed := strings.TrimSpace(out); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ref
+}
+
 func inspectPruneLandedCandidates(
 	ctx context.Context,
 	cfg *models.Config,
 	registryEntries []*registry.WorktreeEntry,
 	provenanceRecords map[string]pullrequest.Provenance,
 	explicitBase string,
-) ([]pruneLandedCandidate, error) {
+) ([]pruneLandedCandidate, []string, error) {
+	if cfg == nil {
+		return nil, nil, errors.New("global configuration is unavailable")
+	}
 	protectedNames := credentials.ProtectedNames(cfg)
-	registryByPath := make(map[string]*registry.WorktreeEntry, len(registryEntries))
-	for _, entry := range registryEntries {
-		if entry != nil && entry.CreationToken == "" {
-			registryByPath[utils.PathKey(entry.Path)] = entry
-		}
-	}
-	provByGen := make(map[string]struct {
-		key    string
-		record pullrequest.Provenance
-	}, len(provenanceRecords))
-	provByPath := make(map[string]struct {
-		key    string
-		record pullrequest.Provenance
-	}, len(provenanceRecords))
-	for key, rec := range provenanceRecords {
-		entry := struct {
-			key    string
-			record pullrequest.Provenance
-		}{key: key, record: rec}
-		if rec.Workspace.Generation != "" {
-			provByGen[rec.Workspace.Generation] = entry
-		}
-		if rec.Workspace.Path != "" {
-			provByPath[utils.PathKey(rec.Workspace.Path)] = entry
-		}
-	}
 
-	var roots []string
-	seenRoots := make(map[string]bool)
-	addRoot := func(p string) {
-		p = strings.TrimSpace(p)
-		if p == "" {
+	type inventoryRoot struct {
+		path       string
+		repository string
+		configured bool
+	}
+	roots := make([]inventoryRoot, 0, len(cfg.Projects)+len(registryEntries)+1)
+	seenRootKeys := make(map[string]int, cap(roots))
+	addRoot := func(root inventoryRoot) {
+		root.path = strings.TrimSpace(root.path)
+		if root.path == "" {
 			return
 		}
-		key := utils.PathKey(p)
-		if seenRoots[key] {
+		key := utils.PathKey(root.path)
+		if idx, ok := seenRootKeys[key]; ok {
+			if root.configured {
+				roots[idx].configured = true
+				if roots[idx].repository == "" {
+					roots[idx].repository = root.repository
+				}
+			}
 			return
 		}
-		seenRoots[key] = true
-		roots = append(roots, p)
+		seenRootKeys[key] = len(roots)
+		roots = append(roots, root)
 	}
 	for _, project := range cfg.Projects {
-		addRoot(project.Path)
+		addRoot(inventoryRoot{path: project.Path, repository: project.Repository, configured: true})
 	}
+	unreadableGlobal := make(map[string]discovery.UnreadablePath)
 	if strings.TrimSpace(cfg.Worktree.BaseDir) != "" {
 		scan, err := discovery.ScanGlobalWorktreePathsContext(ctx, cfg.Worktree.BaseDir)
 		if err != nil {
-			return nil, fmt.Errorf("discover global worktrees: %w", err)
+			return nil, nil, fmt.Errorf("discover global worktrees: %w", err)
 		}
 		for _, p := range scan.Paths {
-			addRoot(p)
+			addRoot(inventoryRoot{path: p})
+		}
+		for _, u := range scan.Unreadable {
+			unreadableGlobal[utils.PathKey(u.Path)] = u
 		}
 	}
 	for _, entry := range registryEntries {
-		if entry != nil && entry.CreationToken == "" {
-			addRoot(entry.Path)
+		if entry == nil || entry.CreationToken != "" {
+			continue
+		}
+		if _, isUnreadable := unreadableGlobal[utils.PathKey(entry.Path)]; isUnreadable {
+			continue
+		}
+		addRoot(inventoryRoot{path: entry.Path})
+	}
+	// Include the current repository if invoked inside a Git repo not yet in cfg.Projects.
+	if cwd, err := os.Getwd(); err == nil {
+		if repoRoot, repoErr := git.NewForInventory(ctx, cwd, protectedNames).GetMainRepositoryPath(); repoErr == nil && repoRoot != "" {
+			addRoot(inventoryRoot{path: repoRoot})
 		}
 	}
 
-	// Also include the current repository if invoked inside a Git repo that is
-	// not yet registered in cfg.Projects.
-	if cwd, err := os.Getwd(); err == nil {
-		if repoRoot, repoErr := git.NewForInventory(ctx, cwd, protectedNames).GetMainRepositoryPath(); repoErr == nil && repoRoot != "" {
-			addRoot(repoRoot)
+	seenWorktrees := make(map[string]bool)
+	seenDiscovered := make(map[string]bool)
+	var discoveredWorktrees []string
+	recordDiscovered := func(p string) {
+		if p == "" {
+			return
 		}
+		k := utils.PathKey(p)
+		if !seenDiscovered[k] {
+			seenDiscovered[k] = true
+			discoveredWorktrees = append(discoveredWorktrees, p)
+		}
+	}
+
+	backlinkClaims := make(map[string]map[string]string)
+	var candidates []pruneLandedCandidate
+
+	appendDoctor := func(path, branch, head, generation, repoRoot, expectedGitDir, msg string) {
+		key := utils.PathKey(path)
+		if seenWorktrees[key] {
+			return
+		}
+		seenWorktrees[key] = true
+		guard := pruneMergedCandidate{
+			Policy: prunepolicy.MergedCandidate{
+				Path:               path,
+				Branch:             branch,
+				Head:               head,
+				Generation:         generation,
+				MainRepositoryPath: repoRoot,
+			},
+			RepositoryRoot: repoRoot,
+			ExpectedGitDir: expectedGitDir,
+			ProtectedNames: append([]string(nil), protectedNames...),
+		}
+		candidates = append(candidates, pruneLandedCandidate{
+			Guard: guard,
+			Outcome: prunepolicy.Outcome{
+				Path:        path,
+				Branch:      branch,
+				Reason:      prunepolicy.DoctorRequired,
+				Message:     msg,
+				Remediation: "Run kwt doctor to inspect this worktree.",
+				Evidence:    map[string]string{"head_sha": head},
+			},
+		})
+	}
+
+	for _, u := range unreadableGlobal {
+		appendDoctor(u.Path, "", "", "", u.Path, "", fmt.Sprintf("worktree path could not be inspected: %s", u.Reason))
 	}
 
 	seenRepos := make(map[string]bool)
-	seenWorktrees := make(map[string]bool)
-	var candidates []pruneLandedCandidate
-
-	for _, rootPath := range roots {
-		if _, err := os.Stat(rootPath); err != nil {
+	for _, root := range roots {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		target, backlinkErr := shared.ReadWorktreeBacklink(ctx, root.path)
+		if backlinkErr != nil {
+			appendDoctor(root.path, "", "", "", root.path, "", fmt.Sprintf("worktree path could not be inspected: %v", backlinkErr))
 			continue
 		}
-		rootGit := git.NewForInventory(ctx, rootPath, protectedNames)
+		if target != "" {
+			targetKey := utils.PathKey(target)
+			claimants := backlinkClaims[targetKey]
+			if claimants == nil {
+				claimants = make(map[string]string)
+				backlinkClaims[targetKey] = claimants
+			}
+			claimants[utils.PathKey(root.path)] = utils.CanonicalPath(root.path)
+		}
+
+		rootGit := git.NewForInventory(ctx, root.path, protectedNames)
+		wtRepo, err := rootGit.WorktreeRepository(ctx, nil)
+		var inv shared.Inventory
+		if err == nil {
+			inv, err = wtRepo.Inspect(ctx)
+		}
+		inspections := slices.DeleteFunc(inv.Entries, func(entry shared.Entry) bool {
+			return entry.StaleGitDir != ""
+		})
+		if err != nil {
+			appendDoctor(root.path, "", "", "", root.path, "", fmt.Sprintf("worktree path could not be inspected: %v", err))
+			continue
+		}
 		mainRoot, err := rootGit.GetMainRepositoryPath()
 		if err != nil || mainRoot == "" {
+			appendDoctor(root.path, "", "", "", root.path, "", fmt.Sprintf("inspect main repository path: %v", err))
 			continue
 		}
+		mainRoot = utils.CanonicalPath(mainRoot)
+
+		// Refuse a stale or nested directory that points inside an enclosing
+		// repository instead of being an exact worktree root.
+		if !shared.HasExactWorktreeRoot(inspections, root.path) {
+			appendDoctor(root.path, "", "", "", mainRoot, "", "inventory path is not an exact worktree root")
+			continue
+		}
+
+		// Record every worktree in this repository as a known worktree so no
+		// other repository's prune can ever delete it as a nested folder.
+		for _, entry := range inspections {
+			if entry.Exists && !entry.IsMain {
+				recordDiscovered(entry.Path)
+			}
+		}
+
 		repoKey := utils.PathKey(mainRoot)
 		if seenRepos[repoKey] {
 			continue
@@ -380,18 +495,15 @@ func inspectPruneLandedCandidates(
 		seenRepos[repoKey] = true
 
 		repoGit := git.NewForInventory(ctx, mainRoot, protectedNames)
-		wtRepo, err := repoGit.WorktreeRepository(ctx, nil)
-		if err != nil {
-			continue
-		}
-		inv, err := wtRepo.Inspect(ctx)
-		if err != nil {
-			continue
+		configuredRepo, _ := repositoryurl.CanonicalRepositoryIdentity(root.repository)
+		baseRef, baseOID, baseErr := prunepolicy.ResolveProjectBase(ctx, repoGit, explicitBase)
+		baseFullRef := ""
+		if baseErr == nil {
+			baseFullRef = resolveFullRefName(ctx, repoGit, baseRef)
 		}
 
-		baseRef, baseOID, baseErr := prunepolicy.ResolveProjectBase(ctx, repoGit, explicitBase)
-		for _, entry := range inv.Entries {
-			if entry.IsMain || entry.StaleGitDir != "" || !entry.Exists {
+		for _, entry := range inspections {
+			if entry.IsMain || !entry.Exists {
 				continue
 			}
 			wtKey := utils.PathKey(entry.Path)
@@ -400,36 +512,50 @@ func inspectPruneLandedCandidates(
 			}
 			seenWorktrees[wtKey] = true
 
-			cand := pruneLandedCandidate{
-				Path:           entry.Path,
-				Branch:         entry.Branch,
-				Head:           entry.Head,
-				Generation:     entry.Generation,
-				ExpectedGitDir: entry.GitDir,
+			backlinkMatches := entry.GitDirError == "" &&
+				entry.GitDir != "" &&
+				entry.DotGitTarget != "" &&
+				utils.PathKey(entry.DotGitTarget) == utils.PathKey(entry.GitDir)
+			liveRepo := ""
+			if backlinkMatches {
+				liveRepo = repositoryIdentityFromGit(
+					git.NewForInventory(ctx, entry.Path, protectedNames),
+					protectedNames,
+				)
+			}
+			projectRepo := configuredRepo
+			if !root.configured {
+				projectRepo = liveRepo
+			}
+
+			guard := pruneMergedCandidate{
+				Policy: prunepolicy.MergedCandidate{
+					Path:               entry.Path,
+					Branch:             entry.Branch,
+					Head:               entry.Head,
+					Generation:         entry.Generation,
+					MainRepositoryPath: mainRoot,
+					ProjectRepository:  projectRepo,
+					LiveRepository:     liveRepo,
+				},
 				RepositoryRoot: mainRoot,
-				BaseRef:        baseRef,
-				BaseOID:        baseOID,
-				RegistryEntry:  registryByPath[wtKey],
-				ProtectedNames: protectedNames,
+				ExpectedGitDir: entry.GitDir,
+				ProtectedNames: append([]string(nil), protectedNames...),
+			}
+			cand := pruneLandedCandidate{
+				Guard:       guard,
+				BaseRef:     baseRef,
+				BaseFullRef: baseFullRef,
+				BaseOID:     baseOID,
 				Outcome: prunepolicy.Outcome{
 					Path:     entry.Path,
 					Branch:   entry.Branch,
 					Evidence: map[string]string{"head_sha": entry.Head},
 				},
 			}
-			if prov, ok := provByGen[entry.Generation]; ok && entry.Generation != "" {
-				recCopy := prov.record
-				cand.ProvenanceKey = prov.key
-				cand.Provenance = &recCopy
-			} else if prov, ok := provByPath[wtKey]; ok {
-				if prov.record.Workspace.Generation == "" || prov.record.Workspace.Generation == entry.Generation {
-					recCopy := prov.record
-					cand.ProvenanceKey = prov.key
-					cand.Provenance = &recCopy
-				}
-			}
+
 			if entry.Detached {
-				cand.Branch = ""
+				cand.Guard.Policy.Branch = ""
 				cand.Outcome.Branch = ""
 				cand.Outcome.DetachedCommit = entry.Head
 				cand.Outcome.Reason = prunepolicy.DetachedWorktree
@@ -437,7 +563,7 @@ func inspectPruneLandedCandidates(
 				candidates = append(candidates, cand)
 				continue
 			}
-			if entry.Unreadable || entry.GitDirError != "" || entry.GitDir == "" {
+			if entry.Unreadable || entry.GitDirError != "" || entry.GitDir == "" || !backlinkMatches {
 				cand.Outcome.Reason = prunepolicy.DoctorRequired
 				cand.Outcome.Message = "worktree metadata is incomplete or unreadable"
 				cand.Outcome.Remediation = "Run kwt doctor to inspect this worktree."
@@ -451,13 +577,32 @@ func inspectPruneLandedCandidates(
 				candidates = append(candidates, cand)
 				continue
 			}
-			if cand.RegistryEntry != nil && cand.RegistryEntry.Generation != "" && cand.RegistryEntry.Generation != entry.Generation {
-				cand.Outcome.Reason = prunepolicy.DoctorRequired
-				cand.Outcome.Message = "worktree registry generation does not match live Git generation"
-				cand.Outcome.Remediation = "Run kwt doctor --fix to reconcile the registry before pruning."
+
+			attachMergedRegistrySnapshot(&cand.Guard, registryEntries)
+			attachMergedProvenance(&cand.Guard, provenanceRecords)
+			if cand.Guard.InitialOutcome != nil {
+				cand.Outcome = *cand.Guard.InitialOutcome
 				candidates = append(candidates, cand)
 				continue
 			}
+			if prov := cand.Guard.Policy.Provenance; prov != nil {
+				if !safeguard.SamePath(prov.Workspace.Path, entry.Path) {
+					cand.Outcome.Reason = prunepolicy.DoctorRequired
+					cand.Outcome.Message = "pull-request provenance path does not match worktree path"
+					cand.Outcome.Remediation = "Run kwt doctor to reconcile moved pull-request metadata."
+					candidates = append(candidates, cand)
+					continue
+				}
+				if prov.SourceRepo == "" || prov.SourceBranch == "" ||
+					prov.Workspace.SessionName == "" || prov.Workspace.Generation == "" {
+					cand.Outcome.Reason = prunepolicy.DoctorRequired
+					cand.Outcome.Message = "pull-request import metadata is incomplete"
+					cand.Outcome.Remediation = "Complete or repair the pull-request import before pruning."
+					candidates = append(candidates, cand)
+					continue
+				}
+			}
+
 			if baseErr != nil {
 				cand.Outcome.Reason = prunepolicy.NoBaseBranch
 				cand.Outcome.Message = baseErr.Error()
@@ -492,8 +637,33 @@ func inspectPruneLandedCandidates(
 		}
 	}
 
+	// Refuse any candidate whose administrative Git directory is claimed by
+	// another discovered path.
+	for i := range candidates {
+		cand := &candidates[i]
+		if !cand.Eligible || cand.Guard.ExpectedGitDir == "" {
+			continue
+		}
+		claimants := backlinkClaims[utils.PathKey(cand.Guard.ExpectedGitDir)]
+		candKey := utils.PathKey(cand.Guard.Policy.Path)
+		var conflicts []string
+		for claimantKey, claimant := range claimants {
+			if claimantKey != candKey {
+				conflicts = append(conflicts, claimant)
+			}
+		}
+		if len(conflicts) > 0 {
+			sort.Strings(conflicts)
+			cand.Eligible = false
+			cand.Outcome.Reason = prunepolicy.DoctorRequired
+			cand.Outcome.Message = "worktree administrative directory is claimed by another discovered path"
+			cand.Outcome.Remediation = "Run kwt doctor to inspect conflicting worktree backlinks."
+			cand.Outcome.Evidence["claimants"] = strings.Join(conflicts, "\n")
+		}
+	}
+
 	sort.Slice(candidates, func(i, j int) bool {
-		return utils.PathKey(candidates[i].Path) < utils.PathKey(candidates[j].Path)
+		return utils.PathKey(candidates[i].Outcome.Path) < utils.PathKey(candidates[j].Outcome.Path)
 	})
-	return candidates, nil
+	return candidates, discoveredWorktrees, nil
 }

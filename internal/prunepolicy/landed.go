@@ -1,11 +1,11 @@
 package prunepolicy
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -18,9 +18,7 @@ type LandedMethod string
 
 const (
 	LandedByMergeCommit LandedMethod = "merge_commit"
-	LandedByAncestor    LandedMethod = "ancestor"
 	LandedBySquashMerge LandedMethod = "squash_merge"
-	LandedByRebaseMerge LandedMethod = "rebase_merge"
 )
 
 // LandedResult describes whether a branch's work has landed on the resolved base ref.
@@ -35,10 +33,12 @@ type LandedResult struct {
 	UpstreamGone bool
 }
 
-// ResolveProjectBase chooses the real base reference to compare worktrees against.
+// ResolveProjectBase chooses the base reference to compare worktrees against.
 // When explicitBase is non-empty, it is verified directly. Otherwise, in fork
 // workflows with an "upstream" remote, upstream's default branch takes priority
 // over "origin" so squash-merges into the fork parent are detected accurately.
+// If no unambiguous default branch can be identified, an error is returned
+// instead of guessing from whatever branch the primary checkout happens to be on.
 func ResolveProjectBase(ctx context.Context, repoGit *git.Git, explicitBase string) (refName, oid string, err error) {
 	if explicitBase = strings.TrimSpace(explicitBase); explicitBase != "" {
 		resolved, err := repoGit.RunWithContext(ctx, "rev-parse", "--verify", "--quiet", explicitBase+"^{commit}")
@@ -48,53 +48,78 @@ func ResolveProjectBase(ctx context.Context, repoGit *git.Git, explicitBase stri
 		return explicitBase, strings.TrimSpace(resolved), nil
 	}
 
-	// 1. Fork parent ("upstream") default branch if present.
-	if name, sha, ok := resolveRemoteDefaultRef(ctx, repoGit, "upstream"); ok {
+	// 1. Fork parent ("upstream") default branch if unambiguous.
+	if name, sha, ok, ambigErr := resolveRemoteDefaultRef(ctx, repoGit, "upstream"); ambigErr != nil {
+		return "", "", ambigErr
+	} else if ok {
 		return name, sha, nil
 	}
-	// 2. Origin default branch if present.
-	if name, sha, ok := resolveRemoteDefaultRef(ctx, repoGit, "origin"); ok {
+	// 2. Origin default branch if unambiguous.
+	if name, sha, ok, ambigErr := resolveRemoteDefaultRef(ctx, repoGit, "origin"); ambigErr != nil {
+		return "", "", ambigErr
+	} else if ok {
 		return name, sha, nil
 	}
-	// 3. Local default branch (main, master, or primary checkout's current branch).
-	for _, candidate := range []string{"refs/heads/main", "refs/heads/master"} {
-		if sha, err := repoGit.RunWithContext(ctx, "rev-parse", "--verify", "--quiet", candidate+"^{commit}"); err == nil {
-			return strings.TrimPrefix(candidate, "refs/heads/"), strings.TrimSpace(sha), nil
+	// 3. Unambiguous local main or master branch (never fall back to an arbitrary
+	// primary-checkout branch such as "testing").
+	var localMatches []struct {
+		name string
+		sha  string
+	}
+	for _, candidate := range []string{"main", "master"} {
+		if sha, err := repoGit.RunWithContext(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+candidate+"^{commit}"); err == nil {
+			localMatches = append(localMatches, struct {
+				name string
+				sha  string
+			}{name: candidate, sha: strings.TrimSpace(sha)})
 		}
 	}
-	sym, err := repoGit.RunWithContext(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
-	if err == nil && strings.TrimSpace(sym) != "" {
-		branch := strings.TrimSpace(sym)
-		if sha, shaErr := repoGit.RunWithContext(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch+"^{commit}"); shaErr == nil {
-			return branch, strings.TrimSpace(sha), nil
-		}
+	if len(localMatches) == 1 {
+		return localMatches[0].name, localMatches[0].sha, nil
 	}
-	return "", "", fmt.Errorf("could not determine default base branch")
+	if len(localMatches) > 1 {
+		return "", "", fmt.Errorf("multiple local default branch candidates exist (main, master); pass --base <ref>")
+	}
+	return "", "", fmt.Errorf("could not determine default base branch unambiguously; pass --base <ref>")
 }
 
-func resolveRemoteDefaultRef(ctx context.Context, repoGit *git.Git, remote string) (string, string, bool) {
+func resolveRemoteDefaultRef(ctx context.Context, repoGit *git.Git, remote string) (string, string, bool, error) {
 	if sym, err := repoGit.RunWithContext(ctx, "symbolic-ref", "--quiet", "refs/remotes/"+remote+"/HEAD"); err == nil {
 		ref := strings.TrimSpace(sym)
 		if sha, shaErr := repoGit.RunWithContext(ctx, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); shaErr == nil {
-			return strings.TrimPrefix(ref, "refs/remotes/"), strings.TrimSpace(sha), true
+			return strings.TrimPrefix(ref, "refs/remotes/"), strings.TrimSpace(sha), true, nil
 		}
+	}
+	var matches []struct {
+		name string
+		sha  string
 	}
 	for _, branch := range []string{"main", "master"} {
 		ref := "refs/remotes/" + remote + "/" + branch
 		if sha, err := repoGit.RunWithContext(ctx, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil {
-			return remote + "/" + branch, strings.TrimSpace(sha), true
+			matches = append(matches, struct {
+				name string
+				sha  string
+			}{name: remote + "/" + branch, sha: strings.TrimSpace(sha)})
 		}
 	}
-	return "", "", false
+	if len(matches) == 1 {
+		return matches[0].name, matches[0].sha, true, nil
+	}
+	if len(matches) > 1 {
+		return "", "", false, fmt.Errorf("remote %s has both main and master without %s/HEAD; pass --base <ref>", remote, remote)
+	}
+	return "", "", false, nil
 }
 
 // EvaluateLanded determines whether branch/headOID has landed on baseOID using
 // local Git history alone:
-//  1. Ancestry (excluding brand-new branches with no unique commits).
-//  2. Squash-merge equivalence via `git merge-tree --write-tree` (requiring
-//     the branch to actually differ in tree from its merge-base so empty WIP
-//     commits are not misclassified).
-//  3. Rebase-merge patch equivalence via `git cherry`.
+//  1. Non-first-parent ancestry (merge commits), requiring proof that the
+//     branch advanced beyond its starting commit.
+//  2. Isolated tree-equivalent merge simulation via `git merge-tree --write-tree`
+//     (Git 2.38+), which proves that squash-merged or cleanly rebased changes
+//     are already present in base's tree. Disabled whenever merge config or
+//     attributes could alter merge outcomes.
 //
 // A deleted upstream branch is recorded as a hint only and never marks work
 // landed on its own.
@@ -113,108 +138,89 @@ func EvaluateLanded(
 		res.Message = "detached worktree has no branch to compare against base"
 		return res, nil
 	}
-	if branch == baseRef || strings.HasSuffix(baseRef, "/"+branch) && headOID == baseOID {
-		// Check whether this branch IS the base branch itself (not merely a new
-		// feature branch at the same commit).
-		if branch == baseRef {
-			res.Reason = NoUniqueCommits
-			res.Message = fmt.Sprintf("branch %s is the base branch", branch)
-			return res, nil
-		}
+	if branch == baseRef {
+		res.Reason = NoUniqueCommits
+		res.Message = fmt.Sprintf("branch %s is the base branch", branch)
+		return res, nil
 	}
 
 	res.UpstreamGone = isUpstreamGone(ctx, repoGit, branch)
 	startCommit := readStartCommit(ctx, repoGit, branch)
 
-	// Exclude brand-new branches that have never advanced past their creation
-	// point (either recorded in kwt's start commit or shown by a single
-	// "branch: Created from" reflog entry) before checking any landed heuristic.
-	if (startCommit != "" && startCommit == headOID) || isFreshlyCreatedBranch(ctx, repoGit, branch) {
+	// Exclude branches that have never advanced past their creation point
+	// (including renamed branches whose reflog entries all sit at headOID).
+	if startCommit != "" && startCommit == headOID {
+		res.Reason = NoUniqueCommits
+		res.Message = fmt.Sprintf("branch %s has no commits since it was created", branch)
+		return res, nil
+	}
+	reflogState := inspectBranchReflog(ctx, repoGit, branch, headOID)
+	if reflogState == reflogUnchanged {
 		res.Reason = NoUniqueCommits
 		res.Message = fmt.Sprintf("branch %s has no commits since it was created", branch)
 		return res, nil
 	}
 
-	// Stage 1: Ancestry check. Only treat ancestry as landed when HEAD is NOT
-	// on base's first-parent chain (meaning it entered base through a merge
-	// commit). A branch sitting on base's first-parent history (whether newly
-	// created or merely fast-forwarded to base) has no unique proof of landing.
+	// Stage 1: Non-first-parent ancestry check (merge commits).
+	// A branch sitting on base's first-parent history has no proof of landing.
+	// A branch at a historical merged second-parent commit also requires proof
+	// (via kwt-start-commit or reflog) that commits were actually made on it.
 	if _, err := repoGit.RunWithContext(ctx, "merge-base", "--is-ancestor", headOID, baseOID); err == nil {
 		onFirstParent, err := isOnFirstParentChain(ctx, repoGit, headOID, baseOID)
 		if err != nil {
 			return res, err
 		}
-		if !onFirstParent {
-			res.Landed = true
-			res.Method = LandedByMergeCommit
-			res.Reason = EligibleLanded
-			res.Message = fmt.Sprintf("branch %s was merged into %s", branch, baseRef)
+		if onFirstParent {
+			res.Reason = NoUniqueCommits
+			res.Message = fmt.Sprintf("branch %s has no commits beyond %s's first-parent history", branch, baseRef)
 			return res, nil
 		}
-		res.Reason = NoUniqueCommits
-		res.Message = fmt.Sprintf("branch %s has no commits beyond %s's first-parent history", branch, baseRef)
+		if startCommit == "" && reflogState != reflogAdvanced {
+			res.Reason = NoUniqueCommits
+			res.Message = fmt.Sprintf("branch %s has no reflog or start-commit proof of work beyond creation", branch)
+			return res, nil
+		}
+		res.Landed = true
+		res.Method = LandedByMergeCommit
+		res.Reason = EligibleLanded
+		res.Message = fmt.Sprintf("branch %s was merged into %s", branch, baseRef)
 		return res, nil
 	}
 
-	// Stage 2: Squash-merge check — would merging HEAD into base produce the
-	// exact same tree as base? First verify the branch actually changed files
-	// relative to its fork point so empty commits don't look squash-merged, and
-	// refuse Stage 2 whenever custom merge attributes (such as `merge=ours`)
-	// could silently discard unlanded changes during `git merge-tree`.
+	// Stage 2: Isolated tree-equivalence check — would merging HEAD into base
+	// under clean default merge semantics produce the exact same tree as base?
+	// Covers both squash merges and cleanly rebased branches without trusting
+	// hunk-position-blind patch IDs.
+	commonDir, commonErr := resolveCommonDir(ctx, repoGit)
 	mergeBaseOut, err := repoGit.RunWithContext(ctx, "merge-base", baseOID, headOID)
-	if err == nil {
+	if commonErr == nil && err == nil {
 		mergeBase := strings.TrimSpace(mergeBaseOut)
 		headTree, headTreeErr := repoGit.RunWithContext(ctx, "rev-parse", headOID+"^{tree}")
 		mbTree, mbTreeErr := repoGit.RunWithContext(ctx, "rev-parse", mergeBase+"^{tree}")
 		baseTree, baseTreeErr := repoGit.RunWithContext(ctx, "rev-parse", baseOID+"^{tree}")
 		if headTreeErr == nil && mbTreeErr == nil && baseTreeErr == nil &&
 			strings.TrimSpace(headTree) != strings.TrimSpace(mbTree) &&
-			!hasCustomMergeAttribute(ctx, repoGit, baseOID, headOID, mergeBase) {
-			if mergeTreeOut, mtErr := repoGit.RunWithContext(ctx, "-c", "core.attributesFile=/dev/null", "merge-tree", "--write-tree", baseOID, headOID); mtErr == nil {
+			!hasCustomMergeConfig(ctx, repoGit) &&
+			!hasCustomMergeAttribute(ctx, repoGit, commonDir, baseOID, headOID, mergeBase) {
+			mergeTreeOut, mtErr := repoGit.RunWithContext(
+				ctx,
+				"-C", commonDir,
+				"--git-dir=.",
+				"-c", "core.bare=true",
+				"-c", "core.attributesFile=/dev/null",
+				"-c", "attr.tree=",
+				"-c", "merge.default=",
+				"-c", "merge.renormalize=false",
+				"-c", "core.autocrlf=false",
+				"merge-tree", "--write-tree", baseOID, headOID,
+			)
+			if mtErr == nil {
 				firstLine, _, _ := strings.Cut(strings.TrimSpace(mergeTreeOut), "\n")
 				if strings.TrimSpace(firstLine) == strings.TrimSpace(baseTree) {
 					res.Landed = true
 					res.Method = LandedBySquashMerge
 					res.Reason = EligibleLanded
-					res.Message = fmt.Sprintf("changes on %s are already present in %s (squash merge)", branch, baseRef)
-					return res, nil
-				}
-			}
-		}
-	}
-
-	// Stage 3: Rebase-merge check via `git cherry` + verbatim patch-id verification.
-	// git cherry ignores merge commits AND ignores whitespace in patch-ids, so:
-	// 1. Refuse when base..HEAD contains merge commits whose resolution work
-	//    was not proven present by Stage 2.
-	// 2. Verify every commit in base..HEAD matches a commit in mergeBase..base
-	//    under `git patch-id --verbatim` so whitespace changes are never lost.
-	mergeCountOut, mergeCountErr := repoGit.RunWithContext(ctx, "rev-list", "--merges", "--count", baseOID+".."+headOID)
-	hasMerges := mergeCountErr != nil || strings.TrimSpace(mergeCountOut) != "0"
-	if !hasMerges {
-		cherryOut, err := repoGit.RunWithContext(ctx, "cherry", baseOID, headOID)
-		if err == nil {
-			trimmed := strings.TrimSpace(cherryOut)
-			if trimmed != "" {
-				var branchCommits []string
-				allEquivalent := true
-				for line := range strings.SplitSeq(trimmed, "\n") {
-					line = strings.TrimSpace(line)
-					if line == "" {
-						continue
-					}
-					sha, ok := strings.CutPrefix(line, "- ")
-					if !ok || strings.TrimSpace(sha) == "" {
-						allEquivalent = false
-						break
-					}
-					branchCommits = append(branchCommits, strings.TrimSpace(sha))
-				}
-				if allEquivalent && len(branchCommits) > 0 && verbatimPatchesPresent(ctx, repoGit, baseOID, headOID, branchCommits) {
-					res.Landed = true
-					res.Method = LandedByRebaseMerge
-					res.Reason = EligibleLanded
-					res.Message = fmt.Sprintf("all commits on %s have patch-equivalent commits in %s (rebase merge)", branch, baseRef)
+					res.Message = fmt.Sprintf("changes on %s are already present in %s", branch, baseRef)
 					return res, nil
 				}
 			}
@@ -234,81 +240,60 @@ func readStartCommit(ctx context.Context, repoGit *git.Git, branch string) strin
 	return strings.TrimSpace(out)
 }
 
-// isFreshlyCreatedBranch checks the branch reflog for a branch that has only
-// its single initial "branch: Created from ..." entry and no subsequent work.
-func isFreshlyCreatedBranch(ctx context.Context, repoGit *git.Git, branch string) bool {
-	out, err := repoGit.RunWithContext(ctx, "log", "-g", "--format=%gs", "-n", "2", "refs/heads/"+branch)
-	if err != nil {
-		return false
-	}
-	var entries []string
-	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			entries = append(entries, trimmed)
-		}
-	}
-	return len(entries) == 1 && strings.HasPrefix(entries[0], "branch: Created from")
-}
+type branchReflogState uint8
 
-// verbatimPatchesPresent verifies that every commit in branchCommits has a
-// verbatim (whitespace-sensitive) patch-id match among commits in
-// mergeBase..baseOID.
-func verbatimPatchesPresent(ctx context.Context, repoGit *git.Git, baseOID, headOID string, branchCommits []string) bool {
-	mergeBaseOut, err := repoGit.RunWithContext(ctx, "merge-base", baseOID, headOID)
+const (
+	reflogUnavailable branchReflogState = iota
+	reflogUnchanged
+	reflogAdvanced
+)
+
+// inspectBranchReflog distinguishes a branch that never moved past creation
+// (including across renames) from one whose reflog records actual commits or
+// history updates, and from an unavailable/disabled reflog.
+func inspectBranchReflog(ctx context.Context, repoGit *git.Git, branch, headOID string) branchReflogState {
+	out, err := repoGit.RunWithContext(ctx, "log", "-g", "--format=%H\t%gs", "refs/heads/"+branch)
 	if err != nil {
-		return false
+		return reflogUnavailable
 	}
-	mergeBase := strings.TrimSpace(mergeBaseOut)
-	baseRangeOut, err := repoGit.RunWithContext(ctx, "rev-list", "--no-merges", mergeBase+".."+baseOID)
-	if err != nil {
-		return false
-	}
-	basePatchIDs := make(map[string]bool)
-	for sha := range strings.SplitSeq(strings.TrimSpace(baseRangeOut), "\n") {
-		sha = strings.TrimSpace(sha)
-		if sha == "" {
+	count := 0
+	allCreationOrRenameAtHead := true
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
 			continue
 		}
-		if pid, ok := verbatimCommitPatchID(ctx, repoGit, sha); ok {
-			basePatchIDs[pid] = true
+		count++
+		oid, msg, ok := strings.Cut(line, "\t")
+		if !ok {
+			allCreationOrRenameAtHead = false
+			continue
+		}
+		if strings.TrimSpace(oid) != headOID {
+			allCreationOrRenameAtHead = false
+			break
+		}
+		msg = strings.TrimSpace(msg)
+		if !strings.HasPrefix(msg, "branch: Created") && !strings.HasPrefix(msg, "Branch: renamed") {
+			allCreationOrRenameAtHead = false
+			break
 		}
 	}
-	for _, sha := range branchCommits {
-		pid, ok := verbatimCommitPatchID(ctx, repoGit, sha)
-		if !ok || !basePatchIDs[pid] {
-			return false
-		}
+	if count == 0 {
+		return reflogUnavailable
 	}
-	return true
-}
-
-func verbatimCommitPatchID(ctx context.Context, repoGit *git.Git, sha string) (string, bool) {
-	diffOut, err := repoGit.RunWithContext(ctx, "diff-tree", "-p", "--binary", sha)
-	if err != nil || strings.TrimSpace(diffOut) == "" {
-		return "", false
+	if allCreationOrRenameAtHead {
+		return reflogUnchanged
 	}
-	var out bytes.Buffer
-	if err := repoGit.RunWithStdinToWriter(ctx, strings.NewReader(diffOut), &out, "patch-id", "--verbatim"); err != nil {
-		return "", false
-	}
-	fields := strings.Fields(out.String())
-	if len(fields) == 0 || fields[0] == "" {
-		return "", false
-	}
-	return fields[0], true
+	return reflogAdvanced
 }
 
 func isOnFirstParentChain(ctx context.Context, repoGit *git.Git, headOID, baseOID string) (bool, error) {
 	if headOID == baseOID {
 		return true, nil
 	}
-	// Restrict walk to headOID^..baseOID? Better: rev-list --first-parent
-	// baseOID ^headOID^@ stops right at headOID's parents! Even simpler:
-	// walk first-parent commits of baseOID excluding parents of headOID, and
-	// check whether headOID itself appears in the list.
 	out, err := repoGit.RunWithContext(ctx, "rev-list", "--first-parent", baseOID, "^"+headOID+"^@")
 	if err != nil {
-		// Root commit has no parents; fall back to full first-parent list.
 		out, err = repoGit.RunWithContext(ctx, "rev-list", "--first-parent", baseOID)
 		if err != nil {
 			return false, fmt.Errorf("walk first-parent history of %s: %w", baseOID, err)
@@ -340,23 +325,66 @@ func isUpstreamGone(ctx context.Context, repoGit *git.Git, branch string) bool {
 	return err != nil
 }
 
+func resolveCommonDir(ctx context.Context, repoGit *git.Git) (string, error) {
+	commonDirOut, err := repoGit.RunWithContext(ctx, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	commonDir := strings.TrimSpace(commonDirOut)
+	if commonDir == "" {
+		return "", errors.New("empty git common dir")
+	}
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(repoGit.WorkDir(), commonDir)
+	}
+	return filepath.Clean(commonDir), nil
+}
+
+func gitConfigIsUnset(err error) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == 1
+}
+
+// hasCustomMergeConfig fails closed if effective Git config sets merge.default,
+// merge.renormalize, or attr.tree, which can cause merge-tree to discard or
+// normalize away real branch edits.
+func hasCustomMergeConfig(ctx context.Context, repoGit *git.Git) bool {
+	if out, err := repoGit.RunWithContext(ctx, "config", "--get-all", "merge.default"); err == nil {
+		for line := range strings.SplitSeq(out, "\n") {
+			if strings.TrimSpace(line) != "" {
+				return true
+			}
+		}
+	} else if !gitConfigIsUnset(err) {
+		return true
+	}
+	if out, err := repoGit.RunWithContext(ctx, "config", "--get-all", "--bool", "merge.renormalize"); err == nil {
+		for line := range strings.SplitSeq(out, "\n") {
+			if strings.TrimSpace(line) == "true" {
+				return true
+			}
+		}
+	} else if !gitConfigIsUnset(err) {
+		return true
+	}
+	if out, err := repoGit.RunWithContext(ctx, "config", "--get-all", "attr.tree"); err == nil {
+		for line := range strings.SplitSeq(out, "\n") {
+			if strings.TrimSpace(line) != "" {
+				return true
+			}
+		}
+	} else if !gitConfigIsUnset(err) {
+		return true
+	}
+	return false
+}
+
 // hasCustomMergeAttribute reports whether any merge-relevant attributes file
 // (any .gitattributes in baseOID, headOID, or their merge bases, or
 // $GIT_COMMON_DIR/info/attributes) configures a `merge` attribute rule.
 // Fails closed (returns true) on read or Git errors so Stage 2 never trusts
 // `git merge-tree` when custom merge behavior cannot be ruled out.
-func hasCustomMergeAttribute(ctx context.Context, repoGit *git.Git, baseOID, headOID, mergeBase string) bool {
-	commonDirOut, err := repoGit.RunWithContext(ctx, "rev-parse", "--git-common-dir")
-	if err != nil {
-		return true
-	}
-	commonDir := strings.TrimSpace(commonDirOut)
-	if commonDir == "" {
-		return true
-	}
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(repoGit.WorkDir(), commonDir)
-	}
+func hasCustomMergeAttribute(ctx context.Context, repoGit *git.Git, commonDir, baseOID, headOID, mergeBase string) bool {
 	infoAttrs := filepath.Join(commonDir, "info", "attributes")
 	if data, err := os.ReadFile(infoAttrs); err == nil {
 		if attributesHaveMergeRule(string(data)) {

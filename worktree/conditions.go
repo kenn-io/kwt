@@ -24,6 +24,7 @@ const (
 	ReasonMainWorktree              ConditionReason = "main_worktree"
 	ReasonNestedWorktree            ConditionReason = "nested_worktree"
 	ReasonHiddenChanges             ConditionReason = "hidden_changes"
+	ReasonRefChanged                ConditionReason = "ref_changed"
 )
 
 type ConditionError struct {
@@ -56,9 +57,13 @@ func (e *ConditionError) Error() string {
 type RemovalConditions struct {
 	ExpectedGitDir, Generation, Head, RepositoryIdentity string
 	Branch, UpstreamRepository, UpstreamBranch           string
-	RequireNoOperation                                   bool
-	RequireClean, IncludeIgnored, RequireReachableHead   bool
-	MatchRepositoryIdentity                              func(remoteURL, expected string) bool
+	// ExpectedRef and ExpectedRefOID, when set, verify immediately before
+	// removal under the repository lock that ExpectedRef still resolves to
+	// ExpectedRefOID.
+	ExpectedRef, ExpectedRefOID                        string
+	RequireNoOperation                                 bool
+	RequireClean, IncludeIgnored, RequireReachableHead bool
+	MatchRepositoryIdentity                            func(remoteURL, expected string) bool
 
 	// OtherWorktrees lists linked worktree folders of any repository that the
 	// caller knows. Removal refuses while one of them exists inside the target,

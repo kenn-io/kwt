@@ -126,7 +126,7 @@ func TestEvaluateLandedCoversMergeSquashRebaseAndNewBranches(t *testing.T) {
 	res, err = EvaluateLanded(t.Context(), g, "rebased", rebasedSHA, "main", mainAfterRebase)
 	require.NoError(t, err)
 	assert.True(t, res.Landed)
-	assert.True(t, res.Method == LandedBySquashMerge || res.Method == LandedByRebaseMerge)
+	assert.Equal(t, LandedBySquashMerge, res.Method)
 
 	// 7. Empty WIP commit MUST NOT be misclassified as squash-merged.
 	runGit(t, repo, "checkout", "-b", "empty-wip")
@@ -211,12 +211,45 @@ func TestEvaluateLandedCoversMergeSquashRebaseAndNewBranches(t *testing.T) {
 	assert.Equal(t, NotLanded, res.Reason)
 
 	// 12. Newly created branch pointing at an already-merged second-parent
-	// commit MUST NOT be pruned before any commit is made on it.
+	// commit MUST NOT be pruned before any commit is made on it, even after
+	// being renamed.
 	runGit(t, repo, "branch", "fresh-from-merged", noffSHA)
 	res, err = EvaluateLanded(t.Context(), g, "fresh-from-merged", noffSHA, "main", mainAfterWS)
 	require.NoError(t, err)
 	assert.False(t, res.Landed)
 	assert.Equal(t, NoUniqueCommits, res.Reason)
+
+	runGit(t, repo, "branch", "-m", "fresh-from-merged", "renamed-from-merged")
+	res, err = EvaluateLanded(t.Context(), g, "renamed-from-merged", noffSHA, "main", mainAfterWS)
+	require.NoError(t, err)
+	assert.False(t, res.Landed, "renaming a freshly created branch must not make it eligible")
+	assert.Equal(t, NoUniqueCommits, res.Reason)
+
+	// 13. Apply/revert/reapply where base lacks the final reapply MUST NOT be
+	// marked landed.
+	runGit(t, repo, "checkout", "-b", "reapply-branch", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "toggle.txt"), []byte("on\n"), 0o644))
+	runGit(t, repo, "add", "toggle.txt")
+	runGit(t, repo, "commit", "-m", "apply")
+	applySHA := runGit(t, repo, "rev-parse", "HEAD")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "toggle.txt"), []byte("off\n"), 0o644))
+	runGit(t, repo, "add", "toggle.txt")
+	runGit(t, repo, "commit", "-m", "revert")
+	revertSHA := runGit(t, repo, "rev-parse", "HEAD")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "toggle.txt"), []byte("on\n"), 0o644))
+	runGit(t, repo, "add", "toggle.txt")
+	runGit(t, repo, "commit", "-m", "reapply")
+	reapplySHA := runGit(t, repo, "rev-parse", "HEAD")
+
+	runGit(t, repo, "checkout", "main")
+	runGit(t, repo, "cherry-pick", applySHA)
+	runGit(t, repo, "cherry-pick", revertSHA)
+	mainAfterRevert := runGit(t, repo, "rev-parse", "main")
+
+	res, err = EvaluateLanded(t.Context(), g, "reapply-branch", reapplySHA, "main", mainAfterRevert)
+	require.NoError(t, err)
+	assert.False(t, res.Landed, "reapplied change absent from main must not be marked landed")
+	assert.Equal(t, NotLanded, res.Reason)
 }
 
 func TestResolveProjectBasePrefersUpstreamForkParent(t *testing.T) {
@@ -298,4 +331,75 @@ func TestEvaluateLandedRejectsUnlandedBranchUnderMergeOursDriver(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, res.Landed, "merge=ours driver must NEVER make an unlanded branch look squash-merged")
 	assert.Equal(t, NotLanded, res.Reason)
+}
+
+func TestEvaluateLandedIsolatesMergeDefaultUncommittedAttributesAndRenormalize(t *testing.T) {
+	// 1. merge.default=ours + merge.ours.driver=true without any .gitattributes.
+	t.Run("merge.default=ours", func(t *testing.T) {
+		repo := initLandedRepo(t)
+		runGit(t, repo, "config", "merge.ours.driver", "true")
+		runGit(t, repo, "config", "merge.default", "ours")
+
+		runGit(t, repo, "checkout", "-b", "unlanded")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "base.txt"), []byte("branch\n"), 0o644))
+		runGit(t, repo, "add", "base.txt")
+		runGit(t, repo, "commit", "-m", "branch edit")
+		branchSHA := runGit(t, repo, "rev-parse", "HEAD")
+
+		runGit(t, repo, "checkout", "main")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "base.txt"), []byte("main\n"), 0o644))
+		runGit(t, repo, "add", "base.txt")
+		runGit(t, repo, "commit", "-m", "main edit")
+		mainSHA := runGit(t, repo, "rev-parse", "main")
+
+		g := git.NewForInventory(t.Context(), repo, nil)
+		res, err := EvaluateLanded(t.Context(), g, "unlanded", branchSHA, "main", mainSHA)
+		require.NoError(t, err)
+		assert.False(t, res.Landed)
+		assert.Equal(t, NotLanded, res.Reason)
+	})
+
+	// 2. Uncommitted .gitattributes in primary checkout must not affect merge-tree.
+	t.Run("uncommitted primary gitattributes", func(t *testing.T) {
+		repo := initLandedRepo(t)
+		runGit(t, repo, "config", "merge.ours.driver", "true")
+
+		runGit(t, repo, "checkout", "-b", "unlanded")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "base.txt"), []byte("branch\n"), 0o644))
+		runGit(t, repo, "add", "base.txt")
+		runGit(t, repo, "commit", "-m", "branch edit")
+		branchSHA := runGit(t, repo, "rev-parse", "HEAD")
+
+		runGit(t, repo, "checkout", "main")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "base.txt"), []byte("main\n"), 0o644))
+		runGit(t, repo, "add", "base.txt")
+		runGit(t, repo, "commit", "-m", "main edit")
+		mainSHA := runGit(t, repo, "rev-parse", "main")
+
+		// Dirty primary checkout with uncommitted .gitattributes.
+		require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("* merge=ours\n"), 0o644))
+
+		g := git.NewForInventory(t.Context(), repo, nil)
+		res, err := EvaluateLanded(t.Context(), g, "unlanded", branchSHA, "main", mainSHA)
+		require.NoError(t, err)
+		assert.False(t, res.Landed)
+		assert.Equal(t, NotLanded, res.Reason)
+	})
+
+	// 3. Ambiguous base branch (primary checkout on "testing", no main/master) refuses to guess.
+	t.Run("ambiguous default base", func(t *testing.T) {
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		repo := filepath.Join(dir, "repo")
+		require.NoError(t, os.MkdirAll(repo, 0o755))
+		runGit(t, repo, "init", "-b", "trunk")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("a\n"), 0o644))
+		runGit(t, repo, "add", ".")
+		runGit(t, repo, "commit", "-m", "init")
+		runGit(t, repo, "checkout", "-b", "testing")
+
+		g := git.NewForInventory(t.Context(), repo, nil)
+		_, _, err = ResolveProjectBase(t.Context(), g, "")
+		require.Error(t, err)
+	})
 }

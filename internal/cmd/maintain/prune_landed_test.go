@@ -86,3 +86,50 @@ func TestPruneLandedRemovesSquashMergedAndPreservesNewAndUnlanded(t *testing.T) 
 	require.NoError(t, renderPruneReport(cmd, report, false))
 	assert.Contains(t, textBuf.String(), "removed: 1")
 }
+
+func TestPruneLandedPreservesIgnoredFiles(t *testing.T) {
+	hubtest.Reset(t)
+	prevExpired, prevMerged, prevLanded, prevBase, prevDry, prevForce, prevJSON := pruneExpired, pruneMerged, pruneLanded, pruneBase, pruneDryRun, pruneForce, pruneJSON
+	prevProcesses := checkPruneProcesses
+	t.Cleanup(func() {
+		pruneExpired, pruneMerged, pruneLanded, pruneBase, pruneDryRun, pruneForce, pruneJSON = prevExpired, prevMerged, prevLanded, prevBase, prevDry, prevForce, prevJSON
+		checkPruneProcesses = prevProcesses
+	})
+	checkPruneProcesses = cmdtest.AllowRemovalProcesses
+
+	home := t.TempDir()
+	cmdtest.InitConfig(t, home)
+	repoPath := cmdtest.NewRepo(t)
+	t.Chdir(repoPath)
+
+	require.NoError(t, os.WriteFile(filepath.Join(repoPath, ".gitignore"), []byte(".env\n"), 0o644))
+	cmdtest.Git(t, repoPath, "add", ".gitignore")
+	cmdtest.Git(t, repoPath, "commit", "-m", "add gitignore")
+
+	wtLanded := filepath.Join(t.TempDir(), "landed-ignored")
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "landed-ignored", wtLanded)
+	require.NoError(t, os.WriteFile(filepath.Join(wtLanded, "feat.txt"), []byte("done\n"), 0o644))
+	cmdtest.Git(t, wtLanded, "add", "feat.txt")
+	cmdtest.Git(t, wtLanded, "commit", "-m", "feat work")
+	cmdtest.Git(t, repoPath, "merge", "--squash", "landed-ignored")
+	cmdtest.Git(t, repoPath, "commit", "-m", "squash landed")
+
+	// Place an ignored .env file in the landed worktree: prune --landed MUST preserve it.
+	require.NoError(t, os.WriteFile(filepath.Join(wtLanded, ".env"), []byte("SECRET=1\n"), 0o600))
+
+	wtRepo, err := git.NewForInventory(t.Context(), repoPath, nil).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+	_, err = wtRepo.EnsureIdentity(t.Context(), wtLanded, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+
+	pruneExpired, pruneMerged, pruneLanded, pruneBase, pruneDryRun, pruneForce, pruneJSON = false, false, true, "", false, false, true
+	cmd, out, _ := cmdtest.NewCommand()
+	err = runPrune(cmd, nil)
+	require.Error(t, err) // attention required because candidate was skipped
+
+	var report prunepolicy.Report
+	require.NoError(t, json.Unmarshal(out.Bytes(), &report))
+	assert.Equal(t, 0, report.Summary.Removed)
+	assert.DirExists(t, wtLanded)
+	assert.FileExists(t, filepath.Join(wtLanded, ".env"))
+}

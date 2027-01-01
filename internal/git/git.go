@@ -178,37 +178,6 @@ func (g *Git) RunWithContext(ctx context.Context, args ...string) (string, error
 	return g.runWithContext(ctx, args...)
 }
 
-// RunWithStdinToWriter executes a git command with stdin and writes stdout to dst.
-func (g *Git) RunWithStdinToWriter(ctx context.Context, stdin io.Reader, dst io.Writer, args ...string) error {
-	executable := g.executable
-	if executable == "" {
-		executable = "git"
-	}
-	cmd := exec.CommandContext(ctx, executable, args...)
-	cmd.WaitDelay = commandWaitDelay
-	if g.environment != nil {
-		cmd.Env = append([]string(nil), g.environment...)
-	}
-	if g.workDir != "" {
-		cmd.Dir = g.workDir
-	}
-	cmd.Stdin = stdin
-	cmd.Stdout = dst
-	stderr := boundedBuffer{limit: commandOutputLimit}
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if stderr.exceeded {
-		err = errors.Join(err, ErrStderrLimitExceeded)
-	}
-	if err != nil && !successfulAfterWaitDelay(cmd, err) {
-		if ctx.Err() != nil {
-			return fmt.Errorf("git %s: %w", strings.Join(args, " "), ctx.Err())
-		}
-		return fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, stderr.String())
-	}
-	return nil
-}
-
 // RunToWriterWithEnvironment streams Git stdout while keeping stderr bounded.
 func (g *Git) RunToWriterWithEnvironment(dst io.Writer, overrides map[string]string, args ...string) error {
 	cmd := g.command(args...)

@@ -2061,14 +2061,17 @@ kwt prune --landed [--base <ref>]
 
 `--landed` is an opt-in local Git policy that detects work landed on the
 project's base branch without requiring a GitHub pull request. It resolves the
-real base (`upstream`'s default branch when present, else `origin`'s default
-branch, else the local default branch, or `--base <ref>`), excludes brand-new
-branches with no unique commits, and checks merge-commit ancestry, squash
-merges (`git merge-tree --write-tree`, skipped when custom merge attributes
-such as `merge=ours` are configured), and rebase merges (`git cherry` verified
-with `git patch-id --verbatim`). A deleted upstream tracking branch is
-recorded only as a hint. `--landed` never deletes dirty, locked, active, or
-in-operation worktrees and revalidates the base ref before removal.
+unambiguous base (`upstream`'s default branch when present, else `origin`'s
+default branch, else an unambiguous local `main` or `master`, or `--base <ref>`),
+excludes brand-new branches with no unique commits, and checks merge-commit
+ancestry and isolated tree-equivalence (`git merge-tree --write-tree`, Git
+2.38+, which covers squash merges and cleanly rebased branches; older Git
+versions fall back to merge-commit ancestry). Tree-equivalence detection is
+disabled whenever merge config (`merge.default`, `merge.renormalize`,
+`attr.tree`) or attributes (`.gitattributes`, `info/attributes`) configure
+custom merge rules. A deleted upstream tracking branch is recorded only as a
+hint. `--landed` never deletes dirty, ignored-file-bearing, locked, active, or
+in-operation worktrees and pins the verified base ref through deletion.
 
 `--expired` evaluates registered expiration times. An expired entry whose path
 is already absent reports `doctor_required` and points to `kwt doctor --fix`;
