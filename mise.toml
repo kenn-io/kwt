@@ -23,5 +23,5 @@ run = "fastgcl -destination . -name custom-gcl"
 # Keep this version equal to the kit plugin in .custom-gcl.yml.
 [tasks.kennlint]
 description = "Render or check .golangci.yml with kit's shared policy"
-tools = { "go:go.kenn.io/kit/cmd/kennlint" = "v0.82.0" }
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "v0.86.0" }
 run = "kennlint"
