@@ -37,7 +37,7 @@ INSTALL_DIR ?= $(GO_PATH_FIRST)/bin
 FASTGCL_VERSION := v0.0.6
 CUSTOM_GCL := ./custom-gcl
 # Keep the renderer pin explicit so the sibling-pins check can validate it.
-KENNLINT := go run go.kenn.io/kit/cmd/kennlint@v0.84.0
+KENNLINT := go run go.kenn.io/kit/cmd/kennlint@v0.86.0
 TEST_PACKAGES ?= ./...
 TEST_CLEAN_ENV := env -i \
 	APPDATA="$(APPDATA)" \
