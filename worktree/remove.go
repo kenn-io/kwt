@@ -38,12 +38,12 @@ type RemovalRequest struct {
 	// Force accepts losing the worktree's own changes. It never permits deleting
 	// another registered worktree inside it, or one that Git marks as locked.
 	Force, IncludeIgnored, DeleteObservedBranch, ForceObservedBranch bool
-	// Nested names registered worktrees inside Path whose folders go with it. Set
-	// it only when the user agreed to lose each of them: their changes are not
-	// checked here. Any other worktree inside Path still refuses the removal, also
-	// one that was added since the user agreed. The branches of nested worktrees
-	// stay, and so do their registrations, which Git can then prune.
-	Nested []string
+	// Nested names registered worktrees inside Path whose folders go with it. Any
+	// other worktree inside Path still refuses the removal, also one that was
+	// added, or that took a named one's place, since the user agreed. The branches
+	// of nested worktrees stay, and so do their registrations, which Git can then
+	// prune.
+	Nested []NestedWorktree
 	// ProtectHiddenChanges refuses, even with Force, to delete changes that Git
 	// status does not report because the file is marked skip-worktree or
 	// assume-unchanged. Set it when the user agreed to lose the changes they
@@ -60,6 +60,17 @@ type RemovalRequest struct {
 	Claim func(context.Context, func() error, func() (RemovalResult, error)) (bool, error)
 	// keepOperation remembers a missing Force when the native preflight is deferred.
 	keepOperation bool
+}
+
+// NestedWorktree is a worktree that the user agreed to lose together with the
+// one around it. Removal does not check it for changes, a Git lock, or running
+// programs, so the caller must do that or ask about it.
+type NestedWorktree struct {
+	// Path is absolute.
+	Path string
+	// Identity holds the marker file and its value from when the user was asked.
+	// Repository.EnsureIdentity creates a marker for a worktree that has none.
+	Identity IdentityPolicy
 }
 
 type RemovalResult struct {
@@ -131,6 +142,14 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 			return check, errors.New("removal requires an explicit identity")
 		}
 	}
+	for _, nested := range req.Nested {
+		if err := nested.Identity.validate(); err != nil {
+			return check, err
+		}
+		if !filepath.IsAbs(nested.Path) || nested.Identity.FileName == "" || nested.Identity.Generate {
+			return check, errors.New("a nested worktree requires an absolute path and an explicit identity")
+		}
+	}
 	if req.Conditions != nil && (req.Conditions.RepositoryIdentity != "" || req.Conditions.UpstreamRepository != "") && req.Conditions.MatchRepositoryIdentity == nil {
 		return check, errors.New("repository identity conditions require a comparison policy")
 	}
@@ -153,19 +172,24 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 	// Copy or build the probe map; re-probe the removal target fresh when it was
 	// readable, while reusing pre-collected probes for sibling entries so stalled
 	// siblings are never re-probed under the repository lock. A sibling that was
-	// missing is probed again, because its folder can be back by now.
+	// missing is probed again, because its folder can be back by now. With
+	// named nested worktrees every readable sibling is, because something else can
+	// have taken the place of one.
 	activeProbes := make(map[string]checkoutProbe, len(probes)+1)
 	for k, v := range probes {
 		activeProbes[k] = v
 	}
-	var missingPaths []string
+	var freshPaths []string
 	for _, p := range snap.probePaths() {
-		if probe := activeProbes[lexicalProbeKey(p)]; !probe.exists && !probe.unreadable {
-			missingPaths = append(missingPaths, p)
+		if probe := activeProbes[lexicalProbeKey(p)]; !probe.unreadable && (!probe.exists || len(req.Nested) > 0) {
+			freshPaths = append(freshPaths, p)
 		}
 	}
-	missingPaths = append(missingPaths, req.Path)
-	freshProbes, err := s.repo.probeCheckoutsFresh(ctx, missingPaths)
+	for _, nested := range req.Nested {
+		freshPaths = append(freshPaths, nested.Path)
+	}
+	freshPaths = append(freshPaths, req.Path)
+	freshProbes, err := s.repo.probeCheckoutsFresh(ctx, freshPaths)
 	if err != nil {
 		return check, err
 	}
@@ -278,7 +302,7 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 			return check, &ConditionError{Reason: ReasonBacklinkChanged, Path: req.Path}
 		}
 		if check.Disposition == CleanupWorktree {
-			if err := rejectNestedWorktrees(inventory, activeProbes, req, entry, targetComparableKey); err != nil {
+			if err := s.rejectNestedWorktrees(ctx, inventory, activeProbes, req, entry, targetComparableKey); err != nil {
 				return check, err
 			}
 			if req.Conditions != nil && req.Conditions.OtherWorktrees != nil {
@@ -316,12 +340,12 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 // clean. Force does not skip this check: it accepts losing target's own changes,
 // and callers also set it without the user naming, or knowing about, the nested
 // worktree. Only req.Nested does.
-func rejectNestedWorktrees(inventory Inventory, probes map[string]checkoutProbe, req RemovalRequest, target Entry, targetKey string) error {
-	agreed := make(map[string]bool, 2*len(req.Nested))
-	for _, path := range req.Nested {
-		agreed[lexicalProbeKey(path)], agreed[pathKey(path)] = true, true
+func (s *Scope) rejectNestedWorktrees(ctx context.Context, inventory Inventory, probes map[string]checkoutProbe, req RemovalRequest, target Entry, targetKey string) error {
+	inside := func(key string) bool {
+		return keyInside(key, targetKey) || keyInside(key, lexicalProbeKey(req.Path))
 	}
 	var nested []Entry
+	registered := make(map[string]bool)
 	for _, entry := range inventory.Entries {
 		if !entry.Exists && !entry.Unreadable {
 			continue
@@ -330,17 +354,41 @@ func rejectNestedWorktrees(inventory Inventory, probes map[string]checkoutProbe,
 		// target's spelling in the request. An unrelated stalled worktree must not
 		// block this removal.
 		key := probeKeyFor(entry.Path, probes)
-		if agreed[key] || agreed[lexicalProbeKey(entry.Path)] {
+		if !inside(key) {
 			continue
 		}
-		if keyInside(key, targetKey) || keyInside(key, lexicalProbeKey(req.Path)) {
+		registered[key] = true
+		if !s.agreedToLose(ctx, req.Nested, entry, key, probes) {
 			nested = append(nested, entry)
+		}
+	}
+	// A named worktree can be gone, but a folder that Git no longer lists at its
+	// path is something the user was not asked about.
+	for _, named := range req.Nested {
+		probe, key := probes[lexicalProbeKey(named.Path)], probeKeyFor(named.Path, probes)
+		if (probe.exists || probe.unreadable) && inside(key) && !registered[key] {
+			nested = append(nested, Entry{Path: named.Path, registrationError: ErrWorktreeNotFound})
 		}
 	}
 	if len(nested) > 0 {
 		return nestedRemovalError(req.Path, target, nested)
 	}
 	return nil
+}
+
+// agreedToLose reports whether entry is still a worktree that the user agreed to
+// lose. The path alone does not show that: another checkout can be there now.
+func (s *Scope) agreedToLose(ctx context.Context, agreed []NestedWorktree, entry Entry, key string, probes map[string]checkoutProbe) bool {
+	if entry.Unreadable || entry.registrationError != nil || pathKey(entry.DotGitTarget) != pathKey(entry.GitDir) {
+		return false
+	}
+	return slices.ContainsFunc(agreed, func(nested NestedWorktree) bool {
+		if probeKeyFor(nested.Path, probes) != key {
+			return false
+		}
+		value, err := s.readIdentityFromDir(ctx, entry.GitDir, nested.Identity.FileName)
+		return err == nil && value == nested.Identity.Value
+	})
 }
 
 // keyInside reports whether the path key names something below root.
@@ -454,7 +502,7 @@ func (s *Scope) removeWithProbes(ctx context.Context, req RemovalRequest, probes
 		copied := *req.Conditions
 		req.Conditions = &copied
 	}
-	req.Branches = slices.Clone(req.Branches)
+	req.Branches, req.Nested = slices.Clone(req.Branches), slices.Clone(req.Nested)
 	check, err := s.removalPreflight(ctx, req, probes)
 	result.Disposition = check.Disposition
 	result.Branch = check.Entry.Branch
