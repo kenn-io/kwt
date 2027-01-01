@@ -33,19 +33,25 @@ type LandedResult struct {
 	UpstreamGone bool
 }
 
+func isolatedLandedGit(repoGit *git.Git) *git.Git {
+	return repoGit.WithoutEnv("GIT_ATTR_SOURCE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS")
+}
+
 // ResolveProjectBase chooses the base reference to compare worktrees against.
-// When explicitBase is non-empty, it is verified directly. Otherwise, in fork
+// When explicitBase is non-empty, it is verified directly and rejected if
+// ambiguous (for example, matching both a branch and a tag). Otherwise, in fork
 // workflows with an "upstream" remote, upstream's default branch takes priority
 // over "origin" so squash-merges into the fork parent are detected accurately.
 // If no unambiguous default branch can be identified, an error is returned
 // instead of guessing from whatever branch the primary checkout happens to be on.
 func ResolveProjectBase(ctx context.Context, repoGit *git.Git, explicitBase string) (refName, oid string, err error) {
+	repoGit = isolatedLandedGit(repoGit)
 	if explicitBase = strings.TrimSpace(explicitBase); explicitBase != "" {
-		resolved, err := repoGit.RunWithContext(ctx, "rev-parse", "--verify", "--quiet", explicitBase+"^{commit}")
+		resolvedRef, resolvedOID, err := resolveExplicitBaseRef(ctx, repoGit, explicitBase)
 		if err != nil {
-			return "", "", fmt.Errorf("base reference %q could not be resolved: %w", explicitBase, err)
+			return "", "", err
 		}
-		return explicitBase, strings.TrimSpace(resolved), nil
+		return resolvedRef, resolvedOID, nil
 	}
 
 	// 1. Fork parent ("upstream") default branch if unambiguous.
@@ -67,7 +73,7 @@ func ResolveProjectBase(ctx context.Context, repoGit *git.Git, explicitBase stri
 		sha  string
 	}
 	for _, candidate := range []string{"main", "master"} {
-		if sha, err := repoGit.RunWithContext(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+candidate+"^{commit}"); err == nil {
+		if sha, err := repoGit.RunWithContext(ctx, "--no-replace-objects", "rev-parse", "--verify", "--quiet", "refs/heads/"+candidate+"^{commit}"); err == nil {
 			localMatches = append(localMatches, struct {
 				name string
 				sha  string
@@ -83,10 +89,52 @@ func ResolveProjectBase(ctx context.Context, repoGit *git.Git, explicitBase stri
 	return "", "", fmt.Errorf("could not determine default base branch unambiguously; pass --base <ref>")
 }
 
+func resolveExplicitBaseRef(ctx context.Context, repoGit *git.Git, explicitBase string) (string, string, error) {
+	if !strings.HasPrefix(explicitBase, "refs/") && explicitBase != "HEAD" {
+		patterns := []string{
+			"refs/" + explicitBase,
+			"refs/tags/" + explicitBase,
+			"refs/heads/" + explicitBase,
+			"refs/remotes/" + explicitBase,
+			"refs/remotes/" + explicitBase + "/HEAD",
+		}
+		args := append([]string{"--no-replace-objects", "for-each-ref", "--format=%(refname)"}, patterns...)
+		if out, err := repoGit.RunWithContext(ctx, args...); err == nil {
+			var matches []string
+			seen := make(map[string]struct{})
+			for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+				ref := strings.TrimSpace(line)
+				if ref == "" {
+					continue
+				}
+				if _, ok := seen[ref]; !ok {
+					seen[ref] = struct{}{}
+					matches = append(matches, ref)
+				}
+			}
+			if len(matches) > 1 {
+				return "", "", fmt.Errorf("base reference %q is ambiguous (%s); pass a full ref name", explicitBase, strings.Join(matches, ", "))
+			}
+			if len(matches) == 1 {
+				sha, err := repoGit.RunWithContext(ctx, "--no-replace-objects", "rev-parse", "--verify", "--quiet", matches[0]+"^{commit}")
+				if err != nil {
+					return "", "", fmt.Errorf("base reference %q could not be resolved: %w", explicitBase, err)
+				}
+				return explicitBase, strings.TrimSpace(sha), nil
+			}
+		}
+	}
+	resolved, err := repoGit.RunWithContext(ctx, "--no-replace-objects", "rev-parse", "--verify", "--quiet", explicitBase+"^{commit}")
+	if err != nil {
+		return "", "", fmt.Errorf("base reference %q could not be resolved: %w", explicitBase, err)
+	}
+	return explicitBase, strings.TrimSpace(resolved), nil
+}
+
 func resolveRemoteDefaultRef(ctx context.Context, repoGit *git.Git, remote string) (string, string, bool, error) {
-	if sym, err := repoGit.RunWithContext(ctx, "symbolic-ref", "--quiet", "refs/remotes/"+remote+"/HEAD"); err == nil {
+	if sym, err := repoGit.RunWithContext(ctx, "--no-replace-objects", "symbolic-ref", "--quiet", "refs/remotes/"+remote+"/HEAD"); err == nil {
 		ref := strings.TrimSpace(sym)
-		if sha, shaErr := repoGit.RunWithContext(ctx, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); shaErr == nil {
+		if sha, shaErr := repoGit.RunWithContext(ctx, "--no-replace-objects", "rev-parse", "--verify", "--quiet", ref+"^{commit}"); shaErr == nil {
 			return strings.TrimPrefix(ref, "refs/remotes/"), strings.TrimSpace(sha), true, nil
 		}
 	}
@@ -96,7 +144,7 @@ func resolveRemoteDefaultRef(ctx context.Context, repoGit *git.Git, remote strin
 	}
 	for _, branch := range []string{"main", "master"} {
 		ref := "refs/remotes/" + remote + "/" + branch
-		if sha, err := repoGit.RunWithContext(ctx, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil {
+		if sha, err := repoGit.RunWithContext(ctx, "--no-replace-objects", "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil {
 			matches = append(matches, struct {
 				name string
 				sha  string
@@ -128,6 +176,7 @@ func EvaluateLanded(
 	repoGit *git.Git,
 	branch, headOID, baseRef, baseOID string,
 ) (LandedResult, error) {
+	repoGit = isolatedLandedGit(repoGit)
 	res := LandedResult{
 		BaseRef: baseRef,
 		BaseOID: baseOID,
@@ -165,7 +214,7 @@ func EvaluateLanded(
 	// A branch sitting on base's first-parent history has no proof of landing.
 	// A branch at a historical merged second-parent commit also requires proof
 	// (via kwt-start-commit or reflog) that commits were actually made on it.
-	if _, err := repoGit.RunWithContext(ctx, "merge-base", "--is-ancestor", headOID, baseOID); err == nil {
+	if _, err := repoGit.RunWithContext(ctx, "--no-replace-objects", "merge-base", "--is-ancestor", headOID, baseOID); err == nil {
 		onFirstParent, err := isOnFirstParentChain(ctx, repoGit, headOID, baseOID)
 		if err != nil {
 			return res, err
@@ -192,18 +241,19 @@ func EvaluateLanded(
 	// Covers both squash merges and cleanly rebased branches without trusting
 	// hunk-position-blind patch IDs.
 	commonDir, commonErr := resolveCommonDir(ctx, repoGit)
-	mergeBaseOut, err := repoGit.RunWithContext(ctx, "merge-base", baseOID, headOID)
+	mergeBaseOut, err := repoGit.RunWithContext(ctx, "--no-replace-objects", "merge-base", baseOID, headOID)
 	if commonErr == nil && err == nil {
 		mergeBase := strings.TrimSpace(mergeBaseOut)
-		headTree, headTreeErr := repoGit.RunWithContext(ctx, "rev-parse", headOID+"^{tree}")
-		mbTree, mbTreeErr := repoGit.RunWithContext(ctx, "rev-parse", mergeBase+"^{tree}")
-		baseTree, baseTreeErr := repoGit.RunWithContext(ctx, "rev-parse", baseOID+"^{tree}")
+		headTree, headTreeErr := repoGit.RunWithContext(ctx, "--no-replace-objects", "rev-parse", headOID+"^{tree}")
+		mbTree, mbTreeErr := repoGit.RunWithContext(ctx, "--no-replace-objects", "rev-parse", mergeBase+"^{tree}")
+		baseTree, baseTreeErr := repoGit.RunWithContext(ctx, "--no-replace-objects", "rev-parse", baseOID+"^{tree}")
 		if headTreeErr == nil && mbTreeErr == nil && baseTreeErr == nil &&
 			strings.TrimSpace(headTree) != strings.TrimSpace(mbTree) &&
 			!hasCustomMergeConfig(ctx, repoGit) &&
 			!hasCustomMergeAttribute(ctx, repoGit, commonDir, baseOID, headOID, mergeBase) {
 			mergeTreeOut, mtErr := repoGit.RunWithContext(
 				ctx,
+				"--no-replace-objects",
 				"-C", commonDir,
 				"--git-dir=.",
 				"-c", "core.bare=true",
@@ -292,9 +342,9 @@ func isOnFirstParentChain(ctx context.Context, repoGit *git.Git, headOID, baseOI
 	if headOID == baseOID {
 		return true, nil
 	}
-	out, err := repoGit.RunWithContext(ctx, "rev-list", "--first-parent", baseOID, "^"+headOID+"^@")
+	out, err := repoGit.RunWithContext(ctx, "--no-replace-objects", "rev-list", "--first-parent", baseOID, "^"+headOID+"^@")
 	if err != nil {
-		out, err = repoGit.RunWithContext(ctx, "rev-list", "--first-parent", baseOID)
+		out, err = repoGit.RunWithContext(ctx, "--no-replace-objects", "rev-list", "--first-parent", baseOID)
 		if err != nil {
 			return false, fmt.Errorf("walk first-parent history of %s: %w", baseOID, err)
 		}
@@ -395,7 +445,7 @@ func hasCustomMergeAttribute(ctx context.Context, repoGit *git.Git, commonDir, b
 	}
 
 	commits := []string{baseOID, headOID}
-	if allMB, mbErr := repoGit.RunWithContext(ctx, "merge-base", "--all", baseOID, headOID); mbErr == nil {
+	if allMB, mbErr := repoGit.RunWithContext(ctx, "--no-replace-objects", "merge-base", "--all", baseOID, headOID); mbErr == nil {
 		for line := range strings.SplitSeq(strings.TrimSpace(allMB), "\n") {
 			if oid := strings.TrimSpace(line); oid != "" {
 				commits = append(commits, oid)
@@ -416,7 +466,7 @@ func hasCustomMergeAttribute(ctx context.Context, repoGit *git.Git, commonDir, b
 		}
 		seenCommits[commit] = struct{}{}
 
-		treeOut, err := repoGit.RunWithContext(ctx, "ls-tree", "-r", "-z", "--full-name", commit)
+		treeOut, err := repoGit.RunWithContext(ctx, "--no-replace-objects", "ls-tree", "-r", "-z", "--full-name", commit)
 		if err != nil {
 			return true
 		}
@@ -441,7 +491,7 @@ func hasCustomMergeAttribute(ctx context.Context, repoGit *git.Git, commonDir, b
 				continue
 			}
 			seenBlobs[blobOID] = struct{}{}
-			content, err := repoGit.RunWithContext(ctx, "cat-file", "blob", blobOID)
+			content, err := repoGit.RunWithContext(ctx, "--no-replace-objects", "cat-file", "blob", blobOID)
 			if err != nil {
 				return true
 			}

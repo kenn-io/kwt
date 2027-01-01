@@ -90,6 +90,29 @@ func (g *Git) WorkDir() string {
 	return g.workDir
 }
 
+// WithoutEnv returns a shallow copy of g with the named environment variables
+// removed (case-insensitively) from its execution environment.
+func (g *Git) WithoutEnv(names ...string) *Git {
+	env := g.Environment()
+	remove := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		remove[strings.ToUpper(n)] = struct{}{}
+	}
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, ok := strings.Cut(entry, "=")
+		if ok {
+			if _, drop := remove[strings.ToUpper(key)]; drop {
+				continue
+			}
+		}
+		filtered = append(filtered, entry)
+	}
+	cp := *g
+	cp.environment = filtered
+	return &cp
+}
+
 // Environment returns the environment that g's commands run in, for another
 // program in the same worktree, such as a setup command.
 func (g *Git) Environment() []string {

@@ -172,6 +172,15 @@ func processPruneLandedCandidate(
 		RequireNoOperation: true,
 		OtherWorktrees:     otherWorktrees,
 	}
+	if prov := guardCandidate.Policy.Provenance; prov != nil {
+		conditions.RepositoryIdentity = guardCandidate.Policy.LiveRepository
+		conditions.UpstreamRepository = prov.SourceRepo
+		conditions.UpstreamBranch = prov.SourceBranch
+		conditions.MatchRepositoryIdentity = func(remote, expected string) bool {
+			identity, ok := repositoryurl.CanonicalRepositoryIdentityFromRemote(remote)
+			return ok && repositoryurl.FoldRepositoryIdentity(identity) == repositoryurl.FoldRepositoryIdentity(expected)
+		}
+	}
 
 	preflight := func() error {
 		if err := safeguard.InspectRemoval(ctx, repoGit, wtPath, conditions); err != nil {
@@ -601,6 +610,16 @@ func inspectPruneLandedCandidates(
 					candidates = append(candidates, cand)
 					continue
 				}
+				expectedRepos := pullrequest.ProvenanceRepositoryIdentities(*prov)
+				if liveRepo == "" || !mergedRepositoryIdentityMatchesAny(liveRepo, expectedRepos...) {
+					cand.Outcome.Reason = prunepolicy.RepositoryChanged
+					cand.Outcome.Message = "worktree origin does not match imported pull-request repository"
+					cand.Outcome.Remediation = "Run kwt doctor and review pull-request provenance before pruning."
+					candidates = append(candidates, cand)
+					continue
+				}
+				cand.Guard.Policy.SourceRepository = prov.SourceRepo
+				cand.Guard.Policy.SourceBranch = prov.SourceBranch
 			}
 
 			if baseErr != nil {

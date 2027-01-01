@@ -402,4 +402,47 @@ func TestEvaluateLandedIsolatesMergeDefaultUncommittedAttributesAndRenormalize(t
 		_, _, err = ResolveProjectBase(t.Context(), g, "")
 		require.Error(t, err)
 	})
+
+	// 4. GIT_ATTR_SOURCE pointing to an alternate tree with merge=ours must not affect evaluation.
+	t.Run("GIT_ATTR_SOURCE ignored", func(t *testing.T) {
+		repo := initLandedRepo(t)
+		runGit(t, repo, "config", "merge.ours.driver", "true")
+
+		runGit(t, repo, "checkout", "-b", "attr-holder")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("* merge=ours\n"), 0o644))
+		runGit(t, repo, "add", ".gitattributes")
+		runGit(t, repo, "commit", "-m", "attr tree")
+		attrSHA := runGit(t, repo, "rev-parse", "HEAD")
+
+		runGit(t, repo, "checkout", "-b", "unlanded", "main")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "base.txt"), []byte("branch\n"), 0o644))
+		runGit(t, repo, "add", "base.txt")
+		runGit(t, repo, "commit", "-m", "branch edit")
+		branchSHA := runGit(t, repo, "rev-parse", "HEAD")
+
+		runGit(t, repo, "checkout", "main")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "base.txt"), []byte("main\n"), 0o644))
+		runGit(t, repo, "add", "base.txt")
+		runGit(t, repo, "commit", "-m", "main edit")
+		mainSHA := runGit(t, repo, "rev-parse", "main")
+
+		t.Setenv("GIT_ATTR_SOURCE", attrSHA)
+		g := git.NewForInventory(t.Context(), repo, nil)
+		res, err := EvaluateLanded(t.Context(), g, "unlanded", branchSHA, "main", mainSHA)
+		require.NoError(t, err)
+		assert.False(t, res.Landed)
+		assert.Equal(t, NotLanded, res.Reason)
+	})
+
+	// 5. Ambiguous explicit base (both branch and tag named "release") must be rejected.
+	t.Run("ambiguous explicit base", func(t *testing.T) {
+		repo := initLandedRepo(t)
+		runGit(t, repo, "branch", "release", "main")
+		runGit(t, repo, "tag", "release", "main")
+
+		g := git.NewForInventory(t.Context(), repo, nil)
+		_, _, err := ResolveProjectBase(t.Context(), g, "release")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "ambiguous")
+	})
 }

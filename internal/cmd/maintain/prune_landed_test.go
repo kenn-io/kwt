@@ -133,3 +133,54 @@ func TestPruneLandedPreservesIgnoredFiles(t *testing.T) {
 	assert.DirExists(t, wtLanded)
 	assert.FileExists(t, filepath.Join(wtLanded, ".env"))
 }
+
+func TestPruneLandedPreservesCaseCollidingUntrackedFileWithIgnoreCase(t *testing.T) {
+	hubtest.Reset(t)
+	prevExpired, prevMerged, prevLanded, prevBase, prevDry, prevForce, prevJSON := pruneExpired, pruneMerged, pruneLanded, pruneBase, pruneDryRun, pruneForce, pruneJSON
+	prevProcesses := checkPruneProcesses
+	t.Cleanup(func() {
+		pruneExpired, pruneMerged, pruneLanded, pruneBase, pruneDryRun, pruneForce, pruneJSON = prevExpired, prevMerged, prevLanded, prevBase, prevDry, prevForce, prevJSON
+		checkPruneProcesses = prevProcesses
+	})
+	checkPruneProcesses = cmdtest.AllowRemovalProcesses
+
+	home := t.TempDir()
+	cmdtest.InitConfig(t, home)
+	repoPath := cmdtest.NewRepo(t)
+	t.Chdir(repoPath)
+
+	wtLanded := filepath.Join(t.TempDir(), "landed-case")
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "landed-case", wtLanded)
+	require.NoError(t, os.WriteFile(filepath.Join(wtLanded, "f.txt"), []byte("tracked\n"), 0o644))
+	cmdtest.Git(t, wtLanded, "add", "f.txt")
+	cmdtest.Git(t, wtLanded, "commit", "-m", "add f.txt")
+	cmdtest.Git(t, repoPath, "merge", "--squash", "landed-case")
+	cmdtest.Git(t, repoPath, "commit", "-m", "squash landed-case")
+
+	// Enable core.ignorecase=true and write distinct F.txt alongside f.txt (if FS is case-sensitive).
+	cmdtest.Git(t, repoPath, "config", "core.ignorecase", "true")
+	require.NoError(t, os.WriteFile(filepath.Join(wtLanded, "F.txt"), []byte("untracked distinct\n"), 0o644))
+	fInfo, err := os.Lstat(filepath.Join(wtLanded, "f.txt"))
+	require.NoError(t, err)
+	FInfo, err := os.Lstat(filepath.Join(wtLanded, "F.txt"))
+	require.NoError(t, err)
+	if os.SameFile(fInfo, FInfo) {
+		t.Skip("filesystem is case-insensitive")
+	}
+
+	wtRepo, err := git.NewForInventory(t.Context(), repoPath, nil).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+	_, err = wtRepo.EnsureIdentity(t.Context(), wtLanded, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+
+	pruneExpired, pruneMerged, pruneLanded, pruneBase, pruneDryRun, pruneForce, pruneJSON = false, false, true, "", false, false, true
+	cmd, out, _ := cmdtest.NewCommand()
+	err = runPrune(cmd, nil)
+	require.Error(t, err)
+
+	var report prunepolicy.Report
+	require.NoError(t, json.Unmarshal(out.Bytes(), &report))
+	assert.Equal(t, 0, report.Summary.Removed)
+	assert.DirExists(t, wtLanded)
+	assert.FileExists(t, filepath.Join(wtLanded, "F.txt"))
+}
