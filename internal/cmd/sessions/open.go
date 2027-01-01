@@ -45,6 +45,7 @@ var (
 		options := tmux.WorkspaceSessionsOptions{
 			StripNames:       names,
 			ReportDiagnostic: workspaceRuntime.DiagnosticReporter(os.Stderr),
+			ScratchHome:      utils.KWTHome(),
 		}
 		if restore {
 			options.Restore = restoreSavedWorktreeSession

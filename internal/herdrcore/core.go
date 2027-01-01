@@ -104,6 +104,9 @@ type Workspace struct {
 	Protected            bool
 	// Command is an optional layout command typed into the new shell once.
 	Command string
+	// ScratchDir, when non-empty, is exported as KWT_SCRATCH_DIR by the
+	// workspace helper after stripping any inherited value.
+	ScratchDir string
 }
 
 const generationKeyPrefix = "generation:"
@@ -210,10 +213,13 @@ func (c *Core) requiredNames() []string {
 	return names
 }
 
-func workspaceHelperArgv(executable string, names []string) []string {
+func workspaceHelperArgv(executable string, names []string, scratchDir string) []string {
 	argv := []string{executable, "herdr", "_run-command", "--workspace"}
 	for _, name := range names {
 		argv = append(argv, "--strip", name)
+	}
+	if scratchDir != "" {
+		argv = append(argv, "--scratch-dir", scratchDir)
 	}
 	return argv
 }
@@ -225,8 +231,11 @@ func missingStrips(argv, names []string) []string {
 	}
 	stripped := map[string]bool{}
 	for i := 4; i+1 < len(argv); i++ {
-		if argv[i] == "--strip" {
+		switch argv[i] {
+		case "--strip":
 			stripped[strings.ToUpper(argv[i+1])] = true
+			i++
+		case "--scratch-dir":
 			i++
 		}
 	}
@@ -250,7 +259,7 @@ func (c *Core) launchParams(w Workspace, executable string) hc.RunOptions {
 		labels[labelContainingGeneration] = w.ContainingGeneration
 	}
 	return hc.RunOptions{
-		Argv: workspaceHelperArgv(executable, c.requiredNames()), Directory: w.Directory,
+		Argv: workspaceHelperArgv(executable, c.requiredNames(), w.ScratchDir), Directory: w.Directory,
 		Name: w.name(), Labels: labels, NoParent: true, NoNotify: true,
 	}
 }

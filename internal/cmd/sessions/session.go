@@ -289,6 +289,7 @@ var newSavedWorktreeSessions = func(names []string, restore kwttmux.SkeletonRest
 		StripNames:       names,
 		ReportDiagnostic: workspaceRuntime.DiagnosticReporter(os.Stderr),
 		Restore:          restore,
+		ScratchHome:      utils.KWTHome(),
 	})
 }
 

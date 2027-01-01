@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/herdrcore"
+	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/utils"
 )
 
@@ -437,8 +438,9 @@ func newHerdrRenameCommand(client herdrClient) *cobra.Command {
 func newHerdrHelperCommand() *cobra.Command {
 	var stripNames []string
 	var workspace bool
+	var scratchDir string
 	command := &cobra.Command{
-		Use: "_run-command [--workspace] [--strip NAME]... [-- command]", Hidden: true, Args: cobra.MaximumNArgs(1),
+		Use: "_run-command [--workspace] [--strip NAME]... [--scratch-dir DIR] [-- command]", Hidden: true, Args: cobra.MaximumNArgs(1),
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if workspace == (len(args) == 1) {
@@ -446,7 +448,7 @@ func newHerdrHelperCommand() *cobra.Command {
 			}
 			var shell *exec.Cmd
 			if workspace {
-				shell = herdrLoginShellCommand(cli.Context(cmd), stripNames)
+				shell = herdrLoginShellCommand(cli.Context(cmd), stripNames, scratchDir)
 			} else {
 				shell = herdrShellCommand(cli.Context(cmd), args[0], stripNames)
 			}
@@ -464,13 +466,18 @@ func newHerdrHelperCommand() *cobra.Command {
 	}
 	command.Flags().BoolVar(&workspace, "workspace", false, "Start a sanitized workspace login shell")
 	command.Flags().StringArrayVar(&stripNames, "strip", nil, "Credential variable name to remove before invoking the shell")
+	command.Flags().StringVar(&scratchDir, "scratch-dir", "", "Prepared worktree scratch directory to export as KWT_SCRATCH_DIR")
 	return command
 }
 
 // herdrLoginShellCommand starts the user's login shell in the working
 // directory Core launched the helper in.
-func herdrLoginShellCommand(ctx context.Context, stripNames []string) *exec.Cmd {
-	env := credentials.StripEnvironment(os.Environ(), append(credentials.ProtectedNames(nil), stripNames...))
+func herdrLoginShellCommand(ctx context.Context, stripNames []string, scratchDir string) *exec.Cmd {
+	names := append(append(credentials.ProtectedNames(nil), stripNames...), scratch.EnvVar)
+	env := credentials.StripEnvironment(os.Environ(), names)
+	if scratchDir != "" {
+		env = cli.UpdateEnvVar(env, scratch.EnvVar, scratchDir)
+	}
 	if runtime.GOOS == "windows" {
 		command := exec.CommandContext(ctx, "cmd.exe", "/d")
 		command.Env = env
@@ -498,7 +505,7 @@ func herdrShellCommand(ctx context.Context, line string, stripNames []string) *e
 	} else {
 		command = exec.CommandContext(ctx, "/bin/sh", "-c", line)
 	}
-	names := append(credentials.ProtectedNames(nil), stripNames...)
+	names := append(append(credentials.ProtectedNames(nil), stripNames...), scratch.EnvVar)
 	command.Env = credentials.StripEnvironment(os.Environ(), names)
 	return command
 }

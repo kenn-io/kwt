@@ -7,8 +7,10 @@ import (
 	"os/exec"
 
 	"go.kenn.io/kwt/internal/herdrcore"
+	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 // backend runs workspace terminals on one runtime.
@@ -39,7 +41,10 @@ func New(cfg *models.Config, options tmux.WorkspaceSessionsOptions) *Sessions {
 	s := &Sessions{tmux: tmuxBackend{tmux.NewWorkspaceSessions(options)}}
 	s.selected = s.tmux
 	if cfg != nil && cfg.Workspace.UsesCore() {
-		s.core = &coreBackend{core: herdrcore.NewCore(cfg.Workspace.CoreSocket, options.StripNames)}
+		s.core = &coreBackend{
+			core:        herdrcore.NewCore(cfg.Workspace.CoreSocket, options.StripNames),
+			scratchHome: options.ScratchHome,
+		}
 		s.selected = s.core
 	}
 	return s
@@ -241,7 +246,10 @@ func (b tmuxBackend) KillMatching(ctx context.Context, e Endpoint, r Request) er
 }
 
 // coreBackend runs each workspace as one Herdr Core terminal.
-type coreBackend struct{ core *herdrcore.Core }
+type coreBackend struct {
+	core        *herdrcore.Core
+	scratchHome string
+}
 
 func coreWorkspace(r Request) herdrcore.Workspace {
 	return herdrcore.Workspace{Directory: r.WorkspacePath, Generation: r.WorkspaceGeneration, ContainingGeneration: r.ContainingGeneration, Identifier: r.SessionName, Protected: r.Protected}
@@ -347,6 +355,11 @@ func (b *coreBackend) Establish(ctx context.Context, r Request, expected string,
 	w := coreWorkspace(r)
 	if len(layout.Panes) == 1 {
 		w.Command = layout.Panes[0]
+	}
+	if b.scratchHome != "" && shared.ValidateWorktreeGeneration(r.WorkspaceGeneration) == nil {
+		if dir, err := scratch.EnsureDir(b.scratchHome, r.WorkspaceGeneration); err == nil {
+			w.ScratchDir = dir
+		}
 	}
 	terminal, err := b.core.Establish(ctx, w, expected)
 	if err != nil {

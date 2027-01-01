@@ -335,6 +335,7 @@ func (b *tuiBackend) applyInventoryConfigLocked(effective *models.Config) error 
 	b.workspaceSessions = workspaceRuntime.New(b.cfg, tmux.WorkspaceSessionsOptions{
 		StripNames:       b.protectedNames,
 		ReportDiagnostic: b.reportTmuxDiagnostic,
+		ScratchHome:      utils.KWTHome(),
 	})
 	b.resolveSessions = bestEffortDashboardSessionResolver(
 		b.workspaceSessions.ResolveAllBestEffort,

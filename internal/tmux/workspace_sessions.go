@@ -68,6 +68,7 @@ func NewWorkspaceSessions(options WorkspaceSessionsOptions) *WorkspaceSessions {
 		runner.restore = options.Restore
 		runner.socketName = endpoint.SocketName
 		runner.socketTempDir = servers.socketTempDir(endpoint)
+		runner.scratchHome = options.ScratchHome
 		return runner, nil
 	}
 	sessions.attachForEndpoint = func(

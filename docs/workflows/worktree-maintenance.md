@@ -257,3 +257,13 @@ When kwt declines or cannot finish a mutation, it reports a specific outcome:
 
 For exact JSON fields, error codes, and exit statuses, see the
 [CLI reference](../reference/cli.md).
+
+## Per-worktree scratch directory (`KWT_SCRATCH_DIR`)
+
+kwt assigns each worktree an owner-private scratch folder outside the checkout
+at `$KWT_HOME/scratch/<generation>` and exports its path as `KWT_SCRATCH_DIR`
+to setup commands, launched tmux or Herdr Core workspaces, and `kwt exec`
+(including `kwt exec --on`). Agents and scripts can place private caches or
+temporary artifacts there without leaving orphaned directories behind:
+`kwt remove --dry-run` and `kwt prune --dry-run` preview its size, and removal
+deletes it automatically with the worktree.
