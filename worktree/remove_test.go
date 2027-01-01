@@ -726,23 +726,84 @@ func TestRemovalDeletesOnlyTheNestedWorktreesThatWereNamed(t *testing.T) {
 	work := nestWorktree(t, root, other)
 	git(t, root, "worktree", "lock", named)
 	repo := open(t, root, kwtPolicy())
+	agreed := agreeToLose(t, repo, named)
 
-	req := worktree.RemovalRequest{Path: path, Force: true, Nested: []string{named}}
+	req := worktree.RemovalRequest{Path: path, Force: true, Nested: []worktree.NestedWorktree{agreed}}
 	_, err := repo.Remove(t.Context(), req)
 	requireNestedRefusal(t, err, path, "'"+filepath.Join("agents", "other")+"'")
 	require.NotContains(t, err.Error(), "named")
 	require.FileExists(t, work)
 
 	// Naming a folder that contains a worktree does not name the worktree.
-	req.Nested = []string{filepath.Join(path, "agents")}
+	req.Nested = []worktree.NestedWorktree{{Path: filepath.Join(path, "agents"), Identity: agreed.Identity}}
 	_, err = repo.Remove(t.Context(), req)
 	requireNestedRefusal(t, err, path, "'"+filepath.Join("agents", "named")+"'")
 
-	req.Nested = []string{named, other}
+	req.Nested = []worktree.NestedWorktree{agreed, agreeToLose(t, repo, other)}
 	result, err := repo.Remove(t.Context(), req)
 	require.NoError(t, err)
 	require.True(t, result.CheckoutRemoved)
 	require.NoDirExists(t, path)
+}
+
+// agreeToLose does what an app does when it asks the user about a nested worktree.
+func agreeToLose(t *testing.T, repo *worktree.Repository, path string) worktree.NestedWorktree {
+	t.Helper()
+	identity := worktree.IdentityPolicy{FileName: "app-identity", Generate: true}
+	value, err := repo.EnsureIdentity(t.Context(), path, identity)
+	require.NoError(t, err)
+	return worktree.NestedWorktree{Path: path, Identity: worktree.IdentityPolicy{FileName: identity.FileName, Value: value}}
+}
+
+func TestRemovalKeepsWhatReplacedANamedNestedWorktree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// replace runs after the first check and returns a file that must survive.
+		replace func(t *testing.T, root, named string) string
+	}{
+		{name: "another worktree", replace: func(t *testing.T, root, named string) string {
+			git(t, root, "worktree", "remove", "--force", named)
+			return nestWorktree(t, root, named)
+		}},
+		{name: "another repository", replace: func(t *testing.T, _, named string) string {
+			require.NoError(t, os.Rename(named, filepath.Join(resolvedTempDir(t), "moved")))
+			git(t, filepath.Dir(named), "init", named)
+			work := filepath.Join(named, "uncommitted.txt")
+			require.NoError(t, os.WriteFile(work, []byte("keep"), 0o600))
+			return work
+		}},
+		{name: "a symlink to another worktree inside", replace: func(t *testing.T, root, named string) string {
+			git(t, root, "worktree", "remove", "--force", named)
+			other := filepath.Join(filepath.Dir(named), "other")
+			work := nestWorktree(t, root, other)
+			symlink(t, other, named)
+			return work
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, path := fixture(t)
+			named := filepath.Join(path, "agents", "named")
+			nestWorktree(t, root, named)
+			repo := open(t, root, kwtPolicy())
+			req := worktree.RemovalRequest{Path: path, Force: true, Nested: []worktree.NestedWorktree{agreeToLose(t, repo, named)}}
+			var work string
+			req.Claim = func(_ context.Context, check func() error, remove func() (worktree.RemovalResult, error)) (bool, error) {
+				if err := check(); err != nil {
+					return false, err
+				}
+				work = tc.replace(t, root, named)
+				_, err := remove()
+				return true, err
+			}
+			_, err := repo.Remove(t.Context(), req)
+			var condition *worktree.ConditionError
+			require.ErrorAs(t, err, &condition)
+			require.Equal(t, worktree.ReasonNestedWorktree, condition.Reason)
+			require.FileExists(t, work)
+		})
+	}
 }
 
 func requireNestedRefusal(t *testing.T, err error, path, shown string) {
