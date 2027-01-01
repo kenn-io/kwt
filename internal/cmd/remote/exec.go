@@ -436,7 +436,7 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 		}
 		shell := cli.ShellCommand(ctx, dir, stripped)
 		shell.Env = cli.UpdateEnvVar(shell.Env, "PWD", dir)
-		if scratchDir != "" {
+		if scratchDir != "" && sameCheckoutGeneration(ctx, target.Path, target.Generation) {
 			shell.Env = cli.UpdateEnvVar(shell.Env, scratch.EnvVar, scratchDir)
 		}
 		// Run the shell regardless of the original command's exit status. The
@@ -446,6 +446,18 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 		}
 	}
 	return err
+}
+
+func sameCheckoutGeneration(ctx context.Context, worktreePath, expected string) bool {
+	if expected == "" {
+		return false
+	}
+	repo, err := git.NewForInventory(ctx, worktreePath, nil).WorktreeRepository(ctx, nil)
+	if err != nil {
+		return false
+	}
+	actual, err := repo.ReadIdentity(ctx, worktreePath, "kwt-generation")
+	return err == nil && actual == expected
 }
 
 func ensureExecScratchDir(generation string) string {

@@ -8,6 +8,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
+	"go.kenn.io/kwt/internal/scratch"
 )
 
 var cdGlobal bool
@@ -107,6 +108,11 @@ Or, to use the old behavior (launching a new shell), run:
 		return nil
 	}
 
-	// Default behavior: launch a new shell
-	return cli.LaunchShell(cli.Context(cmd), target.Path, credentials.ProtectedNames(cfg))
+	// Default behavior: launch a new shell with inherited KWT_SCRATCH_DIR
+	// cleared and this worktree's scratch directory exported when prepared.
+	shell := cli.ShellCommand(cli.Context(cmd), target.Path, credentials.ProtectedNames(cfg))
+	if scratchDir := ensureExecScratchDir(target.Generation); scratchDir != "" {
+		shell.Env = cli.UpdateEnvVar(shell.Env, scratch.EnvVar, scratchDir)
+	}
+	return shell.Run()
 }

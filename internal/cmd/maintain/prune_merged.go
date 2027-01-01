@@ -414,6 +414,7 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 			case pruneDryRun:
 				outcome.Reason = prunepolicy.WouldRequireConfirmation
 				outcome.Message = "merged worktree has local files or changes and would require confirmation"
+				addPruneScratchPreview(ctx, &outcome, candidate.Policy.Generation)
 				outcomes[index] = outcome
 				continue
 			case pruneJSON || !cli.StdinIsTerminal():

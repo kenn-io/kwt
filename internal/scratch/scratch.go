@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -51,8 +50,9 @@ func EnsureDir(home, generation string) (string, error) {
 
 // RemoveDir deletes <home>/scratch/<generation> safely through os.Root without
 // following symlinks, making read-only subdirectories (such as Go's 0555 module
-// cache) owner-writable first so private caches are completely removed. Missing
-// directories return nil; symlinks and non-directories fail.
+// cache) owner-writable through verified directory handles before removal and
+// verifying directory identity right before RemoveAll. Missing directories
+// return nil; symlinks and non-directories fail.
 func RemoveDir(home, generation string) error {
 	if home == "" || shared.ValidateWorktreeGeneration(generation) != nil {
 		return nil
@@ -81,12 +81,40 @@ func RemoveDir(home, generation string) error {
 		return fmt.Errorf("refusing to remove non-directory scratch path %s", filepath.Join(parent, generation))
 	}
 
-	// Make read-only directories (e.g. GOMODCACHE 0555 dirs) owner-writable
-	// strictly through non-symlink os.Root handles before RemoveAll.
-	if subRoot, openErr := fslink.OpenRootNoFollow(root, generation); openErr == nil {
-		_ = root.Chmod(generation, info.Mode().Perm()|0o700)
-		makeRootDirsWritable(subRoot, 0)
+	// Open the target directory strictly without following symlinks and make
+	// read-only subdirectories (e.g. GOMODCACHE 0555 dirs) owner-writable
+	// strictly through verified os.Root handles.
+	subRoot, openErr := fslink.OpenRootNoFollow(root, generation)
+	if errors.Is(openErr, os.ErrNotExist) {
+		return nil
+	}
+	if openErr != nil {
+		return fmt.Errorf("open scratch directory %s without following symlinks: %w", filepath.Join(parent, generation), openErr)
+	}
+	if subInfo, statErr := subRoot.Stat("."); statErr != nil || !os.SameFile(info, subInfo) {
 		_ = subRoot.Close()
+		return fmt.Errorf("scratch directory %s changed before removal", filepath.Join(parent, generation))
+	}
+	if info.Mode().Perm()&0o200 == 0 {
+		if chmodErr := subRoot.Chmod(".", info.Mode().Perm()|0o700); chmodErr != nil {
+			_ = subRoot.Close()
+			return fmt.Errorf("make scratch directory %s writable: %w", filepath.Join(parent, generation), chmodErr)
+		}
+	}
+	if chmodErr := makeRootDirsWritable(subRoot); chmodErr != nil {
+		_ = subRoot.Close()
+		return fmt.Errorf("prepare scratch directory %s for removal: %w", filepath.Join(parent, generation), chmodErr)
+	}
+	_ = subRoot.Close()
+
+	// Re-verify the entry at generation is still the exact same directory right
+	// before RemoveAll.
+	reInfo, reErr := root.Lstat(generation)
+	if errors.Is(reErr, os.ErrNotExist) {
+		return nil
+	}
+	if reErr != nil || reInfo.Mode()&os.ModeSymlink != 0 || !reInfo.IsDir() || !os.SameFile(info, reInfo) {
+		return fmt.Errorf("scratch directory %s changed before removal", filepath.Join(parent, generation))
 	}
 
 	if err := root.RemoveAll(generation); err != nil {
@@ -95,44 +123,62 @@ func RemoveDir(home, generation string) error {
 	return nil
 }
 
-func makeRootDirsWritable(root *os.Root, depth int) {
-	if depth > 64 {
-		return
-	}
+func makeRootDirsWritable(root *os.Root) error {
 	f, err := root.Open(".")
 	if err != nil {
-		return
+		return err
 	}
 	entries, readErr := f.ReadDir(-1)
 	_ = f.Close()
 	if readErr != nil {
-		return
+		return readErr
 	}
 	for _, entry := range entries {
 		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
 			continue
 		}
 		name := entry.Name()
-		if info, statErr := root.Lstat(name); statErr == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
-			if info.Mode().Perm()&0o200 == 0 {
-				_ = root.Chmod(name, info.Mode().Perm()|0o700)
+		sub, openErr := fslink.OpenRootNoFollow(root, name)
+		if errors.Is(openErr, os.ErrNotExist) || errors.Is(openErr, fslink.ErrIsLink) {
+			continue
+		}
+		if openErr != nil {
+			return openErr
+		}
+		if subInfo, statErr := sub.Stat("."); statErr == nil && subInfo.IsDir() && subInfo.Mode().Perm()&0o200 == 0 {
+			if chmodErr := sub.Chmod(".", subInfo.Mode().Perm()|0o700); chmodErr != nil {
+				_ = sub.Close()
+				return chmodErr
 			}
 		}
-		if sub, openErr := fslink.OpenRootNoFollow(root, name); openErr == nil {
-			makeRootDirsWritable(sub, depth+1)
-			_ = sub.Close()
+		subErr := makeRootDirsWritable(sub)
+		_ = sub.Close()
+		if subErr != nil {
+			return subErr
 		}
 	}
+	return nil
 }
 
 // InspectDir reports whether <home>/scratch/<generation> exists and its
-// symlink-safe byte size for removal previews.
+// symlink-safe byte size for removal previews, using the exact same rooted
+// no-follow traversal as RemoveDir.
 func InspectDir(ctx context.Context, home, generation string) (dir string, exists bool, sizeBytes int64, err error) {
 	dir, err = Dir(home, generation)
 	if err != nil {
 		return "", false, 0, err
 	}
-	info, statErr := os.Lstat(dir)
+	parent := filepath.Join(home, "scratch")
+	root, openErr := fslink.OpenRoot(parent)
+	if errors.Is(openErr, os.ErrNotExist) {
+		return dir, false, 0, nil
+	}
+	if openErr != nil {
+		return dir, false, 0, openErr
+	}
+	defer func() { _ = root.Close() }()
+
+	info, statErr := root.Lstat(generation)
 	if errors.Is(statErr, os.ErrNotExist) {
 		return dir, false, 0, nil
 	}
@@ -142,21 +188,72 @@ func InspectDir(ctx context.Context, home, generation string) (dir string, exist
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return dir, false, 0, nil
 	}
+	subRoot, subErr := fslink.OpenRootNoFollow(root, generation)
+	if errors.Is(subErr, os.ErrNotExist) || errors.Is(subErr, fslink.ErrIsLink) {
+		return dir, false, 0, nil
+	}
+	if subErr != nil {
+		return dir, false, 0, subErr
+	}
+	defer func() { _ = subRoot.Close() }()
+
+	total, measureErr := measureRootBytes(ctx, subRoot)
+	if measureErr != nil {
+		return dir, false, 0, measureErr
+	}
+	return dir, true, total, nil
+}
+
+func measureRootBytes(ctx context.Context, root *os.Root) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	f, err := root.Open(".")
+	if err != nil {
+		return 0, err
+	}
+	entries, readErr := f.ReadDir(-1)
+	_ = f.Close()
+	if readErr != nil {
+		return 0, readErr
+	}
 	var total int64
-	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, walkErr error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return 0, err
 		}
-		if walkErr != nil || d.Type()&os.ModeSymlink != 0 {
-			return nil
+		name := entry.Name()
+		fi, statErr := root.Lstat(name)
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
 		}
-		fi, infoErr := d.Info()
-		if infoErr == nil && fi.Mode().IsRegular() {
+		if statErr != nil {
+			return 0, statErr
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if fi.IsDir() {
+			sub, openErr := fslink.OpenRootNoFollow(root, name)
+			if errors.Is(openErr, os.ErrNotExist) || errors.Is(openErr, fslink.ErrIsLink) {
+				continue
+			}
+			if openErr != nil {
+				return 0, openErr
+			}
+			subTotal, subErr := measureRootBytes(ctx, sub)
+			_ = sub.Close()
+			if subErr != nil {
+				return 0, subErr
+			}
+			total += subTotal
+			continue
+		}
+		if fi.Mode().IsRegular() {
 			total += fi.Size()
 		}
-		return nil
-	})
-	return dir, true, total, nil
+	}
+	return total, nil
 }
 
 // FormatBytes formats a non-negative byte size compactly for dry-run previews.
