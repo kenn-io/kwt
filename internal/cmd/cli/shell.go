@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/utils"
 )
 
@@ -48,9 +49,11 @@ func UpdateEnvVar(env []string, key, value string) []string {
 }
 
 // CheckoutEnvironment is kwt's environment for programs that run in a checkout.
-// They can come from its branch, so they do not get kwt's tokens.
+// They can come from its branch, so they do not get kwt's tokens or another
+// checkout's KWT_SCRATCH_DIR.
 func CheckoutEnvironment(protectedNames []string) []string {
-	return credentials.StripEnvironment(git.WithoutRepositoryBindings(os.Environ()), protectedNames)
+	stripped := append(append([]string(nil), protectedNames...), scratch.EnvVar)
+	return credentials.StripEnvironment(git.WithoutRepositoryBindings(os.Environ()), stripped)
 }
 
 // LaunchShell launches an interactive shell in the specified directory.

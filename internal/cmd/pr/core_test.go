@@ -88,6 +88,7 @@ func TestCorePRListReportsRuntimeAndLiveAddress(t *testing.T) {
 		{name: "missing identifier", start: true, identifier: "-"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("KWT_HOME", t.TempDir())
 			f := cmdtest.StartCore(t)
 			cfg := f.Config(t.TempDir())
 			cfg.Projects = testPRConfig().Projects
@@ -168,6 +169,7 @@ func TestCorePRImportStartSessionPublishesOnlyVerifiedLiveIdentifier(t *testing.
 		{"mismatched", "kwt-workspace-other", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("KWT_HOME", t.TempDir())
 			f := cmdtest.StartCore(t)
 			cfg := f.Config(t.TempDir())
 			cfg.Projects = testPRConfig().Projects
@@ -210,6 +212,7 @@ func TestCorePRImportStartSessionPublishesOnlyVerifiedLiveIdentifier(t *testing.
 // After fleet.token_env changes, an existing protected terminal no longer
 // meets the credential policy. The structured error must say how to recover.
 func TestCorePRImportReportsRecoveryForStaleProtectedTerminal(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
 	f := cmdtest.StartCore(t)
 	cfg := f.Config(t.TempDir())
 	cfg.Projects = testPRConfig().Projects
@@ -241,6 +244,7 @@ func TestCorePRImportReportsRecoveryForStaleProtectedTerminal(t *testing.T) {
 func TestCorePRAttachClassifiesTerminalExitBeforeLaunch(t *testing.T) {
 	for _, guarded := range []bool{true, false} {
 		t.Run(map[bool]string{true: "guarded", false: "unguarded"}[guarded], func(t *testing.T) {
+			t.Setenv("KWT_HOME", t.TempDir())
 			f := cmdtest.StartCore(t)
 			cfg := f.Config(t.TempDir())
 			endpoint, err := startPRCoreWorkspace(t.Context(), cmdtest.CorePRWorkspace(cfg), cfg)
@@ -265,6 +269,7 @@ func TestCorePRAttachClassifiesTerminalExitBeforeLaunch(t *testing.T) {
 
 // Once hc attach runs, its exit status is the command's, with no envelope.
 func TestCorePRAttachPassesClientExitStatusThrough(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
 	f := cmdtest.StartCore(t)
 	t.Setenv("KWT_TEST_HC_EXIT", "7")
 	cfg := f.Config(t.TempDir())

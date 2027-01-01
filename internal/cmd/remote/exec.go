@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/status"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
@@ -409,10 +410,15 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 	if err != nil {
 		return err
 	}
+	stripped := append(slices.Clone(protectedNames), scratch.EnvVar)
 	cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 	cmd.Dir = dir
-	cmd.Env = cli.CheckoutEnvironment(protectedNames)
+	cmd.Env = cli.CheckoutEnvironment(stripped)
 	cmd.Env = cli.UpdateEnvVar(cmd.Env, "PWD", dir)
+	scratchDir := ensureExecScratchDir(target.Generation)
+	if scratchDir != "" {
+		cmd.Env = cli.UpdateEnvVar(cmd.Env, scratch.EnvVar, scratchDir)
+	}
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -428,8 +434,11 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 		if dirErr != nil {
 			return errors.Join(err, dirErr)
 		}
-		shell := cli.ShellCommand(ctx, dir, protectedNames)
+		shell := cli.ShellCommand(ctx, dir, stripped)
 		shell.Env = cli.UpdateEnvVar(shell.Env, "PWD", dir)
+		if scratchDir != "" && sameCheckoutGeneration(ctx, target.Path, target.Generation) {
+			shell.Env = cli.UpdateEnvVar(shell.Env, scratch.EnvVar, scratchDir)
+		}
 		// Run the shell regardless of the original command's exit status. The
 		// shell's own exit status does not count, but failing to start does.
 		if shellErr := shell.Run(); shell.Process == nil {
@@ -437,4 +446,31 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 		}
 	}
 	return err
+}
+
+func sameCheckoutGeneration(ctx context.Context, worktreePath, expected string) bool {
+	if expected == "" {
+		return false
+	}
+	repo, err := git.NewForInventory(ctx, worktreePath, nil).WorktreeRepository(ctx, nil)
+	if err != nil {
+		return false
+	}
+	actual, err := repo.ReadIdentity(ctx, worktreePath, "kwt-generation")
+	return err == nil && actual == expected
+}
+
+func ensureExecScratchDir(generation string) string {
+	if generation == "" {
+		return ""
+	}
+	home, err := config.CanonicalHome()
+	if err != nil {
+		return ""
+	}
+	dir, err := scratch.EnsureDir(home, generation)
+	if err != nil {
+		return ""
+	}
+	return dir
 }

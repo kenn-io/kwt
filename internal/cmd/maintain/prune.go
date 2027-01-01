@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/cmd/cli"
@@ -18,6 +19,7 @@ import (
 	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/prunepolicy"
 	"go.kenn.io/kwt/internal/registry"
+	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
@@ -241,6 +243,7 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 				}
 				candidate.outcome.Reason = prunepolicy.WouldRemove
 				candidate.outcome.Message = "expired worktree satisfies removal preconditions"
+				addPruneScratchPreview(cmd.Context(), &candidate.outcome, entry.Generation)
 				break
 			}
 			candidate.eligible = true
@@ -266,7 +269,7 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 							}
 							effects, err := remove()
 							if effects.RegistrationRemoved {
-								residualWarning = errors.Join(err, cleanup())
+								residualWarning = errors.Join(err, cleanup(), removePruneScratchDir(entry.Generation))
 								return nil
 							}
 							return err
@@ -513,6 +516,11 @@ func renderPruneReport(
 				path += " (" + outcome.Branch + ")"
 			}
 		}
+		if sb, ok := outcome.Evidence["scratch_bytes"]; ok {
+			if n, parseErr := strconv.ParseInt(sb, 10, 64); parseErr == nil && n > 0 {
+				path += " (scratch " + scratch.FormatBytes(n) + ")"
+			}
+		}
 		group.paths = append(group.paths, path)
 	}
 	sort.Slice(groupKeys, func(i, j int) bool {
@@ -590,4 +598,33 @@ func preparePruneRemoval(ctx context.Context, cfg *models.Config, path, generati
 func checkCoreWorkspaceRemoval(ctx context.Context, cfg *models.Config, path, generation string) error {
 	_, err := preparePruneRemoval(ctx, cfg, path, generation)
 	return err
+}
+
+func removePruneScratchDir(generation string) error {
+	if generation == "" {
+		return nil
+	}
+	home, err := config.CanonicalHome()
+	if err != nil {
+		return nil
+	}
+	return scratch.RemoveDir(home, generation)
+}
+
+func addPruneScratchPreview(ctx context.Context, outcome *prunepolicy.Outcome, generation string) {
+	if outcome == nil || generation == "" {
+		return
+	}
+	home, err := config.CanonicalHome()
+	if err != nil {
+		return
+	}
+	dir, exists, size, err := scratch.InspectDir(ctx, home, generation)
+	if err != nil || !exists {
+		return
+	}
+	mergePruneEvidence(outcome, map[string]string{
+		"scratch_dir":   dir,
+		"scratch_bytes": strconv.FormatInt(size, 10),
+	})
 }

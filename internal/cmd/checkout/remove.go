@@ -16,9 +16,11 @@ import (
 	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/cmd/hub"
 	"go.kenn.io/kwt/internal/cmd/safeguard"
+	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/finder"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/ui"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
@@ -349,6 +351,7 @@ func removeLocalWorktree(
 			if deleteBranch && wt.Branch != "HEAD" {
 				fmt.Printf("    - Would delete branch: %s\n", utils.Printable(wt.Branch))
 			}
+			printScratchPreview(commandContext, wt.Generation)
 		}
 		return 0, nil
 	}
@@ -453,6 +456,21 @@ func printRemovalRefusal(ctx context.Context, g *git.Git, path string) bool {
 	}
 	fmt.Printf("    - Would be refused: %s\n", utils.PrintableText(refusal.Error()))
 	return true
+}
+
+func printScratchPreview(ctx context.Context, generation string) {
+	if generation == "" {
+		return
+	}
+	home, err := config.CanonicalHome()
+	if err != nil {
+		return
+	}
+	dir, exists, size, err := scratch.InspectDir(ctx, home, generation)
+	if err != nil || !exists {
+		return
+	}
+	fmt.Printf("    - Would delete scratch directory: %s (%s)\n", utils.Printable(dir), scratch.FormatBytes(size))
 }
 
 func removeGlobalWorktree(
@@ -566,6 +584,7 @@ func removeGlobalWorktree(
 			if deleteBranch && entry.Branch != "HEAD" {
 				fmt.Printf("    - Would delete branch: %s\n", utils.Printable(entry.Branch))
 			}
+			printScratchPreview(commandContext, entry.Generation)
 		}
 		return 0, nil
 	}

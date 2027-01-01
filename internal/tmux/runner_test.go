@@ -998,3 +998,27 @@ func TestEnsureOffersAMissingWorkspaceSessionToTheRestorer(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceRunnerPreparesScratchDirWithoutConfigFile(t *testing.T) {
+	home := t.TempDir()
+	m := &mockWorkspaceTmux{globalEnv: "KWT_SCRATCH_DIR=/stale/other\n"}
+	r := NewWorkspaceRunner(m, nil).WithScratchHome(home)
+
+	require.NoError(t, r.EnsureWithGeneration(t.Context(), "s", testWorkspaceDir, resolverTestGeneration, BlankLayout()))
+	wantDir := filepath.Join(home, "scratch", resolverTestGeneration)
+	assert.DirExists(t, wantDir)
+
+	var foundRemove, foundSet bool
+	for _, call := range m.calls {
+		for i := 0; i+4 < len(call); i++ {
+			if call[i] == "set-environment" && call[i+1] == "-t" && call[i+2] == "s" && call[i+3] == "-r" && call[i+4] == "KWT_SCRATCH_DIR" {
+				foundRemove = true
+			}
+			if call[i] == "set-environment" && call[i+1] == "-t" && call[i+2] == "s" && call[i+3] == "KWT_SCRATCH_DIR" && call[i+4] == wantDir {
+				foundSet = true
+			}
+		}
+	}
+	assert.True(t, foundRemove, "bootstrap must remove inherited KWT_SCRATCH_DIR first")
+	assert.True(t, foundSet, "bootstrap must export prepared KWT_SCRATCH_DIR without requiring config.toml")
+}

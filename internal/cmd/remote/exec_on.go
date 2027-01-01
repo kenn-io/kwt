@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/registry"
+	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -152,6 +153,9 @@ func runExecOnPeer(cmd *cobra.Command, args []string) error {
 	var child *exec.Cmd
 	err = target.start(ctx, func(dir string) error {
 		child = execChild(ctx, argv, dir, target.protected)
+		if scratchDir := ensureExecScratchDir(target.entry.Generation); scratchDir != "" {
+			child.Env = cli.UpdateEnvVar(child.Env, scratch.EnvVar, scratchDir)
+		}
 		return child.Start()
 	})
 	if child != nil && child.Process != nil {

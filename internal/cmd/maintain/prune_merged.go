@@ -244,7 +244,7 @@ func removePruneMergedCandidate(
 							}
 							effects, err := remove()
 							if effects.RegistrationRemoved {
-								residualWarning = errors.Join(err, cleanup())
+								residualWarning = errors.Join(err, cleanup(), removePruneScratchDir(candidate.Policy.Generation))
 								return nil
 							}
 							return err
@@ -414,6 +414,7 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 			case pruneDryRun:
 				outcome.Reason = prunepolicy.WouldRequireConfirmation
 				outcome.Message = "merged worktree has local files or changes and would require confirmation"
+				addPruneScratchPreview(ctx, &outcome, candidate.Policy.Generation)
 				outcomes[index] = outcome
 				continue
 			case pruneJSON || !cli.StdinIsTerminal():
@@ -449,6 +450,7 @@ func runPruneMerged(cmd *cobra.Command, _ []string) error {
 		if pruneDryRun {
 			outcome.Reason = prunepolicy.WouldRemove
 			outcome.Message = "worktree satisfies merged pull-request removal preconditions"
+			addPruneScratchPreview(ctx, &outcome, candidate.Policy.Generation)
 			outcomes[index] = outcome
 			continue
 		}

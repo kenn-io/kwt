@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/herdrcore"
 	"go.kenn.io/kwt/internal/registry"
+	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
@@ -263,7 +264,11 @@ func (s *removalService) Remove(
 				}
 				effects, cleanupErr := remove()
 				if effects.RegistrationRemoved {
-					cleanupErr = errors.Join(cleanupErr, cleanupCore())
+					scratchGen := request.ExpectedGeneration
+					if scratchGen == "" && record != nil {
+						scratchGen = record.Generation
+					}
+					cleanupErr = errors.Join(cleanupErr, cleanupCore(), scratch.RemoveDir(s.home, scratchGen))
 				}
 				mutationErr = cleanupErr
 

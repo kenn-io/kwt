@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/internal/worktree"
 )
@@ -117,7 +118,8 @@ func childSignalError(err error) error {
 func execChild(ctx context.Context, argv []string, dir string, protected []string) *exec.Cmd {
 	child := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	child.Dir = dir
-	child.Env = credentials.StripEnvironment(git.WithoutRepositoryBindings(child.Environ()), protected)
+	stripped := append(append([]string(nil), protected...), scratch.EnvVar)
+	child.Env = credentials.StripEnvironment(git.WithoutRepositoryBindings(child.Environ()), stripped)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return child
 }

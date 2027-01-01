@@ -1319,7 +1319,7 @@ func defaultStartPRWorkspaceSession(
 	err = tmux.NewProtectedWorkspaceRunner(
 		tmuxCommand,
 		stripNames,
-	).EnsureWithGeneration(
+	).WithScratchHome(utils.KWTHome()).EnsureWithGeneration(
 		ctx,
 		workspace.SessionName,
 		workspace.Path,

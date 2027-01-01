@@ -17,10 +17,12 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/filesystem"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 // QuietSetup is for a caller that owns the terminal, such as the dashboard.
@@ -185,14 +187,30 @@ func copyProtection(ctx context.Context, repoRoot, worktreePath string) (CopyPro
 }
 
 // setupEnvironment leaves out kwt's tokens: setup commands such as package
-// installs run programs that the user did not write.
-func (m *Manager) setupEnvironment() []string {
-	return credentials.StripEnvironment(m.git.Environment(), credentials.ProtectedNames(m.config))
+// installs run programs that the user did not write. It clears any inherited
+// KWT_SCRATCH_DIR and exports the worktree's own scratch folder only when it
+// has been verified and prepared.
+func (m *Manager) setupEnvironment(ctx context.Context, worktreePath string) []string {
+	protected := append(credentials.ProtectedNames(m.config), scratch.EnvVar)
+	env := credentials.StripEnvironment(m.git.Environment(), protected)
+	if worktreePath != "" {
+		home := utils.KWTHome()
+		if home != "" {
+			if repo, err := git.NewForInventory(ctx, worktreePath, nil).WorktreeRepository(ctx, nil); err == nil {
+				if gen, err := repo.EnsureIdentity(ctx, worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true}); err == nil {
+					if ensured, ensureErr := scratch.EnsureDir(home, gen); ensureErr == nil {
+						env = append(env, scratch.EnvVar+"="+ensured)
+					}
+				}
+			}
+		}
+	}
+	return env
 }
 
 func (m *Manager) runSetupCommands(ctx context.Context, executor Executor, branch, worktreePath string, commands []string) []SetupResult {
 	data := m.buildSetupTemplateData(branch, worktreePath)
-	return m.runRenderedSetup(ctx, executor, setupRun{dir: worktreePath, env: m.setupEnvironment()}, commands, data)
+	return m.runRenderedSetup(ctx, executor, setupRun{dir: worktreePath, env: m.setupEnvironment(ctx, worktreePath)}, commands, data)
 }
 
 // buildSetupTemplateData assembles the data for rendering setup commands.
@@ -251,7 +269,7 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 	}
 	data := m.buildSetupTemplateData(branch, path)
 	commands := m.branchSafeCommands(setting.SetupCommands, data)
-	m.runRenderedSetup(ctx, command.NewStandardExecutor(), setupRun{dir: path, env: m.setupEnvironment()}, commands, data)
+	m.runRenderedSetup(ctx, command.NewStandardExecutor(), setupRun{dir: path, env: m.setupEnvironment(ctx, path)}, commands, data)
 }
 
 // branchSafeCommands drops, with a warning, each command whose rendering

@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 type sessionEnvironmentReader interface {
@@ -71,6 +73,14 @@ type WorkspaceRunner struct {
 	restore       SkeletonRestorer
 	socketName    string
 	socketTempDir string
+	scratchHome   string
+}
+
+// WithScratchHome enables per-worktree KWT_SCRATCH_DIR preparation under
+// <home>/scratch/<generation> without requiring a physical config file.
+func (r *WorkspaceRunner) WithScratchHome(home string) *WorkspaceRunner {
+	r.scratchHome = home
+	return r
 }
 
 // SkeletonRequest describes a worktree session about to be created.
@@ -785,6 +795,11 @@ func (r *WorkspaceRunner) createWith(
 			updateEnvironment,
 		)
 	}
+	if shared.ValidateWorktreeGeneration(generation) == nil {
+		if scratchDir := r.prepareScratchDir(generation); scratchDir != "" {
+			bootCmd = append(bootCmd, ";", "set-environment", "-t", session, scratch.EnvVar, scratchDir)
+		}
+	}
 	if err := r.tmux.RunCommandContext(ctx, bootCmd...); err != nil {
 		return fail(wrapTmuxErr(bootCmd, err))
 	}
@@ -849,6 +864,11 @@ func (r *WorkspaceRunner) repairBootstrap(
 			stripNames,
 			updateEnvironment,
 		)
+	}
+	if shared.ValidateWorktreeGeneration(generation) == nil {
+		if scratchDir := r.prepareScratchDir(generation); scratchDir != "" {
+			bootCmd = append(bootCmd, ";", "set-environment", "-t", session, scratch.EnvVar, scratchDir)
+		}
 	}
 	if err := r.tmux.RunCommandContext(ctx, bootCmd...); err != nil {
 		return wrapTmuxErr(bootCmd, err)
@@ -933,4 +953,15 @@ func (r *WorkspaceRunner) attach(session string, attachesResident bool) error {
 		return r.tmux.SwitchClient(session)
 	}
 	return r.tmux.AttachSession(session)
+}
+
+func (r *WorkspaceRunner) prepareScratchDir(generation string) string {
+	if r.scratchHome == "" || generation == "" {
+		return ""
+	}
+	dir, err := scratch.EnsureDir(r.scratchHome, generation)
+	if err != nil {
+		return ""
+	}
+	return dir
 }

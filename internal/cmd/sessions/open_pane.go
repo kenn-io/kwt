@@ -10,7 +10,9 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/cmd/cli"
 	"go.kenn.io/kwt/internal/cmd/safeguard"
+	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
+	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/tmux"
 	"go.kenn.io/kwt/internal/tmuxrestore"
 	"go.kenn.io/kwt/pkg/models"
@@ -67,6 +69,14 @@ func runOpenPane(ctx context.Context, command *cli.CommandContext, args []string
 			launch := []string{"/usr/bin/env"}
 			for _, name := range strip {
 				launch = append(launch, "-u", tmux.LiteralArg(name))
+			}
+			launch = append(launch, "-u", tmux.LiteralArg(scratch.EnvVar))
+			if entry.Generation != "" {
+				if home, homeErr := config.CanonicalHome(); homeErr == nil {
+					if scratchDir, scratchErr := scratch.EnsureDir(home, entry.Generation); scratchErr == nil {
+						launch = append(launch, tmux.LiteralArg(scratch.EnvVar+"="+scratchDir))
+					}
+				}
 			}
 			for _, arg := range shell {
 				launch = append(launch, tmux.LiteralArg(arg))

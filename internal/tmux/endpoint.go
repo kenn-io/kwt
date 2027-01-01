@@ -62,6 +62,9 @@ type WorkspaceSessionsOptions struct {
 	// Restore, when set, is offered each missing worktree session before
 	// a layout preset builds it.
 	Restore SkeletonRestorer
+	// ScratchHome, when non-empty, enables per-worktree KWT_SCRATCH_DIR
+	// creation under <ScratchHome>/scratch/<generation>.
+	ScratchHome string
 }
 
 type serverCommands struct {

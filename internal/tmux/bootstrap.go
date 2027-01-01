@@ -66,6 +66,7 @@ var canonicalStripExact = withRepositoryBindings(map[string]bool{
 	git.CreatingWorktreeEnv:    true,
 	"KWT_FLEET_TOKEN":          true,
 	"KWT_GITHUB_TOKEN":         true,
+	"KWT_SCRATCH_DIR":          true,
 	"KWT_TMUX_CLIENT_FEATURES": true,
 	"OLDPWD":                   true,
 	"PROMPT":                   true,
