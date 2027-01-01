@@ -471,10 +471,23 @@ under `[[repository_settings]]` via `build_output`:
 keep_warm = 2
 go_cache_max_size = "50GB"
 
+[cleanup.auto]
+enabled = false
+idle = "3d"
+check_interval = "15m"
+
 [[repository_settings]]
 repository = "~/code/myapp"
 build_output = ["node_modules", "target", ".venv"]
 ```
+
+When `[cleanup.auto] enabled = true`, the kwt daemon stays alive past its
+normal idle timeout and runs periodic build-output sweeps every
+`check_interval` (minimum `1m`). Automatic sweeps clean only configured,
+ignored build-output folders in clean, idle, inactive worktrees and append each
+deletion to `$KWT_HOME/cleanup/history.jsonl` (viewable with `kwt clean --log`).
+Toggling `cleanup.auto.enabled` or changing `check_interval` takes effect
+without restarting the daemon.
 
 - `keep_warm` (default `0`): keep the N most recently active worktrees of each
   repository warm during `kwt clean`.

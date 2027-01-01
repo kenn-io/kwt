@@ -1,5 +1,5 @@
-// Package cleanup clears idle worktree build outputs and guards the shared Go
-// build cache.
+// Package cleanup clears idle worktree build outputs, guards the shared Go
+// build cache, and runs opt-in timer-based build-output cleanup.
 package cleanup
 
 import (
@@ -55,7 +55,14 @@ type BuildOutputOptions struct {
 	CheckCore         func(context.Context, *models.Config, string, string) error
 	CheckSession      func(context.Context, BuildOutputCandidate) (bool, error)
 	CheckBeforeDelete func(context.Context, BuildOutputCandidate) (string, error)
-	Config            *models.Config
+	// GuardDelete optionally acquires a per-worktree guard (such as a registry
+	// creation lease plus cleanliness verification) held across revalidation
+	// and deletion. Returning a non-empty skipReason skips the target cleanly.
+	GuardDelete func(context.Context, BuildOutputCandidate) (release func(), skipReason string, err error)
+	// OnCleaned is called immediately after each directory is deleted. A
+	// non-nil error halts the remainder of the sweep and is returned to the caller.
+	OnCleaned func(BuildOutputTarget) error
+	Config    *models.Config
 }
 
 // CleanBuildOutputs inspects configured build_output directories across
@@ -91,21 +98,44 @@ func CleanBuildOutputs(
 	protectedNames := credentials.ProtectedNames(opts.Config)
 	procSnap := lifecycle.SnapshotProcessCWDs(ctx)
 
-	type measured struct {
-		cand  BuildOutputCandidate
-		usage lifecycle.WorktreeUsage
+	type candidateInfo struct {
+		cand      BuildOutputCandidate
+		hasOutput bool
 	}
-	byRepo := make(map[string][]measured)
+	repoGroups := make(map[string][]candidateInfo)
+	repoHasOutput := make(map[string]bool)
 	for _, cand := range candidates {
 		if len(cand.BuildOutputs) == 0 {
 			continue
 		}
-		usage, err := lifecycle.MeasureWorktreeUsage(ctx, cand.WorktreePath, cand.CreatedAt, cand.SessionLive, procSnap, now)
-		if err != nil {
+		repoKey := utils.PathKey(cand.RepositoryRoot)
+		hasOut := hasAnyExistingBuildOutput(cand)
+		if hasOut {
+			repoHasOutput[repoKey] = true
+		}
+		repoGroups[repoKey] = append(repoGroups[repoKey], candidateInfo{cand: cand, hasOutput: hasOut})
+	}
+
+	type measured struct {
+		cand      BuildOutputCandidate
+		usage     lifecycle.WorktreeUsage
+		hasOutput bool
+	}
+	byRepo := make(map[string][]measured)
+	for repoKey, group := range repoGroups {
+		if !repoHasOutput[repoKey] {
 			continue
 		}
-		repoKey := utils.PathKey(cand.RepositoryRoot)
-		byRepo[repoKey] = append(byRepo[repoKey], measured{cand: cand, usage: usage})
+		for _, info := range group {
+			if !info.hasOutput && opts.KeepWarm <= 0 {
+				continue
+			}
+			usage, err := lifecycle.MeasureWorktreeUsage(ctx, info.cand.WorktreePath, info.cand.CreatedAt, info.cand.SessionLive, procSnap, now)
+			if err != nil {
+				continue
+			}
+			byRepo[repoKey] = append(byRepo[repoKey], measured{cand: info.cand, usage: usage, hasOutput: info.hasOutput})
+		}
 	}
 
 	// Sibling warmth rule: mark the KeepWarm most recently active worktrees
@@ -143,6 +173,9 @@ func CleanBuildOutputs(
 		if err := ctx.Err(); err != nil {
 			return results, totalReclaimed, err
 		}
+		if !item.hasOutput {
+			continue
+		}
 		cand := item.cand
 		usage := item.usage
 		idleSecs := int64(usage.Idle / time.Second)
@@ -155,7 +188,11 @@ func CleanBuildOutputs(
 		}
 		wtGit := git.NewForInventory(ctx, cand.WorktreePath, protectedNames)
 
+		var sweepAbortErr error
 		for _, rawRel := range cand.BuildOutputs {
+			if sweepAbortErr != nil {
+				break
+			}
 			rel := normalizeBuildOutputRel(rawRel)
 			if rel == "" {
 				results = append(results, BuildOutputTarget{
@@ -270,6 +307,17 @@ func CleanBuildOutputs(
 						results = append(results, target)
 						return
 					}
+					if opts.CheckBeforeDelete != nil {
+						if reason, checkErr := opts.CheckBeforeDelete(ctx, cand); reason != "" {
+							target.Action = "skipped"
+							target.Reason = reason
+							if checkErr != nil {
+								target.Error = checkErr.Error()
+							}
+							results = append(results, target)
+							return
+						}
+					}
 					// Verify Git ignores the folder, tracks zero files in it
 					// (case-aware for macOS/Windows), and no nested repo lives inside.
 					if reason := verifySafeBuildOutputDir(ctx, wtGit, cand.WorktreePath, parentRoot, baseName, actualRel); reason != "" {
@@ -284,6 +332,28 @@ func CleanBuildOutputs(
 					return
 				}
 
+				// Acquire any caller-supplied per-worktree deletion guard (e.g.,
+				// creation lease) so it remains held across revalidation and RemoveAll.
+				if opts.GuardDelete != nil {
+					release, reason, guardErr := opts.GuardDelete(ctx, cand)
+					if release != nil {
+						defer release()
+					}
+					if reason != "" || guardErr != nil {
+						target.Action = "skipped"
+						if reason != "" {
+							target.Reason = reason
+						} else {
+							target.Reason = "guard_failed"
+						}
+						if guardErr != nil {
+							target.Error = guardErr.Error()
+						}
+						results = append(results, target)
+						return
+					}
+				}
+
 				// Revalidate worktree identity, backlink ownership, lock state,
 				// live sessions, Core workspace, and live processes.
 				if reason, revalErr := revalidateWorktreeBeforeClean(ctx, cand, protectedNames, checkProcs, checkCore, opts.CheckSession, opts.Config); reason != "" {
@@ -296,22 +366,10 @@ func CleanBuildOutputs(
 					return
 				}
 
-				if opts.CheckBeforeDelete != nil {
-					if reason, checkErr := opts.CheckBeforeDelete(ctx, cand); reason != "" {
-						target.Action = "skipped"
-						target.Reason = reason
-						if checkErr != nil {
-							target.Error = checkErr.Error()
-						}
-						results = append(results, target)
-						return
-					}
-				}
-
 				// Verify the target entry on the anchored parent handle is still
 				// the exact same non-symlink directory, run Git ignore / tracked
-				// / nested-repo verification, then re-verify identity right
-				// before RemoveAll so a concurrent directory swap cannot escape.
+				// / nested-repo verification, re-check caller preconditions and
+				// target freshness, then re-verify identity right before RemoveAll.
 				reInfo, reErr := parentRoot.Lstat(baseName)
 				if errors.Is(reErr, os.ErrNotExist) {
 					return
@@ -328,6 +386,17 @@ func CleanBuildOutputs(
 					results = append(results, target)
 					return
 				}
+				if opts.CheckBeforeDelete != nil {
+					if reason, checkErr := opts.CheckBeforeDelete(ctx, cand); reason != "" {
+						target.Action = "skipped"
+						target.Reason = reason
+						if checkErr != nil {
+							target.Error = checkErr.Error()
+						}
+						results = append(results, target)
+						return
+					}
+				}
 				finalInfo, finalErr := parentRoot.Lstat(baseName)
 				if errors.Is(finalErr, os.ErrNotExist) {
 					return
@@ -335,6 +404,12 @@ func CleanBuildOutputs(
 				if finalErr != nil || finalInfo.Mode()&os.ModeSymlink != 0 || !finalInfo.IsDir() || !os.SameFile(info, finalInfo) {
 					target.Action = "skipped"
 					target.Reason = "changed_before_delete"
+					results = append(results, target)
+					return
+				}
+				if opts.IdleThreshold > 0 && nowFn().Sub(finalInfo.ModTime()) < opts.IdleThreshold {
+					target.Action = "skipped"
+					target.Reason = "recently_active"
 					results = append(results, target)
 					return
 				}
@@ -349,9 +424,17 @@ func CleanBuildOutputs(
 				target.Action = "cleaned"
 				totalReclaimed += sizeBytes
 				results = append(results, target)
+				if opts.OnCleaned != nil {
+					if cbErr := opts.OnCleaned(target); cbErr != nil {
+						sweepAbortErr = cbErr
+					}
+				}
 			}()
 		}
 		_ = wtRoot.Close()
+		if sweepAbortErr != nil {
+			return results, totalReclaimed, sweepAbortErr
+		}
 	}
 	return results, totalReclaimed, nil
 }
@@ -733,4 +816,22 @@ func MatchBuildOutputConfig(cfg *models.Config, repoRoot string) []string {
 		}
 	}
 	return nil
+}
+
+// hasAnyExistingBuildOutput checks via Lstat whether at least one configured
+// build_output entry exists inside cand.WorktreePath (or is an invalid path
+// that should still be reported as skipped), so sweeps avoid walking entire
+// worktree trees when no output directory is present.
+func hasAnyExistingBuildOutput(cand BuildOutputCandidate) bool {
+	for _, rawRel := range cand.BuildOutputs {
+		rel := normalizeBuildOutputRel(rawRel)
+		if rel == "" {
+			return true
+		}
+		_, err := os.Lstat(filepath.Join(cand.WorktreePath, filepath.FromSlash(rel)))
+		if err == nil || !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }

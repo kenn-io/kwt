@@ -1901,6 +1901,8 @@ checkouts intact, and optionally clear the shared Go build cache:
 kwt clean --idle 3d --dry-run
 kwt clean -g --idle 3d [--json]
 kwt clean --go-cache --dry-run
+kwt clean --auto [--dry-run] [--json]
+kwt clean --log [--limit 50] [--json]
 ```
 
 Inside a Git repository, `kwt clean` targets that repository unless `-g` is
@@ -1916,6 +1918,13 @@ session is active in the worktree. Deletions are anchored to the worktree via
 `cleanup.go_cache_max_size` is exceeded), `go clean -cache` wipes the entire
 shared Go build cache (rather than selectively trimming entries), and runs only
 when no Go build process is active.
+
+`--auto` always operates globally across all registered repositories using
+global `[cleanup.auto]` settings (cannot be combined with `--idle`,
+`--keep-warm`, or `--go-cache`). It cleans only clean, idle, inactive worktrees
+while holding each worktree's creation lease and logging every deletion to
+`$KWT_HOME/cleanup/history.jsonl`. `--log` displays recent automatic cleanup
+history.
 
 ## `kwt doctor`
 

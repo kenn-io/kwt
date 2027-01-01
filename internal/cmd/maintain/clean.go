@@ -31,6 +31,9 @@ var (
 	cleanGlobal           bool
 	cleanGoCache          bool
 	cleanKeepWarm         int
+	cleanAuto             bool
+	cleanLog              bool
+	cleanLogLimit         int
 	cleanIsGoBuildRunning func(context.Context) (bool, error)
 )
 
@@ -71,6 +74,13 @@ running.`,
   # Preview Go build cache cleanup
   kwt clean --go-cache --dry-run
 
+  # Run one opt-in automatic build-output sweep immediately (or preview)
+  kwt clean --auto --dry-run
+  kwt clean --auto
+
+  # Inspect automatic cleanup history
+  kwt clean --log --limit 20
+
   # Machine-readable preview
   kwt clean --idle 3d --dry-run --json`,
 	Args:              cobra.NoArgs,
@@ -85,9 +95,34 @@ func init() {
 	cleanCmd.Flags().BoolVarP(&cleanGlobal, "global", "g", false, "Clean worktrees across all registered repositories")
 	cleanCmd.Flags().BoolVar(&cleanGoCache, "go-cache", false, "Wipe the entire Go build cache via 'go clean -cache' when no Go build is running (or when cleanup.go_cache_max_size is exceeded)")
 	cleanCmd.Flags().IntVar(&cleanKeepWarm, "keep-warm", -1, "Keep the N most recently used worktrees per repository warm (overrides cleanup.keep_warm)")
+	cleanCmd.Flags().BoolVar(&cleanAuto, "auto", false, "Run one global automatic build-output sweep using [cleanup.auto] settings")
+	cleanCmd.Flags().BoolVar(&cleanLog, "log", false, "Show automatic cleanup history")
+	cleanCmd.Flags().IntVar(&cleanLogLimit, "limit", 50, "Maximum number of history entries to display with --log")
 }
 
 func runClean(cmd *cobra.Command, _ []string) error {
+	if cleanLog && cleanAuto {
+		return writeMaintenanceError(cmd, "clean", "invalid_flags", "--log and --auto cannot be used together", 2, cleanJSON)
+	}
+	if cleanLog {
+		for _, flagName := range []string{"idle", "keep-warm", "go-cache", "global", "dry-run"} {
+			if cmd.Flags().Changed(flagName) {
+				return writeMaintenanceError(cmd, "clean", "invalid_flags", fmt.Sprintf("--%s cannot be combined with --log", flagName), 2, cleanJSON)
+			}
+		}
+		return runCleanLog(cmd)
+	}
+	if cleanAuto {
+		for _, flagName := range []string{"idle", "keep-warm", "go-cache", "limit"} {
+			if cmd.Flags().Changed(flagName) {
+				return writeMaintenanceError(cmd, "clean", "invalid_flags", fmt.Sprintf("--%s cannot be combined with --auto (automatic sweeps always use global [cleanup.auto] settings)", flagName), 2, cleanJSON)
+			}
+		}
+		return runCleanAuto(cmd)
+	}
+	if cmd.Flags().Changed("limit") {
+		return writeMaintenanceError(cmd, "clean", "invalid_flags", "--limit only applies with --log", 2, cleanJSON)
+	}
 	idleThreshold, err := duration.Parse(cleanIdle)
 	if err != nil {
 		return writeMaintenanceError(cmd, "clean", "invalid_idle", fmt.Sprintf("invalid --idle duration %q: %v", cleanIdle, err), 2, cleanJSON)
@@ -384,4 +419,123 @@ func renderCleanReport(cmd *cobra.Command, report CleanReport) error {
 	}
 	_, err := fmt.Fprintf(out, "%s: %s\n", verb, utils.FormatBytes(report.TotalReclaimedBytes))
 	return err
+}
+
+func runCleanAuto(cmd *cobra.Command) error {
+	snapshot, err := config.LoadGlobalSnapshot()
+	if err != nil {
+		return writeMaintenanceError(cmd, "clean", "config_failed", fmt.Sprintf("load global configuration: %v", err), 2, cleanJSON)
+	}
+	home, err := config.CanonicalHome()
+	if err != nil {
+		return writeMaintenanceError(cmd, "clean", "home_failed", fmt.Sprintf("resolve kwt home: %v", err), 2, cleanJSON)
+	}
+	if _, err := cleanup.ParseAutoIdle(snapshot.Config.Cleanup.Auto.Idle); err != nil {
+		return writeMaintenanceError(cmd, "clean", "invalid_config", fmt.Sprintf("invalid cleanup.auto.idle: %v", err), 2, cleanJSON)
+	}
+	if _, err := cleanup.ParseAutoInterval(snapshot.Config.Cleanup.Auto.CheckInterval); err != nil {
+		return writeMaintenanceError(cmd, "clean", "invalid_config", fmt.Sprintf("invalid cleanup.auto.check_interval: %v", err), 2, cleanJSON)
+	}
+
+	ctx := cli.Context(cmd)
+	autoReport, sweepErr := cleanup.RunAutoSweep(ctx, cleanup.AutoSweepOptions{
+		Home:   home,
+		Config: snapshot.Config,
+		DryRun: cleanDryRun,
+	})
+	failures := 0
+	for _, t := range autoReport.BuildOutputs {
+		if t.Action == "failed" {
+			failures++
+		}
+	}
+	if cleanJSON {
+		if sweepErr != nil && len(autoReport.BuildOutputs) == 0 && autoReport.Skipped == "" {
+			return writeMaintenanceError(cmd, "clean", "auto_failed", sweepErr.Error(), 1, true)
+		}
+		if sweepErr != nil && autoReport.Error == "" {
+			autoReport.Error = sweepErr.Error()
+		}
+		enc := json.NewEncoder(cmd.OutOrStdout())
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(autoReport); err != nil {
+			return err
+		}
+		if sweepErr != nil {
+			cmd.Root().SilenceUsage = true
+			cmd.Root().SilenceErrors = true
+			return &maintenanceCommandError{code: 1, err: sweepErr}
+		}
+		if failures > 0 {
+			cmd.Root().SilenceUsage = true
+			cmd.Root().SilenceErrors = true
+			return &maintenanceCommandError{
+				code: 1,
+				err:  fmt.Errorf("%d cleanup action(s) failed", failures),
+			}
+		}
+		return nil
+	}
+	if autoReport.Skipped != "" {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Automatic cleanup skipped: %s\n", autoReport.Skipped)
+		return nil
+	}
+	if err := renderCleanReport(cmd, CleanReport{
+		DryRun:              autoReport.DryRun,
+		IdleThreshold:       autoReport.IdleThreshold,
+		BuildOutputs:        autoReport.BuildOutputs,
+		TotalReclaimedBytes: autoReport.TotalReclaimedBytes,
+	}); err != nil {
+		return err
+	}
+	if sweepErr != nil {
+		return writeMaintenanceError(cmd, "clean", "auto_failed", sweepErr.Error(), 1, false)
+	}
+	if failures > 0 {
+		cmd.Root().SilenceUsage = true
+		cmd.Root().SilenceErrors = true
+		return &maintenanceCommandError{
+			code: 1,
+			err:  fmt.Errorf("%d cleanup action(s) failed", failures),
+		}
+	}
+	return nil
+}
+
+func runCleanLog(cmd *cobra.Command) error {
+	if cleanLogLimit <= 0 {
+		return writeMaintenanceError(cmd, "clean", "invalid_limit", "--limit must be positive", 2, cleanJSON)
+	}
+	home, err := config.CanonicalHome()
+	if err != nil {
+		return writeMaintenanceError(cmd, "clean", "home_failed", fmt.Sprintf("resolve kwt home: %v", err), 2, cleanJSON)
+	}
+	entries, err := cleanup.ReadHistory(cli.Context(cmd), home, cleanLogLimit)
+	if err != nil {
+		return writeMaintenanceError(cmd, "clean", "log_failed", err.Error(), 1, cleanJSON)
+	}
+	if cleanJSON {
+		if entries == nil {
+			entries = []cleanup.HistoryEntry{}
+		}
+		enc := json.NewEncoder(cmd.OutOrStdout())
+		enc.SetIndent("", "  ")
+		return enc.Encode(entries)
+	}
+	out := cmd.OutOrStdout()
+	if len(entries) == 0 {
+		_, err := fmt.Fprintln(out, "No automatic cleanup history recorded yet.")
+		return err
+	}
+	t := table.New().Headers("TIME", "WORKTREE", "FOLDER", "RECLAIMED", "ACTION")
+	for _, entry := range entries {
+		t.Row(
+			entry.Timestamp.Local().Format("2006-01-02 15:04"),
+			utils.Printable(utils.TildePath(entry.WorktreePath)),
+			utils.Printable(entry.RelativePath),
+			utils.FormatBytes(entry.ReclaimedBytes),
+			entry.Action,
+		)
+	}
+	return t.SetOutput(out).Println()
 }

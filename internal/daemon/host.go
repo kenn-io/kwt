@@ -41,6 +41,14 @@ type ServeOptions struct {
 	ProjectRemover    kwt.ProjectRemover
 	SSHResolver       SSHResolver
 	SSHLifecycle      SSHLifecycle
+	// PeriodicTask optionally runs a background maintenance task (such as
+	// opt-in automatic build-output cleanup). PeriodicInterval is queried
+	// dynamically so enabling, disabling, or changing the interval takes effect
+	// without restarting the daemon. While enabled, the daemon stays alive past
+	// IdleTimeout so scheduled sweeps continue running.
+	PeriodicTask         func(context.Context)
+	PeriodicInterval     func() (time.Duration, bool)
+	PeriodicPollInterval time.Duration
 }
 
 type hostStatus struct {
@@ -341,6 +349,22 @@ func runHost(
 		defer idleTicker.Stop()
 	}
 
+	var stopPeriodic context.CancelFunc
+	var periodicDone chan struct{}
+	if opts.PeriodicTask != nil && opts.PeriodicInterval != nil {
+		var periodicCtx context.Context
+		periodicCtx, stopPeriodic = context.WithCancel(operationContext)
+		periodicDone = make(chan struct{})
+		pollInterval := opts.PeriodicPollInterval
+		if pollInterval <= 0 {
+			pollInterval = time.Minute
+		}
+		go func() {
+			defer close(periodicDone)
+			runPeriodicLoop(periodicCtx, operationContext, gate, opts.Now, pollInterval, opts.PeriodicInterval, opts.PeriodicTask)
+		}()
+	}
+
 	var runErr error
 	selecting := true
 	for selecting {
@@ -356,10 +380,17 @@ func runHost(
 			}
 			selecting = false
 		case now := <-idle:
-			if gate.ShouldStopForIdle(now, opts.Config.IdleTimeout) {
+			keepAlive := false
+			if opts.PeriodicInterval != nil {
+				_, keepAlive = opts.PeriodicInterval()
+			}
+			if !keepAlive && gate.ShouldStopForIdle(now, opts.Config.IdleTimeout) {
 				selecting = false
 			}
 		}
+	}
+	if stopPeriodic != nil {
+		stopPeriodic()
 	}
 
 	drain := gate.BeginDrain(opts.Now().Add(opts.Config.ReplacementGrace))
@@ -390,6 +421,9 @@ func runHost(
 		cancelCleanup()
 	}
 	_ = listener.Close()
+	if periodicDone != nil {
+		<-periodicDone
+	}
 	removeErr := removeOwnedRuntime(runtimePath, store, record.PID)
 	stopErr := errors.Join(runErr, shutdownErr, sshCleanupErr, cleanupErr, removeErr)
 	logLifecycle(logger, "stopped", status.Status(opts.Now()), stopErr)
@@ -427,6 +461,60 @@ func sameSSHOwner(left, right sshOwner) bool {
 
 func newHostOperationContext(hostContext context.Context) (context.Context, context.CancelFunc) {
 	return context.WithCancel(context.WithoutCancel(hostContext))
+}
+
+func runPeriodicLoop(
+	scheduleCtx context.Context,
+	workCtx context.Context,
+	gate *Gate,
+	nowFn func() time.Time,
+	pollInterval time.Duration,
+	intervalFn func() (time.Duration, bool),
+	task func(context.Context),
+) {
+	lastRun := nowFn()
+	nextWait := func() time.Duration {
+		interval, enabled := intervalFn()
+		if !enabled || interval <= 0 {
+			return pollInterval
+		}
+		elapsed := nowFn().Sub(lastRun)
+		remaining := interval - elapsed
+		if remaining <= 0 {
+			return 0
+		}
+		if remaining < pollInterval {
+			return remaining
+		}
+		return pollInterval
+	}
+
+	timer := time.NewTimer(nextWait())
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-scheduleCtx.Done():
+			return
+		case <-timer.C:
+			interval, enabled := intervalFn()
+			if enabled && interval > 0 && nowFn().Sub(lastRun) >= interval {
+				release, err := gate.Reserve(ReservationWork, nowFn())
+				if err != nil {
+					// Daemon started draining; stop scheduling.
+					return
+				}
+				task(workCtx)
+				release()
+				lastRun = nowFn()
+			}
+			wait := nextWait()
+			if wait <= 0 {
+				wait = pollInterval
+			}
+			timer.Reset(wait)
+		}
+	}
 }
 
 func newHTTPServer(handler http.Handler) *http.Server {

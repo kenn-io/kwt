@@ -98,10 +98,19 @@ type WorkspaceConfig struct {
 // UsesCore reports whether workspaces run on Herdr Core.
 func (c WorkspaceConfig) UsesCore() bool { return c.Backend == WorkspaceBackendHerdrCore }
 
-// CleanupConfig controls build-output cleanup and shared Go build cache limits.
+// CleanupConfig controls build-output cleanup, shared Go build cache limits,
+// and opt-in automatic build-output cleanup (global-only).
 type CleanupConfig struct {
-	KeepWarm       int    `mapstructure:"keep_warm" toml:"keep_warm"`                 // Keep N most-recently-used worktrees per repo warm
-	GoCacheMaxSize string `mapstructure:"go_cache_max_size" toml:"go_cache_max_size"` // Opt-in max Go build cache size, e.g. "50GB"
+	KeepWarm       int               `mapstructure:"keep_warm" toml:"keep_warm"`                 // Keep N most-recently-used worktrees per repo warm
+	GoCacheMaxSize string            `mapstructure:"go_cache_max_size" toml:"go_cache_max_size"` // Opt-in max Go build cache size, e.g. "50GB"
+	Auto           AutoCleanupConfig `mapstructure:"auto" toml:"auto"`                           // Opt-in timer-based build-output cleanup
+}
+
+// AutoCleanupConfig configures opt-in timer-based build-output cleanup in the daemon.
+type AutoCleanupConfig struct {
+	Enabled       bool   `mapstructure:"enabled" toml:"enabled,omitempty"`
+	Idle          string `mapstructure:"idle" toml:"idle,omitempty"`
+	CheckInterval string `mapstructure:"check_interval" toml:"check_interval,omitempty"`
 }
 
 // Config represents the application configuration.
