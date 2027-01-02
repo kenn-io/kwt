@@ -1892,6 +1892,23 @@ result so fleet publication, TUI refresh, and session cleanup still run. If the
 postcondition cannot be observed, the client reports an indeterminate transport
 failure and requests fleet/UI refresh without claiming removal or killing tmux.
 
+## `kwt disk`
+
+List the largest Git-ignored folders and their disk sizes in each worktree so
+you can decide what to remove yourself. This command deletes nothing.
+
+```sh
+kwt disk
+kwt disk -g
+kwt disk --top 0 --json
+```
+
+Inside a Git repository, `kwt disk` inspects that repository's worktrees unless
+`-g` is passed. Outside a Git repository, it inspects worktrees across
+`worktree.basedir`, the same as `kwt list`. `--top` limits how many ignored
+folders are listed per worktree (default `5`; pass `0` for all). Symlinks are
+not followed and hard-linked files are counted once per folder.
+
 ## `kwt doctor`
 
 Requires Git 2.31 or newer.

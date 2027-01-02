@@ -175,6 +175,12 @@ func (g *Git) RunWithContext(ctx context.Context, args ...string) (string, error
 
 // RunToWriterWithEnvironment streams Git stdout while keeping stderr bounded.
 func (g *Git) RunToWriterWithEnvironment(dst io.Writer, overrides map[string]string, args ...string) error {
+	return g.RunWithInputToWriter(nil, dst, overrides, args...)
+}
+
+// RunWithInputToWriter runs Git with optional stdin and streams stdout while
+// keeping stderr bounded.
+func (g *Git) RunWithInputToWriter(stdin io.Reader, dst io.Writer, overrides map[string]string, args ...string) error {
 	cmd := g.command(args...)
 	cmd.Dir = g.workDir
 	environment := os.Environ()
@@ -182,6 +188,7 @@ func (g *Git) RunToWriterWithEnvironment(dst io.Writer, overrides map[string]str
 		environment = g.environment
 	}
 	cmd.Env = environmentWithOverrides(environment, overrides)
+	cmd.Stdin = stdin
 	cmd.Stdout = dst
 	stderr := boundedBuffer{limit: commandOutputLimit}
 	cmd.Stderr = &stderr
