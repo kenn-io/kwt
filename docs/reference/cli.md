@@ -1933,6 +1933,7 @@ Inside a Git repository, `kwt disk` inspects that repository's worktrees unless
 `worktree.basedir`, the same as `kwt list`. `--top` limits how many ignored
 folders are listed per worktree (default `5`; pass `0` for all). Symlinks are
 not followed and hard-linked files are counted once per folder.
+
 ## `kwt doctor`
 
 Requires Git 2.31 or newer.
