@@ -1035,4 +1035,21 @@ func TestDeferredPreflightRefusesGitInvisibleLocalFiles(t *testing.T) {
 		require.False(t, result.CheckoutRemoved)
 		require.FileExists(t, untracked)
 	})
+
+	t.Run("ordinary untracked file stays deferred to Git under ignorecase", func(t *testing.T) {
+		t.Parallel()
+		root, path := fixture(t)
+		git(t, root, "config", "core.ignorecase", "true")
+		untracked := filepath.Join(path, "ordinary-untracked.txt")
+		require.NoError(t, os.WriteFile(untracked, []byte("keep\n"), 0o600))
+
+		repo := open(t, root, kwtPolicy())
+		result, err := repo.Remove(t.Context(), worktree.RemovalRequest{
+			Path:                 path,
+			DeferNativePreflight: true,
+		})
+		require.ErrorContains(t, err, "contains modified or untracked files")
+		require.False(t, result.CheckoutRemoved)
+		require.FileExists(t, untracked)
+	})
 }

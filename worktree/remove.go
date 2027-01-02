@@ -827,6 +827,12 @@ func (r *Repository) hasCaseSensitiveUntrackedFiles(ctx context.Context, worktre
 		trackedByFold[key] = append(trackedByFold[key], rel)
 	}
 	for _, rel := range candidates {
+		matches := trackedByFold[strings.ToLower(rel)]
+		if len(matches) == 0 {
+			// Ordinary untracked files with no case-folded tracked match are
+			// already visible to Git's own status and worktree remove checks.
+			continue
+		}
 		candInfo, statErr := os.Lstat(filepath.Join(worktreePath, filepath.FromSlash(rel)))
 		if errors.Is(statErr, os.ErrNotExist) {
 			continue
@@ -834,7 +840,6 @@ func (r *Repository) hasCaseSensitiveUntrackedFiles(ctx context.Context, worktre
 		if statErr != nil {
 			return false, statErr
 		}
-		matches := trackedByFold[strings.ToLower(rel)]
 		sameAsTracked := false
 		for _, trackedRel := range matches {
 			trackedInfo, tErr := os.Lstat(filepath.Join(worktreePath, filepath.FromSlash(trackedRel)))
