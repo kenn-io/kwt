@@ -1179,3 +1179,107 @@ func TestRemovalRefusesSymlinkInParentPath(t *testing.T) {
 	require.False(t, result.RegistrationRemoved)
 	require.FileExists(t, keepFile)
 }
+
+func TestRemovalRefusesRelativePathsWorktreeWithSymlinkedParent(t *testing.T) {
+	t.Parallel()
+	base := resolvedTempDir(t)
+	root := filepath.Join(base, "repo")
+	require.NoError(t, os.CopyFS(root, os.DirFS(ensureFixtureTemplate(t))))
+
+	parent := filepath.Join(base, "parent")
+	require.NoError(t, os.MkdirAll(parent, 0o700))
+	wtPath := filepath.Join(parent, "topic")
+	if out, err := testGitRunner().Output(t.Context(), root, "worktree", "add", "--relative-paths", "-b", "topic", wtPath); err != nil {
+		if strings.Contains(string(out), "unknown option") || strings.Contains(err.Error(), "unknown option") {
+			t.Skip("git does not support worktree --relative-paths")
+		}
+		require.NoError(t, err)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(wtPath, "keep.txt"), []byte("keep\n"), 0o600))
+
+	repo := open(t, root, kwtPolicy())
+	generation, err := repo.EnsureIdentity(t.Context(), wtPath, worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+
+	// Move the parent directory elsewhere and link it back with a symlink.
+	relocated := filepath.Join(base, "relocated")
+	require.NoError(t, os.Rename(parent, relocated))
+	symlink(t, relocated, parent)
+	relocatedWT := filepath.Join(relocated, "topic")
+	keepFile := filepath.Join(relocatedWT, "keep.txt")
+	require.FileExists(t, keepFile)
+
+	for _, target := range []string{wtPath, relocatedWT} {
+		result, err := repo.Remove(t.Context(), worktree.RemovalRequest{
+			Path:                 target,
+			Authority:            worktree.MatchingIdentity,
+			Identity:             worktree.IdentityPolicy{FileName: "kwt-generation", Value: generation},
+			DeferNativePreflight: true,
+			Force:                true,
+		})
+		require.Error(t, err)
+		require.ErrorContains(t, err, "symlink")
+		require.False(t, result.CheckoutRemoved)
+		require.False(t, result.RegistrationRemoved)
+		require.FileExists(t, keepFile)
+	}
+
+	result, err := repo.Remove(t.Context(), worktree.RemovalRequest{
+		Path:      relocatedWT,
+		Authority: worktree.ExactRegisteredPath,
+		Force:     true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, worktree.PreserveSymlinkTarget, result.Disposition)
+	require.False(t, result.CheckoutRemoved)
+	require.False(t, result.RegistrationRemoved)
+	require.FileExists(t, keepFile)
+}
+
+func TestRemovalHandlesColonPrefixedCaseVariantFilesUnderIgnoreCase(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows filenames cannot contain colons")
+	}
+	root, path := fixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(path, ":(TOP)IGNORED.LOG"), []byte("tracked\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(path, ":IGNORED.LOG"), []byte("tracked ignored\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(path, ".gitignore"), []byte("ignored.log\n:ignored.log\n"), 0o600))
+	git(t, path, "add", "-f", "--", "./:(TOP)IGNORED.LOG", "./:IGNORED.LOG", ".gitignore")
+	git(t, path, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "-m", "track colon-prefixed fixtures")
+	git(t, root, "config", "core.ignorecase", "true")
+
+	untracked := filepath.Join(path, ":(top)ignored.log")
+	if _, err := os.Lstat(untracked); err == nil {
+		t.Skip("filesystem ignores letter case")
+	}
+	require.NoError(t, os.WriteFile(untracked, []byte("keep\n"), 0o600))
+
+	repo := open(t, root, kwtPolicy())
+	generation, err := repo.EnsureIdentity(t.Context(), path, worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+
+	req := worktree.RemovalRequest{
+		Path:                 path,
+		Authority:            worktree.MatchingIdentity,
+		Identity:             worktree.IdentityPolicy{FileName: "kwt-generation", Value: generation},
+		DeferNativePreflight: true,
+	}
+	// Without a ./ prefix, Git reads :(top)ignored.log as pathspec magic for
+	// ignored.log (which is ignored) and lets removal delete the untracked file.
+	result, err := repo.Remove(t.Context(), req)
+	var condition *worktree.ConditionError
+	require.ErrorAs(t, err, &condition)
+	require.Equal(t, worktree.ReasonHiddenChanges, condition.Reason)
+	require.False(t, result.CheckoutRemoved)
+	require.FileExists(t, untracked)
+	require.NoError(t, os.Remove(untracked))
+
+	// Without a ./ prefix, Git rejects :Ignored.log as invalid pathspec magic
+	// and falsely refuses to remove a worktree with only an ignored file.
+	require.NoError(t, os.WriteFile(filepath.Join(path, ":Ignored.log"), []byte("ign\n"), 0o600))
+	result, err = repo.Remove(t.Context(), req)
+	require.NoError(t, err)
+	require.True(t, result.CheckoutRemoved)
+	require.NoDirExists(t, path)
+}
