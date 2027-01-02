@@ -477,10 +477,11 @@ build_output = ["node_modules", "target", ".venv"]
 ```
 
 - `build_output` (per-repository under `[[repository_settings]]`): literal
-  relative directory paths (no `..`, no globs, no symlinks) that `kwt clean`
-  may remove from idle worktrees once verified ignored, untracked in both `HEAD`
-  and `.git/index` with no hidden index entries, and free of nested
-  repositories.
+  relative folder paths (no `..`, no globs, no symlinks). `kwt clean` deletes
+  what Git ignores in the folders you name (via `git clean -d -X -f`) once the
+  worktree is idle and its Git index is readable, so name only folders you can
+  rebuild. Limits: files written while `kwt clean` is running, and a bare or
+  broken repository inside such a folder, can still be deleted.
 - `keep_warm` (default `0`): keep the N most recently active worktrees of each
   repository warm during `kwt clean`.
 - `go_cache_max_size` (default unset): opt-in maximum Go build cache size; when

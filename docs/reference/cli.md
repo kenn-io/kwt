@@ -1910,18 +1910,16 @@ the same as `-g`.
 Each repository declares literal relative folders under
 `repository_settings.build_output` (for example `["node_modules", "target"]`),
 with no `..`, no globs, and no symlinks anywhere in the path. `kwt clean`
-deletes a folder only when `HEAD` and `.git/index` both exist and hold nothing
-under it, no `assume-unchanged` or `skip-worktree` entry sits under it, Git
-ignores it, nothing inside is unreadable or its own repository, and no process,
-Core workspace, or live session is active in the worktree. Before deleting,
-`kwt clean` moves the folder aside with a single rename to a hidden
-`.kwt-clean-staging-*` sibling in the same parent directory, re-checks while
-isolated, and either deletes it or moves it back. If the process is hard-killed
-mid-clean, that `.kwt-clean-staging-*` folder remains on disk and the next
-`kwt clean` run reports it (`leftover_staging`) without deleting it. With
-`--go-cache` (or when `cleanup.go_cache_max_size` is exceeded),
-`go clean -cache` wipes the entire shared Go build cache (rather than
-selectively trimming entries), and runs only when no Go build process is active.
+deletes what Git ignores in the folders you name using Git's own
+`git clean -d -X -f` (`-n` for `--dry-run`), so name only folders you can
+rebuild. It refuses locked, active, or non-idle worktrees, symlinks or paths
+resolving outside the worktree, and missing or unreadable Git indexes, and
+reports any non-zero `git clean` exit as a failure along with what remained.
+Limits: files written while `kwt clean` is running, and a bare or broken
+repository inside a configured folder, can still be deleted. With `--go-cache`
+(or when `cleanup.go_cache_max_size` is exceeded), `go clean -cache` wipes the
+entire shared Go build cache (rather than selectively trimming entries), and
+runs only when no Go build process is active.
 
 ## `kwt doctor`
 

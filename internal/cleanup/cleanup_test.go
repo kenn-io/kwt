@@ -31,116 +31,417 @@ func runGit(t *testing.T, dir string, args ...string) {
 	require.NoError(t, err, "git %v failed: %s", args, string(out))
 }
 
-func TestCleanBuildOutputsRespectsGitIgnoreTrackedFilesSymlinksIdleAndProcesses(t *testing.T) {
+func ageDirTree(dir string, ts time.Time) {
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, _ error) error {
+		if d != nil && d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		_ = os.Chtimes(p, ts, ts)
+		return nil
+	})
+	_ = os.Chtimes(dir, ts, ts)
+}
+
+func newCleanFixtureRepo(t *testing.T, gitignore string) (root, repo, wt string) {
+	t.Helper()
+	var err error
+	root, err = filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repo = filepath.Join(root, "repo")
+	require.NoError(t, os.MkdirAll(repo, 0o755))
+	runGit(t, repo, "init", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(gitignore), 0o644))
+	runGit(t, repo, "add", "-f", ".gitignore")
+	runGit(t, repo, "commit", "-m", "init")
+
+	wt = filepath.Join(root, "wt")
+	runGit(t, repo, "worktree", "add", "-b", "topic", wt)
+	return root, repo, wt
+}
+
+func allowCleanOpts(dryRun bool) BuildOutputOptions {
+	return BuildOutputOptions{
+		IdleThreshold:  24 * time.Hour,
+		DryRun:         dryRun,
+		CheckProcesses: func(context.Context, string) error { return nil },
+		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
+	}
+}
+
+// Astra case 1: out/* with !out/valuable must keep the non-ignored file.
+func TestCleanBuildOutputsPreservesGitignoreException(t *testing.T) {
+	_, repo, wt := newCleanFixtureRepo(t, "out/*\n!out/valuable\n")
+	outDir := filepath.Join(wt, "out")
+	require.NoError(t, os.MkdirAll(outDir, 0o755))
+	junkPath := filepath.Join(outDir, "junk.o")
+	valuablePath := filepath.Join(outDir, "valuable")
+	require.NoError(t, os.WriteFile(junkPath, make([]byte, 2048), 0o644))
+	require.NoError(t, os.WriteFile(valuablePath, []byte("keep-me\n"), 0o644))
+	ageDirTree(wt, time.Now().Add(-5*24*time.Hour))
+
+	cand := []BuildOutputCandidate{{
+		WorktreePath:   wt,
+		RepositoryRoot: repo,
+		Branch:         "topic",
+		BuildOutputs:   []string{"out"},
+	}}
+
+	dryTargets, dryBytes, err := CleanBuildOutputs(t.Context(), cand, allowCleanOpts(true))
+	require.NoError(t, err)
+	assert.Equal(t, int64(2048), dryBytes)
+	require.Len(t, dryTargets, 1)
+	assert.Equal(t, "would_clean", dryTargets[0].Action)
+	assert.FileExists(t, junkPath)
+	assert.FileExists(t, valuablePath)
+
+	targets, reclaimed, err := CleanBuildOutputs(t.Context(), cand, allowCleanOpts(false))
+	require.NoError(t, err)
+	assert.Equal(t, int64(2048), reclaimed)
+	require.Len(t, targets, 1)
+	assert.Equal(t, "cleaned", targets[0].Action)
+	assert.Contains(t, targets[0].Remaining, "out/valuable")
+	assert.NoFileExists(t, junkPath)
+	assert.FileExists(t, valuablePath)
+}
+
+// Astra case 2: cleaning a parent folder deletes only ignored content inside it
+// and preserves non-ignored subfolders without creating staging directories.
+func TestCleanBuildOutputsParentFolderPreservesNonIgnoredSubfolder(t *testing.T) {
+	_, repo, wt := newCleanFixtureRepo(t, "parent/ignored/\n")
+	ignoredFile := filepath.Join(wt, "parent", "ignored", "obj.o")
+	keepFile := filepath.Join(wt, "parent", "keep", "notes.txt")
+	require.NoError(t, os.MkdirAll(filepath.Dir(ignoredFile), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Dir(keepFile), 0o755))
+	require.NoError(t, os.WriteFile(ignoredFile, make([]byte, 1024), 0o644))
+	require.NoError(t, os.WriteFile(keepFile, []byte("keep\n"), 0o644))
+	ageDirTree(wt, time.Now().Add(-5*24*time.Hour))
+
+	targets, reclaimed, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
+		WorktreePath:   wt,
+		RepositoryRoot: repo,
+		Branch:         "topic",
+		BuildOutputs:   []string{"parent"},
+	}}, allowCleanOpts(false))
+	require.NoError(t, err)
+	assert.Equal(t, int64(1024), reclaimed)
+	require.Len(t, targets, 1)
+	assert.Equal(t, "cleaned", targets[0].Action)
+	assert.NoFileExists(t, ignoredFile)
+	assert.FileExists(t, keepFile)
+}
+
+// Astra case 3: if a folder is swapped to a symlink pointing outside right
+// before git clean executes, git clean -- ./<folder>/ is a no-op and the
+// external target survives intact.
+func TestCleanBuildOutputsFolderSwappedToSymlinkBeforeGitClean(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require elevated privileges on Windows")
+	}
+	root, repo, wt := newCleanFixtureRepo(t, "*\n")
+	outDir := filepath.Join(wt, "out")
+	require.NoError(t, os.MkdirAll(outDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(outDir, "a.o"), []byte("a"), 0o644))
+	ageDirTree(wt, time.Now().Add(-5*24*time.Hour))
+
+	outside := filepath.Join(root, "outside-precious")
+	require.NoError(t, os.MkdirAll(outside, 0o755))
+	precious := filepath.Join(outside, "precious.txt")
+	require.NoError(t, os.WriteFile(precious, []byte("do-not-delete\n"), 0o644))
+
+	opts := allowCleanOpts(false)
+	opts.BeforeGitClean = func(_ context.Context, absDir string) error {
+		if err := os.RemoveAll(absDir); err != nil {
+			return err
+		}
+		return os.Symlink(outside, absDir)
+	}
+
+	targets, reclaimed, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
+		WorktreePath:   wt,
+		RepositoryRoot: repo,
+		Branch:         "topic",
+		BuildOutputs:   []string{"out"},
+	}}, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), reclaimed)
+	require.Len(t, targets, 1)
+	assert.Equal(t, "skipped", targets[0].Action)
+	assert.FileExists(t, precious)
+}
+
+// Astra case 4: a fresh write or active process blocks cleaning before git
+// clean runs, preserving the new files.
+func TestCleanBuildOutputsSkipsFreshWriteAndActiveProcess(t *testing.T) {
+	_, repo, wtFresh := newCleanFixtureRepo(t, "target/\n")
+	wtActive := filepath.Join(filepath.Dir(wtFresh), "wt-active")
+	runGit(t, repo, "worktree", "add", "-b", "active", wtActive)
+
+	freshFile := filepath.Join(wtFresh, "target", "new.o")
+	require.NoError(t, os.MkdirAll(filepath.Dir(freshFile), 0o755))
+	require.NoError(t, os.WriteFile(freshFile, make([]byte, 1024), 0o644))
+
+	activeFile := filepath.Join(wtActive, "target", "old.o")
+	require.NoError(t, os.MkdirAll(filepath.Dir(activeFile), 0o755))
+	require.NoError(t, os.WriteFile(activeFile, make([]byte, 1024), 0o644))
+	ageDirTree(wtActive, time.Now().Add(-5*24*time.Hour))
+
+	opts := allowCleanOpts(false)
+	opts.CheckProcesses = func(_ context.Context, p string) error {
+		if p == wtActive {
+			return errors.New("process running inside worktree")
+		}
+		return nil
+	}
+
+	targets, reclaimed, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{
+		{WorktreePath: wtFresh, RepositoryRoot: repo, Branch: "topic", BuildOutputs: []string{"target"}},
+		{WorktreePath: wtActive, RepositoryRoot: repo, Branch: "active", BuildOutputs: []string{"target"}},
+	}, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), reclaimed)
+	assert.FileExists(t, freshFile)
+	assert.FileExists(t, activeFile)
+
+	reasons := map[string]string{}
+	for _, tgt := range targets {
+		reasons[filepath.Base(tgt.WorktreePath)] = tgt.Action + ":" + tgt.Reason
+	}
+	assert.Equal(t, "skipped:not_idle", reasons["wt"])
+	assert.Equal(t, "skipped:process_live", reasons["wt-active"])
+}
+
+// Trap 1: git clean -d -X without a trailing slash matches sibling ignored
+// folders sharing the same prefix (out vs out2, web/dist vs web/dist2).
+func TestCleanBuildOutputsDoesNotTouchSiblingPrefixDirectories(t *testing.T) {
+	_, repo, wt := newCleanFixtureRepo(t, "out/\nout2/\nweb/dist/\nweb/dist2/\n")
+	outFile := filepath.Join(wt, "out", "a.o")
+	out2File := filepath.Join(wt, "out2", "keep.o")
+	distFile := filepath.Join(wt, "web", "dist", "a.js")
+	dist2File := filepath.Join(wt, "web", "dist2", "keep.js")
+	for _, p := range []string{outFile, out2File, distFile, dist2File} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, make([]byte, 512), 0o644))
+	}
+	ageDirTree(wt, time.Now().Add(-5*24*time.Hour))
+
+	targets, reclaimed, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
+		WorktreePath:   wt,
+		RepositoryRoot: repo,
+		Branch:         "topic",
+		BuildOutputs:   []string{"out", "web/dist"},
+	}}, allowCleanOpts(false))
+	require.NoError(t, err)
+	assert.Equal(t, int64(1024), reclaimed)
+	require.Len(t, targets, 2)
+	assert.NoFileExists(t, outFile)
+	assert.NoFileExists(t, distFile)
+	assert.FileExists(t, out2File, "sibling out2/ must not be deleted when cleaning out")
+	assert.FileExists(t, dist2File, "sibling web/dist2/ must not be deleted when cleaning web/dist")
+}
+
+// Trap 2: missing or unreadable/corrupt Git index must refuse cleanup so
+// committed files inside ignored folders are never deleted.
+func TestCleanBuildOutputsRefusesMissingOrUnreadableIndex(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	repo := filepath.Join(root, "repo")
 	require.NoError(t, os.MkdirAll(repo, 0o755))
 	runGit(t, repo, "init", "-b", "main")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("node_modules/\ntarget/\nlink_out/\n"), 0o644))
-	require.NoError(t, os.MkdirAll(filepath.Join(repo, "tracked_target"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "tracked_target", "src.rs"), []byte("fn main(){}\n"), 0o644))
-	runGit(t, repo, "add", ".")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("out/\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "out"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "out", "committed.txt"), []byte("v1\n"), 0o644))
+	runGit(t, repo, "add", "-f", ".gitignore", "out/committed.txt")
 	runGit(t, repo, "commit", "-m", "init")
 
-	wtIdle := filepath.Join(root, "wt-idle")
-	wtActive := filepath.Join(root, "wt-active")
-	runGit(t, repo, "worktree", "add", "-b", "idle", wtIdle)
-	runGit(t, repo, "worktree", "add", "-b", "active", wtActive)
-
-	// Populate ignored build output, non-ignored dir, tracked dir, and symlink outside worktree.
-	nmDir := filepath.Join(wtIdle, "node_modules")
-	require.NoError(t, os.MkdirAll(nmDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(nmDir, "bundle.js"), make([]byte, 8192), 0o644))
-
-	unignoredDir := filepath.Join(wtIdle, "dist")
-	require.NoError(t, os.MkdirAll(unignoredDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(unignoredDir, "app.js"), []byte("keep"), 0o644))
-
-	outside := filepath.Join(root, "outside-keep")
-	require.NoError(t, os.MkdirAll(outside, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(outside, "precious.txt"), []byte("keep"), 0o644))
-	if runtime.GOOS != "windows" {
-		require.NoError(t, os.Symlink(outside, filepath.Join(wtIdle, "link_out")))
-	}
-
-	activeNM := filepath.Join(wtActive, "node_modules")
-	require.NoError(t, os.MkdirAll(activeNM, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(activeNM, "pkg.js"), make([]byte, 4096), 0o644))
-
-	// Age every entry inside both worktrees to 5 days old so idle threshold is satisfied.
 	oldTime := time.Now().Add(-5 * 24 * time.Hour)
-	for _, dir := range []string{wtIdle, wtActive} {
-		_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, _ error) error {
-			if d != nil && d.Type()&os.ModeSymlink != 0 {
-				return nil
-			}
-			_ = os.Chtimes(p, oldTime, oldTime)
-			return nil
-		})
-		_ = os.Chtimes(dir, oldTime, oldTime)
-	}
 
-	cands := []BuildOutputCandidate{
-		{
-			WorktreePath:   wtIdle,
-			RepositoryRoot: repo,
-			Branch:         "idle",
-			BuildOutputs:   []string{"node_modules", "dist", "tracked_target", "link_out", "../escape"},
-		},
-		{
-			WorktreePath:   wtActive,
-			RepositoryRoot: repo,
-			Branch:         "active",
-			BuildOutputs:   []string{"node_modules"},
-		},
-	}
-
-	allowIdleOnly := func(_ context.Context, path string) error {
-		if path == wtActive {
-			return errors.New("process running inside active worktree")
-		}
-		return nil
-	}
-
-	// Dry run leaves node_modules intact and reports exact size.
-	_, dryBytes, err := CleanBuildOutputs(t.Context(), cands, BuildOutputOptions{
-		IdleThreshold:  3 * 24 * time.Hour,
-		DryRun:         true,
-		CheckProcesses: allowIdleOnly,
-		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
-	})
+	wtMissing := filepath.Join(root, "wt-missing")
+	runGit(t, repo, "worktree", "add", "-b", "missing", wtMissing)
+	require.NoError(t, os.WriteFile(filepath.Join(wtMissing, "out", "committed.txt"), []byte("edited\n"), 0o644))
+	cmd := exec.CommandContext(t.Context(), "git", "rev-parse", "--git-path", "index")
+	cmd.Dir = wtMissing
+	idxOut, err := cmd.Output()
 	require.NoError(t, err)
-	assert.Equal(t, int64(8192), dryBytes)
-	assert.DirExists(t, nmDir)
+	idxPath := strings.TrimSpace(string(idxOut))
+	if !filepath.IsAbs(idxPath) {
+		idxPath = filepath.Join(wtMissing, filepath.FromSlash(idxPath))
+	}
+	require.NoError(t, os.Remove(idxPath))
+	ageDirTree(wtMissing, oldTime)
 
-	// Real run cleans ONLY wtIdle/node_modules and keeps everything else untouched.
-	targets, reclaimed, err := CleanBuildOutputs(t.Context(), cands, BuildOutputOptions{
-		IdleThreshold:  3 * 24 * time.Hour,
-		DryRun:         false,
-		CheckProcesses: allowIdleOnly,
-		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
-	})
+	wtCorrupt := filepath.Join(root, "wt-corrupt")
+	runGit(t, repo, "worktree", "add", "-b", "corrupt", wtCorrupt)
+	require.NoError(t, os.WriteFile(filepath.Join(wtCorrupt, "out", "committed.txt"), []byte("edited\n"), 0o644))
+	cmd2 := exec.CommandContext(t.Context(), "git", "rev-parse", "--git-path", "index")
+	cmd2.Dir = wtCorrupt
+	idxOut2, err := cmd2.Output()
 	require.NoError(t, err)
-	assert.Equal(t, int64(8192), reclaimed)
-	assert.NoDirExists(t, nmDir)
-	assert.DirExists(t, wtIdle, "worktree checkout itself must stay intact")
-	assert.DirExists(t, unignoredDir, "non-ignored folder must not be removed")
-	assert.FileExists(t, filepath.Join(wtIdle, "tracked_target", "src.rs"), "tracked folder must not be removed")
-	assert.FileExists(t, filepath.Join(outside, "precious.txt"), "symlink target outside worktree must never be deleted")
-	assert.DirExists(t, activeNM, "worktree with running process must be skipped")
+	idxPath2 := strings.TrimSpace(string(idxOut2))
+	if !filepath.IsAbs(idxPath2) {
+		idxPath2 = filepath.Join(wtCorrupt, filepath.FromSlash(idxPath2))
+	}
+	require.NoError(t, os.WriteFile(idxPath2, []byte("not-a-valid-git-index"), 0o600))
+	ageDirTree(wtCorrupt, oldTime)
+
+	targets, reclaimed, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{
+		{WorktreePath: wtMissing, RepositoryRoot: repo, Branch: "missing", BuildOutputs: []string{"out"}},
+		{WorktreePath: wtCorrupt, RepositoryRoot: repo, Branch: "corrupt", BuildOutputs: []string{"out"}},
+	}, allowCleanOpts(false))
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), reclaimed)
+	assert.FileExists(t, filepath.Join(wtMissing, "out", "committed.txt"))
+	assert.FileExists(t, filepath.Join(wtCorrupt, "out", "committed.txt"))
 
 	reasons := map[string]string{}
 	for _, tgt := range targets {
-		reasons[filepath.Base(tgt.WorktreePath)+":"+tgt.RelativePath] = tgt.Action + ":" + tgt.Reason
+		reasons[filepath.Base(tgt.WorktreePath)] = tgt.Action + ":" + tgt.Reason
 	}
-	assert.Equal(t, "cleaned:", reasons["wt-idle:node_modules"])
-	assert.Equal(t, "skipped:not_ignored", reasons["wt-idle:dist"])
-	assert.Equal(t, "skipped:has_tracked_files", reasons["wt-idle:tracked_target"])
-	assert.Equal(t, "skipped:invalid_path", reasons["wt-idle:../escape"])
-	assert.Equal(t, "skipped:process_live", reasons["wt-active:node_modules"])
+	assert.Equal(t, "skipped:missing_index", reasons["wt-missing"])
+	assert.Equal(t, "skipped:unreadable_index", reasons["wt-corrupt"])
+}
+
+// Nested repositories, linked worktrees, and submodules inside ignored folders
+// are preserved by single-`-f` git clean; unreadable subdirectories fail closed
+// and report what was left.
+func TestCleanBuildOutputsPreservesNestedReposAndReportsFailures(t *testing.T) {
+	root, repo, wt := newCleanFixtureRepo(t, "out/\nlocked_out/\n")
+
+	// Nested .git repository and linked worktree (.git file) inside ignored out/.
+	nested := filepath.Join(wt, "out", "nested")
+	require.NoError(t, os.MkdirAll(nested, 0o755))
+	runGit(t, nested, "init", "-b", "main")
+	nestedWork := filepath.Join(nested, "work.txt")
+	require.NoError(t, os.WriteFile(nestedWork, []byte("keep-nested\n"), 0o644))
+
+	other := filepath.Join(root, "other-repo")
+	require.NoError(t, os.MkdirAll(other, 0o755))
+	runGit(t, other, "init", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(other, "a.txt"), []byte("a\n"), 0o644))
+	runGit(t, other, "add", "a.txt")
+	runGit(t, other, "commit", "-m", "init")
+	nestedWT := filepath.Join(wt, "out", "nested-wt")
+	runGit(t, other, "worktree", "add", "-b", "side", nestedWT)
+	nestedWTWork := filepath.Join(nestedWT, "side.txt")
+	require.NoError(t, os.WriteFile(nestedWTWork, []byte("keep-wt\n"), 0o644))
+
+	junk := filepath.Join(wt, "out", "junk.o")
+	require.NoError(t, os.WriteFile(junk, make([]byte, 1024), 0o644))
+
+	// Read-only (0500) subdirectory inside locked_out/ is readable during idle
+	// measurement, then causes git clean -f to fail with exit status 1 and
+	// leave the subdirectory behind.
+	lockedSub := filepath.Join(wt, "locked_out", "locked")
+	lockedSecret := filepath.Join(lockedSub, "secret.txt")
+	require.NoError(t, os.MkdirAll(lockedSub, 0o755))
+	require.NoError(t, os.WriteFile(lockedSecret, []byte("keep-locked\n"), 0o644))
+	ageDirTree(wt, time.Now().Add(-5*24*time.Hour))
+
+	buildOutputs := []string{"out"}
+	checkLocked := runtime.GOOS != "windows" && os.Geteuid() != 0
+	if checkLocked {
+		require.NoError(t, os.Chmod(lockedSub, 0o500))
+		t.Cleanup(func() { _ = os.Chmod(lockedSub, 0o755) })
+		buildOutputs = append(buildOutputs, "locked_out")
+	}
+
+	targets, reclaimed, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
+		WorktreePath:   wt,
+		RepositoryRoot: repo,
+		Branch:         "topic",
+		BuildOutputs:   buildOutputs,
+	}}, allowCleanOpts(false))
+	require.NoError(t, err)
+	assert.Equal(t, int64(1024), reclaimed)
+	assert.NoFileExists(t, junk)
+	assert.FileExists(t, nestedWork, "nested repository must be skipped by git clean -f")
+	assert.FileExists(t, nestedWTWork, "nested linked worktree must be skipped by git clean -f")
+
+	byRel := map[string]BuildOutputTarget{}
+	for _, tgt := range targets {
+		byRel[tgt.RelativePath] = tgt
+	}
+	assert.Equal(t, "cleaned", byRel["out"].Action)
+	if checkLocked {
+		assert.Equal(t, "failed", byRel["locked_out"].Action)
+		assert.Equal(t, "git_clean_failed", byRel["locked_out"].Reason)
+		assert.Contains(t, byRel["locked_out"].Remaining, "locked_out/locked/")
+		require.NoError(t, os.Chmod(lockedSub, 0o755))
+		assert.FileExists(t, lockedSecret)
+	}
+}
+
+// Symlinks, paths outside the worktree, globs, and literal colon/dash names.
+func TestCleanBuildOutputsRefusesSymlinksAndHandlesLiteralNames(t *testing.T) {
+	root, repo, wt := newCleanFixtureRepo(t, "link_out/\nparent_link/\n:colon/\n-dash/\nother/\n")
+	outside := filepath.Join(root, "outside")
+	require.NoError(t, os.MkdirAll(filepath.Join(outside, "sub"), 0o755))
+	outsideFile := filepath.Join(outside, "sub", "precious.txt")
+	require.NoError(t, os.WriteFile(outsideFile, []byte("keep\n"), 0o644))
+
 	if runtime.GOOS != "windows" {
-		assert.Equal(t, "skipped:symlink", reasons["wt-idle:link_out"])
+		require.NoError(t, os.Symlink(outside, filepath.Join(wt, "link_out")))
+		require.NoError(t, os.Symlink(outside, filepath.Join(wt, "parent_link")))
+	}
+
+	// Literal names starting with ':' (Unix) and '-' must clean cleanly without
+	// affecting other ignored folders.
+	dashFile := filepath.Join(wt, "-dash", "d.o")
+	otherFile := filepath.Join(wt, "other", "keep.o")
+	require.NoError(t, os.MkdirAll(filepath.Dir(dashFile), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Dir(otherFile), 0o755))
+	require.NoError(t, os.WriteFile(dashFile, make([]byte, 512), 0o644))
+	require.NoError(t, os.WriteFile(otherFile, make([]byte, 512), 0o644))
+
+	outputs := []string{"-dash", "../escape", "/abs", "other*"}
+	var colonFile string
+	if runtime.GOOS != "windows" {
+		colonFile = filepath.Join(wt, ":colon", "c.o")
+		require.NoError(t, os.MkdirAll(filepath.Dir(colonFile), 0o755))
+		require.NoError(t, os.WriteFile(colonFile, make([]byte, 512), 0o644))
+		outputs = append(outputs, ":colon", "link_out", "parent_link/sub")
+	}
+	ageDirTree(wt, time.Now().Add(-5*24*time.Hour))
+
+	targets, _, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
+		WorktreePath:   wt,
+		RepositoryRoot: repo,
+		Branch:         "topic",
+		BuildOutputs:   outputs,
+	}}, allowCleanOpts(false))
+	require.NoError(t, err)
+	assert.NoFileExists(t, dashFile)
+	assert.FileExists(t, otherFile, "unconfigured ignored folder must not be touched")
+	assert.FileExists(t, outsideFile, "symlink target outside worktree must survive")
+
+	reasons := map[string]string{}
+	for _, tgt := range targets {
+		reasons[tgt.RelativePath] = tgt.Action + ":" + tgt.Reason
+	}
+	assert.Equal(t, "cleaned:", reasons["-dash"])
+	assert.Equal(t, "skipped:invalid_path", reasons["../escape"])
+	assert.Equal(t, "skipped:invalid_path", reasons["/abs"])
+	assert.Equal(t, "skipped:invalid_path", reasons["other*"])
+	if runtime.GOOS != "windows" {
+		assert.NoFileExists(t, colonFile)
+		assert.Equal(t, "cleaned:", reasons[":colon"])
+		assert.Equal(t, "skipped:symlink", reasons["link_out"])
+		assert.Equal(t, "skipped:symlink", reasons["parent_link/sub"])
+
+		// Symlink in worktree parent path refuses the whole checkout.
+		symParent := filepath.Join(root, "sym-parent")
+		require.NoError(t, os.Symlink(root, symParent))
+		symTargets, symReclaimed, symErr := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
+			WorktreePath:   filepath.Join(symParent, "wt"),
+			RepositoryRoot: repo,
+			Branch:         "topic",
+			BuildOutputs:   []string{"other"},
+		}}, allowCleanOpts(false))
+		require.NoError(t, symErr)
+		assert.Equal(t, int64(0), symReclaimed)
+		require.Len(t, symTargets, 1)
+		assert.Equal(t, "skipped", symTargets[0].Action)
+		assert.Equal(t, "symlink", symTargets[0].Reason)
+		assert.FileExists(t, otherFile)
 	}
 }
 
@@ -186,97 +487,6 @@ func TestGoCacheLimitRespectsRunningBuildAndTrimpathParsing(t *testing.T) {
 	assert.True(t, cleanCalled)
 }
 
-func TestCleanBuildOutputsRefusesNestedReposAndCaseCollisions(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	repo := filepath.Join(root, "repo")
-	require.NoError(t, os.MkdirAll(repo, 0o755))
-	runGit(t, repo, "init", "-b", "main")
-	require.NoError(t, os.MkdirAll(filepath.Join(repo, "docs"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "docs", "guide.md"), []byte("tracked\n"), 0o644))
-	runGit(t, repo, "add", "docs/guide.md")
-	runGit(t, repo, "config", "core.ignoreCase", "true")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("vendor/\nDOCS/\nbare_out/\nBuild/\ncache/\n"), 0o644))
-	runGit(t, repo, "add", ".gitignore")
-	runGit(t, repo, "commit", "-m", "init")
-
-	wt := filepath.Join(root, "wt")
-	runGit(t, repo, "worktree", "add", "-b", "topic", wt)
-
-	// Nested independent repository under ignored vendor/ whose own target/ holds tracked files.
-	nested := filepath.Join(wt, "vendor", "sub")
-	require.NoError(t, os.MkdirAll(filepath.Join(nested, "target"), 0o755))
-	runGit(t, nested, "init", "-b", "main")
-	require.NoError(t, os.WriteFile(filepath.Join(nested, "target", "src.go"), []byte("package target\n"), 0o644))
-	runGit(t, nested, "add", ".")
-	runGit(t, nested, "commit", "-m", "nested init")
-
-	// Nested bare Git repository inside an ignored build output folder.
-	bareDir := filepath.Join(wt, "bare_out", "mirror.git")
-	require.NoError(t, os.MkdirAll(bareDir, 0o755))
-	runGit(t, bareDir, "init", "--bare")
-
-	// Probe whether this filesystem is case-sensitive so macOS APFS and Linux
-	// both exercise their exact semantics without false failures.
-	require.NoError(t, os.MkdirAll(filepath.Join(wt, "Build"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(wt, "Build", "keep.txt"), []byte("keep"), 0o644))
-	_, errLowerBuild := os.Lstat(filepath.Join(wt, "build"))
-	fsCaseSensitive := os.IsNotExist(errLowerBuild)
-
-	require.NoError(t, os.MkdirAll(filepath.Join(wt, "cache"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(wt, "cache", "keep.txt"), []byte("keep"), 0o644))
-
-	if fsCaseSensitive {
-		require.NoError(t, os.MkdirAll(filepath.Join(wt, "DOCS"), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(wt, "DOCS", "gen.txt"), []byte("gen"), 0o644))
-	}
-
-	oldTime := time.Now().Add(-5 * 24 * time.Hour)
-	_ = filepath.WalkDir(wt, func(p string, d os.DirEntry, _ error) error {
-		if d != nil && d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		_ = os.Chtimes(p, oldTime, oldTime)
-		return nil
-	})
-	_ = os.Chtimes(wt, oldTime, oldTime)
-
-	outputs := []string{"vendor/sub/target", "DOCS", "bare_out", "/cache"}
-	if fsCaseSensitive {
-		// On a case-sensitive filesystem, "build" must NOT match "Build/".
-		outputs = append(outputs, "build")
-	}
-
-	targets, reclaimed, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
-		WorktreePath:   wt,
-		RepositoryRoot: repo,
-		Branch:         "topic",
-		BuildOutputs:   outputs,
-	}}, BuildOutputOptions{
-		IdleThreshold:  24 * time.Hour,
-		CheckProcesses: func(context.Context, string) error { return nil },
-		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
-	})
-	require.NoError(t, err)
-	assert.Equal(t, int64(0), reclaimed)
-	assert.FileExists(t, filepath.Join(nested, "target", "src.go"), "nested repository tracked files must survive")
-	assert.FileExists(t, filepath.Join(wt, "docs", "guide.md"), "tracked docs directory must survive case-folded ignore rule")
-	assert.FileExists(t, filepath.Join(bareDir, "HEAD"), "nested bare repository must survive")
-	assert.FileExists(t, filepath.Join(wt, "cache", "keep.txt"), "leading-slash /cache must be rejected")
-	if fsCaseSensitive {
-		assert.FileExists(t, filepath.Join(wt, "Build", "keep.txt"), "case-sensitive filesystem must not match Build for build")
-	}
-
-	reasons := map[string]string{}
-	for _, tgt := range targets {
-		reasons[strings.ToLower(tgt.RelativePath)] = tgt.Reason
-	}
-	assert.Equal(t, "nested_git_repo", reasons["vendor/sub/target"])
-	assert.Contains(t, []string{"has_tracked_files", "not_ignored"}, reasons["docs"])
-	assert.Equal(t, "nested_git_repo", reasons["bare_out"])
-	assert.Equal(t, "invalid_path", reasons["/cache"])
-}
-
 func TestInspectGoEnvDoesNotMutateOnPersistedUnsetFlag(t *testing.T) {
 	envFile := filepath.Join(t.TempDir(), "go.env")
 	orig := "GOFLAGS=-u\nGOCACHE=" + t.TempDir() + "\n"
@@ -318,281 +528,6 @@ func TestGoCacheCleanIsolatesGOFLAGS(t *testing.T) {
 	require.NoError(t, defaultRunGoCleanCache(t.Context(), cacheDir))
 	assert.FileExists(t, modMarker, "GOFLAGS=-modcache must not cause go clean -cache to delete GOMODCACHE")
 	assert.NoFileExists(t, cacheEntry, "go clean -cache must actually remove cached build objects")
-}
-
-func ageDirTree(dir string, ts time.Time) {
-	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, _ error) error {
-		if d != nil && d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		_ = os.Chtimes(p, ts, ts)
-		return nil
-	})
-	_ = os.Chtimes(dir, ts, ts)
-}
-
-func TestCleanBuildOutputsIdleProtectionIndependentOfProcesses(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	repo := filepath.Join(root, "repo")
-	require.NoError(t, os.MkdirAll(repo, 0o755))
-	runGit(t, repo, "init", "-b", "main")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("target/\n"), 0o644))
-	runGit(t, repo, "add", ".gitignore")
-	runGit(t, repo, "commit", "-m", "init")
-
-	wt := filepath.Join(root, "wt-fresh")
-	runGit(t, repo, "worktree", "add", "-b", "fresh", wt)
-	targetDir := filepath.Join(wt, "target")
-	require.NoError(t, os.MkdirAll(targetDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(targetDir, "artifact.o"), make([]byte, 2048), 0o644))
-
-	targets, reclaimed, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
-		WorktreePath:   wt,
-		RepositoryRoot: repo,
-		Branch:         "fresh",
-		BuildOutputs:   []string{"target"},
-	}}, BuildOutputOptions{
-		IdleThreshold:  24 * time.Hour,
-		CheckProcesses: func(context.Context, string) error { return nil },
-		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
-	})
-	require.NoError(t, err)
-	assert.Equal(t, int64(0), reclaimed)
-	assert.DirExists(t, targetDir, "recently active worktree must be kept by idle threshold")
-	require.Len(t, targets, 1)
-	assert.Equal(t, "skipped", targets[0].Action)
-	assert.Equal(t, "not_idle", targets[0].Reason)
-}
-
-func TestCleanBuildOutputsStrictGitAndPathSafety(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	repo := filepath.Join(root, "repo")
-	require.NoError(t, os.MkdirAll(repo, 0o755))
-	runGit(t, repo, "init", "-b", "main")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("target/\nhidden_out/\nupper_git/\nbuild/\n"), 0o644))
-	require.NoError(t, os.MkdirAll(filepath.Join(repo, "hidden_out"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "hidden_out", "tracked.txt"), []byte("v1\n"), 0o644))
-	runGit(t, repo, "add", "-f", ".gitignore", "hidden_out/tracked.txt")
-	runGit(t, repo, "commit", "-m", "init")
-
-	oldTime := time.Now().Add(-5 * 24 * time.Hour)
-
-	// 1. Missing .git/index with edited committed file must refuse (missing_index).
-	wtNoIdx := filepath.Join(root, "wt-missing-index")
-	runGit(t, repo, "worktree", "add", "-b", "no-idx", wtNoIdx)
-	require.NoError(t, os.WriteFile(filepath.Join(wtNoIdx, "hidden_out", "tracked.txt"), []byte("edited\n"), 0o644))
-	cmd := exec.CommandContext(t.Context(), "git", "rev-parse", "--absolute-git-dir")
-	cmd.Dir = wtNoIdx
-	gitDirOut, err := cmd.Output()
-	require.NoError(t, err)
-	require.NoError(t, os.Remove(filepath.Join(strings.TrimSpace(string(gitDirOut)), "index")))
-	ageDirTree(wtNoIdx, oldTime)
-
-	// 2. Hidden assume-unchanged change, globs, uppercase .GIT marker, and overlapping dry-run.
-	wtSafe := filepath.Join(root, "wt-safe")
-	runGit(t, repo, "worktree", "add", "-b", "safe-cases", wtSafe)
-	runGit(t, wtSafe, "update-index", "--assume-unchanged", "hidden_out/tracked.txt")
-	require.NoError(t, os.WriteFile(filepath.Join(wtSafe, "hidden_out", "tracked.txt"), []byte("hidden-edit\n"), 0o644))
-	require.NoError(t, os.MkdirAll(filepath.Join(wtSafe, "upper_git"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(wtSafe, "upper_git", ".GIT"), []byte("gitdir: ../elsewhere\n"), 0o644))
-	require.NoError(t, os.MkdirAll(filepath.Join(wtSafe, "build", "cache"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(wtSafe, "build", "root.bin"), make([]byte, 1000), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(wtSafe, "build", "cache", "sub.bin"), make([]byte, 500), 0o644))
-	ageDirTree(wtSafe, oldTime)
-
-	cands := []BuildOutputCandidate{
-		{
-			WorktreePath:   wtNoIdx,
-			RepositoryRoot: repo,
-			Branch:         "no-idx",
-			BuildOutputs:   []string{"hidden_out"},
-		},
-		{
-			WorktreePath:   wtSafe,
-			RepositoryRoot: repo,
-			Branch:         "safe-cases",
-			BuildOutputs:   []string{"hidden_out", "upper_git", "target*", "build/?", "build", "build/cache"},
-		},
-	}
-
-	// Dry-run checks overlapping preview totals are NOT double-counted (1000 + 500 = 1500, not 2000).
-	dryTargets, dryBytes, err := CleanBuildOutputs(t.Context(), cands, BuildOutputOptions{
-		IdleThreshold:  24 * time.Hour,
-		DryRun:         true,
-		CheckProcesses: func(context.Context, string) error { return nil },
-		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
-	})
-	require.NoError(t, err)
-	assert.Equal(t, int64(1500), dryBytes, "overlapping build and build/cache dry-run must not double count bytes")
-
-	reasons := map[string]string{}
-	for _, tgt := range dryTargets {
-		reasons[filepath.Base(tgt.WorktreePath)+":"+tgt.RelativePath] = tgt.Action + ":" + tgt.Reason
-	}
-	assert.Equal(t, "skipped:missing_index", reasons["wt-missing-index:hidden_out"])
-	assert.Equal(t, "skipped:hidden_changes", reasons["wt-safe:hidden_out"])
-	assert.Equal(t, "skipped:nested_git_repo", reasons["wt-safe:upper_git"])
-	assert.Equal(t, "skipped:invalid_path", reasons["wt-safe:target*"])
-	assert.Equal(t, "skipped:invalid_path", reasons["wt-safe:build/?"])
-	assert.Equal(t, "would_clean:", reasons["wt-safe:build"])
-	assert.Equal(t, "would_clean:", reasons["wt-safe:build/cache"])
-
-	// Files under refused paths survive.
-	assert.FileExists(t, filepath.Join(wtNoIdx, "hidden_out", "tracked.txt"))
-	assert.FileExists(t, filepath.Join(wtSafe, "hidden_out", "tracked.txt"))
-
-	// Symlink in parent path to worktree must refuse the whole checkout.
-	if runtime.GOOS != "windows" {
-		symParent := filepath.Join(root, "sym-parent")
-		require.NoError(t, os.Symlink(root, symParent))
-		symTargets, symReclaimed, symErr := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
-			WorktreePath:   filepath.Join(symParent, "wt-safe"),
-			RepositoryRoot: repo,
-			Branch:         "safe-cases",
-			BuildOutputs:   []string{"build"},
-		}}, BuildOutputOptions{
-			IdleThreshold:  24 * time.Hour,
-			CheckProcesses: func(context.Context, string) error { return nil },
-			CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
-		})
-		require.NoError(t, symErr)
-		assert.Equal(t, int64(0), symReclaimed)
-		require.Len(t, symTargets, 1)
-		assert.Equal(t, "skipped", symTargets[0].Action)
-		assert.Equal(t, "symlink", symTargets[0].Reason)
-		assert.DirExists(t, filepath.Join(wtSafe, "build"))
-	}
-}
-
-func TestCleanBuildOutputsRenameAsideRollbackAndLeftoverStaging(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	repo := filepath.Join(root, "repo")
-	require.NoError(t, os.MkdirAll(repo, 0o755))
-	runGit(t, repo, "init", "-b", "main")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("sub/out/\nfresh_out/\nproc_out/\ntarget/\n"), 0o644))
-	runGit(t, repo, "add", ".gitignore")
-	runGit(t, repo, "commit", "-m", "init")
-
-	wt := filepath.Join(root, "wt")
-	runGit(t, repo, "worktree", "add", "-b", "rollback", wt)
-
-	oldTime := time.Now().Add(-5 * 24 * time.Hour)
-
-	// Case A: parent directory moved outside checkout while folder is staged -> rollback restores out/ intact!
-	subDir := filepath.Join(wt, "sub")
-	outDir := filepath.Join(subDir, "out")
-	require.NoError(t, os.MkdirAll(outDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(outDir, "precious.bin"), []byte("must-survive"), 0o644))
-	ageDirTree(wt, oldTime)
-
-	movedParent := filepath.Join(root, "relocated-sub")
-	targetsA, reclaimedA, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
-		WorktreePath:   wt,
-		RepositoryRoot: repo,
-		Branch:         "rollback",
-		BuildOutputs:   []string{"sub/out"},
-	}}, BuildOutputOptions{
-		IdleThreshold:  24 * time.Hour,
-		CheckProcesses: func(context.Context, string) error { return nil },
-		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
-		AfterRename: func(context.Context, string) error {
-			return os.Rename(subDir, movedParent)
-		},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, int64(0), reclaimedA)
-	require.Len(t, targetsA, 1)
-	assert.Equal(t, "skipped", targetsA[0].Action)
-	assert.Equal(t, "changed_before_delete", targetsA[0].Reason)
-	assert.FileExists(t, filepath.Join(movedParent, "out", "precious.bin"), "rollback must restore moved parent's subfolder intact")
-
-	// Case B: fresh write arrives inside staged folder before deletion -> rollback restores fresh_out/!
-	freshDir := filepath.Join(wt, "fresh_out")
-	require.NoError(t, os.MkdirAll(freshDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(freshDir, "old.bin"), []byte("old"), 0o644))
-	ageDirTree(wt, oldTime)
-
-	targetsB, reclaimedB, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
-		WorktreePath:   wt,
-		RepositoryRoot: repo,
-		Branch:         "rollback",
-		BuildOutputs:   []string{"fresh_out"},
-	}}, BuildOutputOptions{
-		IdleThreshold:  24 * time.Hour,
-		CheckProcesses: func(context.Context, string) error { return nil },
-		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
-		AfterRename: func(_ context.Context, stagingAbs string) error {
-			return os.WriteFile(filepath.Join(stagingAbs, "new.bin"), []byte("fresh-write"), 0o644)
-		},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, int64(0), reclaimedB)
-	require.Len(t, targetsB, 1)
-	assert.Equal(t, "skipped", targetsB[0].Action)
-	assert.Equal(t, "not_idle", targetsB[0].Reason)
-	assert.FileExists(t, filepath.Join(freshDir, "new.bin"), "rollback must restore fresh_out with the concurrent write intact")
-
-	// Case C: process starts before post-rename re-check -> rollback restores proc_out/!
-	procDir := filepath.Join(wt, "proc_out")
-	require.NoError(t, os.MkdirAll(procDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(procDir, "keep.bin"), []byte("keep"), 0o644))
-	ageDirTree(wt, oldTime)
-
-	procActive := false
-	targetsC, reclaimedC, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
-		WorktreePath:   wt,
-		RepositoryRoot: repo,
-		Branch:         "rollback",
-		BuildOutputs:   []string{"proc_out"},
-	}}, BuildOutputOptions{
-		IdleThreshold: 24 * time.Hour,
-		CheckProcesses: func(context.Context, string) error {
-			if procActive {
-				return errors.New("build process started")
-			}
-			return nil
-		},
-		CheckCore: func(context.Context, *models.Config, string, string) error { return nil },
-		AfterRename: func(context.Context, string) error {
-			procActive = true
-			return nil
-		},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, int64(0), reclaimedC)
-	require.Len(t, targetsC, 1)
-	assert.Equal(t, "skipped", targetsC[0].Action)
-	assert.Equal(t, "process_live", targetsC[0].Reason)
-	assert.FileExists(t, filepath.Join(procDir, "keep.bin"), "rollback must restore proc_out when a process starts mid-clean")
-
-	// Case D: leftover .kwt-clean-staging-* from an earlier hard kill (even
-	// when target/ no longer exists) is reported and NEVER deleted!
-	leftoverDir := filepath.Join(wt, CleanStagingPrefix+"target-deadbeef")
-	require.NoError(t, os.MkdirAll(leftoverDir, 0o755))
-	leftoverFile := filepath.Join(leftoverDir, "partial.o")
-	require.NoError(t, os.WriteFile(leftoverFile, make([]byte, 512), 0o644))
-	ageDirTree(wt, oldTime)
-
-	targetsD, reclaimedD, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
-		WorktreePath:   wt,
-		RepositoryRoot: repo,
-		Branch:         "rollback",
-		BuildOutputs:   []string{"target"},
-	}}, BuildOutputOptions{
-		IdleThreshold:  24 * time.Hour,
-		CheckProcesses: func(context.Context, string) error { return nil },
-		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
-	})
-	require.NoError(t, err)
-	assert.Equal(t, int64(0), reclaimedD)
-	require.Len(t, targetsD, 1)
-	assert.Equal(t, "skipped", targetsD[0].Action)
-	assert.Equal(t, "leftover_staging", targetsD[0].Reason)
-	assert.Equal(t, CleanStagingPrefix+"target-deadbeef", targetsD[0].RelativePath)
-	assert.FileExists(t, leftoverFile, "leftover staging folder must be reported and never deleted")
 }
 
 func TestGoCacheSymlinkRootAndGoFlagsPrecedenceAndTmuxSockets(t *testing.T) {

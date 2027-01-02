@@ -57,24 +57,22 @@ type CleanReport struct {
 var cleanCmd = &cobra.Command{
 	Use:   "clean",
 	Short: "Clear build outputs from idle worktrees and clear the Go build cache",
-	Long: `Clear explicitly configured build output directories (such as
-node_modules, target, or .venv) from idle worktrees while keeping the checkouts
-intact.
+	Long: `Clear Git-ignored files inside explicitly configured build output folders (such
+as node_modules, target, or .venv) of idle worktrees while keeping the
+checkouts intact.
 
 Inside a Git repository, kwt clean acts on that repository unless -g is passed.
 Outside a Git repository, kwt clean acts across all registered repositories,
 the same as passing -g.
 
-Each repository lists literal relative directories under
+Each repository lists literal relative folders under
 repository_settings.build_output (no "..", no globs, and no symlinks anywhere
-in the path). A directory is deleted only when HEAD and the Git index both
-exist and hold nothing under it, no assume-unchanged or skip-worktree entry
-sits under it, Git ignores it, nothing inside is unreadable or its own
-repository, and no process, Core workspace, or live session is active. Before
-deleting, kwt clean moves the folder aside to a hidden .kwt-clean-staging-*
-sibling in the same parent directory, checks again, and either deletes it or
-moves it back. If the process is hard-killed mid-clean, that staging folder
-remains on disk and the next kwt clean run reports it without deleting it.
+in the path). kwt clean deletes what Git ignores in the folders you name by
+running Git's own "git clean -d -X -f" (or "-n" for --dry-run), so name only
+folders you can rebuild. It refuses active, non-idle, or locked worktrees,
+symlinks or paths resolving outside the worktree, and missing or unreadable Git
+indexes. Known limits: files written while git clean is running, and a bare or
+broken repository inside a configured folder, can still be removed.
 
 With --go-cache (or when cleanup.go_cache_max_size is configured and exceeded),
 wipes the entire shared Go build cache via "go clean -cache" when no Go build is
@@ -494,6 +492,11 @@ func renderCleanReport(cmd *cobra.Command, report CleanReport) error {
 		}
 		if err := t.SetOutput(out).Println(); err != nil {
 			return err
+		}
+		for _, item := range report.BuildOutputs {
+			if item.Action == "failed" {
+				_, _ = fmt.Fprintf(out, "Failed %s (%s): %s\n", utils.Printable(utils.TildePath(filepath.Join(item.WorktreePath, filepath.FromSlash(item.RelativePath)))), item.Reason, utils.PrintableText(item.Error))
+			}
 		}
 	}
 	for _, skipped := range report.SkippedRepositories {
