@@ -247,7 +247,13 @@ func removePruneMergedCandidate(
 								residualWarning = errors.Join(err, cleanup(), removePruneScratchDir(candidate.Policy.Generation))
 								return nil
 							}
-							return err
+							if err != nil {
+								return err
+							}
+							if effects.Disposition == shared.PreserveSymlinkTarget {
+								return errors.New("worktree path traverses a symbolic link")
+							}
+							return nil
 						},
 					)
 				},
@@ -613,8 +619,14 @@ func defaultValidatePruneMergedDirtyWorktree(ctx context.Context, candidate prun
 		return err
 	}
 	// The prompt asks about files in general, so report hidden changes instead.
-	_, err = repo.InspectRemoval(ctx, shared.RemovalRequest{Path: candidate.Policy.Path, Force: true, ProtectHiddenChanges: true, Conditions: &conditions})
-	return err
+	check, err := repo.InspectRemoval(ctx, shared.RemovalRequest{Path: candidate.Policy.Path, Force: true, ProtectHiddenChanges: true, Conditions: &conditions})
+	if err != nil {
+		return err
+	}
+	if check.Disposition == shared.PreserveSymlinkTarget {
+		return errors.New("worktree path traverses a symbolic link")
+	}
+	return nil
 }
 
 func withPruneMergedOwnershipGuard(
