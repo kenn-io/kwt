@@ -62,6 +62,10 @@ type Manifest struct {
 	UnreviewedRemoteSource bool                    `json:"unreviewed_remote_source,omitempty"`
 	ProvenanceKey          string                  `json:"provenance_key,omitempty"`
 	Provenance             *pullrequest.Provenance `json:"provenance,omitempty"`
+	BranchRemote           string                  `json:"branch_remote,omitempty"`
+	BranchMerge            string                  `json:"branch_merge,omitempty"`
+	BranchPushRemote       string                  `json:"branch_push_remote,omitempty"`
+	BranchStartCommit      string                  `json:"branch_start_commit,omitempty"`
 }
 
 // ParseRetention parses a recovery retention duration (defaulting to DefaultRetention when empty).
@@ -127,6 +131,10 @@ func ManifestFromTrash(
 		PinRef:            res.PinRef,
 		PinOID:            res.PinOID,
 		HasSubmodules:     res.HasSubmodules,
+		BranchRemote:      res.BranchRemote,
+		BranchMerge:       res.BranchMerge,
+		BranchPushRemote:  res.BranchPushRemote,
+		BranchStartCommit: res.BranchStartCommit,
 	}
 }
 

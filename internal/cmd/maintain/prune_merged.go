@@ -245,7 +245,7 @@ func removePruneMergedCandidate(
 							}
 							effects, err := remove()
 							if effects.Trash != nil {
-								result.trashID = finalizePruneTrash(ctx, cfg, effects.Trash)
+								result.trashID = effects.Trash.ID
 							}
 							if effects.RegistrationRemoved {
 								residualWarning = errors.Join(residualWarning, err, cleanup(), removePruneScratchDir(candidate.Policy.Generation))
@@ -272,6 +272,9 @@ func removePruneMergedCandidate(
 			return err
 		},
 	)
+	// Run trash expiry strictly AFTER releasing the repository mutation lock and
+	// creation lease to avoid ABBA deadlock with concurrent recovery restores.
+	expirePruneTrash(ctx, cfg, result.trashID)
 	if ownershipErr == nil && residualWarning != nil {
 		ownershipErr = residualWarning
 		result.cleanupMessage = residualWarning.Error()

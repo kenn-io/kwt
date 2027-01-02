@@ -135,14 +135,13 @@ func pruneTrashOptions(
 	return opts, nil
 }
 
-func finalizePruneTrash(ctx context.Context, cfg *models.Config, trashRes *shared.TrashResult) string {
-	if trashRes == nil {
-		return ""
+func expirePruneTrash(ctx context.Context, cfg *models.Config, trashID string) {
+	if trashID == "" {
+		return
 	}
 	if home, err := config.CanonicalHome(); err == nil {
 		recovery.OpenStore(home).PruneExpiredBestEffort(ctx, credentials.ProtectedNames(cfg))
 	}
-	return trashRes.ID
 }
 
 var (
@@ -362,7 +361,7 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 							}
 							effects, err := remove()
 							if effects.Trash != nil {
-								trashID = finalizePruneTrash(cmd.Context(), cfg, effects.Trash)
+								trashID = effects.Trash.ID
 							}
 							if effects.RegistrationRemoved {
 								residualWarning = errors.Join(residualWarning, err, cleanup(), removePruneScratchDir(entry.Generation))
@@ -378,6 +377,10 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 						})
 					},
 				)
+				// Run trash expiry strictly AFTER removePruneExpiredWorktree releases
+				// the repository mutation lock to preserve global lock ordering
+				// (trash store lock -> creation lease -> repo lock -> registry lock).
+				expirePruneTrash(cmd.Context(), cfg, trashID)
 				if removeErr != nil {
 					if removed {
 						removedWorktrees++

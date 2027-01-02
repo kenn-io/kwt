@@ -181,7 +181,7 @@ symlinks.
 
 ## Recovery trash
 
-By default, `kwt remove` and `kwt prune` move removed worktrees into a
+When enabled, `kwt remove` and `kwt prune` move removed worktrees into a
 same-filesystem trash directory (`<git-common-dir>/kwt-trash/<id>`, or a
 sibling `.kwt-trash/<id>` directory if the checkout is on another filesystem)
 and keep them recoverable via `kwt recover` until `retention` expires.

@@ -32,17 +32,21 @@ type TrashOptions struct {
 
 // TrashResult describes the artifacts moved into trash by Repository.Remove.
 type TrashResult struct {
-	ID             string
-	CommonDir      string
-	OriginalGitDir string
-	CheckoutPath   string
-	GitDirPath     string
-	PinRef         string
-	PinOID         string
-	Head           string
-	Branch         string
-	Detached       bool
-	HasSubmodules  bool
+	ID                string
+	CommonDir         string
+	OriginalGitDir    string
+	CheckoutPath      string
+	GitDirPath        string
+	PinRef            string
+	PinOID            string
+	Head              string
+	Branch            string
+	Detached          bool
+	HasSubmodules     bool
+	BranchRemote      string
+	BranchMerge       string
+	BranchPushRemote  string
+	BranchStartCommit string
 }
 
 func validateTrashID(id string) error {
@@ -144,18 +148,36 @@ func (s *Scope) trashWorktree(
 	} else if _, statErr := os.Lstat(filepath.Join(req.Path, ".gitmodules")); statErr == nil {
 		hasSubmodules = true
 	}
+	var branchRemote, branchMerge, branchPushRemote, branchStartCommit string
+	if !check.Entry.Detached && branch != "" {
+		readBranchConfig := func(key string) string {
+			out, cfgErr := s.repo.run(ctx, commonDir, "--git-dir="+commonDir, "config", "--local", "--get", "branch."+branch+"."+key)
+			if cfgErr != nil {
+				return ""
+			}
+			return strings.TrimSpace(string(out))
+		}
+		branchRemote = readBranchConfig("remote")
+		branchMerge = readBranchConfig("merge")
+		branchPushRemote = readBranchConfig("pushRemote")
+		branchStartCommit = readBranchConfig("kwt-start-commit")
+	}
 	planned := TrashResult{
-		ID:             req.Trash.ID,
-		CommonDir:      commonDir,
-		OriginalGitDir: gitDir,
-		CheckoutPath:   trashCheckout,
-		GitDirPath:     trashGitDir,
-		PinRef:         pinRef,
-		PinOID:         pinOID,
-		Head:           headOID,
-		Branch:         branch,
-		Detached:       check.Entry.Detached,
-		HasSubmodules:  hasSubmodules,
+		ID:                req.Trash.ID,
+		CommonDir:         commonDir,
+		OriginalGitDir:    gitDir,
+		CheckoutPath:      trashCheckout,
+		GitDirPath:        trashGitDir,
+		PinRef:            pinRef,
+		PinOID:            pinOID,
+		Head:              headOID,
+		Branch:            branch,
+		Detached:          check.Entry.Detached,
+		HasSubmodules:     hasSubmodules,
+		BranchRemote:      branchRemote,
+		BranchMerge:       branchMerge,
+		BranchPushRemote:  branchPushRemote,
+		BranchStartCommit: branchStartCommit,
 	}
 	rollbackManifest := func() {
 		if req.Trash.RollbackMove != nil {

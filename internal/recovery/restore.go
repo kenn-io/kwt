@@ -15,6 +15,9 @@ import (
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/registry"
+	"go.kenn.io/kwt/internal/template"
+	"go.kenn.io/kwt/internal/tmux"
+	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -204,6 +207,10 @@ func (s *Store) restoreInternal(ctx context.Context, id string, opts RestoreOpti
 		}
 
 		rollbackMoved := func() {
+			if res.BranchRecreated && res.Branch != "" && !isUnbornOID(m.HeadCommit) {
+				cleanupCtx := context.WithoutCancel(ctx)
+				_, _ = repoGit.RunWithContext(cleanupCtx, "--git-dir="+m.CommonDir, "-c", "core.hooksPath=/dev/null", "update-ref", "-d", "refs/heads/"+res.Branch, m.HeadCommit)
+			}
 			_ = os.Rename(newGitDir, m.TrashGitDirPath)
 			_ = os.Rename(destPath, m.TrashCheckoutPath)
 		}
@@ -221,7 +228,8 @@ func (s *Store) restoreInternal(ctx context.Context, id string, opts RestoreOpti
 			}
 		}
 
-		// Step 6: Reattach or recreate branch safely (hooks disabled).
+		// Step 6: Reattach or recreate branch safely (hooks disabled), and restore
+		// saved upstream/push configuration when recreating a deleted branch.
 		if err := reconcileRestoredBranch(ctx, existingEntries, repoGit, m, destPath, &res); err != nil {
 			rollbackMoved()
 			return err
@@ -237,54 +245,90 @@ func (s *Store) restoreInternal(ctx context.Context, id string, opts RestoreOpti
 
 		// Step 8: Establish pull-request provenance protection BEFORE
 		// completing recovery so an imported PR can never be opened unprotected.
+		var rollbackProvenance func()
 		if m.Provenance != nil && m.ProvenanceKey != "" {
 			provPath := opts.ProvenancePath
 			if provPath == "" {
 				provPath = pullrequest.DefaultStorePath()
 			}
 			provStore := pullrequest.NewFileStore(provPath)
-			restoredProv := *m.Provenance
-			restoredProv.Workspace.Path = destPath
-			restoredProv.Workspace.Generation = generation
-			if !res.Detached && res.Branch != "" {
-				restoredProv.Workspace.Branch = res.Branch
-			}
+			restoredProv := rebuildRestoredProvenance(*m.Provenance, destPath, generation, res.Branch, res.Detached)
+			var savedBefore map[string]pullrequest.Provenance
+			var writtenKey string
 			if err := provStore.Update(ctx, func(records map[string]pullrequest.Provenance) error {
+				savedBefore = make(map[string]pullrequest.Provenance, len(records))
+				for k, v := range records {
+					savedBefore[k] = v
+				}
 				key := m.ProvenanceKey
-				if _, exists := records[key]; exists {
-					// Preserve any newer live import under the original key while
-					// still protecting this recovered checkout under a distinct key.
-					key = m.ProvenanceKey + ":recovered:" + m.ID
+				if existing, exists := records[key]; exists {
+					if !provenanceMatchesWorkspace(existing, m.Provenance.Workspace.Generation, generation, m.OriginalPath, destPath) {
+						// Preserve a genuinely different live import under the original
+						// key while protecting this recovered checkout separately.
+						key = m.ProvenanceKey + ":recovered:" + m.ID
+					}
+				}
+				// Remove any stale duplicate records pointing to this exact workspace
+				// generation or destination path so repeated remove/recover cycles
+				// never create ambiguous provenance entries.
+				for otherKey, other := range records {
+					if otherKey == key {
+						continue
+					}
+					if provenanceMatchesWorkspace(other, m.Provenance.Workspace.Generation, generation, m.OriginalPath, destPath) {
+						delete(records, otherKey)
+					}
 				}
 				records[key] = restoredProv
+				writtenKey = key
 				res.ProvenanceRestored = true
 				return nil
 			}); err != nil {
 				rollbackMoved()
 				return fmt.Errorf("restore pull-request provenance protection: %w", err)
 			}
+			rollbackProvenance = func() {
+				cleanupCtx := context.WithoutCancel(ctx)
+				_ = provStore.Update(cleanupCtx, func(records map[string]pullrequest.Provenance) error {
+					if writtenKey != "" {
+						delete(records, writtenKey)
+					}
+					for k, v := range savedBefore {
+						records[k] = v
+					}
+					return nil
+				})
+				res.ProvenanceRestored = false
+			}
+		}
+
+		// Step 9: Restore registry entry (preserving UnreviewedRemoteSource) inside
+		// the repository lock — matching Remove/Prune lock ordering (repo lock ->
+		// registry lock) — so a registry write failure rolls back cleanly instead of
+		// discarding UnreviewedRemoteSource protection or deleting the trash manifest.
+		regBranch := res.Branch
+		if res.Detached {
+			regBranch = "HEAD"
+		}
+		if err := reg.Register(&registry.WorktreeEntry{
+			Repository:             m.RegistryRepository,
+			Branch:                 regBranch,
+			Path:                   destPath,
+			Hash:                   res.HeadCommit,
+			IsMain:                 false,
+			RegisteredAt:           time.Now(),
+			Generation:             generation,
+			UnreviewedRemoteSource: m.UnreviewedRemoteSource,
+		}); err != nil {
+			if rollbackProvenance != nil {
+				rollbackProvenance()
+			}
+			rollbackMoved()
+			return fmt.Errorf("register restored worktree: %w", err)
 		}
 		return nil
 	}); err != nil {
 		return RestoreResult{}, err
-	}
-
-	// Step 9: Restore registry entry (preserving UnreviewedRemoteSource!).
-	regBranch := res.Branch
-	if res.Detached {
-		regBranch = "HEAD"
-	}
-	if err := reg.Register(&registry.WorktreeEntry{
-		Repository:             m.RegistryRepository,
-		Branch:                 regBranch,
-		Path:                   destPath,
-		Hash:                   res.HeadCommit,
-		IsMain:                 false,
-		RegisteredAt:           time.Now(),
-		Generation:             generation,
-		UnreviewedRemoteSource: m.UnreviewedRemoteSource,
-	}); err != nil {
-		res.Note = appendNote(res.Note, fmt.Sprintf("register restored worktree: %v", err))
 	}
 
 	// Step 10: Clean up empty trash entry dirs, delete pin ref, and delete manifest.
@@ -465,6 +509,7 @@ func reconcileRestoredBranch(
 			return fmt.Errorf("attach restored HEAD to %s: %w", m.Branch, err)
 		}
 		res.BranchRecreated = true
+		restoreRecreatedBranchConfig(ctx, repoGit, m, res)
 		return nil
 	}
 
@@ -706,4 +751,79 @@ func appendNote(existing, next string) string {
 		return next
 	}
 	return existing + "; " + next
+}
+
+func rebuildRestoredProvenance(
+	orig pullrequest.Provenance,
+	destPath, generation, restoredBranch string,
+	detached bool,
+) pullrequest.Provenance {
+	restored := orig
+	pathChanged := !isSamePath(destPath, orig.Workspace.Path)
+	restored.Workspace.Path = destPath
+	restored.Workspace.Generation = generation
+	branchChanged := false
+	if !detached && restoredBranch != "" {
+		branchChanged = restoredBranch != orig.Workspace.Branch
+		restored.Workspace.Branch = restoredBranch
+	}
+	if pathChanged || branchChanged || restored.Workspace.SessionName == "" {
+		branchForSession := restored.Workspace.Branch
+		for _, identity := range pullrequest.ProvenanceRepositoryIdentities(restored) {
+			info, valid := repositoryurl.CanonicalRepositoryInfo(identity)
+			if !valid {
+				continue
+			}
+			sessionName := tmux.WorkspaceSessionName(info, branchForSession, destPath)
+			restored.Workspace.SessionName = sessionName
+			restored.Workspace.TmuxSocketName = tmux.ProtectedWorkspaceSocketName(sessionName, destPath)
+			break
+		}
+		if restored.Workspace.Repository != "" && branchForSession != "" {
+			restored.Workspace.ID = restored.Workspace.Repository + ":" + branchForSession + ":" + template.ShortHash(destPath)
+		}
+	}
+	return restored
+}
+
+func provenanceMatchesWorkspace(
+	rec pullrequest.Provenance,
+	origGen, newGen, origPath, destPath string,
+) bool {
+	if rec.Workspace.Generation != "" {
+		if (origGen != "" && rec.Workspace.Generation == origGen) ||
+			(newGen != "" && rec.Workspace.Generation == newGen) {
+			return true
+		}
+	}
+	return (origPath != "" && utils.PathKey(rec.Workspace.Path) == utils.PathKey(origPath)) ||
+		(destPath != "" && utils.PathKey(rec.Workspace.Path) == utils.PathKey(destPath))
+}
+
+func restoreRecreatedBranchConfig(
+	ctx context.Context,
+	repoGit *git.Git,
+	m Manifest,
+	res *RestoreResult,
+) {
+	if m.Branch == "" {
+		return
+	}
+	entries := []struct {
+		key   string
+		value string
+	}{
+		{"remote", m.BranchRemote},
+		{"merge", m.BranchMerge},
+		{"pushRemote", m.BranchPushRemote},
+		{"kwt-start-commit", m.BranchStartCommit},
+	}
+	for _, item := range entries {
+		if item.value == "" {
+			continue
+		}
+		if _, err := repoGit.RunWithContext(ctx, "--git-dir="+m.CommonDir, "config", "--local", "branch."+m.Branch+"."+item.key, item.value); err != nil {
+			res.Note = appendNote(res.Note, fmt.Sprintf("restore branch.%s.%s: %v", m.Branch, item.key, err))
+		}
+	}
 }

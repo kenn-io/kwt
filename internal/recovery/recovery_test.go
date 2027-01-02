@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,8 @@ import (
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/recovery"
 	"go.kenn.io/kwt/internal/registry"
+	"go.kenn.io/kwt/internal/tmux"
+	repositoryurl "go.kenn.io/kwt/internal/url"
 	shared "go.kenn.io/kwt/worktree"
 )
 
@@ -487,4 +490,251 @@ func TestTrashRecoveryOptInMissingFolderAndManifestBeforeMove(t *testing.T) {
 	assert.True(t, sawCheckoutBeforeMove, "BeforeMove must run before moving checkout files")
 	assert.DirExists(t, wtPreMove)
 	assert.Empty(t, runGit(t, repoDir, "for-each-ref", opts.PinRef), "aborted move must roll back pin ref")
+}
+
+func TestTrashRecoveryProvenanceDedupAndMovedSessionName(t *testing.T) {
+	home, repoDir := initTestRepo(t)
+	wtOrig := filepath.Join(filepath.Dir(repoDir), "wt-pr-77")
+	wtMoved := filepath.Join(filepath.Dir(repoDir), "wt-pr-77-moved")
+	runGit(t, repoDir, "worktree", "add", "-b", "pr-77-feat", wtOrig)
+
+	wtRepo, err := git.NewForInventory(t.Context(), repoDir, nil).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+	gen, err := wtRepo.EnsureIdentity(t.Context(), wtOrig, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+
+	info, valid := repositoryurl.CanonicalRepositoryInfo("github.com/acme/widget")
+	require.True(t, valid)
+	origSession := tmux.WorkspaceSessionName(info, "pr-77-feat", wtOrig)
+	provPath := filepath.Join(home, "pull-requests.json")
+	provStore := pullrequest.NewFileStore(provPath)
+	require.NoError(t, provStore.Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
+		records["github.com/acme/widget#77"] = pullrequest.Provenance{
+			PullRequestID: "github.com/acme/widget#77",
+			Repository:    "github.com/acme/widget",
+			SourceRepo:    "github.com/fork/widget",
+			SourceBranch:  "feat",
+			Workspace: pullrequest.Workspace{
+				Path:           wtOrig,
+				Branch:         "pr-77-feat",
+				Repository:     "github.com/acme/widget",
+				Generation:     gen,
+				SessionName:    origSession,
+				TmuxSocketName: tmux.ProtectedWorkspaceSocketName(origSession, wtOrig),
+			},
+		}
+		return nil
+	}))
+
+	store := recovery.OpenStore(home)
+
+	// Cycle 1: remove -> recover --to wtMoved.
+	res1, err := newTestRemover(home).Remove(t.Context(), lifecycle.RemovalRequest{
+		RepositoryPath:     repoDir,
+		Path:               wtOrig,
+		ExpectedGeneration: gen,
+	})
+	require.NoError(t, err)
+	restored1, err := store.Restore(t.Context(), res1.TrashID, recovery.RestoreOptions{
+		TargetPath:     wtMoved,
+		RegistryDir:    home,
+		ProvenancePath: provPath,
+	})
+	require.NoError(t, err)
+	assert.True(t, restored1.ProvenanceRestored)
+
+	wantMovedSession := tmux.WorkspaceSessionName(info, "pr-77-feat", wtMoved)
+	wantMovedSocket := tmux.ProtectedWorkspaceSocketName(wantMovedSession, wtMoved)
+	require.NoError(t, provStore.View(t.Context(), func(records map[string]pullrequest.Provenance) error {
+		require.Len(t, records, 1, "repeated remove/recover must not accumulate duplicate provenance records")
+		rec, ok := records["github.com/acme/widget#77"]
+		require.True(t, ok)
+		assert.Equal(t, wtMoved, rec.Workspace.Path)
+		assert.Equal(t, wantMovedSession, rec.Workspace.SessionName)
+		assert.Equal(t, wantMovedSocket, rec.Workspace.TmuxSocketName)
+		return nil
+	}))
+
+	// Cycle 2: remove moved -> recover back to wtOrig (still exactly 1 record).
+	genMoved, err := wtRepo.EnsureIdentity(t.Context(), wtMoved, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	res2, err := newTestRemover(home).Remove(t.Context(), lifecycle.RemovalRequest{
+		RepositoryPath:     repoDir,
+		Path:               wtMoved,
+		ExpectedGeneration: genMoved,
+	})
+	require.NoError(t, err)
+	_, err = store.Restore(t.Context(), res2.TrashID, recovery.RestoreOptions{
+		TargetPath:     wtOrig,
+		RegistryDir:    home,
+		ProvenancePath: provPath,
+	})
+	require.NoError(t, err)
+	require.NoError(t, provStore.View(t.Context(), func(records map[string]pullrequest.Provenance) error {
+		require.Len(t, records, 1)
+		rec := records["github.com/acme/widget#77"]
+		assert.Equal(t, wtOrig, rec.Workspace.Path)
+		assert.Equal(t, origSession, rec.Workspace.SessionName)
+		return nil
+	}))
+}
+
+func TestTrashRecoveryRegistrySaveFailureRollsBackAndKeepsManifest(t *testing.T) {
+	home, repoDir := initTestRepo(t)
+	wtDir := filepath.Join(filepath.Dir(repoDir), "wt-unreviewed-rollback")
+	runGit(t, repoDir, "worktree", "add", "-b", "unreviewed-rb", wtDir)
+
+	wtRepo, err := git.NewForInventory(t.Context(), repoDir, nil).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+	gen, err := wtRepo.EnsureIdentity(t.Context(), wtDir, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+
+	reg, err := registry.NewAt(home)
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(&registry.WorktreeEntry{
+		Repository:             repoDir,
+		Branch:                 "unreviewed-rb",
+		Path:                   wtDir,
+		Generation:             gen,
+		UnreviewedRemoteSource: true,
+	}))
+
+	res, err := newTestRemover(home).Remove(t.Context(), lifecycle.RemovalRequest{
+		RepositoryPath:     repoDir,
+		Path:               wtDir,
+		ExpectedGeneration: gen,
+	})
+	require.NoError(t, err)
+
+	// Force registry.Register to fail AFTER NewAt and AcquireCreation succeed by
+	// placing a directory at registry.json.lock so Step 9 triggers full rollback.
+	brokenRegDir := filepath.Join(t.TempDir(), "broken-reg")
+	require.NoError(t, os.MkdirAll(filepath.Join(brokenRegDir, "registry.json.lock"), 0o755))
+	store := recovery.OpenStore(home)
+	mBefore, err := store.Load(res.TrashID)
+	require.NoError(t, err)
+
+	_, err = store.Restore(t.Context(), res.TrashID, recovery.RestoreOptions{RegistryDir: brokenRegDir})
+	require.Error(t, err, "registry save failure must fail restore instead of discarding unreviewed-source protection")
+	assert.ErrorContains(t, err, "register restored worktree")
+	assert.NoDirExists(t, wtDir, "failed restore must roll checkout back into trash")
+	assert.DirExists(t, mBefore.TrashCheckoutPath)
+	assert.DirExists(t, mBefore.TrashGitDirPath)
+	_, loadErr := store.Load(res.TrashID)
+	require.NoError(t, loadErr, "manifest must stay intact after failed restore")
+	assert.NotEmpty(t, runGit(t, repoDir, "for-each-ref", mBefore.PinRef), "pin ref must stay intact after failed restore")
+
+	// Retry against the healthy registry dir: succeeds and preserves UnreviewedRemoteSource.
+	_, err = store.Restore(t.Context(), res.TrashID, recovery.RestoreOptions{RegistryDir: home})
+	require.NoError(t, err)
+	assert.DirExists(t, wtDir)
+	reloadedReg, err := registry.NewAt(home)
+	require.NoError(t, err)
+	entry, ok := reloadedReg.Get(wtDir)
+	require.True(t, ok)
+	assert.True(t, entry.UnreviewedRemoteSource)
+}
+
+func TestTrashRecoveryPreservesUpstreamBranchConfig(t *testing.T) {
+	home, repoDir := initTestRepo(t)
+	wtDir := filepath.Join(filepath.Dir(repoDir), "wt-upstream")
+	runGit(t, repoDir, "worktree", "add", "-b", "upstream-topic", wtDir)
+	runGit(t, repoDir, "config", "--local", "branch.upstream-topic.remote", "origin")
+	runGit(t, repoDir, "config", "--local", "branch.upstream-topic.merge", "refs/heads/upstream-topic")
+	runGit(t, repoDir, "config", "--local", "branch.upstream-topic.pushRemote", "fork")
+
+	wtRepo, err := git.NewForInventory(t.Context(), repoDir, nil).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+	gen, err := wtRepo.EnsureIdentity(t.Context(), wtDir, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+
+	res, err := newTestRemover(home).Remove(t.Context(), lifecycle.RemovalRequest{
+		RepositoryPath:     repoDir,
+		Path:               wtDir,
+		ExpectedGeneration: gen,
+		DeleteBranch:       true,
+		ForceDeleteBranch:  true,
+	})
+	require.NoError(t, err)
+	assert.True(t, res.BranchDeleted)
+
+	store := recovery.OpenStore(home)
+	restored, err := store.Restore(t.Context(), res.TrashID, recovery.RestoreOptions{RegistryDir: home})
+	require.NoError(t, err)
+	assert.True(t, restored.BranchRecreated)
+	assert.Equal(t, "origin", runGit(t, repoDir, "config", "--local", "--get", "branch.upstream-topic.remote"))
+	assert.Equal(t, "refs/heads/upstream-topic", runGit(t, repoDir, "config", "--local", "--get", "branch.upstream-topic.merge"))
+	assert.Equal(t, "fork", runGit(t, repoDir, "config", "--local", "--get", "branch.upstream-topic.pushRemote"))
+}
+
+func TestTrashRecoveryConcurrentRemoveExpireAndRestoreNoDeadlock(t *testing.T) {
+	home, repoDir := initTestRepo(t)
+	wtRepo, err := git.NewForInventory(t.Context(), repoDir, nil).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+
+	// Prepare one already-expired trash entry, one trashed entry to restore,
+	// and one live worktree to remove (which triggers PruneExpiredBestEffort).
+	wtExpired := filepath.Join(filepath.Dir(repoDir), "wt-exp")
+	wtToRestore := filepath.Join(filepath.Dir(repoDir), "wt-restore")
+	wtToRemove := filepath.Join(filepath.Dir(repoDir), "wt-remove")
+	for _, pair := range []struct{ branch, path string }{
+		{"exp-b", wtExpired},
+		{"restore-b", wtToRestore},
+		{"remove-b", wtToRemove},
+	} {
+		runGit(t, repoDir, "worktree", "add", "-b", pair.branch, pair.path)
+	}
+	genExp, err := wtRepo.EnsureIdentity(t.Context(), wtExpired, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	genRestore, err := wtRepo.EnsureIdentity(t.Context(), wtToRestore, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	genRemove, err := wtRepo.EnsureIdentity(t.Context(), wtToRemove, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+
+	resExp, err := newTestRemover(home).Remove(t.Context(), lifecycle.RemovalRequest{
+		RepositoryPath:     repoDir,
+		Path:               wtExpired,
+		ExpectedGeneration: genExp,
+	})
+	require.NoError(t, err)
+	resRestore, err := newTestRemover(home).Remove(t.Context(), lifecycle.RemovalRequest{
+		RepositoryPath:     repoDir,
+		Path:               wtToRestore,
+		ExpectedGeneration: genRestore,
+	})
+	require.NoError(t, err)
+
+	// Backdate resExp so PruneExpiredBestEffort actually acquires the trash lock to delete it.
+	store := recovery.OpenStore(home)
+	mExp, err := store.Load(resExp.TrashID)
+	require.NoError(t, err)
+	mExp.ExpiresAt = time.Now().Add(-time.Hour)
+	require.NoError(t, store.Record(mExp))
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, rErr := store.Restore(t.Context(), resRestore.TrashID, recovery.RestoreOptions{RegistryDir: home})
+		errCh <- rErr
+	}()
+	go func() {
+		defer wg.Done()
+		_, rmErr := newTestRemover(home).Remove(t.Context(), lifecycle.RemovalRequest{
+			RepositoryPath:     repoDir,
+			Path:               wtToRemove,
+			ExpectedGeneration: genRemove,
+		})
+		errCh <- rmErr
+	}()
+	wg.Wait()
+	close(errCh)
+	for opErr := range errCh {
+		require.NoError(t, opErr)
+	}
+	assert.DirExists(t, wtToRestore)
+	assert.NoDirExists(t, wtToRemove)
+	_, expLoadErr := store.Load(resExp.TrashID)
+	assert.ErrorIs(t, expLoadErr, recovery.ErrNotFound, "expired entry should have been pruned")
 }
