@@ -31,13 +31,7 @@ endif
 export GOFLAGS
 
 INSTALL_DIR ?= $(GO_PATH_FIRST)/bin
-# fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
-# faster engine. Each fastgcl release supports exactly one golangci-lint version,
-# so update both together.
-FASTGCL_VERSION := v0.0.6
 CUSTOM_GCL := ./custom-gcl
-# Keep the renderer pin explicit so the sibling-pins check can validate it.
-KENNLINT := go run go.kenn.io/kit/cmd/kennlint@v0.86.0
 TEST_PACKAGES ?= ./...
 TEST_CLEAN_ENV := env -i \
 	APPDATA="$(APPDATA)" \
@@ -201,15 +195,15 @@ lint: lint-config-check custom-gcl
 
 ## lint-config: Render .golangci.yml from kit's canonical config and the overlay
 lint-config:
-	@$(KENNLINT) config
+	@mise run kennlint -- config
 
 ## lint-config-check: Fail when .golangci.yml does not match the overlay
 lint-config-check:
-	@$(KENNLINT) config -check
+	@mise run kennlint -- config -check
 
 ## custom-gcl: Build golangci-lint with the kit analyzers in .custom-gcl.yml
 custom-gcl:
-	@$(DOWNLOAD_RETRY) go run go.kenn.io/fastgcl@$(FASTGCL_VERSION) -destination . -name custom-gcl
+	@$(DOWNLOAD_RETRY) mise run custom-gcl
 
 ## fmt: Format code
 fmt:
