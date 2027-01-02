@@ -204,3 +204,96 @@ func TestRunDiskReadOnlyRepositoryCreatesNoLockOrGeneration(t *testing.T) {
 	require.Len(t, report.Worktrees, 2)
 	assert.Equal(t, before, snapshotGitDir(), ".git must remain completely untouched (no lock or generation files)")
 }
+
+func TestRunDiskOutsideRepoWithNonEnglishLocaleAndBrokenWorktree(t *testing.T) {
+	root := t.TempDir()
+	kwtHome := filepath.Join(root, "kwt-home")
+	baseDir := filepath.Join(root, "worktrees")
+	outsideDir := filepath.Join(root, "outside")
+	require.NoError(t, os.MkdirAll(kwtHome, 0o700))
+	require.NoError(t, os.MkdirAll(baseDir, 0o750))
+	require.NoError(t, os.MkdirAll(outsideDir, 0o750))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(kwtHome, "config.toml"),
+		[]byte("[worktree]\nbasedir = '"+filepath.ToSlash(baseDir)+"'\n"),
+		0o600,
+	))
+	t.Setenv("KWT_HOME", kwtHome)
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	t.Setenv("LANG", "de_DE.UTF-8")
+	t.Setenv("LANGUAGE", "de")
+
+	// Create three healthy worktrees plus one broken .git entry under baseDir.
+	repo := filepath.Join(root, "origin-repo")
+	require.NoError(t, os.MkdirAll(repo, 0o750))
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = repo
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, string(out))
+	}
+	runGit("init", "-q", "-b", "main")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("cache/\n"), 0o600))
+	runGit("add", ".gitignore")
+	runGit("commit", "-q", "-m", "init")
+
+	for i, name := range []string{"wt1", "wt2", "wt3"} {
+		wt := filepath.Join(baseDir, name)
+		runGit("worktree", "add", "-q", "-b", name, wt)
+		require.NoError(t, os.MkdirAll(filepath.Join(wt, "cache"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(wt, "cache", "data.bin"), bytes.Repeat([]byte("x"), (i+1)*1000), 0o600))
+	}
+	broken := filepath.Join(baseDir, "broken-wt")
+	require.NoError(t, os.MkdirAll(broken, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("corrupt gitdir line\n"), 0o600))
+
+	origJSON, origGlobal, origTop := diskJSON, diskGlobal, diskTop
+	t.Cleanup(func() { diskJSON, diskGlobal, diskTop = origJSON, origGlobal, origTop })
+	diskJSON = true
+	diskGlobal = false
+	diskTop = 5
+
+	t.Chdir(outsideDir)
+	var jsonOut bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&jsonOut)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetContext(t.Context())
+
+	require.NoError(t, runDisk(cmd, nil))
+
+	var report DiskReport
+	require.NoError(t, json.Unmarshal(jsonOut.Bytes(), &report))
+	assert.Equal(t, int64(6000), report.TotalBytes)
+	require.Len(t, report.Worktrees, 4)
+
+	healthy := 0
+	brokenErrors := 0
+	for _, wt := range report.Worktrees {
+		if wt.Error != "" {
+			brokenErrors++
+			assert.Equal(t, "broken-wt", filepath.Base(wt.WorktreePath))
+		} else {
+			healthy++
+			require.Len(t, wt.IgnoredDirs, 1)
+			assert.Equal(t, "cache", wt.IgnoredDirs[0].Path)
+		}
+	}
+	assert.Equal(t, 3, healthy)
+	assert.Equal(t, 1, brokenErrors)
+
+	// Human output shows all three healthy worktrees and reports the broken one on its own line.
+	diskJSON = false
+	var humanOut bytes.Buffer
+	cmd.SetOut(&humanOut)
+	require.NoError(t, runDisk(cmd, nil))
+	text := humanOut.String()
+	assert.Contains(t, text, "wt1")
+	assert.Contains(t, text, "wt2")
+	assert.Contains(t, text, "wt3")
+	assert.Contains(t, text, "broken-wt")
+	assert.Contains(t, text, "— error:")
+}

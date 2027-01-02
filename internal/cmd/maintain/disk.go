@@ -161,14 +161,18 @@ func discoverDiskWorktreesReadOnly(ctx context.Context, workingDirectory string,
 
 	if !forceGlobal {
 		g := git.NewForInventory(ctx, workingDirectory, protectedNames)
-		out, listErr := g.RunWithContext(
-			ctx,
-			"--no-optional-locks",
-			"-c", "core.fsmonitor=",
-			"-c", "core.hooksPath=",
-			"worktree", "list", "--porcelain",
-		)
-		if listErr == nil {
+		_, repoErr := runGitC(g, "--no-optional-locks", "-c", "core.fsmonitor=", "-c", "core.hooksPath=", "rev-parse", "--git-common-dir")
+		if repoErr == nil {
+			out, listErr := runGitC(
+				g,
+				"--no-optional-locks",
+				"-c", "core.fsmonitor=",
+				"-c", "core.hooksPath=",
+				"worktree", "list", "--porcelain",
+			)
+			if listErr != nil {
+				return nil, listErr
+			}
 			repoSlug := readOnlyRepoSlug(g)
 			records := gitworktree.ParsePorcelain(out)
 			items := make([]diskWorktree, 0, len(records))
@@ -193,12 +197,12 @@ func discoverDiskWorktreesReadOnly(ctx context.Context, workingDirectory string,
 			}
 			return items, nil
 		}
-		if !strings.Contains(strings.ToLower(listErr.Error()), "not a git repository") {
-			return nil, listErr
+		if hasAncestorDotGit(workingDirectory) {
+			return nil, repoErr
 		}
 	}
 
-	scan, err := discovery.ScanGlobalWorktreePathsContext(ctx, snapshot.Config.Worktree.BaseDir)
+	scan, err := discovery.ScanGlobalWorktreePathsForDoctor(ctx, snapshot.Config.Worktree.BaseDir)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +214,7 @@ func discoverDiskWorktreesReadOnly(ctx context.Context, workingDirectory string,
 		g := git.NewForInventory(ctx, p, protectedNames)
 		items = append(items, diskWorktree{
 			Path:       p,
-			Branch:     readOnlyBranch(ctx, g),
+			Branch:     readOnlyBranch(g),
 			Repository: readOnlyRepoSlug(g),
 		})
 	}
@@ -224,22 +228,52 @@ func discoverDiskWorktreesReadOnly(ctx context.Context, workingDirectory string,
 	return items, nil
 }
 
-func readOnlyBranch(ctx context.Context, g *git.Git) string {
-	out, err := g.RunWithContext(ctx, "--no-optional-locks", "-c", "core.fsmonitor=", "-c", "core.hooksPath=", "symbolic-ref", "--quiet", "--short", "HEAD")
+func runGitC(g *git.Git, args ...string) (string, error) {
+	out, err := g.RunBytesWithEnvironment(map[string]string{"LC_ALL": "C"}, args...)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+// hasAncestorDotGit reports whether dir or any of its parent directories has a
+// `.git` entry (or cannot be stat'd), so outside-repository fallback never
+// depends on matching Git's error text.
+func hasAncestorDotGit(dir string) bool {
+	cur := dir
+	for {
+		_, err := os.Lstat(filepath.Join(cur, ".git"))
+		if err == nil || !os.IsNotExist(err) {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+}
+
+func readOnlyBranch(g *git.Git) string {
+	out, err := runGitC(g, "--no-optional-locks", "-c", "core.fsmonitor=", "-c", "core.hooksPath=", "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err == nil {
 		if b := strings.TrimSpace(out); b != "" {
 			return b
 		}
 	}
-	if _, revErr := g.RunWithContext(ctx, "--no-optional-locks", "-c", "core.fsmonitor=", "-c", "core.hooksPath=", "rev-parse", "--verify", "--quiet", "HEAD"); revErr == nil {
+	if _, revErr := runGitC(g, "--no-optional-locks", "-c", "core.fsmonitor=", "-c", "core.hooksPath=", "rev-parse", "--verify", "--quiet", "HEAD"); revErr == nil {
 		return "HEAD"
 	}
 	return ""
 }
 
 func readOnlyRepoSlug(g *git.Git) string {
-	rawURL, err := g.GetRepositoryURL()
-	if err != nil || strings.TrimSpace(rawURL) == "" {
+	rawURL, err := runGitC(g, "--no-optional-locks", "-c", "core.fsmonitor=", "-c", "core.hooksPath=", "remote", "get-url", "origin")
+	if err != nil {
+		return ""
+	}
+	rawURL = repositoryurl.WithoutLogin(strings.TrimSpace(rawURL))
+	if rawURL == "" {
 		return ""
 	}
 	id, ok := repositoryurl.CanonicalRepositoryIdentityFromRemote(rawURL)

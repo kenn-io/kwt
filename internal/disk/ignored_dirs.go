@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,9 +27,10 @@ type IgnoredDir struct {
 // ListIgnoredDirs returns the largest non-empty Git-ignored directories inside
 // worktreePath, sorted by SizeBytes descending then Path ascending, along with
 // the total size across all non-empty ignored directories and the count of
-// folders omitted by limit (when limit > 0). Nested checkouts inside ignored
-// folders are skipped because they have their own worktree entry. It never
-// modifies files or runs configured Git filters.
+// folders omitted by limit (when limit > 0). Only folders that are ignored
+// themselves (not folders that merely contain ignored files) are listed. Nested
+// checkouts inside ignored folders are skipped because they have their own
+// worktree entry. It never modifies files or runs configured Git filters.
 func ListIgnoredDirs(ctx context.Context, worktreePath string, limit int) (dirs []IgnoredDir, totalBytes int64, omitted int, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, 0, err
@@ -52,7 +54,12 @@ func ListIgnoredDirs(ctx context.Context, worktreePath string, limit int) (dirs 
 		return nil, 0, 0, fmt.Errorf("list ignored directories: %w", err)
 	}
 
-	for _, rel := range dropAncestorDirs(collector.dirs) {
+	candidates, err := filterSelfIgnoredDirs(g, dropAncestorDirs(collector.dirs))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+
+	for _, rel := range candidates {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, 0, err
 		}
@@ -93,6 +100,57 @@ func ListIgnoredDirs(ctx context.Context, worktreePath string, limit int) (dirs 
 		dirs = []IgnoredDir{}
 	}
 	return dirs, totalBytes, omitted, nil
+}
+
+// filterSelfIgnoredDirs asks Git once via `check-ignore --stdin -z` which of
+// the candidate folders are ignored themselves, filtering out folders that only
+// appeared because all files inside them were ignored (such as `reports/` when
+// only `*.log` is ignored).
+func filterSelfIgnoredDirs(g *git.Git, candidates []string) ([]string, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	var stdin bytes.Buffer
+	for _, rel := range candidates {
+		// Prefix with "./" so folder names starting with ":" are treated as
+		// literal paths rather than pathspec magic, and append "/" so Git checks
+		// directory-only ignore rules too.
+		stdin.WriteString("./")
+		stdin.WriteString(rel)
+		stdin.WriteString("/")
+		stdin.WriteByte(0)
+	}
+	var stdout bytes.Buffer
+	err := g.RunWithInputToWriter(
+		&stdin,
+		&stdout,
+		map[string]string{"LC_ALL": "C"},
+		"--no-optional-locks",
+		"-c", "core.fsmonitor=",
+		"-c", "core.hooksPath=",
+		"check-ignore",
+		"--stdin",
+		"-z",
+	)
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("check ignored directories: %w", err)
+	}
+	var ignored []string
+	for entry := range bytes.SplitSeq(stdout.Bytes(), []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		rel := strings.TrimPrefix(string(entry), "./")
+		rel = strings.TrimSuffix(rel, "/")
+		if rel != "" {
+			ignored = append(ignored, rel)
+		}
+	}
+	return dropAncestorDirs(ignored), nil
 }
 
 // dropAncestorDirs deduplicates directory paths and drops any directory that is

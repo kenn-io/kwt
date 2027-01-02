@@ -155,3 +155,24 @@ func TestListIgnoredDirsSkipsNestedCheckout(t *testing.T) {
 	assert.Equal(t, int64(5000), nestedTotal)
 	assert.Equal(t, []IgnoredDir{{Path: "node_modules", SizeBytes: 5000}}, nestedDirs)
 }
+
+func TestListIgnoredDirsSkipsFolderWhenOnlyFilesInsideAreIgnored(t *testing.T) {
+	repo := initTestRepo(t, "*.log\nnode_modules/\n")
+	writeSizedFile(t, filepath.Join(repo, "reports", "app.log"), 1500)
+
+	// When only files inside reports/ are ignored (and no folder itself is ignored),
+	// check-ignore exits 1 and ListIgnoredDirs returns an empty list with no error.
+	dirs, total, omitted, err := ListIgnoredDirs(t.Context(), repo, 0)
+	require.NoError(t, err)
+	assert.Zero(t, omitted)
+	assert.Zero(t, total)
+	assert.Empty(t, dirs)
+
+	// Once an actually ignored folder exists alongside reports/, only node_modules is listed.
+	writeSizedFile(t, filepath.Join(repo, "node_modules", "pkg.js"), 800)
+	dirs, total, omitted, err = ListIgnoredDirs(t.Context(), repo, 0)
+	require.NoError(t, err)
+	assert.Zero(t, omitted)
+	assert.Equal(t, int64(800), total)
+	assert.Equal(t, []IgnoredDir{{Path: "node_modules", SizeBytes: 800}}, dirs)
+}
