@@ -284,6 +284,21 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 			return check, symErr
 		}
 	}
+	if !isSymlink && entry.GitDir != "" {
+		// Worktrees created with --relative-paths record a relative backlink
+		// whose resolved entry.Path hides symlinks introduced in a parent
+		// directory, so check the recorded administrative backlink as well.
+		recorded, ok, backlinkErr := readWorktreeAdminBacklink(entry.GitDir)
+		if backlinkErr != nil {
+			return check, backlinkErr
+		}
+		if ok {
+			isSymlink, symErr = pathHasSymlinkComponent(recorded)
+			if symErr != nil {
+				return check, symErr
+			}
+		}
+	}
 	if isSymlink {
 		if req.Authority != ExactRegisteredPath {
 			return check, errors.New("worktree identity does not authorize a symlink")
@@ -898,7 +913,7 @@ func (r *Repository) hasCaseSensitiveUntrackedFiles(ctx context.Context, worktre
 		if includeIgnored {
 			return true, nil
 		}
-		_, ignoreErr := r.run(ctx, worktreePath, "check-ignore", "--no-index", "--quiet", "--", rel)
+		_, ignoreErr := r.run(ctx, worktreePath, "check-ignore", "--no-index", "--quiet", "--", "./"+rel)
 		if ignoreErr == nil {
 			continue
 		}
