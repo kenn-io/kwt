@@ -3,6 +3,7 @@ package recovery_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -606,10 +607,17 @@ func TestTrashRecoveryRegistrySaveFailureRollsBackAndKeepsManifest(t *testing.T)
 	})
 	require.NoError(t, err)
 
-	// Force registry.Register to fail AFTER NewAt and AcquireCreation succeed by
-	// placing a directory at registry.json.lock so Step 9 triggers full rollback.
+	// Force registry.Register to fail AFTER NewAt and AcquireCreation succeed on
+	// every OS (Linux, macOS, Windows) by seeding two alias entries for wtDir
+	// with conflicting unknown fields so Step 9 triggers full rollback.
 	brokenRegDir := filepath.Join(t.TempDir(), "broken-reg")
-	require.NoError(t, os.MkdirAll(filepath.Join(brokenRegDir, "registry.json.lock"), 0o755))
+	require.NoError(t, os.MkdirAll(brokenRegDir, 0o755))
+	conflictPayload, err := json.Marshal([]map[string]any{
+		{"repository": repoDir, "branch": "unreviewed-rb", "path": wtDir, "future_field": 1},
+		{"repository": repoDir, "branch": "unreviewed-rb", "path": wtDir + string(filepath.Separator), "future_field": 2},
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(brokenRegDir, "registry.json"), conflictPayload, 0o600))
 	store := recovery.OpenStore(home)
 	mBefore, err := store.Load(res.TrashID)
 	require.NoError(t, err)
