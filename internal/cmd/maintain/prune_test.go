@@ -724,3 +724,63 @@ func TestPruneExpiredHidesCredentialsFromCheckoutPrograms(t *testing.T) {
 	require.NoError(t, err, "the file system monitor did not run")
 	assert.NotContains(t, string(got), "secret")
 }
+
+func TestPruneExpiredRefusesSymlinkedParentPath(t *testing.T) {
+	hubtest.Reset(t)
+	resetPruneCommandFlags(t)
+	baseDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	cmdtest.InitConfig(t, baseDir)
+
+	repoPath := cmdtest.NewRepo(t)
+	parent := filepath.Join(baseDir, "parent")
+	require.NoError(t, os.MkdirAll(parent, 0o700))
+	worktreePath := filepath.Join(parent, "expired")
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "expired", worktreePath)
+	generation, err := cmdtest.OpenWorktrees(t, git.New(repoPath)).EnsureIdentity(
+		t.Context(), worktreePath, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true},
+	)
+	require.NoError(t, err)
+	registerExpiredWorktree(t, worktreePath, generation)
+
+	// Relocate parent and link it back via a symbolic link.
+	relocated := filepath.Join(baseDir, "relocated")
+	require.NoError(t, os.Rename(parent, relocated))
+	if err := os.Symlink(relocated, parent); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	relocatedWT := filepath.Join(relocated, "expired")
+	require.DirExists(t, relocatedWT)
+
+	// Dry run must refuse instead of reporting WouldRemove.
+	pruneExpired, pruneDryRun, pruneJSON = true, true, true
+	cmd, out, _ := cmdtest.NewCommand()
+	err = runPrune(cmd, nil)
+	require.Error(t, err)
+	var dryReport prunepolicy.Report
+	require.NoError(t, json.Unmarshal(out.Bytes(), &dryReport))
+	require.Len(t, dryReport.Outcomes, 1)
+	assert.Equal(t, prunepolicy.RemovalFailed, dryReport.Outcomes[0].Reason)
+	assert.Contains(t, dryReport.Outcomes[0].Message, "symbolic link")
+
+	// Real prune must refuse and preserve the checkout, Git registration, and registry entry.
+	pruneDryRun = false
+	cmd, out, _ = cmdtest.NewCommand()
+	err = runPrune(cmd, nil)
+	require.Error(t, err)
+	var realReport prunepolicy.Report
+	require.NoError(t, json.Unmarshal(out.Bytes(), &realReport))
+	require.Len(t, realReport.Outcomes, 1)
+	assert.Equal(t, prunepolicy.RemovalFailed, realReport.Outcomes[0].Reason)
+	assert.Contains(t, realReport.Outcomes[0].Message, "symbolic link")
+	require.DirExists(t, relocatedWT)
+
+	reg, err := registry.New()
+	require.NoError(t, err)
+	entry, ok := reg.Get(worktreePath)
+	require.True(t, ok, "registry entry must be preserved when symlink removal is refused")
+	require.NotNil(t, entry)
+	listOut, err := git.NewWithContext(t.Context(), repoPath).RunCommand("worktree", "list", "--porcelain")
+	require.NoError(t, err)
+	assert.Contains(t, listOut, "worktree "+filepath.ToSlash(worktreePath))
+}
