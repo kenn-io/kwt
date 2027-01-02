@@ -973,3 +973,66 @@ func TestRemovalKeepsNestedCheckoutOfAnotherRepository(t *testing.T) {
 	requireNestedRefusal(t, err, path, "'nested'")
 	require.FileExists(t, work)
 }
+
+func TestDeferredPreflightRefusesGitInvisibleLocalFiles(t *testing.T) {
+	t.Parallel()
+	t.Run("non-empty uninitialized submodule", func(t *testing.T) {
+		t.Parallel()
+		root, path := fixture(t)
+		head := strings.TrimSpace(git(t, path, "rev-parse", "HEAD"))
+		git(t, path, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
+		git(t, path, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "-m", "add gitlink")
+		untracked := filepath.Join(path, "sub", "keep.txt")
+		require.NoError(t, os.MkdirAll(filepath.Dir(untracked), 0o700))
+		require.NoError(t, os.WriteFile(untracked, []byte("keep\n"), 0o600))
+
+		repo := open(t, root, kwtPolicy())
+		result, err := repo.Remove(t.Context(), worktree.RemovalRequest{
+			Path:                 path,
+			DeferNativePreflight: true,
+		})
+		var condition *worktree.ConditionError
+		require.ErrorAs(t, err, &condition)
+		require.Equal(t, worktree.ReasonDirty, condition.Reason)
+		require.False(t, result.CheckoutRemoved)
+		require.FileExists(t, untracked)
+
+		// Force removal must still succeed.
+		result, err = repo.Remove(t.Context(), worktree.RemovalRequest{
+			Path:                 path,
+			DeferNativePreflight: true,
+			Force:                true,
+		})
+		require.NoError(t, err)
+		require.True(t, result.CheckoutRemoved)
+	})
+
+	t.Run("case-variant untracked file with ignorecase", func(t *testing.T) {
+		t.Parallel()
+		root, path := fixture(t)
+		require.NoError(t, os.WriteFile(filepath.Join(path, "f.txt"), []byte("tracked\n"), 0o600))
+		git(t, path, "add", "f.txt")
+		git(t, path, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "-m", "add f.txt")
+		git(t, root, "config", "core.ignorecase", "true")
+		untracked := filepath.Join(path, "F.txt")
+		require.NoError(t, os.WriteFile(untracked, []byte("keep\n"), 0o600))
+		fInfo, err := os.Lstat(filepath.Join(path, "f.txt"))
+		require.NoError(t, err)
+		FInfo, err := os.Lstat(untracked)
+		require.NoError(t, err)
+		if os.SameFile(fInfo, FInfo) {
+			t.Skip("filesystem is case-insensitive")
+		}
+
+		repo := open(t, root, kwtPolicy())
+		result, err := repo.Remove(t.Context(), worktree.RemovalRequest{
+			Path:                 path,
+			DeferNativePreflight: true,
+		})
+		var condition *worktree.ConditionError
+		require.ErrorAs(t, err, &condition)
+		require.Equal(t, worktree.ReasonDirty, condition.Reason)
+		require.False(t, result.CheckoutRemoved)
+		require.FileExists(t, untracked)
+	})
+}

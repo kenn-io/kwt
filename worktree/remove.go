@@ -58,7 +58,8 @@ type RemovalRequest struct {
 	// Claim wraps repeatable preflight and at-most-once removal. Both closures
 	// expire when Claim returns, even if its outer repository scope remains held.
 	Claim func(context.Context, func() error, func() (RemovalResult, error)) (bool, error)
-	// keepOperation remembers a missing Force when the native preflight is deferred.
+	// keepOperation remembers a missing Force when the native preflight is deferred,
+	// so operation-in-progress and Git-invisible local file checks still run.
 	keepOperation bool
 }
 
@@ -311,8 +312,8 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 				}
 			}
 		}
+		includeIgnored := req.IncludeIgnored || req.Conditions != nil && req.Conditions.IncludeIgnored
 		if !req.Force || req.Conditions != nil && req.Conditions.RequireClean {
-			includeIgnored := req.IncludeIgnored || req.Conditions != nil && req.Conditions.IncludeIgnored
 			args := []string{"status", "--porcelain", "--untracked-files=normal"}
 			if includeIgnored {
 				args = append(args, "--ignored")
@@ -322,14 +323,14 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 				return check, err
 			}
 			check.Dirty = strings.TrimSpace(string(status)) != ""
-			if !check.Dirty {
-				dirtySub, subErr := s.repo.hasNonEmptyUninitializedSubmodule(ctx, req.Path)
-				if subErr != nil {
-					return check, subErr
-				}
-				if dirtySub {
-					check.Dirty = true
-				}
+		}
+		if !check.Dirty && (!req.Force || req.keepOperation || req.Conditions != nil && req.Conditions.RequireClean) {
+			dirtySub, subErr := s.repo.hasNonEmptyUninitializedSubmodule(ctx, req.Path)
+			if subErr != nil {
+				return check, subErr
+			}
+			if dirtySub {
+				check.Dirty = true
 			}
 			if !check.Dirty {
 				dirtyCase, caseErr := s.repo.hasCaseSensitiveUntrackedFiles(ctx, req.Path, includeIgnored)
@@ -672,7 +673,9 @@ func (s *Scope) removalPreflight(ctx context.Context, req RemovalRequest, probes
 	preflightReq := req
 	preflightReq.keepOperation = !req.Force
 	if req.DeferNativePreflight {
-		// Git's own dirty check cannot see hidden changes.
+		// Git's own dirty check cannot see hidden changes, non-empty
+		// uninitialized submodule directories, or case-variant untracked files
+		// under core.ignorecase=true.
 		preflightReq.ProtectHiddenChanges = req.ProtectHiddenChanges || !req.Force
 		preflightReq.Force = true
 	}

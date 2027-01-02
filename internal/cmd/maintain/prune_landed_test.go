@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/kwt/internal/cmd/hub/hubtest"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/prunepolicy"
+	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/scratch"
 	shared "go.kenn.io/kwt/worktree"
 )
@@ -204,4 +205,79 @@ func TestPruneLandedPreservesCaseCollidingUntrackedFileWithIgnoreCase(t *testing
 	assert.Equal(t, 0, report.Summary.Removed)
 	assert.DirExists(t, wtLanded)
 	assert.FileExists(t, filepath.Join(wtLanded, "F.txt"))
+}
+
+func TestPruneLandedRefusesSymlinkedWorktreeAndPreservesRegistry(t *testing.T) {
+	hubtest.Reset(t)
+	prevExpired, prevMerged, prevLanded, prevBase, prevDry, prevForce, prevJSON := pruneExpired, pruneMerged, pruneLanded, pruneBase, pruneDryRun, pruneForce, pruneJSON
+	prevProcesses := checkPruneProcesses
+	t.Cleanup(func() {
+		pruneExpired, pruneMerged, pruneLanded, pruneBase, pruneDryRun, pruneForce, pruneJSON = prevExpired, prevMerged, prevLanded, prevBase, prevDry, prevForce, prevJSON
+		checkPruneProcesses = prevProcesses
+	})
+	checkPruneProcesses = cmdtest.AllowRemovalProcesses
+
+	home := t.TempDir()
+	cmdtest.InitConfig(t, home)
+	repoPath := cmdtest.NewRepo(t)
+	t.Chdir(repoPath)
+
+	wtLanded := filepath.Join(t.TempDir(), "landed-symlink")
+	cmdtest.Git(t, repoPath, "worktree", "add", "-b", "landed-symlink", wtLanded)
+	require.NoError(t, os.WriteFile(filepath.Join(wtLanded, "feat.txt"), []byte("done\n"), 0o644))
+	cmdtest.Git(t, wtLanded, "add", "feat.txt")
+	cmdtest.Git(t, wtLanded, "commit", "-m", "feat work")
+	cmdtest.Git(t, repoPath, "merge", "--squash", "landed-symlink")
+	cmdtest.Git(t, repoPath, "commit", "-m", "squash landed")
+
+	wtRepo, err := git.NewForInventory(t.Context(), repoPath, nil).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+	gen, err := wtRepo.EnsureIdentity(t.Context(), wtLanded, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+
+	reg, err := registry.New()
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(&registry.WorktreeEntry{
+		Repository: repoPath,
+		Branch:     "landed-symlink",
+		Path:       wtLanded,
+		Generation: gen,
+	}))
+
+	// Move the checkout elsewhere and leave a symlink at the registered path.
+	movedPath := filepath.Join(t.TempDir(), "moved-checkout")
+	require.NoError(t, os.Rename(wtLanded, movedPath))
+	if err := os.Symlink(movedPath, wtLanded); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	// Dry-run must refuse rather than advertising removal.
+	pruneExpired, pruneMerged, pruneLanded, pruneBase, pruneDryRun, pruneForce, pruneJSON = false, false, true, "", true, false, true
+	cmd, out, _ := cmdtest.NewCommand()
+	err = runPrune(cmd, nil)
+	require.Error(t, err)
+	var dryReport prunepolicy.Report
+	require.NoError(t, json.Unmarshal(out.Bytes(), &dryReport))
+	assert.Equal(t, 0, dryReport.Summary.WouldRemove)
+
+	// Real run must refuse, preserve checkout, and keep the registry entry.
+	pruneDryRun = false
+	cmd, out, _ = cmdtest.NewCommand()
+	err = runPrune(cmd, nil)
+	require.Error(t, err)
+	var report prunepolicy.Report
+	require.NoError(t, json.Unmarshal(out.Bytes(), &report))
+	assert.Equal(t, 0, report.Summary.Removed)
+	assert.DirExists(t, movedPath)
+	info, lstatErr := os.Lstat(wtLanded)
+	require.NoError(t, lstatErr)
+	assert.NotZero(t, info.Mode()&os.ModeSymlink)
+
+	reloaded, err := registry.New()
+	require.NoError(t, err)
+	entry, ok := reloaded.Get(wtLanded)
+	assert.True(t, ok, "registry entry must be preserved when symlinked worktree is not removed")
+	if ok {
+		assert.Equal(t, gen, entry.Generation)
+	}
 }

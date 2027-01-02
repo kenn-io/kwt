@@ -182,8 +182,23 @@ func processPruneLandedCandidate(
 		}
 	}
 
+	identity := shared.IdentityPolicy{FileName: "kwt-generation", Value: generation}
 	preflight := func() error {
-		if err := safeguard.InspectRemoval(ctx, repoGit, wtPath, conditions); err != nil {
+		wtRepo, err := repoGit.WorktreeRepository(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := wtRepo.Remove(ctx, shared.RemovalRequest{
+			Path:                 wtPath,
+			Authority:            shared.MatchingIdentity,
+			Identity:             identity,
+			Force:                false,
+			ProtectHiddenChanges: true,
+			Conditions:           &conditions,
+			Claim: func(context.Context, func() error, func() (shared.RemovalResult, error)) (bool, error) {
+				return false, nil
+			},
+		}); err != nil {
 			return err
 		}
 		return checkCoreWorkspaceRemoval(ctx, cfg, wtPath, generation)
@@ -246,6 +261,8 @@ func processPruneLandedCandidate(
 			}
 			result, err := wtRepo.Remove(ctx, shared.RemovalRequest{
 				Path:                 wtPath,
+				Authority:            shared.MatchingIdentity,
+				Identity:             identity,
 				Force:                false,
 				ProtectHiddenChanges: true,
 				Conditions:           &conditions,
@@ -261,6 +278,9 @@ func processPruneLandedCandidate(
 							residualWarning = errors.Join(err, cleanup(), removePruneScratchDir(generation))
 							return nil
 						}
+						if err == nil {
+							return errors.New("worktree removal did not remove registration")
+						}
 						return err
 					})
 				},
@@ -273,6 +293,9 @@ func processPruneLandedCandidate(
 			}
 			if !result.Claimed {
 				return errors.New("worktree registry changed before removal")
+			}
+			if !worktreeRemoved {
+				return errors.New("worktree removal did not remove registration")
 			}
 			if guardCandidate.Policy.Provenance != nil {
 				removedProv, provErr := provStore.RemoveIfMatch(ctx, guardCandidate.ProvenanceKey, *guardCandidate.Policy.Provenance)
