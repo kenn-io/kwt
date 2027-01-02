@@ -66,7 +66,16 @@ kwt --version
 ```sh
 make test
 make build
+make lint
 ```
+
+`make lint` and the pre-push hooks need [mise](https://mise.jdx.dev/getting-started.html)
+2026.11.16 or newer. Run `mise trust` once per clone. After you change a tool
+version in `mise.toml`, run `mise lock` and commit `mise.lock` and `.mise/locks`.
+
+With current mise releases, a personal mise tool that no lockfile covers stops
+every `mise run` here, even if it is installed. Run
+`mise settings set locked_scopes project` once to exempt your own tools.
 
 Focused package tests are useful while iterating:
 
