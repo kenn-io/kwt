@@ -21,15 +21,17 @@ import (
 	"go.kenn.io/kwt/internal/table"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 var (
-	cleanIdle     string
-	cleanDryRun   bool
-	cleanJSON     bool
-	cleanGlobal   bool
-	cleanGoCache  bool
-	cleanKeepWarm int
+	cleanIdle             string
+	cleanDryRun           bool
+	cleanJSON             bool
+	cleanGlobal           bool
+	cleanGoCache          bool
+	cleanKeepWarm         int
+	cleanIsGoBuildRunning func(context.Context) (bool, error)
 )
 
 // CleanReport is the structured output of `kwt clean --json`.
@@ -150,7 +152,13 @@ func runClean(cmd *cobra.Command, _ []string) error {
 	}
 
 	if cleanGoCache || goMaxBytes > 0 {
-		goStatus, goErr := cleanup.CheckAndCleanGoCache(ctx, goMaxBytes, cleanDryRun, nil, nil)
+		// Explicit --go-cache cleans regardless of cleanup.go_cache_max_size;
+		// without --go-cache, only clean when the configured limit is exceeded.
+		effectiveMaxBytes := goMaxBytes
+		if cleanGoCache {
+			effectiveMaxBytes = 0
+		}
+		goStatus, goErr := cleanup.CheckAndCleanGoCache(ctx, effectiveMaxBytes, cleanDryRun, cleanIsGoBuildRunning, nil)
 		if goErr != nil && goStatus.Action == "" {
 			return writeMaintenanceError(cmd, "clean", "go_cache_failed", goErr.Error(), 1, cleanJSON)
 		}
@@ -256,6 +264,17 @@ func discoverBuildOutputCandidates(
 		if seenRepos[repoKey] {
 			continue
 		}
+		wtRepo, err := git.NewForInventory(ctx, mainRoot, protectedNames).WorktreeRepository(ctx, nil)
+		if err != nil {
+			continue
+		}
+		inv, err := wtRepo.Inspect(ctx)
+		if err != nil {
+			continue
+		}
+		if !isVerifiedCleanDiscoveryRoot(ctx, rootPath, mainRoot, protectedNames, inv.Entries) {
+			continue
+		}
 		seenRepos[repoKey] = true
 
 		// Resolve trusted repository-local settings scoped strictly to THIS
@@ -268,14 +287,6 @@ func discoverBuildOutputCandidates(
 		}
 		buildOutputs := cleanup.MatchBuildOutputConfig(repoCfg, mainRoot)
 		if len(buildOutputs) == 0 {
-			continue
-		}
-		wtRepo, err := git.NewForInventory(ctx, mainRoot, protectedNames).WorktreeRepository(ctx, nil)
-		if err != nil {
-			continue
-		}
-		inv, err := wtRepo.Inspect(ctx)
-		if err != nil {
 			continue
 		}
 		for _, entry := range inv.Entries {
@@ -300,6 +311,24 @@ func discoverBuildOutputCandidates(
 		}
 	}
 	return candidates, nil
+}
+
+func isVerifiedCleanDiscoveryRoot(
+	ctx context.Context,
+	rootPath, mainRoot string,
+	protectedNames []string,
+	entries []shared.Entry,
+) bool {
+	if shared.HasExactWorktreeRoot(entries, rootPath) {
+		return true
+	}
+	// Bare repositories do not appear as working trees in entries; accept the
+	// verified bare primary root itself while still rejecting subdirectories.
+	if utils.PathKey(rootPath) != utils.PathKey(mainRoot) {
+		return false
+	}
+	bareOut, err := git.NewForInventory(ctx, rootPath, protectedNames).RunWithContext(ctx, "rev-parse", "--is-bare-repository")
+	return err == nil && strings.TrimSpace(bareOut) == "true"
 }
 
 func hasAncestorDotGit(dir string) bool {
