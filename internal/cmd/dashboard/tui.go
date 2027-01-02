@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/status"
 	"go.kenn.io/kwt/internal/tmux"
 	dashboard "go.kenn.io/kwt/internal/tui"
 	"go.kenn.io/kwt/internal/worktree"
@@ -97,7 +99,16 @@ func executeTUIHandoff(ctx context.Context, backend *tuiBackend, handoff dashboa
 		}
 		return backend.AttachOutsideTmux(ctx, handoff.Row, handoff.LayoutName)
 	case dashboard.HandoffShell:
-		return cli.LaunchShell(ctx, rowPathForHandoff(handoff.Row), backend.protectedNames)
+		path := rowPathForHandoff(handoff.Row)
+		if handoff.Row.Workspace == nil {
+			if err := status.CheckWorktreeRoot(ctx, path); err != nil {
+				if errors.Is(err, status.ErrWorktreeMissing) {
+					return fmt.Errorf("cannot use %s: %w; if you moved the folder, run git worktree repair <new-path> in the repository", path, err)
+				}
+				return fmt.Errorf("cannot use %s: %w", path, err)
+			}
+		}
+		return cli.LaunchShell(ctx, path, backend.protectedNames)
 	default:
 		return nil
 	}

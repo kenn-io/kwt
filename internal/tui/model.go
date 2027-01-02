@@ -16,6 +16,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"go.kenn.io/kwt/internal/status"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
@@ -1469,10 +1470,17 @@ func (m Model) shellSelected() (Model, tea.Cmd) {
 		m.message = "sync this worktree before opening a shell"
 		return m, nil
 	}
-	if err := validateShellDirectory(rowPath(row)); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+	if row.Entry != nil && row.Entry.Unreadable {
+		m.message = fmt.Sprintf("cannot open shell: %s", row.Entry.UnreadableReason)
+		return m, nil
+	}
+	if err := validateShellRow(row); err != nil {
+		switch {
+		case errors.Is(err, os.ErrNotExist):
 			m.message = "selected worktree no longer exists"
-		} else {
+		case errors.Is(err, status.ErrWorktreeMissing):
+			m.message = fmt.Sprintf("cannot open shell: %v; if you moved the folder, run git worktree repair <new-path> in the repository", err)
+		default:
 			m.message = fmt.Sprintf("cannot open shell: %v", err)
 		}
 		return m, nil
@@ -1480,17 +1488,23 @@ func (m Model) shellSelected() (Model, tea.Cmd) {
 	return m.requestQuit(Handoff{Kind: HandoffShell, Row: row})
 }
 
-var validateShellDirectory = defaultValidateShellDirectory
+var validateShellRow = defaultValidateShellRow
 
-func defaultValidateShellDirectory(path string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
+func defaultValidateShellRow(row Row) error {
+	path := rowPath(row)
+	if row.Workspace != nil {
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("selected path is not a directory")
+		}
+		return nil
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("selected path is not a directory")
-	}
-	return nil
+	// A Git worktree row must still be a Git checkout, not a missing folder or
+	// an ordinary folder that replaced it.
+	return status.CheckWorktreeRoot(context.Background(), path)
 }
 
 func (m Model) cycleLayout() (Model, tea.Cmd) {
