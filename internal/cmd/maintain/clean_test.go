@@ -184,15 +184,21 @@ func TestCleanSkipsSymlinkConfigAndIdentityMismatchAndPreservesReportOnGoCacheEr
 	require.NoError(t, os.WriteFile(filepath.Join(cleanRepo, ".gitignore"), []byte("target/\n"), 0o644))
 	cmdtest.Git(t, cleanRepo, "add", ".gitignore")
 	cmdtest.Git(t, cleanRepo, "commit", "-m", "ignore target")
-	targetDir := filepath.Join(cleanRepo, "target")
+
+	// Clean a linked worktree while the test process's CWD stays in cleanRepo,
+	// so CheckWorktreeProcesses does not see the test binary itself inside the
+	// target worktree.
+	cleanWT := filepath.Join(baseDir, "wt-clean")
+	cmdtest.Git(t, cleanRepo, "worktree", "add", "-b", "idle-clean", cleanWT)
+	targetDir := filepath.Join(cleanWT, "target")
 	require.NoError(t, os.MkdirAll(targetDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(targetDir, "out.bin"), make([]byte, 2048), 0o644))
 	oldTime := time.Now().Add(-5 * 24 * time.Hour)
-	_ = filepath.WalkDir(cleanRepo, func(p string, _ os.DirEntry, _ error) error {
+	_ = filepath.WalkDir(cleanWT, func(p string, _ os.DirEntry, _ error) error {
 		_ = os.Chtimes(p, oldTime, oldTime)
 		return nil
 	})
-	_ = os.Chtimes(cleanRepo, oldTime, oldTime)
+	_ = os.Chtimes(cleanWT, oldTime, oldTime)
 
 	cfgPath := filepath.Join(os.Getenv("KWT_HOME"), "config.toml")
 	existing, err := os.ReadFile(cfgPath)
@@ -214,7 +220,7 @@ func TestCleanSkipsSymlinkConfigAndIdentityMismatchAndPreservesReportOnGoCacheEr
 	var report CleanReport
 	require.NoError(t, json.Unmarshal(out.Bytes(), &report), "JSON report must still be emitted when Go cache fails after build outputs clean")
 	require.Len(t, report.BuildOutputs, 1)
-	assert.Equal(t, "cleaned", report.BuildOutputs[0].Action)
+	assert.Equal(t, "cleaned", report.BuildOutputs[0].Action, "reason=%s error=%s", report.BuildOutputs[0].Reason, report.BuildOutputs[0].Error)
 	assert.Equal(t, int64(2048), report.TotalReclaimedBytes)
 	require.NotNil(t, report.GoCache)
 	assert.Equal(t, "failed", report.GoCache.Action)
