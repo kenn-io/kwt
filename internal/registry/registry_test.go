@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -1245,4 +1247,169 @@ func TestCompareAndSwapAliasesPreservesUnknownFields(t *testing.T) {
 	require.Len(t, after, 1)
 	require.JSONEq(t, `1`, string(after[0]["future_a"]))
 	require.JSONEq(t, `2`, string(after[0]["future_b"]))
+}
+
+func TestHungEntryDoesNotStallOtherWorktreeUpdatesOrHoldRegistryLock(t *testing.T) {
+	home := t.TempDir()
+	realDir := t.TempDir()
+	healthyPath := filepath.Join(realDir, "healthy")
+	require.NoError(t, os.MkdirAll(healthyPath, 0o755))
+	aliasRoot := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(realDir, aliasRoot); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	aliasHealthy := filepath.Join(aliasRoot, "healthy")
+	hungPath := filepath.Join(t.TempDir(), "hung-mount", "wt")
+
+	require.NoError(t, saveEntries(filepath.Join(home, "registry.json"), map[string]*WorktreeEntry{
+		hungPath: {
+			Path:       hungPath,
+			Branch:     "hung",
+			Generation: "gen-hung",
+		},
+		healthyPath: {
+			Path:                   healthyPath,
+			Branch:                 "main",
+			Generation:             "gen-healthy",
+			UnreviewedRemoteSource: true,
+		},
+	}))
+
+	synctest.Test(t, func(t *testing.T) {
+		reg, err := NewAt(home)
+		require.NoError(t, err)
+
+		release := make(chan struct{})
+		var hungCalls atomic.Int32
+		var lockFreeDuringResolve atomic.Bool
+		reg.pathResolver = newPathResolver(
+			defaultResolveActiveSlots,
+			defaultMaxStalledResolves,
+			defaultPathResolveTimeout,
+			func(path string) string {
+				if path == hungPath {
+					hungCalls.Add(1)
+					probeLock := flock.New(reg.path + ".lock")
+					if acquired, lockErr := probeLock.TryLock(); lockErr == nil && acquired {
+						lockFreeDuringResolve.Store(true)
+						_ = probeLock.Unlock()
+					}
+					<-release
+					return PathKey(path)
+				}
+				return PathKey(path)
+			},
+		)
+
+		expiry := time.Now().Add(24 * time.Hour)
+		updated, err := reg.SetExpirationIfGeneration(healthyPath, "gen-healthy", "github.com/acme/repo", "main", &expiry)
+		require.NoError(t, err)
+		assert.True(t, updated)
+		assert.True(t, lockFreeDuringResolve.Load(), "registry file lock must not be held while resolving paths")
+
+		// Alias lookup and update still resolve healthy symlinks while hungPath is stalled.
+		require.NoError(t, reg.AcknowledgeRemoteSource(aliasHealthy))
+		got, ok := reg.Get(aliasHealthy)
+		require.True(t, ok)
+		assert.False(t, got.UnreviewedRemoteSource)
+		require.NotNil(t, got.ExpiresAt)
+
+		// Subsequent operations must reuse the stalled state instead of spawning duplicate resolutions.
+		assert.Equal(t, int32(1), hungCalls.Load())
+
+		close(release)
+		synctest.Wait()
+	})
+}
+
+func TestHungTargetPathReturnsTimeoutErrorAndExactUnregisterSucceeds(t *testing.T) {
+	home := t.TempDir()
+	hungPath := filepath.Join(t.TempDir(), "hung-mount", "wt")
+	require.NoError(t, saveEntries(filepath.Join(home, "registry.json"), map[string]*WorktreeEntry{
+		hungPath: {
+			Path:       hungPath,
+			Branch:     "hung",
+			Generation: "gen-hung",
+		},
+	}))
+
+	synctest.Test(t, func(t *testing.T) {
+		reg, err := NewAt(home)
+		require.NoError(t, err)
+
+		release := make(chan struct{})
+		reg.pathResolver = newPathResolver(
+			defaultResolveActiveSlots,
+			defaultMaxStalledResolves,
+			defaultPathResolveTimeout,
+			func(path string) string {
+				if path == hungPath {
+					<-release
+				}
+				return PathKey(path)
+			},
+		)
+
+		expiry := time.Now().Add(time.Hour)
+		_, err = reg.SetExpirationIfGeneration(hungPath, "gen-hung", "github.com/acme/repo", "hung", &expiry)
+		require.ErrorIs(t, err, ErrPathResolveTimeout)
+		assert.ErrorContains(t, err, hungPath)
+
+		err = reg.Register(&WorktreeEntry{Path: hungPath, Branch: "hung"})
+		require.ErrorIs(t, err, ErrPathResolveTimeout)
+		assert.ErrorContains(t, err, hungPath)
+
+		// Unregistering by exact recorded path still cleans up the entry without waiting.
+		require.NoError(t, reg.Unregister(hungPath))
+		assert.Empty(t, reg.List())
+
+		close(release)
+		synctest.Wait()
+	})
+}
+
+func TestMutateForPathRetriesWhenConcurrentProcessAddsAliasEntry(t *testing.T) {
+	home := t.TempDir()
+	realDir := t.TempDir()
+	healthyPath := filepath.Join(realDir, "wt")
+	require.NoError(t, os.MkdirAll(healthyPath, 0o755))
+	aliasRoot := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(realDir, aliasRoot); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	aliasPath := filepath.Join(aliasRoot, "wt")
+
+	reg, err := NewAt(home)
+	require.NoError(t, err)
+
+	var injected atomic.Bool
+	reg.pathResolver = newPathResolver(
+		defaultResolveActiveSlots,
+		defaultMaxStalledResolves,
+		defaultPathResolveTimeout,
+		func(path string) string {
+			if path == healthyPath && injected.CompareAndSwap(false, true) {
+				// Simulate another process registering an alias entry before we take the lock.
+				_ = saveEntries(filepath.Join(home, "registry.json"), map[string]*WorktreeEntry{
+					aliasPath: {
+						Path:                   aliasPath,
+						Branch:                 "old",
+						Generation:             "gen-1",
+						UnreviewedRemoteSource: true,
+					},
+				})
+			}
+			return PathKey(path)
+		},
+	)
+
+	require.NoError(t, reg.Register(&WorktreeEntry{
+		Path:       healthyPath,
+		Branch:     "new",
+		Generation: "gen-2",
+	}))
+	entries := reg.List()
+	require.Len(t, entries, 1, "concurrently added alias entry must be collapsed on retry")
+	assert.Equal(t, healthyPath, entries[0].Path)
+	assert.Equal(t, "new", entries[0].Branch)
 }

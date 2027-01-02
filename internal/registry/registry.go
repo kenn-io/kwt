@@ -86,9 +86,17 @@ func (e *WorktreeEntry) IsExpired() bool {
 
 // Registry manages global worktree tracking.
 type Registry struct {
-	mu      sync.RWMutex
-	entries map[string]*WorktreeEntry // key is path
-	path    string
+	mu           sync.RWMutex
+	entries      map[string]*WorktreeEntry // key is path
+	path         string
+	pathResolver *pathResolver
+}
+
+func (r *Registry) resolver() *pathResolver {
+	if r != nil && r.pathResolver != nil {
+		return r.pathResolver
+	}
+	return defaultPathResolver
 }
 
 const (
@@ -310,14 +318,100 @@ func (r *Registry) mutateChecked(
 	return nil
 }
 
+func (r *Registry) mutateForPath(
+	path string,
+	allowExactOnTimeout bool,
+	change func(map[string]*WorktreeEntry, []string) (bool, error),
+) error {
+	preEntries, err := loadEntries(r.path)
+	if err != nil {
+		preEntries = nil
+	}
+	resolved := r.resolver().resolveAll(collectPathsToResolve(path, preEntries))
+	want := resolved[path]
+	if !want.ok && !allowExactOnTimeout {
+		return fmt.Errorf("resolve worktree path %s: %w", path, ErrPathResolveTimeout)
+	}
+
+	const maxAttempts = 16
+	for range maxAttempts {
+		missing, err := r.tryMutateForPath(path, want, allowExactOnTimeout, resolved, change)
+		if err != nil {
+			return err
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		extra := r.resolver().resolveAll(missing)
+		maps.Copy(resolved, extra)
+	}
+	return fmt.Errorf("registry entries changed repeatedly while resolving %s", path)
+}
+
+func (r *Registry) tryMutateForPath(
+	path string,
+	want resolvedPathKey,
+	allowExactOnTimeout bool,
+	resolved map[string]resolvedPathKey,
+	change func(map[string]*WorktreeEntry, []string) (bool, error),
+) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if err := os.MkdirAll(filepath.Dir(r.path), 0755); err != nil {
+		return nil, fmt.Errorf("failed to create registry directory: %w", err)
+	}
+	lock := flock.New(r.path+".lock", flock.SetPermissions(0600))
+	if err := lock.Lock(); err != nil {
+		return nil, fmt.Errorf("failed to lock registry: %w", err)
+	}
+	defer func() { _ = lock.Unlock() }()
+
+	entries, err := loadEntries(r.path)
+	if err != nil {
+		return nil, err
+	}
+	if !want.ok {
+		if !allowExactOnTimeout || !hasExactRecordedPath(entries, path) {
+			return nil, fmt.Errorf("resolve worktree path %s: %w", path, ErrPathResolveTimeout)
+		}
+	} else {
+		var missing []string
+		for key, entry := range entries {
+			if key == path || entry.Path == path {
+				continue
+			}
+			if _, ok := resolved[entry.Path]; !ok {
+				missing = append(missing, entry.Path)
+			}
+		}
+		if len(missing) > 0 {
+			return missing, nil
+		}
+	}
+
+	keys := matchingResolvedKeys(entries, path, want, resolved)
+	changed, err := change(entries, keys)
+	if err != nil {
+		r.entries = entries
+		return nil, err
+	}
+	if changed {
+		if err := saveEntries(r.path, entries); err != nil {
+			return nil, err
+		}
+	}
+	r.entries = entries
+	return nil, nil
+}
+
 // Register adds or updates a worktree entry.
 func (r *Registry) Register(entry *WorktreeEntry) error {
 	copied := *entry
 	if copied.RegisteredAt.IsZero() {
 		copied.RegisteredAt = time.Now()
 	}
-	return r.mutateChecked(func(entries map[string]*WorktreeEntry) (bool, error) {
-		keys := matchingRegistryKeys(entries, copied.Path)
+	return r.mutateForPath(copied.Path, false, func(entries map[string]*WorktreeEntry, keys []string) (bool, error) {
 		fields := maps.Clone(copied.unknownFields)
 		for _, key := range keys {
 			for name, value := range entries[key].unknownFields {
@@ -357,16 +451,15 @@ func (r *Registry) CompareAndSwap(
 	}
 
 	replaced := false
-	err := r.mutate(func(entries map[string]*WorktreeEntry) bool {
-		keys := matchingRegistryKeys(entries, path)
+	err := r.mutateForPath(path, false, func(entries map[string]*WorktreeEntry, keys []string) (bool, error) {
 		if expected == nil {
 			if len(keys) != 0 {
-				return false
+				return false, nil
 			}
 		} else {
 			if len(keys) != 1 ||
 				!sameWorktreeEntry(entries[keys[0]], expected) {
-				return false
+				return false, nil
 			}
 		}
 		if copied != nil && len(keys) == 1 && copied.unknownFields == nil {
@@ -379,7 +472,7 @@ func (r *Registry) CompareAndSwap(
 			entries[copied.Path] = copied
 		}
 		replaced = true
-		return true
+		return true, nil
 	})
 	return replaced, err
 }
@@ -395,11 +488,26 @@ func (r *Registry) CompareAndSwapAliases(
 	if len(expected) < 2 {
 		return false, nil
 	}
+	expectedPaths := make([]string, 0, len(expected))
+	for _, entry := range expected {
+		if entry == nil {
+			return false, nil
+		}
+		expectedPaths = append(expectedPaths, entry.Path)
+	}
+	resolvedExpected := r.resolver().resolveAll(expectedPaths)
 	groupPath := expected[0].Path
-	groupKey := PathKey(groupPath)
+	groupResolved := resolvedExpected[groupPath]
+	if !groupResolved.ok {
+		return false, fmt.Errorf("resolve worktree path %s: %w", groupPath, ErrPathResolveTimeout)
+	}
 	retainedExpected := retained == nil
 	for _, entry := range expected {
-		if entry == nil || PathKey(entry.Path) != groupKey {
+		entryResolved := resolvedExpected[entry.Path]
+		if !entryResolved.ok {
+			return false, fmt.Errorf("resolve worktree path %s: %w", entry.Path, ErrPathResolveTimeout)
+		}
+		if entryResolved.key != groupResolved.key {
 			return false, nil
 		}
 		if retained != nil && sameWorktreeEntry(entry, retained) {
@@ -416,8 +524,7 @@ func (r *Registry) CompareAndSwapAliases(
 		copied = &value
 	}
 	replaced := false
-	err := r.mutateChecked(func(entries map[string]*WorktreeEntry) (bool, error) {
-		keys := matchingRegistryKeys(entries, groupPath)
+	err := r.mutateForPath(groupPath, false, func(entries map[string]*WorktreeEntry, keys []string) (bool, error) {
 		if len(keys) != len(expected) {
 			return false, nil
 		}
@@ -475,8 +582,7 @@ func (r *Registry) RemoveIfMatchAfter(
 	removal func() error,
 ) (bool, error) {
 	removed := false
-	err := r.mutateChecked(func(entries map[string]*WorktreeEntry) (bool, error) {
-		keys := matchingRegistryKeys(entries, path)
+	err := r.mutateForPath(path, false, func(entries map[string]*WorktreeEntry, keys []string) (bool, error) {
 		if expected == nil {
 			if len(keys) != 0 {
 				return false, nil
@@ -505,8 +611,7 @@ func (r *Registry) RemoveIfMatchAfter(
 // entry matches only while the path remains unregistered.
 func (r *Registry) EntryMatches(path string, expected *WorktreeEntry) (bool, error) {
 	matched := false
-	err := r.mutateChecked(func(entries map[string]*WorktreeEntry) (bool, error) {
-		keys := matchingRegistryKeys(entries, path)
+	err := r.mutateForPath(path, false, func(entries map[string]*WorktreeEntry, keys []string) (bool, error) {
 		if expected == nil {
 			matched = len(keys) == 0
 		} else {
@@ -702,16 +807,15 @@ func (r *Registry) CompleteCreation(
 	generation string,
 ) (bool, error) {
 	completed := false
-	err := r.mutate(func(entries map[string]*WorktreeEntry) bool {
-		keys := matchingRegistryKeys(entries, path)
+	err := r.mutateForPath(path, false, func(entries map[string]*WorktreeEntry, keys []string) (bool, error) {
 		if len(keys) != 1 || entries[keys[0]].CreationToken != token {
-			return false
+			return false, nil
 		}
 		entry := entries[keys[0]]
 		entry.CreationToken = ""
 		entry.Generation = generation
 		completed = true
-		return true
+		return true, nil
 	})
 	return completed, err
 }
@@ -727,15 +831,14 @@ func (r *Registry) ReclaimCreation(
 		copied.RegisteredAt = time.Now()
 	}
 	reclaimed := false
-	err := r.mutate(func(entries map[string]*WorktreeEntry) bool {
-		keys := matchingRegistryKeys(entries, path)
+	err := r.mutateForPath(path, false, func(entries map[string]*WorktreeEntry, keys []string) (bool, error) {
 		if len(keys) != 1 || entries[keys[0]].CreationToken != token {
-			return false
+			return false, nil
 		}
 		delete(entries, keys[0])
 		entries[copied.Path] = &copied
 		reclaimed = true
-		return true
+		return true, nil
 	})
 	return reclaimed, err
 }
@@ -748,10 +851,9 @@ func (r *Registry) AbortCreation(
 	previous *WorktreeEntry,
 ) (bool, error) {
 	aborted := false
-	err := r.mutate(func(entries map[string]*WorktreeEntry) bool {
-		keys := matchingRegistryKeys(entries, path)
+	err := r.mutateForPath(path, false, func(entries map[string]*WorktreeEntry, keys []string) (bool, error) {
 		if len(keys) != 1 || entries[keys[0]].CreationToken != token {
-			return false
+			return false, nil
 		}
 		current := entries[keys[0]]
 		delete(entries, keys[0])
@@ -763,7 +865,7 @@ func (r *Registry) AbortCreation(
 			entries[restored.Path] = &restored
 		}
 		aborted = true
-		return true
+		return true, nil
 	})
 	return aborted, err
 }
@@ -779,8 +881,7 @@ func (r *Registry) SetExpirationIfGeneration(
 ) (bool, error) {
 	repository, _ = repositoryurl.CanonicalRepositoryIdentity(repository)
 	updated := false
-	err := r.mutate(func(entries map[string]*WorktreeEntry) bool {
-		keys := matchingRegistryKeys(entries, path)
+	err := r.mutateForPath(path, false, func(entries map[string]*WorktreeEntry, keys []string) (bool, error) {
 		if len(keys) == 0 {
 			entries[path] = &WorktreeEntry{
 				Repository:   repository,
@@ -791,15 +892,15 @@ func (r *Registry) SetExpirationIfGeneration(
 				Generation:   generation,
 			}
 			updated = true
-			return true
+			return true, nil
 		}
 		if len(keys) != 1 {
-			return false
+			return false, nil
 		}
 		entry := entries[keys[0]]
 		if entry.CreationToken != "" ||
 			entry.Generation != generation {
-			return false
+			return false, nil
 		}
 		entry.Repository = repository
 		entry.Branch = branch
@@ -807,7 +908,7 @@ func (r *Registry) SetExpirationIfGeneration(
 		entry.IsMain = false
 		entry.ExpiresAt = expiresAt
 		updated = true
-		return true
+		return true, nil
 	})
 	return updated, err
 }
@@ -838,12 +939,11 @@ func sameOptionalTime(left *time.Time, right *time.Time) bool {
 
 // Unregister removes a worktree entry by path.
 func (r *Registry) Unregister(path string) error {
-	return r.mutate(func(entries map[string]*WorktreeEntry) bool {
-		keys := matchingRegistryKeys(entries, path)
+	return r.mutateForPath(path, true, func(entries map[string]*WorktreeEntry, keys []string) (bool, error) {
 		for _, key := range keys {
 			delete(entries, key)
 		}
-		return len(keys) > 0
+		return len(keys) > 0, nil
 	})
 }
 
@@ -854,8 +954,8 @@ func (r *Registry) UnregisterIfGeneration(
 	generation string,
 ) (bool, error) {
 	removed := false
-	err := r.mutate(func(entries map[string]*WorktreeEntry) bool {
-		for _, key := range matchingRegistryKeys(entries, path) {
+	err := r.mutateForPath(path, true, func(entries map[string]*WorktreeEntry, keys []string) (bool, error) {
+		for _, key := range keys {
 			if entries[key].CreationToken != "" ||
 				entries[key].Generation != generation {
 				continue
@@ -863,7 +963,7 @@ func (r *Registry) UnregisterIfGeneration(
 			delete(entries, key)
 			removed = true
 		}
-		return removed
+		return removed, nil
 	})
 	return removed, err
 }
@@ -926,75 +1026,73 @@ func (r *Registry) ListByRepository(repository string) []*WorktreeEntry {
 
 // Get returns a worktree entry by path.
 func (r *Registry) Get(path string) (*WorktreeEntry, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	entry, ok := r.entryForPath(path)
-	if !ok {
-		return nil, false
-	}
-	copied := *entry
-	return &copied, true
+	return r.lookupEntry(path)
 }
 
 // IsUnreviewedRemoteSource reports whether path was created from remote
 // content that has not yet been explicitly opened by the user.
 func (r *Registry) IsUnreviewedRemoteSource(path string) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	entry, ok := r.entryForPath(path)
+	entry, ok := r.lookupEntry(path)
 	return ok && entry.UnreviewedRemoteSource
 }
 
 // AcknowledgeRemoteSource marks a remote-source worktree as reviewed while
 // preserving any other registry metadata such as its expiration.
 func (r *Registry) AcknowledgeRemoteSource(path string) error {
-	return r.mutate(func(entries map[string]*WorktreeEntry) bool {
+	return r.mutateForPath(path, false, func(entries map[string]*WorktreeEntry, keys []string) (bool, error) {
 		changed := false
-		for _, key := range matchingRegistryKeys(entries, path) {
+		for _, key := range keys {
 			if entries[key].UnreviewedRemoteSource {
 				entries[key].UnreviewedRemoteSource = false
 				changed = true
 			}
 		}
-		return changed
+		return changed, nil
 	})
 }
 
-func (r *Registry) entryForPath(path string) (*WorktreeEntry, bool) {
-	return entryForPath(r.entries, path)
-}
-
-func entryForPath(
-	entries map[string]*WorktreeEntry,
-	path string,
-) (*WorktreeEntry, bool) {
-	if entry, ok := entries[path]; ok {
-		return entry, true
+func (r *Registry) lookupEntry(path string) (*WorktreeEntry, bool) {
+	r.mu.RLock()
+	if entry, ok := r.entries[path]; ok {
+		copied := *entry
+		r.mu.RUnlock()
+		return &copied, true
 	}
-	want := PathKey(path)
-	for _, entry := range entries {
-		if PathKey(entry.Path) == want {
-			return entry, true
+	candidates := make([]string, 0, len(r.entries))
+	for _, entry := range r.entries {
+		candidates = append(candidates, entry.Path)
+	}
+	r.mu.RUnlock()
+
+	if len(candidates) == 0 {
+		return nil, false
+	}
+	toResolve := make([]string, 0, len(candidates)+1)
+	toResolve = append(toResolve, path)
+	toResolve = append(toResolve, candidates...)
+	resolved := r.resolver().resolveAll(toResolve)
+	want := resolved[path]
+	if !want.ok {
+		return nil, false
+	}
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if entry, ok := r.entries[path]; ok {
+		copied := *entry
+		return &copied, true
+	}
+	for _, entry := range r.entries {
+		if entry.Path == path {
+			copied := *entry
+			return &copied, true
+		}
+		if got, ok := resolved[entry.Path]; ok && got.ok && got.key == want.key {
+			copied := *entry
+			return &copied, true
 		}
 	}
 	return nil, false
-}
-
-func matchingRegistryKeys(
-	entries map[string]*WorktreeEntry,
-	path string,
-) []string {
-	want := PathKey(path)
-	keys := make([]string, 0, 1)
-	for key, entry := range entries {
-		if key == path || entry.Path == path ||
-			PathKey(entry.Path) == want {
-			keys = append(keys, key)
-		}
-	}
-	return keys
 }
 
 // PathKey returns the canonical identity used for registry path matching. It
@@ -1047,14 +1145,42 @@ func (r *Registry) ListExpired() []*WorktreeEntry {
 	return entries
 }
 
-// Cleanup removes entries that no longer exist on disk.
+// Cleanup removes entries whose checkout no longer has a .git entry on disk.
+// Paths are probed concurrently outside the registry lock with a time limit so
+// an unresponsive mount neither stalls cleanup nor gets deleted.
 func (r *Registry) Cleanup() error {
+	preEntries, err := loadEntries(r.path)
+	if err != nil {
+		return err
+	}
+	if len(preEntries) == 0 {
+		return nil
+	}
+	missing := make(map[string]*WorktreeEntry)
+	var (
+		mu sync.Mutex
+		wg sync.WaitGroup
+	)
+	for key, entry := range preEntries {
+		wg.Go(func() {
+			probe, probeErr := shared.ProbeWorktreeDotGit(context.Background(), key)
+			if probeErr != nil || probe.Err != nil || probe.Unreadable || probe.Exists {
+				return
+			}
+			mu.Lock()
+			missing[key] = entry
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	if len(missing) == 0 {
+		return nil
+	}
 	return r.mutate(func(entries map[string]*WorktreeEntry) bool {
 		changed := false
-		for path := range entries {
-			gitDir := filepath.Join(path, ".git")
-			if _, err := os.Stat(gitDir); os.IsNotExist(err) {
-				delete(entries, path)
+		for key, observed := range missing {
+			if current, ok := entries[key]; ok && sameWorktreeEntry(current, observed) {
+				delete(entries, key)
 				changed = true
 			}
 		}
