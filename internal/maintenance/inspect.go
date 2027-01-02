@@ -1804,26 +1804,38 @@ func pathKey(path string) string {
 	return registry.PathKey(path)
 }
 
-// checkGoTrimpath warns when a Go repository (go.mod present) has more than one
-// live worktree and -trimpath is not enabled in GOFLAGS, showing the current Go
-// build cache size and the fix.
+// checkGoTrimpath warns when a Go repository (go.mod present at the primary
+// root or in a live linked worktree) has more than one usable live worktree and
+// -trimpath is not enabled in GOFLAGS, showing the current Go build cache size
+// and the fix.
 func (i *Inspector) checkGoTrimpath(ctx context.Context, reports map[string]*RepositoryReport) {
-	var goRepos []*RepositoryReport
+	type goRepoEntry struct {
+		report    *RepositoryReport
+		liveCount int
+	}
+	var goRepos []goRepoEntry
 	for _, report := range reports {
 		if report == nil || report.Root == "" {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(report.Root, "go.mod")); err != nil {
-			continue
-		}
 		liveCount := 0
+		hasGoMod := false
+		if _, err := os.Stat(filepath.Join(report.Root, "go.mod")); err == nil {
+			hasGoMod = true
+		}
 		for _, wt := range report.Worktrees {
-			if wt.Exists && wt.StaleGitDir == "" {
-				liveCount++
+			if !wt.Exists || wt.Unreadable || wt.StaleGitDir != "" {
+				continue
+			}
+			liveCount++
+			if !hasGoMod {
+				if _, err := os.Stat(filepath.Join(wt.Path, "go.mod")); err == nil {
+					hasGoMod = true
+				}
 			}
 		}
-		if liveCount > 1 {
-			goRepos = append(goRepos, report)
+		if hasGoMod && liveCount > 1 {
+			goRepos = append(goRepos, goRepoEntry{report: report, liveCount: liveCount})
 		}
 	}
 	if len(goRepos) == 0 {
@@ -1841,28 +1853,34 @@ func (i *Inspector) checkGoTrimpath(ctx context.Context, reports map[string]*Rep
 	if envInfo.GoCache != "" && envInfo.GoCache != "off" {
 		cacheSize, _, _ = lifecycle.MeasureDirSize(ctx, envInfo.GoCache)
 	}
+	existing := strings.TrimSpace(envInfo.GoFlags)
 	recommendedCmd := "go env -w GOFLAGS=-trimpath"
-	if existing := strings.TrimSpace(envInfo.GoFlags); existing != "" {
-		recommendedCmd = fmt.Sprintf(`go env -w GOFLAGS=%q`, existing+" -trimpath")
-	}
-	for _, report := range goRepos {
-		liveCount := 0
-		for _, wt := range report.Worktrees {
-			if wt.Exists && wt.StaleGitDir == "" {
-				liveCount++
-			}
+	remediation := ""
+	if envInfo.GoFlagsSource == "env" {
+		if existing != "" {
+			recommendedCmd = fmt.Sprintf(`export GOFLAGS=%q`, existing+" -trimpath")
+		} else {
+			recommendedCmd = `export GOFLAGS=-trimpath`
 		}
-		msg := fmt.Sprintf("Go project has %d worktrees without -trimpath (Go build cache is %s)", liveCount, utils.FormatBytes(cacheSize))
-		addAdvisory(report, Finding{
+		remediation = fmt.Sprintf("GOFLAGS is currently overridden by your shell environment. Run %s (or add it to your shell profile) so worktrees share one Go build cache while keeping your existing flags. Debuggers may need a path mapping; see the maintenance docs.", recommendedCmd)
+	} else {
+		if existing != "" {
+			recommendedCmd = fmt.Sprintf(`go env -w GOFLAGS=%q`, existing+" -trimpath")
+		}
+		remediation = fmt.Sprintf("Run %s so worktrees share one Go build cache without overwriting existing GOFLAGS. Debuggers may need a path mapping; see the maintenance docs.", recommendedCmd)
+	}
+	for _, entry := range goRepos {
+		msg := fmt.Sprintf("Go project has %d worktrees without -trimpath (Go build cache is %s)", entry.liveCount, utils.FormatBytes(cacheSize))
+		addAdvisory(entry.report, Finding{
 			Code:        GoTrimpathDisabled,
 			Severity:    SeverityWarning,
-			Path:        report.Root,
+			Path:        entry.report.Root,
 			Message:     msg,
-			Remediation: fmt.Sprintf("Run %s so worktrees share one Go build cache without overwriting existing GOFLAGS. Debuggers may need a path mapping; see the maintenance docs.", recommendedCmd),
+			Remediation: remediation,
 			Commands:    []string{recommendedCmd},
 			Fixable:     false,
 			Evidence: map[string]string{
-				"worktree_count": fmt.Sprintf("%d", liveCount),
+				"worktree_count": fmt.Sprintf("%d", entry.liveCount),
 				"gocache_path":   envInfo.GoCache,
 				"gocache_bytes":  fmt.Sprintf("%d", cacheSize),
 			},

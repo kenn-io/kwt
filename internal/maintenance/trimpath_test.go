@@ -80,3 +80,57 @@ func TestDoctorWarnsWhenGoProjectHasMultipleWorktreesWithoutTrimpath(t *testing.
 	assert.Equal(t, 0, reportOn.Summary.Findings)
 	assert.Equal(t, 0, reportOn.Summary.Advisories)
 }
+
+func TestDoctorTrimpathChecksLinkedWorktreesAndEnvOverride(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	bareDir := filepath.Join(root, "goapp.git")
+	wt1 := filepath.Join(root, "wt1")
+	wt2 := filepath.Join(root, "wt2")
+	for _, d := range []string{bareDir, wt1, wt2} {
+		require.NoError(t, os.MkdirAll(d, 0o755))
+	}
+	// Bare primary root has no go.mod; linked worktrees hold go.mod.
+	require.NoError(t, os.WriteFile(filepath.Join(wt1, "go.mod"), []byte("module example.com/goapp\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wt2, "go.mod"), []byte("module example.com/goapp\n"), 0o644))
+
+	fakeCache := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(fakeCache, "entry"), make([]byte, 1024), 0o644))
+
+	snapshot := RepositorySnapshot{
+		Root:               bareDir,
+		CommonDir:          bareDir,
+		RepositoryIdentity: "github.com/acme/goapp",
+		Worktrees: []shared.Entry{
+			{Path: bareDir, IsMain: true, Exists: true, Generation: "00000000000000000000000000000001", GenerationStatus: shared.GenerationValid},
+			{Path: wt1, Exists: true, Generation: "00000000000000000000000000000002", GenerationStatus: shared.GenerationValid},
+			{Path: wt2, Exists: true, Generation: "00000000000000000000000000000003", GenerationStatus: shared.GenerationValid},
+		},
+	}
+
+	ins := NewInspector(
+		&models.Config{},
+		nil,
+		[]config.ProjectRegistration{{Effective: models.Project{Name: "goapp", Path: bareDir, Repository: "github.com/acme/goapp"}}},
+	)
+	ins.InspectRepository = func(string) (RepositorySnapshot, error) { return snapshot, nil }
+	ins.FindGlobalPaths = func(string) ([]string, error) { return nil, nil }
+	ins.PathExists = func(string) (bool, error) { return true, nil }
+	ins.InspectGoEnv = func(context.Context) (cleanup.GoEnvInfo, error) {
+		return cleanup.GoEnvInfo{
+			GoCache:        fakeCache,
+			GoFlags:        "-mod=readonly",
+			GoFlagsSource:  "env",
+			TrimpathActive: false,
+		}, nil
+	}
+
+	report, err := ins.Inspect(t.Context())
+	require.NoError(t, err)
+	require.Len(t, report.Repositories, 1)
+	require.Len(t, report.Repositories[0].Advisories, 1)
+	adv := report.Repositories[0].Advisories[0]
+	assert.Equal(t, GoTrimpathDisabled, adv.Code)
+	assert.Contains(t, adv.Remediation, `export GOFLAGS="-mod=readonly -trimpath"`)
+	assert.NotContains(t, adv.Remediation, "go env -w")
+}

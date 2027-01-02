@@ -476,6 +476,11 @@ repository = "~/code/myapp"
 build_output = ["node_modules", "target", ".venv"]
 ```
 
+- `build_output` (per-repository under `[[repository_settings]]`): literal
+  relative directory paths (no `..`, no globs, no symlinks) that `kwt clean`
+  may remove from idle worktrees once verified ignored, untracked in both `HEAD`
+  and `.git/index` with no hidden index entries, and free of nested
+  repositories.
 - `keep_warm` (default `0`): keep the N most recently active worktrees of each
   repository warm during `kwt clean`.
 - `go_cache_max_size` (default unset): opt-in maximum Go build cache size; when

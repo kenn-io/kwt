@@ -38,6 +38,7 @@ type GoCacheStatus struct {
 type GoEnvInfo struct {
 	GoCache        string
 	GoFlags        string
+	GoFlagsSource  string // "env", "goenv", or ""
 	TrimpathActive bool
 }
 
@@ -71,28 +72,62 @@ func InspectGoEnv(ctx context.Context) (GoEnvInfo, error) {
 	if err := json.Unmarshal(out, &parsed); err != nil {
 		return GoEnvInfo{}, fmt.Errorf("decode go env -json: %w", err)
 	}
-	goFlags := resolveEffectiveGoFlags(parsed.GoEnv)
+	goCache, err := resolveGoCacheRoot(strings.TrimSpace(parsed.GoCache))
+	if err != nil {
+		return GoEnvInfo{}, err
+	}
+	goFlags, goFlagsSource := resolveEffectiveGoFlags(parsed.GoEnv)
 	return GoEnvInfo{
-		GoCache:        strings.TrimSpace(parsed.GoCache),
+		GoCache:        goCache,
 		GoFlags:        strings.TrimSpace(goFlags),
+		GoFlagsSource:  goFlagsSource,
 		TrimpathActive: HasTrimpathFlag(goFlags),
 	}, nil
 }
 
-// resolveEffectiveGoFlags returns GOFLAGS from the process environment if set,
-// otherwise reads any persisted GOFLAGS entry from the go env file without
-// invoking `go env` with GOFLAGS active.
-func resolveEffectiveGoFlags(goEnvPath string) string {
-	if v, ok := os.LookupEnv("GOFLAGS"); ok {
-		return v
+// resolveGoCacheRoot resolves a symbolic-link GOCACHE root to its underlying
+// directory so size measurement and cleanup operate on the real cache root
+// consistently, while still rejecting non-directory targets.
+func resolveGoCacheRoot(raw string) (string, error) {
+	if raw == "" || strings.EqualFold(raw, "off") {
+		return raw, nil
+	}
+	resolved, err := filepath.EvalSymlinks(raw)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return filepath.Clean(raw), nil
+		}
+		return "", fmt.Errorf("resolve GOCACHE %s: %w", raw, err)
+	}
+	info, statErr := os.Stat(resolved)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return resolved, nil
+		}
+		return "", fmt.Errorf("stat GOCACHE %s: %w", resolved, statErr)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("GOCACHE %s is not a directory", resolved)
+	}
+	return resolved, nil
+}
+
+// resolveEffectiveGoFlags returns GOFLAGS from the process environment if
+// non-empty (matching Go's own precedence, where empty GOFLAGS="" falls back
+// to GOENV while whitespace-only overrides), otherwise reads any persisted
+// GOFLAGS entry from the go env file without invoking `go env` with GOFLAGS
+// active.
+func resolveEffectiveGoFlags(goEnvPath string) (string, string) {
+	if v, ok := os.LookupEnv("GOFLAGS"); ok && v != "" {
+		return v, "env"
 	}
 	goEnvPath = strings.TrimSpace(goEnvPath)
 	if goEnvPath == "" || strings.EqualFold(goEnvPath, "off") {
-		return ""
+		return "", ""
 	}
 	f, err := os.Open(goEnvPath)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	defer func() { _ = f.Close() }()
 	scanner := bufio.NewScanner(f)
@@ -100,12 +135,12 @@ func resolveEffectiveGoFlags(goEnvPath string) string {
 		line := strings.TrimSpace(scanner.Text())
 		if val, ok := strings.CutPrefix(line, "GOFLAGS="); ok {
 			if unquoted, uErr := strconv.Unquote(val); uErr == nil {
-				return unquoted
+				return unquoted, "goenv"
 			}
-			return val
+			return val, "goenv"
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // HasTrimpathFlag reports whether GOFLAGS enables -trimpath (and does not

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -135,7 +136,7 @@ func TestCleanBuildOutputsRespectsGitIgnoreTrackedFilesSymlinksIdleAndProcesses(
 	}
 	assert.Equal(t, "cleaned:", reasons["wt-idle:node_modules"])
 	assert.Equal(t, "skipped:not_ignored", reasons["wt-idle:dist"])
-	assert.Equal(t, "skipped:not_ignored", reasons["wt-idle:tracked_target"])
+	assert.Equal(t, "skipped:has_tracked_files", reasons["wt-idle:tracked_target"])
 	assert.Equal(t, "skipped:invalid_path", reasons["wt-idle:../escape"])
 	assert.Equal(t, "skipped:process_live", reasons["wt-active:node_modules"])
 	if runtime.GOOS != "windows" {
@@ -296,12 +297,19 @@ func TestInspectGoEnvDoesNotMutateOnPersistedUnsetFlag(t *testing.T) {
 }
 
 func TestGoCacheCleanIsolatesGOFLAGS(t *testing.T) {
-	cacheDir := t.TempDir()
-	modCacheDir := t.TempDir()
+	cacheDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	modCacheDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	modMarker := filepath.Join(modCacheDir, "keep.txt")
 	require.NoError(t, os.WriteFile(modMarker, []byte("keep-modcache"), 0o644))
-	cacheMarker := filepath.Join(cacheDir, "README")
-	require.NoError(t, os.WriteFile(cacheMarker, []byte("cached"), 0o644))
+
+	// Plant a disposable entry inside a standard two-hex-digit GOCACHE subdir
+	// (go clean -cache deletes 00..ff subdirs while preserving README).
+	bucketDir := filepath.Join(cacheDir, "00")
+	require.NoError(t, os.MkdirAll(bucketDir, 0o755))
+	cacheEntry := filepath.Join(bucketDir, "0000000000000000000000000000000000000000000000000000000000000000-a")
+	require.NoError(t, os.WriteFile(cacheEntry, []byte("cached-object"), 0o644))
 
 	t.Setenv("GOCACHE", cacheDir)
 	t.Setenv("GOMODCACHE", modCacheDir)
@@ -309,4 +317,323 @@ func TestGoCacheCleanIsolatesGOFLAGS(t *testing.T) {
 
 	require.NoError(t, defaultRunGoCleanCache(t.Context(), cacheDir))
 	assert.FileExists(t, modMarker, "GOFLAGS=-modcache must not cause go clean -cache to delete GOMODCACHE")
+	assert.NoFileExists(t, cacheEntry, "go clean -cache must actually remove cached build objects")
+}
+
+func ageDirTree(dir string, ts time.Time) {
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, _ error) error {
+		if d != nil && d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		_ = os.Chtimes(p, ts, ts)
+		return nil
+	})
+	_ = os.Chtimes(dir, ts, ts)
+}
+
+func TestCleanBuildOutputsIdleProtectionIndependentOfProcesses(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repo := filepath.Join(root, "repo")
+	require.NoError(t, os.MkdirAll(repo, 0o755))
+	runGit(t, repo, "init", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("target/\n"), 0o644))
+	runGit(t, repo, "add", ".gitignore")
+	runGit(t, repo, "commit", "-m", "init")
+
+	wt := filepath.Join(root, "wt-fresh")
+	runGit(t, repo, "worktree", "add", "-b", "fresh", wt)
+	targetDir := filepath.Join(wt, "target")
+	require.NoError(t, os.MkdirAll(targetDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(targetDir, "artifact.o"), make([]byte, 2048), 0o644))
+
+	targets, reclaimed, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
+		WorktreePath:   wt,
+		RepositoryRoot: repo,
+		Branch:         "fresh",
+		BuildOutputs:   []string{"target"},
+	}}, BuildOutputOptions{
+		IdleThreshold:  24 * time.Hour,
+		CheckProcesses: func(context.Context, string) error { return nil },
+		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), reclaimed)
+	assert.DirExists(t, targetDir, "recently active worktree must be kept by idle threshold")
+	require.Len(t, targets, 1)
+	assert.Equal(t, "skipped", targets[0].Action)
+	assert.Equal(t, "not_idle", targets[0].Reason)
+}
+
+func TestCleanBuildOutputsStrictGitAndPathSafety(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repo := filepath.Join(root, "repo")
+	require.NoError(t, os.MkdirAll(repo, 0o755))
+	runGit(t, repo, "init", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("target/\nhidden_out/\nupper_git/\nbuild/\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "hidden_out"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "hidden_out", "tracked.txt"), []byte("v1\n"), 0o644))
+	runGit(t, repo, "add", "-f", ".gitignore", "hidden_out/tracked.txt")
+	runGit(t, repo, "commit", "-m", "init")
+
+	oldTime := time.Now().Add(-5 * 24 * time.Hour)
+
+	// 1. Missing .git/index with edited committed file must refuse (missing_index).
+	wtNoIdx := filepath.Join(root, "wt-missing-index")
+	runGit(t, repo, "worktree", "add", "-b", "no-idx", wtNoIdx)
+	require.NoError(t, os.WriteFile(filepath.Join(wtNoIdx, "hidden_out", "tracked.txt"), []byte("edited\n"), 0o644))
+	cmd := exec.CommandContext(t.Context(), "git", "rev-parse", "--absolute-git-dir")
+	cmd.Dir = wtNoIdx
+	gitDirOut, err := cmd.Output()
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(strings.TrimSpace(string(gitDirOut)), "index")))
+	ageDirTree(wtNoIdx, oldTime)
+
+	// 2. Hidden assume-unchanged change, globs, uppercase .GIT marker, and overlapping dry-run.
+	wtSafe := filepath.Join(root, "wt-safe")
+	runGit(t, repo, "worktree", "add", "-b", "safe-cases", wtSafe)
+	runGit(t, wtSafe, "update-index", "--assume-unchanged", "hidden_out/tracked.txt")
+	require.NoError(t, os.WriteFile(filepath.Join(wtSafe, "hidden_out", "tracked.txt"), []byte("hidden-edit\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(wtSafe, "upper_git"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(wtSafe, "upper_git", ".GIT"), []byte("gitdir: ../elsewhere\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(wtSafe, "build", "cache"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(wtSafe, "build", "root.bin"), make([]byte, 1000), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wtSafe, "build", "cache", "sub.bin"), make([]byte, 500), 0o644))
+	ageDirTree(wtSafe, oldTime)
+
+	cands := []BuildOutputCandidate{
+		{
+			WorktreePath:   wtNoIdx,
+			RepositoryRoot: repo,
+			Branch:         "no-idx",
+			BuildOutputs:   []string{"hidden_out"},
+		},
+		{
+			WorktreePath:   wtSafe,
+			RepositoryRoot: repo,
+			Branch:         "safe-cases",
+			BuildOutputs:   []string{"hidden_out", "upper_git", "target*", "build/?", "build", "build/cache"},
+		},
+	}
+
+	// Dry-run checks overlapping preview totals are NOT double-counted (1000 + 500 = 1500, not 2000).
+	dryTargets, dryBytes, err := CleanBuildOutputs(t.Context(), cands, BuildOutputOptions{
+		IdleThreshold:  24 * time.Hour,
+		DryRun:         true,
+		CheckProcesses: func(context.Context, string) error { return nil },
+		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1500), dryBytes, "overlapping build and build/cache dry-run must not double count bytes")
+
+	reasons := map[string]string{}
+	for _, tgt := range dryTargets {
+		reasons[filepath.Base(tgt.WorktreePath)+":"+tgt.RelativePath] = tgt.Action + ":" + tgt.Reason
+	}
+	assert.Equal(t, "skipped:missing_index", reasons["wt-missing-index:hidden_out"])
+	assert.Equal(t, "skipped:hidden_changes", reasons["wt-safe:hidden_out"])
+	assert.Equal(t, "skipped:nested_git_repo", reasons["wt-safe:upper_git"])
+	assert.Equal(t, "skipped:invalid_path", reasons["wt-safe:target*"])
+	assert.Equal(t, "skipped:invalid_path", reasons["wt-safe:build/?"])
+	assert.Equal(t, "would_clean:", reasons["wt-safe:build"])
+	assert.Equal(t, "would_clean:", reasons["wt-safe:build/cache"])
+
+	// Files under refused paths survive.
+	assert.FileExists(t, filepath.Join(wtNoIdx, "hidden_out", "tracked.txt"))
+	assert.FileExists(t, filepath.Join(wtSafe, "hidden_out", "tracked.txt"))
+
+	// Symlink in parent path to worktree must refuse the whole checkout.
+	if runtime.GOOS != "windows" {
+		symParent := filepath.Join(root, "sym-parent")
+		require.NoError(t, os.Symlink(root, symParent))
+		symTargets, symReclaimed, symErr := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
+			WorktreePath:   filepath.Join(symParent, "wt-safe"),
+			RepositoryRoot: repo,
+			Branch:         "safe-cases",
+			BuildOutputs:   []string{"build"},
+		}}, BuildOutputOptions{
+			IdleThreshold:  24 * time.Hour,
+			CheckProcesses: func(context.Context, string) error { return nil },
+			CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
+		})
+		require.NoError(t, symErr)
+		assert.Equal(t, int64(0), symReclaimed)
+		require.Len(t, symTargets, 1)
+		assert.Equal(t, "skipped", symTargets[0].Action)
+		assert.Equal(t, "symlink", symTargets[0].Reason)
+		assert.DirExists(t, filepath.Join(wtSafe, "build"))
+	}
+}
+
+func TestCleanBuildOutputsRenameAsideRollbackAndLeftoverStaging(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repo := filepath.Join(root, "repo")
+	require.NoError(t, os.MkdirAll(repo, 0o755))
+	runGit(t, repo, "init", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("sub/out/\nfresh_out/\nproc_out/\ntarget/\n"), 0o644))
+	runGit(t, repo, "add", ".gitignore")
+	runGit(t, repo, "commit", "-m", "init")
+
+	wt := filepath.Join(root, "wt")
+	runGit(t, repo, "worktree", "add", "-b", "rollback", wt)
+
+	oldTime := time.Now().Add(-5 * 24 * time.Hour)
+
+	// Case A: parent directory moved outside checkout while folder is staged -> rollback restores out/ intact!
+	subDir := filepath.Join(wt, "sub")
+	outDir := filepath.Join(subDir, "out")
+	require.NoError(t, os.MkdirAll(outDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(outDir, "precious.bin"), []byte("must-survive"), 0o644))
+	ageDirTree(wt, oldTime)
+
+	movedParent := filepath.Join(root, "relocated-sub")
+	targetsA, reclaimedA, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
+		WorktreePath:   wt,
+		RepositoryRoot: repo,
+		Branch:         "rollback",
+		BuildOutputs:   []string{"sub/out"},
+	}}, BuildOutputOptions{
+		IdleThreshold:  24 * time.Hour,
+		CheckProcesses: func(context.Context, string) error { return nil },
+		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
+		AfterRename: func(context.Context, string) error {
+			return os.Rename(subDir, movedParent)
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), reclaimedA)
+	require.Len(t, targetsA, 1)
+	assert.Equal(t, "skipped", targetsA[0].Action)
+	assert.Equal(t, "changed_before_delete", targetsA[0].Reason)
+	assert.FileExists(t, filepath.Join(movedParent, "out", "precious.bin"), "rollback must restore moved parent's subfolder intact")
+
+	// Case B: fresh write arrives inside staged folder before deletion -> rollback restores fresh_out/!
+	freshDir := filepath.Join(wt, "fresh_out")
+	require.NoError(t, os.MkdirAll(freshDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(freshDir, "old.bin"), []byte("old"), 0o644))
+	ageDirTree(wt, oldTime)
+
+	targetsB, reclaimedB, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
+		WorktreePath:   wt,
+		RepositoryRoot: repo,
+		Branch:         "rollback",
+		BuildOutputs:   []string{"fresh_out"},
+	}}, BuildOutputOptions{
+		IdleThreshold:  24 * time.Hour,
+		CheckProcesses: func(context.Context, string) error { return nil },
+		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
+		AfterRename: func(_ context.Context, stagingAbs string) error {
+			return os.WriteFile(filepath.Join(stagingAbs, "new.bin"), []byte("fresh-write"), 0o644)
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), reclaimedB)
+	require.Len(t, targetsB, 1)
+	assert.Equal(t, "skipped", targetsB[0].Action)
+	assert.Equal(t, "not_idle", targetsB[0].Reason)
+	assert.FileExists(t, filepath.Join(freshDir, "new.bin"), "rollback must restore fresh_out with the concurrent write intact")
+
+	// Case C: process starts before post-rename re-check -> rollback restores proc_out/!
+	procDir := filepath.Join(wt, "proc_out")
+	require.NoError(t, os.MkdirAll(procDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(procDir, "keep.bin"), []byte("keep"), 0o644))
+	ageDirTree(wt, oldTime)
+
+	procActive := false
+	targetsC, reclaimedC, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
+		WorktreePath:   wt,
+		RepositoryRoot: repo,
+		Branch:         "rollback",
+		BuildOutputs:   []string{"proc_out"},
+	}}, BuildOutputOptions{
+		IdleThreshold: 24 * time.Hour,
+		CheckProcesses: func(context.Context, string) error {
+			if procActive {
+				return errors.New("build process started")
+			}
+			return nil
+		},
+		CheckCore: func(context.Context, *models.Config, string, string) error { return nil },
+		AfterRename: func(context.Context, string) error {
+			procActive = true
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), reclaimedC)
+	require.Len(t, targetsC, 1)
+	assert.Equal(t, "skipped", targetsC[0].Action)
+	assert.Equal(t, "process_live", targetsC[0].Reason)
+	assert.FileExists(t, filepath.Join(procDir, "keep.bin"), "rollback must restore proc_out when a process starts mid-clean")
+
+	// Case D: leftover .kwt-clean-staging-* from an earlier hard kill (even
+	// when target/ no longer exists) is reported and NEVER deleted!
+	leftoverDir := filepath.Join(wt, CleanStagingPrefix+"target-deadbeef")
+	require.NoError(t, os.MkdirAll(leftoverDir, 0o755))
+	leftoverFile := filepath.Join(leftoverDir, "partial.o")
+	require.NoError(t, os.WriteFile(leftoverFile, make([]byte, 512), 0o644))
+	ageDirTree(wt, oldTime)
+
+	targetsD, reclaimedD, err := CleanBuildOutputs(t.Context(), []BuildOutputCandidate{{
+		WorktreePath:   wt,
+		RepositoryRoot: repo,
+		Branch:         "rollback",
+		BuildOutputs:   []string{"target"},
+	}}, BuildOutputOptions{
+		IdleThreshold:  24 * time.Hour,
+		CheckProcesses: func(context.Context, string) error { return nil },
+		CheckCore:      func(context.Context, *models.Config, string, string) error { return nil },
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), reclaimedD)
+	require.Len(t, targetsD, 1)
+	assert.Equal(t, "skipped", targetsD[0].Action)
+	assert.Equal(t, "leftover_staging", targetsD[0].Reason)
+	assert.Equal(t, CleanStagingPrefix+"target-deadbeef", targetsD[0].RelativePath)
+	assert.FileExists(t, leftoverFile, "leftover staging folder must be reported and never deleted")
+}
+
+func TestGoCacheSymlinkRootAndGoFlagsPrecedenceAndTmuxSockets(t *testing.T) {
+	// 1. Empty GOFLAGS="" in env falls back to GOENV, while " " overrides GOENV.
+	envFile := filepath.Join(t.TempDir(), "go.env")
+	require.NoError(t, os.WriteFile(envFile, []byte("GOFLAGS=-trimpath\n"), 0o600))
+	t.Setenv("GOFLAGS", "")
+	flags, source := resolveEffectiveGoFlags(envFile)
+	assert.Equal(t, "-trimpath", flags)
+	assert.Equal(t, "goenv", source)
+
+	t.Setenv("GOFLAGS", " ")
+	flags, source = resolveEffectiveGoFlags(envFile)
+	assert.Equal(t, " ", flags)
+	assert.Equal(t, "env", source)
+
+	// 2. Symlinked GOCACHE root measures underlying bytes and respects limit.
+	if runtime.GOOS != "windows" {
+		realCache, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(realCache, "obj"), make([]byte, 4096), 0o644))
+		linkCache := filepath.Join(t.TempDir(), "gocache-link")
+		require.NoError(t, os.Symlink(realCache, linkCache))
+		t.Setenv("GOCACHE", linkCache)
+
+		st, err := CheckAndCleanGoCache(t.Context(), 1024, true,
+			func(context.Context) (bool, error) { return false, nil },
+			nil,
+		)
+		require.NoError(t, err)
+		assert.Equal(t, realCache, st.CacheDir)
+		assert.Equal(t, int64(4096), st.SizeBytes)
+		assert.Equal(t, "would_clean", st.Action)
+
+		// 3. tmuxSocketsAbsent checks TMUX_TMPDIR/tmux-<uid> independently of /tmp.
+		tmuxTmp := t.TempDir()
+		uidDir := filepath.Join(tmuxTmp, "tmux-"+strconv.Itoa(os.Getuid()))
+		require.NoError(t, os.MkdirAll(uidDir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(uidDir, "default"), []byte{}, 0o600))
+		absent, sockErr := tmuxSocketsAbsent(tmuxTmp)
+		require.NoError(t, sockErr)
+		assert.False(t, absent, "socket under TMUX_TMPDIR must prevent claiming tmux sockets are absent")
+	}
 }

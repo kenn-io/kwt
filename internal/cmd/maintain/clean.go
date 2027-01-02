@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/table"
+	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -34,11 +35,20 @@ var (
 	cleanIsGoBuildRunning func(context.Context) (bool, error)
 )
 
+// SkippedRepository records a repository that kwt clean refused to inspect or
+// clean because its configuration or recorded identity could not be verified.
+type SkippedRepository struct {
+	RepositoryRoot string `json:"repository_root"`
+	Reason         string `json:"reason"`
+	Error          string `json:"error,omitempty"`
+}
+
 // CleanReport is the structured output of `kwt clean --json`.
 type CleanReport struct {
 	DryRun              bool                        `json:"dry_run"`
 	IdleThreshold       string                      `json:"idle_threshold"`
 	BuildOutputs        []cleanup.BuildOutputTarget `json:"build_outputs"`
+	SkippedRepositories []SkippedRepository         `json:"skipped_repositories,omitempty"`
 	GoCache             *cleanup.GoCacheStatus      `json:"go_cache,omitempty"`
 	TotalReclaimedBytes int64                       `json:"total_reclaimed_bytes"`
 }
@@ -46,18 +56,24 @@ type CleanReport struct {
 var cleanCmd = &cobra.Command{
 	Use:   "clean",
 	Short: "Clear build outputs from idle worktrees and clear the Go build cache",
-	Long: `Clear configured build output directories (such as node_modules, target,
-or .venv) from idle worktrees while keeping the checkouts intact.
+	Long: `Clear explicitly configured build output directories (such as
+node_modules, target, or .venv) from idle worktrees while keeping the checkouts
+intact.
 
 Inside a Git repository, kwt clean acts on that repository unless -g is passed.
 Outside a Git repository, kwt clean acts across all registered repositories,
 the same as passing -g.
 
-Each repository lists the relative directories that may be cleared under
-repository_settings.build_output. A directory is removed only when Git ignores
-it, tracks zero files inside it, contains no nested repository, and no process,
-Core workspace, or live session is active in the worktree. Symlinks are never
-followed.
+Each repository lists literal relative directories under
+repository_settings.build_output (no "..", no globs, and no symlinks anywhere
+in the path). A directory is deleted only when HEAD and the Git index both
+exist and hold nothing under it, no assume-unchanged or skip-worktree entry
+sits under it, Git ignores it, nothing inside is unreadable or its own
+repository, and no process, Core workspace, or live session is active. Before
+deleting, kwt clean moves the folder aside to a hidden .kwt-clean-staging-*
+sibling in the same parent directory, checks again, and either deletes it or
+moves it back. If the process is hard-killed mid-clean, that staging folder
+remains on disk and the next kwt clean run reports it without deleting it.
 
 With --go-cache (or when cleanup.go_cache_max_size is configured and exceeded),
 wipes the entire shared Go build cache via "go clean -cache" when no Go build is
@@ -116,7 +132,7 @@ func runClean(cmd *cobra.Command, _ []string) error {
 		keepWarm = cleanKeepWarm
 	}
 
-	candidates, err := discoverBuildOutputCandidates(ctx, cfg, cleanGlobal)
+	candidates, skippedRepos, err := discoverBuildOutputCandidates(ctx, cfg, cleanGlobal)
 	if err != nil {
 		return writeMaintenanceError(cmd, "clean", "discovery_failed", err.Error(), 2, cleanJSON)
 	}
@@ -141,6 +157,7 @@ func runClean(cmd *cobra.Command, _ []string) error {
 		DryRun:              cleanDryRun,
 		IdleThreshold:       cleanIdle,
 		BuildOutputs:        targets,
+		SkippedRepositories: skippedRepos,
 		TotalReclaimedBytes: buildReclaimed,
 	}
 
@@ -160,7 +177,11 @@ func runClean(cmd *cobra.Command, _ []string) error {
 		}
 		goStatus, goErr := cleanup.CheckAndCleanGoCache(ctx, effectiveMaxBytes, cleanDryRun, cleanIsGoBuildRunning, nil)
 		if goErr != nil && goStatus.Action == "" {
-			return writeMaintenanceError(cmd, "clean", "go_cache_failed", goErr.Error(), 1, cleanJSON)
+			// Preserve already-completed build-output results in the report
+			// instead of discarding them on a Go cache inspection error.
+			goStatus.Action = "failed"
+			goStatus.Reason = "inspect_failed"
+			goStatus.Error = goErr.Error()
 		}
 		report.GoCache = &goStatus
 		if goStatus.Action == "would_clean" || goStatus.Action == "cleaned" {
@@ -194,74 +215,100 @@ func runClean(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
+type cleanDiscoveryRoot struct {
+	path               string
+	expectedIdentities []string
+}
+
 func discoverBuildOutputCandidates(
 	ctx context.Context,
 	globalCfg *models.Config,
 	global bool,
-) ([]cleanup.BuildOutputCandidate, error) {
+) ([]cleanup.BuildOutputCandidate, []SkippedRepository, error) {
 	protectedNames := credentials.ProtectedNames(globalCfg)
-	var roots []string
-	seenRoots := make(map[string]bool)
-	addRoot := func(p string) {
+	var roots []cleanDiscoveryRoot
+	rootIndex := make(map[string]int)
+	addRoot := func(p, recordedRepo string) {
 		p = strings.TrimSpace(p)
 		if p == "" {
 			return
 		}
 		key := utils.PathKey(p)
-		if seenRoots[key] {
+		recordedRepo = strings.TrimSpace(recordedRepo)
+		if idx, exists := rootIndex[key]; exists {
+			if recordedRepo != "" {
+				roots[idx].expectedIdentities = append(roots[idx].expectedIdentities, recordedRepo)
+			}
 			return
 		}
-		seenRoots[key] = true
-		roots = append(roots, p)
+		rootIndex[key] = len(roots)
+		item := cleanDiscoveryRoot{path: p}
+		if recordedRepo != "" {
+			item.expectedIdentities = []string{recordedRepo}
+		}
+		roots = append(roots, item)
 	}
 
 	inLocalRepo := false
 	if !global {
-		if cwd, err := os.Getwd(); err == nil {
-			if mainRoot, repoErr := git.NewForInventory(ctx, cwd, protectedNames).GetMainRepositoryPath(); repoErr == nil && mainRoot != "" {
-				addRoot(mainRoot)
-				inLocalRepo = true
-			} else if hasAncestorDotGit(cwd) {
-				// Distinguish a damaged repository from running outside one so
-				// we never silently expand globally on a broken checkout.
-				return nil, fmt.Errorf("cannot inspect current Git repository at %s: %w", cwd, repoErr)
-			}
+		cwd, err := os.Getwd()
+		if err != nil {
+			// Never silently expand to global scope when CWD cannot be read
+			// (for example, after the current directory was deleted).
+			return nil, nil, fmt.Errorf("determine current working directory: %w", err)
+		}
+		if mainRoot, repoErr := git.NewForInventory(ctx, cwd, protectedNames).GetMainRepositoryPath(); repoErr == nil && mainRoot != "" {
+			addRoot(mainRoot, "")
+			inLocalRepo = true
+		} else if hasAncestorDotGit(cwd) {
+			// Distinguish a damaged repository from running outside one so
+			// we never silently expand globally on a broken checkout.
+			return nil, nil, fmt.Errorf("cannot inspect current Git repository at %s: %w", cwd, repoErr)
 		}
 	}
 	if global || !inLocalRepo {
 		for _, project := range globalCfg.Projects {
-			addRoot(project.Path)
+			addRoot(project.Path, project.Repository)
 		}
 		if strings.TrimSpace(globalCfg.Worktree.BaseDir) != "" {
 			if scan, err := discovery.ScanGlobalWorktreePathsContext(ctx, globalCfg.Worktree.BaseDir); err == nil {
 				for _, p := range scan.Paths {
-					addRoot(p)
+					addRoot(p, "")
 				}
 			}
 		}
 		if reg, err := registry.New(); err == nil {
 			for _, entry := range reg.List() {
 				if entry != nil && entry.CreationToken == "" {
-					addRoot(entry.Path)
+					addRoot(entry.Path, entry.Repository)
 				}
 			}
 		}
 	}
 
-	seenRepos := make(map[string]bool)
-	seenWorktrees := make(map[string]bool)
-	var candidates []cleanup.BuildOutputCandidate
+	// Aggregate expected identities per resolved repository root so overlapping
+	// sources with conflicting recorded identities fail closed.
+	type resolvedRepo struct {
+		mainRoot           string
+		inv                shared.Inventory
+		expectedIdentities []string
+	}
+	var repoOrder []string
+	byRepoKey := make(map[string]*resolvedRepo)
 
-	for _, rootPath := range roots {
-		if _, err := os.Stat(rootPath); err != nil {
+	for _, rootItem := range roots {
+		if _, err := os.Stat(rootItem.path); err != nil {
 			continue
 		}
-		mainRoot, err := git.NewForInventory(ctx, rootPath, protectedNames).GetMainRepositoryPath()
+		mainRoot, err := git.NewForInventory(ctx, rootItem.path, protectedNames).GetMainRepositoryPath()
 		if err != nil || mainRoot == "" {
 			continue
 		}
 		repoKey := utils.PathKey(mainRoot)
-		if seenRepos[repoKey] {
+		if existing, ok := byRepoKey[repoKey]; ok {
+			if isVerifiedCleanDiscoveryRoot(ctx, rootItem.path, mainRoot, protectedNames, existing.inv.Entries) {
+				existing.expectedIdentities = append(existing.expectedIdentities, rootItem.expectedIdentities...)
+			}
 			continue
 		}
 		wtRepo, err := git.NewForInventory(ctx, mainRoot, protectedNames).WorktreeRepository(ctx, nil)
@@ -272,24 +319,51 @@ func discoverBuildOutputCandidates(
 		if err != nil {
 			continue
 		}
-		if !isVerifiedCleanDiscoveryRoot(ctx, rootPath, mainRoot, protectedNames, inv.Entries) {
+		if !isVerifiedCleanDiscoveryRoot(ctx, rootItem.path, mainRoot, protectedNames, inv.Entries) {
 			continue
 		}
-		seenRepos[repoKey] = true
+		repoOrder = append(repoOrder, repoKey)
+		byRepoKey[repoKey] = &resolvedRepo{
+			mainRoot:           mainRoot,
+			inv:                inv,
+			expectedIdentities: append([]string(nil), rootItem.expectedIdentities...),
+		}
+	}
+
+	seenWorktrees := make(map[string]bool)
+	var candidates []cleanup.BuildOutputCandidate
+	var skippedRepos []SkippedRepository
+
+	for _, repoKey := range repoOrder {
+		resolved := byRepoKey[repoKey]
+		mainRoot := resolved.mainRoot
+
+		if err := verifyRecordedRepositoryIdentities(ctx, mainRoot, protectedNames, resolved.expectedIdentities); err != nil {
+			skippedRepos = append(skippedRepos, SkippedRepository{
+				RepositoryRoot: mainRoot,
+				Reason:         "repository_identity_mismatch",
+				Error:          err.Error(),
+			})
+			continue
+		}
 
 		// Resolve trusted repository-local settings scoped strictly to THIS
-		// repository, starting from globalCfg so one repo's .kwt.toml can never
-		// affect another repository. If loading that repository's config fails,
-		// skip the repository rather than falling back to global build_output.
-		repoCfg, cfgErr := config.LoadForTargetFrom(globalCfg, mainRoot, false)
+		// repository, failing closed on symlink/non-regular .kwt.toml or an
+		// unreadable trust store instead of falling back to global build_output.
+		repoCfg, cfgErr := config.LoadForTargetStrictFrom(globalCfg, mainRoot)
 		if cfgErr != nil {
+			skippedRepos = append(skippedRepos, SkippedRepository{
+				RepositoryRoot: mainRoot,
+				Reason:         "config_error",
+				Error:          cfgErr.Error(),
+			})
 			continue
 		}
 		buildOutputs := cleanup.MatchBuildOutputConfig(repoCfg, mainRoot)
 		if len(buildOutputs) == 0 {
 			continue
 		}
-		for _, entry := range inv.Entries {
+		for _, entry := range resolved.inv.Entries {
 			if entry.StaleGitDir != "" || !entry.Exists || entry.Unreadable {
 				continue
 			}
@@ -310,7 +384,60 @@ func discoverBuildOutputCandidates(
 			})
 		}
 	}
-	return candidates, nil
+	return candidates, skippedRepos, nil
+}
+
+// verifyRecordedRepositoryIdentities checks that a live repository at mainRoot
+// matches every recorded repository identity from config.Projects or the
+// registry, preventing a replacement clone at a previously registered path from
+// inheriting its predecessor's build_output deletion rules.
+func verifyRecordedRepositoryIdentities(
+	ctx context.Context,
+	mainRoot string,
+	protectedNames []string,
+	recorded []string,
+) error {
+	if len(recorded) == 0 {
+		return nil
+	}
+	liveRemote, _ := git.NewForInventory(ctx, mainRoot, protectedNames).GetRepositoryURL()
+	liveCanon, hasLiveCanon := repositoryurl.CanonicalRepositoryIdentityFromRemote(strings.TrimSpace(liveRemote))
+	liveFold := ""
+	if hasLiveCanon {
+		liveFold = repositoryurl.FoldRepositoryIdentity(liveCanon)
+	}
+	liveBase := strings.ToLower(filepath.Base(mainRoot))
+
+	for _, exp := range recorded {
+		exp = strings.TrimSpace(exp)
+		if exp == "" {
+			continue
+		}
+		if expCanon, ok := repositoryurl.CanonicalRepositoryIdentity(exp); ok {
+			if !hasLiveCanon {
+				return fmt.Errorf("recorded repository %q has no matching live origin remote", exp)
+			}
+			if repositoryurl.FoldRepositoryIdentity(expCanon) != liveFold {
+				return fmt.Errorf("recorded repository %q does not match live repository %q", exp, liveCanon)
+			}
+			continue
+		}
+		// Local filesystem path recorded when the repository had no origin remote.
+		if filepath.IsAbs(exp) {
+			if hasLiveCanon {
+				return fmt.Errorf("recorded local repository %q does not match live remote repository %q", exp, liveCanon)
+			}
+			if utils.PathKey(exp) != utils.PathKey(mainRoot) {
+				return fmt.Errorf("recorded local repository %q does not match %q", exp, mainRoot)
+			}
+			continue
+		}
+		// Local bare/unnamed repository recorded by directory name.
+		if hasLiveCanon || strings.ToLower(exp) != liveBase {
+			return fmt.Errorf("recorded local repository %q does not match %q", exp, filepath.Base(mainRoot))
+		}
+	}
+	return nil
 }
 
 func isVerifiedCleanDiscoveryRoot(
@@ -347,7 +474,7 @@ func hasAncestorDotGit(dir string) bool {
 
 func renderCleanReport(cmd *cobra.Command, report CleanReport) error {
 	out := cmd.OutOrStdout()
-	if len(report.BuildOutputs) == 0 && report.GoCache == nil {
+	if len(report.BuildOutputs) == 0 && report.GoCache == nil && len(report.SkippedRepositories) == 0 {
 		_, err := fmt.Fprintln(out, "Nothing to clean. Configure repository_settings.build_output or pass --go-cache.")
 		return err
 	}
@@ -367,11 +494,21 @@ func renderCleanReport(cmd *cobra.Command, report CleanReport) error {
 			return err
 		}
 	}
+	for _, skipped := range report.SkippedRepositories {
+		if skipped.Error != "" {
+			_, _ = fmt.Fprintf(out, "Skipped repository %s (%s): %s\n", utils.Printable(utils.TildePath(skipped.RepositoryRoot)), skipped.Reason, utils.PrintableText(skipped.Error))
+		} else {
+			_, _ = fmt.Fprintf(out, "Skipped repository %s (%s)\n", utils.Printable(utils.TildePath(skipped.RepositoryRoot)), skipped.Reason)
+		}
+	}
 	if report.GoCache != nil {
 		gc := report.GoCache
 		_, _ = fmt.Fprintf(out, "Go build cache (%s): %s [%s]", utils.Printable(utils.TildePath(gc.CacheDir)), utils.FormatBytes(gc.SizeBytes), gc.Action)
 		if gc.Reason != "" {
 			_, _ = fmt.Fprintf(out, " (%s)", gc.Reason)
+		}
+		if gc.Error != "" {
+			_, _ = fmt.Fprintf(out, ": %s", utils.PrintableText(gc.Error))
 		}
 		_, _ = fmt.Fprintln(out)
 		if gc.Warning != "" && (gc.Action == "would_clean" || gc.Action == "cleaned") {

@@ -465,7 +465,7 @@ func LoadRepoLayoutDefault(repoRoot string, interactive bool) (string, error) {
 // repository's trust-gated local configuration. It never consults the
 // caller's working directory and does not prompt when interactive is false.
 func LoadForTarget(repoRoot string, interactive bool) (*models.Config, error) {
-	return loadForTarget(viper.AllSettings(), repoRoot, interactive)
+	return loadForTarget(viper.AllSettings(), repoRoot, interactive, false)
 }
 
 // LoadForTargetFrom returns the provided effective configuration merged with
@@ -490,13 +490,37 @@ func LoadForTargetFrom(
 	if err := mapstructure.Decode(base, &settings); err != nil {
 		return nil, fmt.Errorf("encode base config: %w", err)
 	}
-	return loadForTarget(settings, repoRoot, interactive)
+	return loadForTarget(settings, repoRoot, interactive, false)
+}
+
+// LoadForTargetStrictFrom merges trusted repository-local configuration from
+// repoRoot onto base like LoadForTargetFrom, but returns an error instead of
+// warning and falling back to base when .kwt.toml is a symlink/non-regular file
+// or when the trust store cannot be read.
+func LoadForTargetStrictFrom(
+	base *models.Config,
+	repoRoot string,
+) (*models.Config, error) {
+	if base == nil {
+		return nil, fmt.Errorf("base configuration is required")
+	}
+	if raw := base.Worktree.UnsetBaseDir; raw != "" {
+		copied := *base
+		copied.Worktree.BaseDir = raw
+		base = &copied
+	}
+	settings := make(map[string]any)
+	if err := mapstructure.Decode(base, &settings); err != nil {
+		return nil, fmt.Errorf("encode base config: %w", err)
+	}
+	return loadForTarget(settings, repoRoot, false, true)
 }
 
 func loadForTarget(
 	settings map[string]any,
 	repoRoot string,
 	interactive bool,
+	strict bool,
 ) (*models.Config, error) {
 	target := viper.New()
 	if err := loadSettings(target, settings); err != nil {
@@ -513,6 +537,9 @@ func loadForTarget(
 	} else {
 		absPath, normalizeErr := normalizeTargetConfigPath(path)
 		if normalizeErr != nil {
+			if strict {
+				return nil, fmt.Errorf("invalid target config %s: %w", path, normalizeErr)
+			}
 			warnf("skipping target config: %v", normalizeErr)
 		} else {
 			data, readErr := os.ReadFile(absPath)
@@ -521,6 +548,9 @@ func loadForTarget(
 			}
 			store, storeErr := LoadTrustStore(defaultTrustStorePath())
 			if storeErr != nil {
+				if strict {
+					return nil, fmt.Errorf("load trust store for %s: %w", absPath, storeErr)
+				}
 				warnf("failed to load trust store (continuing empty): %v", storeErr)
 				store = &TrustStore{path: defaultTrustStorePath()}
 			}

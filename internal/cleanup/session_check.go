@@ -96,26 +96,34 @@ func NewSessionChecker(ctx context.Context, home string, cfg *models.Config) fun
 	}
 }
 
-// tmuxSocketsAbsent confirms that neither the KWT tmux socket nor the default
-// tmux socket exists in the active tmux socket directory when tmux is absent
-// from PATH.
+// tmuxSocketsAbsent confirms that neither the KWT tmux socket directory (under
+// TMUX_TMPDIR when set) nor the default /tmp tmux socket directory holds any
+// live sockets when tmux is absent from PATH.
 func tmuxSocketsAbsent(tmuxTmpDir string) (bool, error) {
 	if runtime.GOOS == "windows" {
 		return true, nil
 	}
-	base := strings.TrimSpace(tmuxTmpDir)
-	if base == "" {
-		base = "/tmp"
+	uidDir := "tmux-" + strconv.Itoa(os.Getuid())
+	dirs := []string{filepath.Join("/tmp", uidDir)}
+	if base := strings.TrimSpace(tmuxTmpDir); base != "" {
+		custom := filepath.Join(base, uidDir)
+		if filepath.Clean(custom) != filepath.Clean(dirs[0]) {
+			dirs = append(dirs, custom)
+		}
 	}
-	socketDir := filepath.Join(base, "tmux-"+strconv.Itoa(os.Getuid()))
-	entries, err := os.ReadDir(socketDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return true, nil
+	for _, socketDir := range dirs {
+		entries, err := os.ReadDir(socketDir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if len(entries) > 0 {
+			return false, nil
+		}
 	}
-	if err != nil {
-		return false, err
-	}
-	return len(entries) == 0, nil
+	return true, nil
 }
 
 func provenanceMatchesCandidate(ws pullrequest.Workspace, wtPath, generation string) bool {

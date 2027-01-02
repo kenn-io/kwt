@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -72,9 +74,10 @@ func TestDiscoverBuildOutputCandidatesRequiresExactRootAndSupportsBare(t *testin
 			BuildOutput: []string{"target"},
 		}},
 	}
-	cands, err := discoverBuildOutputCandidates(t.Context(), cfgSubdirOnly, true)
+	cands, skipped, err := discoverBuildOutputCandidates(t.Context(), cfgSubdirOnly, true)
 	require.NoError(t, err)
 	assert.Empty(t, cands, "stale subdirectory must not select enclosing repository")
+	assert.Empty(t, skipped)
 
 	// Seeing the stale subdirectory first must not prevent a later valid root for the same repo.
 	cfgBoth := &models.Config{
@@ -87,8 +90,9 @@ func TestDiscoverBuildOutputCandidatesRequiresExactRootAndSupportsBare(t *testin
 			BuildOutput: []string{"target"},
 		}},
 	}
-	cands, err = discoverBuildOutputCandidates(t.Context(), cfgBoth, true)
+	cands, skipped, err = discoverBuildOutputCandidates(t.Context(), cfgBoth, true)
 	require.NoError(t, err)
+	assert.Empty(t, skipped)
 	require.Len(t, cands, 1)
 	assert.Equal(t, utils.PathKey(enclosingRepo), utils.PathKey(cands[0].WorktreePath))
 
@@ -104,8 +108,116 @@ func TestDiscoverBuildOutputCandidatesRequiresExactRootAndSupportsBare(t *testin
 			BuildOutput: []string{"target"},
 		}},
 	}
-	cands, err = discoverBuildOutputCandidates(t.Context(), cfgBare, true)
+	cands, skipped, err = discoverBuildOutputCandidates(t.Context(), cfgBare, true)
 	require.NoError(t, err)
+	assert.Empty(t, skipped)
 	require.Len(t, cands, 1)
 	assert.Equal(t, utils.PathKey(bareLinked), utils.PathKey(cands[0].WorktreePath))
+}
+
+func TestCleanSkipsSymlinkConfigAndIdentityMismatchAndPreservesReportOnGoCacheError(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	// 1. Replacement clone with mismatched recorded repository identity is skipped and reported.
+	repo := cmdtest.NewRepo(t)
+	cmdtest.Git(t, repo, "remote", "add", "origin", "https://github.com/acme/replacement.git")
+	cfgMismatch := &models.Config{
+		Projects: []models.Project{{
+			Name:       "original",
+			Path:       repo,
+			Repository: "github.com/acme/original",
+		}},
+		RepositorySettings: []models.RepositorySetting{{
+			Repository:  repo,
+			BuildOutput: []string{"target"},
+		}},
+	}
+	cands, skipped, err := discoverBuildOutputCandidates(t.Context(), cfgMismatch, true)
+	require.NoError(t, err)
+	assert.Empty(t, cands)
+	require.Len(t, skipped, 1)
+	assert.Equal(t, "repository_identity_mismatch", skipped[0].Reason)
+
+	// 2. Symlink .kwt.toml skips the repository instead of falling back to global build_output,
+	// and human output does not falsely say "Nothing to clean".
+	if runtime.GOOS != "windows" {
+		symRepo := cmdtest.NewRepo(t)
+		externalCfg := filepath.Join(t.TempDir(), "external.toml")
+		require.NoError(t, os.WriteFile(externalCfg, []byte(""), 0o600))
+		require.NoError(t, os.Symlink(externalCfg, filepath.Join(symRepo, ".kwt.toml")))
+		cfgSym := &models.Config{
+			Projects: []models.Project{{Name: "sym", Path: symRepo}},
+			RepositorySettings: []models.RepositorySetting{{
+				Repository:  symRepo,
+				BuildOutput: []string{"target"},
+			}},
+		}
+		cands, skipped, err = discoverBuildOutputCandidates(t.Context(), cfgSym, true)
+		require.NoError(t, err)
+		assert.Empty(t, cands)
+		require.Len(t, skipped, 1)
+		assert.Equal(t, "config_error", skipped[0].Reason)
+
+		cmd, out, _ := cmdtest.NewCommand()
+		require.NoError(t, renderCleanReport(cmd, CleanReport{SkippedRepositories: skipped}))
+		assert.Contains(t, out.String(), "Skipped repository")
+		assert.NotContains(t, out.String(), "Nothing to clean")
+	}
+
+	// 3. Go cache inspection failure after cleaning build outputs preserves the cleaned report.
+	prevIdle, prevDry, prevJSON, prevGlobal, prevGoCache, prevKeepWarm := cleanIdle, cleanDryRun, cleanJSON, cleanGlobal, cleanGoCache, cleanKeepWarm
+	prevBuildRunning := cleanIsGoBuildRunning
+	t.Cleanup(func() {
+		cleanIdle, cleanDryRun, cleanJSON, cleanGlobal, cleanGoCache, cleanKeepWarm = prevIdle, prevDry, prevJSON, prevGlobal, prevGoCache, prevKeepWarm
+		cleanIsGoBuildRunning = prevBuildRunning
+	})
+	cleanIsGoBuildRunning = func(context.Context) (bool, error) { return false, nil }
+
+	baseDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	cmdtest.InitConfig(t, baseDir)
+
+	cleanRepo := cmdtest.NewRepo(t)
+	cleanRepo, err = filepath.EvalSymlinks(cleanRepo)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(cleanRepo, ".gitignore"), []byte("target/\n"), 0o644))
+	cmdtest.Git(t, cleanRepo, "add", ".gitignore")
+	cmdtest.Git(t, cleanRepo, "commit", "-m", "ignore target")
+	targetDir := filepath.Join(cleanRepo, "target")
+	require.NoError(t, os.MkdirAll(targetDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(targetDir, "out.bin"), make([]byte, 2048), 0o644))
+	oldTime := time.Now().Add(-5 * 24 * time.Hour)
+	_ = filepath.WalkDir(cleanRepo, func(p string, _ os.DirEntry, _ error) error {
+		_ = os.Chtimes(p, oldTime, oldTime)
+		return nil
+	})
+	_ = os.Chtimes(cleanRepo, oldTime, oldTime)
+
+	cfgPath := filepath.Join(os.Getenv("KWT_HOME"), "config.toml")
+	existing, err := os.ReadFile(cfgPath)
+	require.NoError(t, err)
+	appendTOML := "\n[[repository_settings]]\nrepository = " + `"` + filepath.ToSlash(cleanRepo) + `"` + "\nbuild_output = [\"target\"]\n"
+	require.NoError(t, os.WriteFile(cfgPath, append(existing, []byte(appendTOML)...), 0o600))
+
+	// Point GOCACHE to a regular file so InspectGoEnv fails after target/ is cleaned.
+	badCacheFile := filepath.Join(baseDir, "not-a-dir")
+	require.NoError(t, os.WriteFile(badCacheFile, []byte("x"), 0o644))
+	t.Setenv("GOCACHE", badCacheFile)
+	t.Chdir(cleanRepo)
+
+	cleanIdle, cleanDryRun, cleanJSON, cleanGlobal, cleanGoCache, cleanKeepWarm = "1d", false, true, false, true, 0
+	cmd, out, _ := cmdtest.NewCommand()
+	runErr := runClean(cmd, nil)
+	require.Error(t, runErr, "failed Go cache check should still return a non-zero command error")
+
+	var report CleanReport
+	require.NoError(t, json.Unmarshal(out.Bytes(), &report), "JSON report must still be emitted when Go cache fails after build outputs clean")
+	require.Len(t, report.BuildOutputs, 1)
+	assert.Equal(t, "cleaned", report.BuildOutputs[0].Action)
+	assert.Equal(t, int64(2048), report.TotalReclaimedBytes)
+	require.NotNil(t, report.GoCache)
+	assert.Equal(t, "failed", report.GoCache.Action)
+	assert.Equal(t, "inspect_failed", report.GoCache.Reason)
+	assert.NoDirExists(t, targetDir)
 }
