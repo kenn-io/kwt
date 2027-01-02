@@ -45,6 +45,16 @@ var (
 // checkouts, without another wait, until the retry delay has passed. Discard
 // what read produced when ReadRepository returns an error.
 func ReadRepository(ctx context.Context, path string, read func(context.Context) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if utils.IsPathStalled(path) {
+		return &shared.BacklinkUnreadableError{
+			Path:   path,
+			Reason: utils.ErrPathProbeTimeout.Error(),
+			Err:    utils.ErrPathProbeTimeout,
+		}
+	}
 	// A time limit cannot stop a file read that hangs. The probe gives up on one
 	// and remembers it, so a hung folder never reaches Git or path resolution.
 	gitDir, err := shared.ReadWorktreeBacklink(ctx, path)
@@ -54,16 +64,16 @@ func ReadRepository(ctx context.Context, path string, read func(context.Context)
 	if shared.IsBacklinkUnreadable(err) {
 		return err
 	}
-	return readRepository(ctx, repositoryKey(path, gitDir), path, read)
+	return readRepository(ctx, repositoryKey(ctx, path, gitDir), path, read)
 }
 
 // repositoryKey identifies the repository of a checkout without running Git.
 // gitDir is the checkout's Git directory, or "" when path holds the Git files.
-func repositoryKey(path, gitDir string) string {
+func repositoryKey(ctx context.Context, path, gitDir string) string {
 	if gitDir == "" {
-		return utils.PathKey(path)
+		return utils.PathKeyBounded(ctx, path)
 	}
-	return utils.PathKey(commonGitDir(gitDir))
+	return utils.PathKeyBounded(ctx, commonGitDir(gitDir))
 }
 
 func commonGitDir(gitDir string) string {
@@ -157,11 +167,11 @@ func RepositoryFolder(path, gitDir string) string {
 	return commonDir
 }
 
-func groupCandidates(candidates []worktreeCandidate) []candidateRepository {
+func groupCandidates(ctx context.Context, candidates []worktreeCandidate) []candidateRepository {
 	var repositories []candidateRepository
 	indexes := make(map[string]int)
 	for _, candidate := range candidates {
-		key := repositoryKey(candidate.path, candidate.gitDir)
+		key := repositoryKey(ctx, candidate.path, candidate.gitDir)
 		index, ok := indexes[key]
 		if !ok {
 			index = len(repositories)
@@ -202,7 +212,7 @@ func readCandidateRepositories(
 			for _, candidate := range repository.candidates {
 				snapshot := unreadableSnapshot(candidate.path, unreadable.Reason)
 				snapshot.unresponsive = RepositoryFolder(candidate.path, candidate.gitDir)
-				results[index][utils.PathKey(candidate.path)] = snapshot
+				results[index][utils.PathKeyBounded(ctx, candidate.path)] = snapshot
 			}
 			return
 		}

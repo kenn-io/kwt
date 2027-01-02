@@ -925,7 +925,7 @@ func TestAnnotateProtectedEntriesRecognizesAMovedImport(t *testing.T) {
 		{Path: "/worktrees/plain", Branch: "pr-1", TmuxAttachMode: models.TmuxAttachDirect},
 	}
 
-	annotateProtectedEntries(records, entries, true)
+	annotateProtectedEntries(t.Context(), records, entries, true)
 
 	assert.Equal(t, models.TmuxAttachProtected, entries[0].TmuxAttachMode)
 	assert.Empty(t, entries[0].TmuxSocketName)

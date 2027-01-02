@@ -898,17 +898,23 @@ func registeredProjectIdentity(
 // entry point to the same canonical local fallback RepositoryInfoFromGit uses,
 // for callers that hold a directory path rather than a git surface.
 func RepositoryInfoFromLocalPath(repoRoot string) (*url.RepositoryInfo, error) {
-	return repositoryInfoFromLocalPath(repoRoot, true)
+	return repositoryInfoFromLocalPath(repoRoot, true, true)
+}
+
+// RepositoryInfoFromLexicalLocalPath builds a local identity without touching
+// the filesystem, for paths already known to be unreadable or timed out.
+func RepositoryInfoFromLexicalLocalPath(repoRoot string) (*url.RepositoryInfo, error) {
+	return repositoryInfoFromLocalPath(repoRoot, true, false)
 }
 
 // RepositoryInfoFromExactLocalPath derives a local identity without changing
 // the caller's path spelling. Project registry paths may legitimately end in
 // whitespace, so identity-bound registry operations use this variant.
 func RepositoryInfoFromExactLocalPath(repoRoot string) (*url.RepositoryInfo, error) {
-	return repositoryInfoFromLocalPath(repoRoot, false)
+	return repositoryInfoFromLocalPath(repoRoot, false, true)
 }
 
-func repositoryInfoFromLocalPath(repoRoot string, trim bool) (*url.RepositoryInfo, error) {
+func repositoryInfoFromLocalPath(repoRoot string, trim, resolveFS bool) (*url.RepositoryInfo, error) {
 	if trim {
 		repoRoot = strings.TrimSpace(repoRoot)
 	}
@@ -921,10 +927,11 @@ func repositoryInfoFromLocalPath(repoRoot string, trim bool) (*url.RepositoryInf
 	} else {
 		return nil, err
 	}
-	if resolvedPath, err := filepath.EvalSymlinks(cleanPath); err == nil {
-		cleanPath = resolvedPath
+	if resolveFS {
+		if resolvedPath, err := utils.ResolvePathBounded(context.Background(), cleanPath); err == nil && resolvedPath != "" {
+			cleanPath = resolvedPath
+		}
 	}
-	cleanPath = utils.StoredPath(cleanPath)
 	name := filepath.Base(cleanPath)
 	if name == "" || name == "." || name == string(filepath.Separator) {
 		name = filepath.ToSlash(cleanPath)

@@ -140,7 +140,7 @@ func DiscoverGlobalWorktreesContext(
 
 	unreadableByPath := make(map[string]string, len(unreadable))
 	for _, u := range unreadable {
-		unreadableByPath[utils.PathKey(u.Path)] = u.Reason
+		unreadableByPath[utils.PathKeyBounded(ctx, u.Path)] = u.Reason
 	}
 	allCandidates := make([]worktreeCandidate, 0, len(candidates)+len(unreadable))
 	allCandidates = append(allCandidates, candidates...)
@@ -157,11 +157,11 @@ func DiscoverGlobalWorktreesContext(
 		allCandidates,
 		projects,
 		func(
-			_ context.Context,
+			ctx context.Context,
 			path string,
 			_ []models.Project,
 		) (*GlobalWorktreeEntry, error) {
-			key := utils.PathKey(path)
+			key := utils.PathKeyBounded(ctx, path)
 			unreadableReason, isUnreadable := unreadableByPath[key]
 			snapshot, ok := snapshots[key]
 			if !ok {
@@ -441,7 +441,7 @@ func scanGlobalTreeBounded(
 		return utils.PathKey(candidates[i].path) < utils.PathKey(candidates[j].path)
 	})
 	sort.Slice(unreadable, func(i, j int) bool {
-		return utils.PathKey(unreadable[i].Path) < utils.PathKey(unreadable[j].Path)
+		return utils.PathKeyBounded(ctx, unreadable[i].Path) < utils.PathKeyBounded(ctx, unreadable[j].Path)
 	})
 	return candidates, unreadable, nil
 }
@@ -709,16 +709,29 @@ sendCandidates:
 // whose repository still exists. It returns "" when the repository is gone, which
 // kwt doctor reports as stale metadata.
 func UnreadableRepositoryReason(ctx context.Context, path string, gitErr error) string {
+	if utils.IsPathStalled(path) {
+		return utils.ErrPathProbeTimeout.Error()
+	}
 	gitDir, err := shared.ReadWorktreeBacklink(ctx, path)
 	if err == nil {
 		if gitDir == "" {
 			// A bare repository keeps its Git files in the folder itself.
-			if info, statErr := os.Stat(filepath.Join(path, "objects")); statErr != nil || !info.IsDir() {
+			info, statErr := utils.StatBounded(ctx, filepath.Join(path, "objects"))
+			if errors.Is(statErr, utils.ErrPathProbeTimeout) {
+				return statErr.Error()
+			}
+			if statErr != nil || !info.IsDir() {
 				return ""
 			}
 			gitDir = path
 		}
-		_, err = os.ReadFile(filepath.Join(gitDir, "HEAD"))
+		headPath := filepath.Join(gitDir, "HEAD")
+		_, err = utils.RunPathProbeBounded(ctx, headPath, "read-head", func() ([]byte, error) {
+			return os.ReadFile(headPath)
+		})
+		if errors.Is(err, utils.ErrPathProbeTimeout) {
+			return err.Error()
+		}
 	}
 	switch {
 	case err == nil:
@@ -737,7 +750,7 @@ func snapshotCandidateWorktrees(
 	projects []models.Project,
 	protectedNames []string,
 ) (map[string]snapshottedWorktree, error) {
-	repositories := groupCandidates(candidates)
+	repositories := groupCandidates(ctx, candidates)
 	snapshots, err := readCandidateRepositories(ctx, repositories, func(
 		ctx context.Context, candidates []worktreeCandidate,
 	) (map[string]snapshottedWorktree, error) {
@@ -753,7 +766,7 @@ func snapshotCandidateWorktrees(
 	// unrelated projects never fail healthy BaseDir results.
 	unmatched := make(map[string]struct{})
 	for _, u := range unreadable {
-		key := utils.PathKey(u.Path)
+		key := utils.PathKeyBounded(ctx, u.Path)
 		if _, ok := snapshots[key]; !ok {
 			unmatched[key] = struct{}{}
 		}

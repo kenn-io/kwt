@@ -7,11 +7,13 @@ import (
 
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
+	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 	internalworktree "go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 // publishedProjectIdentity returns the identity project inventory reports. A
@@ -23,10 +25,31 @@ func publishedProjectIdentity(
 	registration config.ProjectRegistration,
 	protectedNames ...string,
 ) (string, error) {
-	if repositoryurl.IsLocalFallbackIdentity(registration.Persisted.Repository) {
+	if identity, ok := repositoryurl.CanonicalRepositoryIdentity(
+		registration.Persisted.Repository,
+	); ok {
+		return identity, nil
+	}
+	if repositoryurl.IsLocalFallbackIdentity(registration.Persisted.Repository) ||
+		utils.IsPathStalled(registration.Effective.Path) {
 		return stableProjectIdentity(registration)
 	}
-	return resolveProjectIdentity(ctx, registration, protectedNames...)
+	var resolved string
+	err := discovery.ReadRepository(ctx, registration.Effective.Path, func(ctx context.Context) error {
+		var resolveErr error
+		resolved, resolveErr = resolveProjectIdentity(ctx, registration, protectedNames...)
+		return resolveErr
+	})
+	if err == nil {
+		return resolved, nil
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if shared.IsBacklinkUnreadable(err) {
+		return stableProjectIdentity(registration)
+	}
+	return "", err
 }
 
 // removalProjectIdentities returns the live identity and, for a project stored
@@ -59,7 +82,7 @@ func resolveProjectIdentity(
 	)
 	mainPath, mainErr := g.GetMainRepositoryPath()
 	if mainErr == nil &&
-		utils.PathKey(mainPath) == utils.PathKey(registration.Effective.Path) {
+		utils.PathKeyBounded(ctx, mainPath) == utils.PathKeyBounded(ctx, registration.Effective.Path) {
 		if info, infoErr := internalworktree.RepositoryInfoWithProjects(
 			g, []models.Project{registration.Effective},
 		); infoErr == nil {
