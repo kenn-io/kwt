@@ -16,6 +16,25 @@ import (
 	"go.kenn.io/kwt/pkg/models"
 )
 
+func disableGoTelemetryForTest(t *testing.T) {
+	t.Helper()
+	home := os.Getenv("HOME")
+	require.NotEmpty(t, home)
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("AppData", filepath.Join(home, "AppData"))
+	case "darwin":
+		// os.UserConfigDir uses $HOME/Library/Application Support.
+	default:
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	}
+	cfgDir, err := os.UserConfigDir()
+	require.NoError(t, err)
+	telemetryDir := filepath.Join(cfgDir, "go", "telemetry")
+	require.NoError(t, os.MkdirAll(telemetryDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(telemetryDir, "mode"), []byte("off\n"), 0o644))
+}
+
 func TestCleanGoCacheFlagIgnoresMaxSizeLimit(t *testing.T) {
 	prevIdle, prevDry, prevJSON, prevGlobal, prevGoCache, prevKeepWarm := cleanIdle, cleanDryRun, cleanJSON, cleanGlobal, cleanGoCache, cleanKeepWarm
 	prevBuildRunning := cleanIsGoBuildRunning
@@ -27,6 +46,7 @@ func TestCleanGoCacheFlagIgnoresMaxSizeLimit(t *testing.T) {
 
 	baseDir := t.TempDir()
 	cmdtest.InitConfig(t, baseDir)
+	disableGoTelemetryForTest(t)
 	cfgPath := filepath.Join(os.Getenv("KWT_HOME"), "config.toml")
 	existing, err := os.ReadFile(cfgPath)
 	require.NoError(t, err)
@@ -179,6 +199,7 @@ func TestCleanPreservesReportOnGoCacheError(t *testing.T) {
 	baseDir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	cmdtest.InitConfig(t, baseDir)
+	disableGoTelemetryForTest(t)
 
 	cleanRepo := cmdtest.NewRepo(t)
 	cleanRepo, err = filepath.EvalSymlinks(cleanRepo)
