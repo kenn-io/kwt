@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/kit/fslink"
 	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/internal/utils"
@@ -81,9 +82,10 @@ type RemovalResult struct {
 }
 
 type RemovalCheck struct {
-	Dirty       bool
-	Disposition CleanupDisposition
-	Entry       Entry
+	Dirty        bool
+	dirtyMessage string
+	Disposition  CleanupDisposition
+	Entry        Entry
 }
 
 func (r *Repository) preProbeForRemoval(ctx context.Context, reqPath string) (map[string]checkoutProbe, error) {
@@ -271,10 +273,14 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 	if entry.GitDirError != "" {
 		return check, &IncompleteInventoryError{Path: req.Path, Err: entry.registrationError}
 	}
-	isSymlink := statErr == nil && info.Mode()&os.ModeSymlink != 0
-	if !isSymlink && lexicalProbeKey(entry.Path) != reqKey {
-		if entryInfo, entryErr := os.Lstat(entry.Path); entryErr == nil && entryInfo.Mode()&os.ModeSymlink != 0 {
-			isSymlink = true
+	isSymlink, symErr := fslink.IsLink(req.Path)
+	if symErr != nil && !errors.Is(symErr, os.ErrNotExist) {
+		return check, symErr
+	}
+	if !isSymlink {
+		isSymlink, symErr = pathHasSymlinkComponent(entry.Path)
+		if symErr != nil {
+			return check, symErr
 		}
 	}
 	if isSymlink {
@@ -321,6 +327,27 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 				return check, err
 			}
 			check.Dirty = strings.TrimSpace(string(status)) != ""
+		}
+		if !check.Dirty && (!req.Force || req.keepOperation || req.Conditions != nil && req.Conditions.RequireClean) {
+			dirtySubmodule, err := s.repo.hasNonEmptyUninitializedSubmodule(ctx, req.Path)
+			if err != nil {
+				return check, err
+			}
+			if dirtySubmodule {
+				check.Dirty = true
+				check.dirtyMessage = fmt.Sprintf("worktree %s has files inside an uninitialized submodule; remove them or use --force", req.Path)
+			}
+		}
+		if !check.Dirty && (!req.Force || req.keepOperation || req.Conditions != nil && req.Conditions.RequireClean) {
+			includeIgnored := req.IncludeIgnored || req.Conditions != nil && req.Conditions.IncludeIgnored
+			caseDirty, err := s.repo.hasCaseSensitiveUntrackedFiles(ctx, req.Path, includeIgnored)
+			if err != nil {
+				return check, err
+			}
+			if caseDirty {
+				check.Dirty = true
+				check.dirtyMessage = fmt.Sprintf("worktree %s has untracked files whose names differ only in letter case from tracked files; inspect them or use --force", req.Path)
+			}
 		}
 		if !check.Dirty && (!req.Force || req.ProtectHiddenChanges || req.Conditions != nil && req.Conditions.RequireClean) {
 			hidden, err := s.repo.hiddenChanges(ctx, req.Path, entry.GitDir)
@@ -662,7 +689,7 @@ func (s *Scope) removalPreflight(ctx context.Context, req RemovalRequest, probes
 		return check, err
 	}
 	if check.Dirty {
-		return check, &ConditionError{Reason: ReasonDirty, Path: req.Path}
+		return check, &ConditionError{Reason: ReasonDirty, Path: req.Path, message: check.dirtyMessage}
 	}
 	if !req.DeferNativePreflight && !req.Force && check.Entry.Exists && check.Disposition == CleanupWorktree {
 		out, err := s.repo.run(ctx, req.Path, "submodule", "status", "--recursive")
@@ -701,4 +728,161 @@ func lockedRemovalError(path, reason string) *ConditionError {
 		Reason: ReasonLocked, Path: path,
 		message: fmt.Sprintf("worktree %s is locked by Git. %s Run git worktree unlock %s from its repository%s, then retry deletion.", path, detail, utils.QuoteShellPath(path), shell),
 	}
+}
+
+// pathHasSymlinkComponent reports whether path or any ancestor directory is a
+// symbolic link or Windows junction.
+func pathHasSymlinkComponent(path string) (bool, error) {
+	cleaned := filepath.Clean(path)
+	if !filepath.IsAbs(cleaned) {
+		return false, fmt.Errorf("path %q must be absolute", path)
+	}
+	vol := filepath.VolumeName(cleaned)
+	rest := strings.TrimPrefix(cleaned, vol)
+	rest = strings.TrimLeft(rest, `/\`)
+	if rest == "" {
+		return false, nil
+	}
+	cur := vol + string(filepath.Separator)
+	for seg := range strings.SplitSeq(filepath.ToSlash(rest), "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		isLink, err := fslink.IsLink(cur)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if isLink {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// hasNonEmptyUninitializedSubmodule detects local files inside an uninitialized
+// gitlink directory, which `git status` and `git worktree remove` omit.
+// Initialized submodules (those containing a `.git` entry) are left for the
+// dedicated ReasonInitializedSubmodule check or Git's own submodule refusal.
+func (r *Repository) hasNonEmptyUninitializedSubmodule(ctx context.Context, worktreePath string) (bool, error) {
+	out, err := r.run(ctx, worktreePath, "ls-files", "--stage", "-z")
+	if err != nil {
+		return false, err
+	}
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		if entry == "" {
+			continue
+		}
+		meta, relPath, ok := strings.Cut(entry, "\t")
+		if !ok || !strings.HasPrefix(meta, "160000 ") {
+			continue
+		}
+		subAbs := filepath.Join(worktreePath, filepath.FromSlash(relPath))
+		info, statErr := os.Lstat(subAbs)
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			return false, statErr
+		}
+		if !info.IsDir() {
+			return true, nil
+		}
+		if _, gitErr := os.Lstat(filepath.Join(subAbs, ".git")); gitErr == nil {
+			continue
+		} else if !errors.Is(gitErr, os.ErrNotExist) {
+			return false, gitErr
+		}
+		entries, readErr := os.ReadDir(subAbs)
+		if readErr != nil {
+			return false, readErr
+		}
+		if len(entries) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// hasCaseSensitiveUntrackedFiles catches distinct untracked files whose names
+// differ only in letter case from tracked files when `core.ignorecase=true` is
+// set on a case-sensitive filesystem (for example, untracked `F` next to
+// tracked `f`), which `git status` and `git worktree remove` hide.
+func (r *Repository) hasCaseSensitiveUntrackedFiles(ctx context.Context, worktreePath string, includeIgnored bool) (bool, error) {
+	icOut, err := r.run(ctx, worktreePath, "config", "--get", "--bool", "--default=false", "core.ignorecase")
+	if err != nil {
+		return false, err
+	}
+	if strings.TrimSpace(string(icOut)) != "true" {
+		return false, nil
+	}
+	args := []string{"-c", "core.fsmonitor=", "-c", "core.ignorecase=false", "status", "--porcelain", "-z", "--untracked-files=all"}
+	if includeIgnored {
+		args = append(args, "--ignored")
+	}
+	statusOut, err := r.run(ctx, worktreePath, args...)
+	if err != nil {
+		return false, err
+	}
+	var candidates []string
+	parts := strings.Split(string(statusOut), "\x00")
+	for i := 0; i < len(parts); i++ {
+		entry := parts[i]
+		if len(entry) < 4 {
+			continue
+		}
+		xy := entry[:2]
+		if xy[0] == 'R' || xy[0] == 'C' || xy[1] == 'R' || xy[1] == 'C' {
+			i++ // skip rename/copy source path
+			continue
+		}
+		if xy == "??" || xy == "!!" {
+			candidates = append(candidates, entry[3:])
+		}
+	}
+	if len(candidates) == 0 {
+		return false, nil
+	}
+	trackedOut, err := r.run(ctx, worktreePath, "ls-files", "-z")
+	if err != nil {
+		return false, err
+	}
+	trackedByFold := make(map[string][]string)
+	for rel := range strings.SplitSeq(string(trackedOut), "\x00") {
+		if rel == "" {
+			continue
+		}
+		key := strings.ToLower(rel)
+		trackedByFold[key] = append(trackedByFold[key], rel)
+	}
+	for _, rel := range candidates {
+		matches := trackedByFold[strings.ToLower(rel)]
+		if len(matches) == 0 {
+			// Ordinary untracked or ignored files with no case-folded tracked
+			// match are already handled by Git's own status and removal checks.
+			continue
+		}
+		candInfo, statErr := os.Lstat(filepath.Join(worktreePath, filepath.FromSlash(rel)))
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			return false, statErr
+		}
+		sameAsTracked := false
+		for _, trackedRel := range matches {
+			trackedInfo, tErr := os.Lstat(filepath.Join(worktreePath, filepath.FromSlash(trackedRel)))
+			if tErr == nil && os.SameFile(candInfo, trackedInfo) {
+				sameAsTracked = true
+				break
+			}
+		}
+		if !sameAsTracked {
+			return true, nil
+		}
+	}
+	return false, nil
 }

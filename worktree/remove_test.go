@@ -973,3 +973,153 @@ func TestRemovalKeepsNestedCheckoutOfAnotherRepository(t *testing.T) {
 	requireNestedRefusal(t, err, path, "'nested'")
 	require.FileExists(t, work)
 }
+
+func TestRemovalRefusesNonEmptyUninitializedSubmodule(t *testing.T) {
+	t.Parallel()
+	for _, deferPreflight := range []bool{true, false} {
+		t.Run(fmt.Sprintf("defer=%t", deferPreflight), func(t *testing.T) {
+			t.Parallel()
+			sub := resolvedTempDir(t)
+			git(t, sub, "init", "-b", "main")
+			require.NoError(t, os.WriteFile(filepath.Join(sub, "sub.txt"), []byte("sub\n"), 0o600))
+			git(t, sub, "add", "sub.txt")
+			git(t, sub, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "-m", "sub")
+
+			root := resolvedTempDir(t)
+			git(t, root, "init", "-b", "main")
+			git(t, root, "-c", "protocol.file.allow=always", "submodule", "add", sub, "deps/sub")
+			git(t, root, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "-m", "add submodule")
+
+			path := filepath.Join(resolvedTempDir(t), "topic")
+			git(t, root, "worktree", "add", "-b", "topic", path)
+
+			repo := open(t, root, kwtPolicy())
+			generation, err := repo.EnsureIdentity(t.Context(), path, worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+			require.NoError(t, err)
+
+			// Place a local file inside the uninitialized submodule directory.
+			untracked := filepath.Join(path, "deps", "sub", "local-notes.txt")
+			require.NoError(t, os.MkdirAll(filepath.Dir(untracked), 0o700))
+			require.NoError(t, os.WriteFile(untracked, []byte("keep\n"), 0o600))
+
+			req := worktree.RemovalRequest{
+				Path:                 path,
+				Authority:            worktree.MatchingIdentity,
+				Identity:             worktree.IdentityPolicy{FileName: "kwt-generation", Value: generation},
+				DeferNativePreflight: deferPreflight,
+			}
+			result, err := repo.Remove(t.Context(), req)
+			var condition *worktree.ConditionError
+			require.ErrorAs(t, err, &condition)
+			require.Equal(t, worktree.ReasonDirty, condition.Reason)
+			require.False(t, result.CheckoutRemoved)
+			require.FileExists(t, untracked)
+
+			// Once the uninitialized submodule directory is empty, removal succeeds.
+			require.NoError(t, os.Remove(untracked))
+			result, err = repo.Remove(t.Context(), req)
+			require.NoError(t, err)
+			require.True(t, result.CheckoutRemoved)
+			require.NoDirExists(t, path)
+		})
+	}
+}
+
+func TestRemovalRefusesCaseVariantUntrackedFileUnderIgnoreCase(t *testing.T) {
+	t.Parallel()
+	root, path := fixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(path, "f"), []byte("tracked\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(path, ".gitignore"), []byte("build/\n"), 0o600))
+	git(t, path, "add", "f", ".gitignore")
+	git(t, path, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "-m", "track f")
+	git(t, root, "config", "core.ignorecase", "true")
+
+	// Check whether this filesystem distinguishes letter case.
+	variant := filepath.Join(path, "F")
+	if _, err := os.Lstat(variant); err == nil {
+		t.Skip("filesystem ignores letter case")
+	}
+	require.NoError(t, os.WriteFile(variant, []byte("keep\n"), 0o600))
+
+	repo := open(t, root, kwtPolicy())
+	generation, err := repo.EnsureIdentity(t.Context(), path, worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+
+	req := worktree.RemovalRequest{
+		Path:                 path,
+		Authority:            worktree.MatchingIdentity,
+		Identity:             worktree.IdentityPolicy{FileName: "kwt-generation", Value: generation},
+		DeferNativePreflight: true,
+	}
+	result, err := repo.Remove(t.Context(), req)
+	var condition *worktree.ConditionError
+	require.ErrorAs(t, err, &condition)
+	require.Equal(t, worktree.ReasonDirty, condition.Reason)
+	require.False(t, result.CheckoutRemoved)
+	require.FileExists(t, variant)
+
+	// Removing the colliding file and leaving an ignored Build/ folder must still
+	// allow normal removal (no false positive on non-tracked ignored paths).
+	require.NoError(t, os.Remove(variant))
+	require.NoError(t, os.MkdirAll(filepath.Join(path, "Build"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(path, "Build", "artifact.o"), []byte("obj"), 0o600))
+
+	result, err = repo.Remove(t.Context(), req)
+	require.NoError(t, err)
+	require.True(t, result.CheckoutRemoved)
+	require.NoDirExists(t, path)
+}
+
+func TestRemovalRefusesSymlinkInParentPath(t *testing.T) {
+	t.Parallel()
+	base := resolvedTempDir(t)
+	root := filepath.Join(base, "repo")
+	require.NoError(t, os.CopyFS(root, os.DirFS(ensureFixtureTemplate(t))))
+
+	parent := filepath.Join(base, "parent")
+	require.NoError(t, os.MkdirAll(parent, 0o700))
+	wtPath := filepath.Join(parent, "topic")
+	git(t, root, "worktree", "add", "-b", "topic", wtPath)
+	require.NoError(t, os.WriteFile(filepath.Join(wtPath, "keep.txt"), []byte("keep\n"), 0o600))
+
+	repo := open(t, root, kwtPolicy())
+	generation, err := repo.EnsureIdentity(t.Context(), wtPath, worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+
+	// Move the parent directory elsewhere and link it back with a symlink.
+	relocated := filepath.Join(base, "relocated")
+	require.NoError(t, os.Rename(parent, relocated))
+	symlink(t, relocated, parent)
+	relocatedWT := filepath.Join(relocated, "topic")
+	keepFile := filepath.Join(relocatedWT, "keep.txt")
+	require.FileExists(t, keepFile)
+
+	// Both the registered path through the symlinked parent and the relocated
+	// canonical path must be refused under MatchingIdentity, even with Force.
+	for _, target := range []string{wtPath, relocatedWT} {
+		result, err := repo.Remove(t.Context(), worktree.RemovalRequest{
+			Path:                 target,
+			Authority:            worktree.MatchingIdentity,
+			Identity:             worktree.IdentityPolicy{FileName: "kwt-generation", Value: generation},
+			DeferNativePreflight: true,
+			Force:                true,
+		})
+		require.Error(t, err)
+		require.ErrorContains(t, err, "symlink")
+		require.False(t, result.CheckoutRemoved)
+		require.False(t, result.RegistrationRemoved)
+		require.FileExists(t, keepFile)
+	}
+
+	// ExactRegisteredPath preserves the symlink target without deleting anything.
+	result, err := repo.Remove(t.Context(), worktree.RemovalRequest{
+		Path:      wtPath,
+		Authority: worktree.ExactRegisteredPath,
+		Force:     true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, worktree.PreserveSymlinkTarget, result.Disposition)
+	require.False(t, result.CheckoutRemoved)
+	require.False(t, result.RegistrationRemoved)
+	require.FileExists(t, keepFile)
+}
