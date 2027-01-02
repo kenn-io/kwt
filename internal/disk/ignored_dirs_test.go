@@ -1,4 +1,4 @@
-package cleanup
+package disk
 
 import (
 	"bytes"

@@ -16,7 +16,7 @@ import (
 	"go.kenn.io/kwt"
 )
 
-func initCleanTestWorktree(t *testing.T, gitignore string) string {
+func initDiskTestWorktree(t *testing.T, gitignore string) string {
 	t.Helper()
 	dir := t.TempDir()
 	runGit := func(args ...string) {
@@ -35,9 +35,9 @@ func initCleanTestWorktree(t *testing.T, gitignore string) string {
 	return dir
 }
 
-func TestRunCleanListsIgnoredFoldersAndDeletesNothing(t *testing.T) {
-	wtLarge := initCleanTestWorktree(t, "node_modules/\ntarget/\n")
-	wtSmall := initCleanTestWorktree(t, "dist/\n")
+func TestRunDiskListsIgnoredFoldersAndDeletesNothing(t *testing.T) {
+	wtLarge := initDiskTestWorktree(t, "node_modules/\ntarget/\n")
+	wtSmall := initDiskTestWorktree(t, "dist/\n")
 
 	require.NoError(t, os.MkdirAll(filepath.Join(wtLarge, "node_modules"), 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(wtLarge, "node_modules", "a.js"), bytes.Repeat([]byte("x"), 3000), 0o600))
@@ -46,14 +46,14 @@ func TestRunCleanListsIgnoredFoldersAndDeletesNothing(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(wtSmall, "dist"), 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(wtSmall, "dist", "c.js"), bytes.Repeat([]byte("z"), 500), 0o600))
 
-	origQuery := queryCleanInventory
-	origJSON, origGlobal, origTop := cleanJSON, cleanGlobal, cleanTop
+	origQuery := queryDiskInventory
+	origJSON, origGlobal, origTop := diskJSON, diskGlobal, diskTop
 	t.Cleanup(func() {
-		queryCleanInventory = origQuery
-		cleanJSON, cleanGlobal, cleanTop = origJSON, origGlobal, origTop
+		queryDiskInventory = origQuery
+		diskJSON, diskGlobal, diskTop = origJSON, origGlobal, origTop
 	})
 
-	queryCleanInventory = func(context.Context, kwt.Request, bool, io.Writer) (kwt.Result, error) {
+	queryDiskInventory = func(context.Context, kwt.Request, bool, io.Writer) (kwt.Result, error) {
 		return kwt.Result{
 			Snapshot: kwt.Snapshot{
 				Entries: []kwt.Entry{
@@ -66,18 +66,18 @@ func TestRunCleanListsIgnoredFoldersAndDeletesNothing(t *testing.T) {
 	}
 
 	// JSON mode with --top 1
-	cleanJSON = true
-	cleanGlobal = false
-	cleanTop = 1
+	diskJSON = true
+	diskGlobal = false
+	diskTop = 1
 	var jsonOut bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetOut(&jsonOut)
 	cmd.SetErr(&bytes.Buffer{})
 	cmd.SetContext(t.Context())
 
-	require.NoError(t, runClean(cmd, nil))
+	require.NoError(t, runDisk(cmd, nil))
 
-	var report CleanReport
+	var report DiskReport
 	require.NoError(t, json.Unmarshal(jsonOut.Bytes(), &report))
 	assert.Equal(t, int64(4500), report.TotalBytes)
 	require.Len(t, report.Worktrees, 3)
@@ -94,10 +94,10 @@ func TestRunCleanListsIgnoredFoldersAndDeletesNothing(t *testing.T) {
 	assert.Equal(t, "permission denied", report.Worktrees[2].Error)
 
 	// Human output mentions folders, error, and that nothing was deleted.
-	cleanJSON = false
+	diskJSON = false
 	var humanOut bytes.Buffer
 	cmd.SetOut(&humanOut)
-	require.NoError(t, runClean(cmd, nil))
+	require.NoError(t, runDisk(cmd, nil))
 	text := humanOut.String()
 	assert.Contains(t, text, "node_modules")
 	assert.Contains(t, text, "(+1 smaller ignored folder)")

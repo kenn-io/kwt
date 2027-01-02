@@ -1,6 +1,6 @@
-// Package cleanup inspects Git-ignored folders across worktrees so users can
+// Package disk inspects Git-ignored folders across worktrees so users can
 // see what takes the most disk space. It never deletes files.
-package cleanup
+package disk
 
 import (
 	"bytes"
