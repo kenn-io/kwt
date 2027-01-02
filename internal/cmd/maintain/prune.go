@@ -272,7 +272,13 @@ func runPruneExpired(cmd *cobra.Command, _ []string) error {
 								residualWarning = errors.Join(err, cleanup(), removePruneScratchDir(entry.Generation))
 								return nil
 							}
-							return err
+							if err != nil {
+								return err
+							}
+							if effects.Disposition == shared.PreserveSymlinkTarget {
+								return errors.New("worktree path traverses a symbolic link")
+							}
+							return nil
 						})
 					},
 				)

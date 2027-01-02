@@ -46,9 +46,11 @@ type RemovalRequest struct {
 	// prune.
 	Nested []NestedWorktree
 	// ProtectHiddenChanges refuses, even with Force, to delete changes that Git
-	// status does not report because the file is marked skip-worktree or
-	// assume-unchanged. Set it when the user agreed to lose the changes they
-	// were shown, which cannot include these. Without Force they always refuse.
+	// status does not report: files marked skip-worktree or assume-unchanged,
+	// local files inside an uninitialized submodule, and case-variant untracked
+	// files hidden under core.ignorecase=true. Set it when the user agreed to
+	// lose only the changes they were shown, which cannot include these. Without
+	// Force they always refuse.
 	ProtectHiddenChanges bool
 	// DeferNativePreflight lets Git enforce its ordinary dirty/submodule rules
 	// during cleanup, after Claim, instead of before admission. Explicit
@@ -82,10 +84,9 @@ type RemovalResult struct {
 }
 
 type RemovalCheck struct {
-	Dirty        bool
-	dirtyMessage string
-	Disposition  CleanupDisposition
-	Entry        Entry
+	Dirty       bool
+	Disposition CleanupDisposition
+	Entry       Entry
 }
 
 func (r *Repository) preProbeForRemoval(ctx context.Context, reqPath string) (map[string]checkoutProbe, error) {
@@ -328,25 +329,31 @@ func (s *Scope) inspectRemoval(ctx context.Context, req RemovalRequest, probes m
 			}
 			check.Dirty = strings.TrimSpace(string(status)) != ""
 		}
-		if !check.Dirty && (!req.Force || req.keepOperation || req.Conditions != nil && req.Conditions.RequireClean) {
+		if !check.Dirty && (!req.Force || req.ProtectHiddenChanges || req.Conditions != nil && req.Conditions.RequireClean) {
 			dirtySubmodule, err := s.repo.hasNonEmptyUninitializedSubmodule(ctx, req.Path)
 			if err != nil {
 				return check, err
 			}
 			if dirtySubmodule {
-				check.Dirty = true
-				check.dirtyMessage = fmt.Sprintf("worktree %s has files inside an uninitialized submodule; remove them or use --force", req.Path)
+				return check, &ConditionError{
+					Reason:  ReasonHiddenChanges,
+					Path:    req.Path,
+					message: fmt.Sprintf("worktree %s has files inside an uninitialized submodule that Git does not report", req.Path),
+				}
 			}
 		}
-		if !check.Dirty && (!req.Force || req.keepOperation || req.Conditions != nil && req.Conditions.RequireClean) {
+		if !check.Dirty && (!req.Force || req.ProtectHiddenChanges || req.Conditions != nil && req.Conditions.RequireClean) {
 			includeIgnored := req.IncludeIgnored || req.Conditions != nil && req.Conditions.IncludeIgnored
 			caseDirty, err := s.repo.hasCaseSensitiveUntrackedFiles(ctx, req.Path, includeIgnored)
 			if err != nil {
 				return check, err
 			}
 			if caseDirty {
-				check.Dirty = true
-				check.dirtyMessage = fmt.Sprintf("worktree %s has untracked files whose names differ only in letter case from tracked files; inspect them or use --force", req.Path)
+				return check, &ConditionError{
+					Reason:  ReasonHiddenChanges,
+					Path:    req.Path,
+					message: fmt.Sprintf("worktree %s has untracked files whose names differ only in letter case from tracked files", req.Path),
+				}
 			}
 		}
 		if !check.Dirty && (!req.Force || req.ProtectHiddenChanges || req.Conditions != nil && req.Conditions.RequireClean) {
@@ -689,7 +696,7 @@ func (s *Scope) removalPreflight(ctx context.Context, req RemovalRequest, probes
 		return check, err
 	}
 	if check.Dirty {
-		return check, &ConditionError{Reason: ReasonDirty, Path: req.Path, message: check.dirtyMessage}
+		return check, &ConditionError{Reason: ReasonDirty, Path: req.Path}
 	}
 	if !req.DeferNativePreflight && !req.Force && check.Entry.Exists && check.Disposition == CleanupWorktree {
 		out, err := s.repo.run(ctx, req.Path, "submodule", "status", "--recursive")
@@ -819,11 +826,16 @@ func (r *Repository) hasCaseSensitiveUntrackedFiles(ctx context.Context, worktre
 	if strings.TrimSpace(string(icOut)) != "true" {
 		return false, nil
 	}
-	args := []string{"-c", "core.fsmonitor=", "-c", "core.ignorecase=false", "status", "--porcelain", "-z", "--untracked-files=all"}
-	if includeIgnored {
-		args = append(args, "--ignored")
-	}
-	statusOut, err := r.run(ctx, worktreePath, args...)
+	// Always pass --ignored when overriding core.ignorecase=false: flipping
+	// ignorecase changes .gitignore matching (including negated rules like
+	// !readme.txt), so collect all candidates here and evaluate collisions
+	// against the repository's real ignore rules below when ignored files are
+	// excluded.
+	statusOut, err := r.run(ctx, worktreePath,
+		"-c", "core.fsmonitor=",
+		"-c", "core.ignorecase=false",
+		"status", "--porcelain", "-z", "--untracked-files=all", "--ignored",
+	)
 	if err != nil {
 		return false, err
 	}
@@ -880,9 +892,20 @@ func (r *Repository) hasCaseSensitiveUntrackedFiles(ctx context.Context, worktre
 				break
 			}
 		}
-		if !sameAsTracked {
+		if sameAsTracked {
+			continue
+		}
+		if includeIgnored {
 			return true, nil
 		}
+		_, ignoreErr := r.run(ctx, worktreePath, "check-ignore", "--no-index", "--quiet", "--", rel)
+		if ignoreErr == nil {
+			continue
+		}
+		if gitcmd.IsExitCode(ignoreErr, 1) {
+			return true, nil
+		}
+		return false, ignoreErr
 	}
 	return false, nil
 }

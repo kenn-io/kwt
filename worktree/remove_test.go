@@ -1011,13 +1011,37 @@ func TestRemovalRefusesNonEmptyUninitializedSubmodule(t *testing.T) {
 			result, err := repo.Remove(t.Context(), req)
 			var condition *worktree.ConditionError
 			require.ErrorAs(t, err, &condition)
-			require.Equal(t, worktree.ReasonDirty, condition.Reason)
+			require.Equal(t, worktree.ReasonHiddenChanges, condition.Reason)
+			require.Contains(t, condition.Error(), "uninitialized submodule")
 			require.False(t, result.CheckoutRemoved)
 			require.FileExists(t, untracked)
 
-			// Once the uninitialized submodule directory is empty, removal succeeds.
-			require.NoError(t, os.Remove(untracked))
-			result, err = repo.Remove(t.Context(), req)
+			// Mixed visible edits + uninitialized submodule file: a retry that
+			// discards visible edits while protecting hidden files must still
+			// refuse and preserve the submodule file.
+			visibleEdit := filepath.Join(path, "visible-edit.txt")
+			require.NoError(t, os.WriteFile(visibleEdit, []byte("dirty\n"), 0o600))
+			retryReq := req
+			retryReq.Force = true
+			retryReq.ProtectHiddenChanges = true
+			result, err = repo.Remove(t.Context(), retryReq)
+			require.ErrorAs(t, err, &condition)
+			require.Equal(t, worktree.ReasonHiddenChanges, condition.Reason)
+			require.False(t, result.CheckoutRemoved)
+			require.FileExists(t, untracked)
+			require.NoError(t, os.Remove(visibleEdit))
+
+			if deferPreflight {
+				// Once the uninitialized submodule directory is empty, normal removal succeeds.
+				require.NoError(t, os.Remove(untracked))
+				result, err = repo.Remove(t.Context(), req)
+			} else {
+				// Explicit Force without ProtectHiddenChanges (CLI --force) bypasses the check.
+				forceReq := req
+				forceReq.Force = true
+				forceReq.ProtectHiddenChanges = false
+				result, err = repo.Remove(t.Context(), forceReq)
+			}
 			require.NoError(t, err)
 			require.True(t, result.CheckoutRemoved)
 			require.NoDirExists(t, path)
@@ -1029,9 +1053,11 @@ func TestRemovalRefusesCaseVariantUntrackedFileUnderIgnoreCase(t *testing.T) {
 	t.Parallel()
 	root, path := fixture(t)
 	require.NoError(t, os.WriteFile(filepath.Join(path, "f"), []byte("tracked\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(path, ".gitignore"), []byte("build/\n"), 0o600))
-	git(t, path, "add", "f", ".gitignore")
-	git(t, path, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "-m", "track f")
+	require.NoError(t, os.WriteFile(filepath.Join(path, "README.TXT"), []byte("tracked readme\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(path, "IGNORED.LOG"), []byte("tracked log\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(path, ".gitignore"), []byte("build/\n*.txt\n!readme.txt\nignored.log\n"), 0o600))
+	git(t, path, "add", "-f", "f", "README.TXT", "IGNORED.LOG", ".gitignore")
+	git(t, path, "-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "-m", "track case-sensitive fixtures")
 	git(t, root, "config", "core.ignorecase", "true")
 
 	// Check whether this filesystem distinguishes letter case.
@@ -1054,13 +1080,43 @@ func TestRemovalRefusesCaseVariantUntrackedFileUnderIgnoreCase(t *testing.T) {
 	result, err := repo.Remove(t.Context(), req)
 	var condition *worktree.ConditionError
 	require.ErrorAs(t, err, &condition)
-	require.Equal(t, worktree.ReasonDirty, condition.Reason)
+	require.Equal(t, worktree.ReasonHiddenChanges, condition.Reason)
+	require.Contains(t, condition.Error(), "letter case")
 	require.False(t, result.CheckoutRemoved)
 	require.FileExists(t, variant)
 
-	// Removing the colliding file and leaving an ignored Build/ folder must still
-	// allow normal removal (no false positive on non-tracked ignored paths).
+	// Mixed visible edits + case-variant untracked file: a retry that discards
+	// visible edits while protecting hidden files must still refuse and preserve
+	// the case-variant file.
+	visibleEdit := filepath.Join(path, "visible-edit.go")
+	require.NoError(t, os.WriteFile(visibleEdit, []byte("dirty\n"), 0o600))
+	retryReq := req
+	retryReq.Force = true
+	retryReq.ProtectHiddenChanges = true
+	result, err = repo.Remove(t.Context(), retryReq)
+	require.ErrorAs(t, err, &condition)
+	require.Equal(t, worktree.ReasonHiddenChanges, condition.Reason)
+	require.False(t, result.CheckoutRemoved)
+	require.FileExists(t, variant)
+	require.NoError(t, os.Remove(visibleEdit))
 	require.NoError(t, os.Remove(variant))
+
+	// Case-dependent .gitignore negation (!readme.txt under core.ignorecase=true)
+	// keeps Readme.txt untracked rather than ignored, so removal must still refuse
+	// even when IncludeIgnored is false.
+	negatedVariant := filepath.Join(path, "Readme.txt")
+	require.NoError(t, os.WriteFile(negatedVariant, []byte("keep readme\n"), 0o600))
+	result, err = repo.Remove(t.Context(), req)
+	require.ErrorAs(t, err, &condition)
+	require.Equal(t, worktree.ReasonHiddenChanges, condition.Reason)
+	require.False(t, result.CheckoutRemoved)
+	require.FileExists(t, negatedVariant)
+	require.NoError(t, os.Remove(negatedVariant))
+
+	// Genuinely ignored files — both a case-variant matching ignored.log and an
+	// ignored Build/ folder with no tracked match — must still allow normal
+	// removal when IncludeIgnored is false.
+	require.NoError(t, os.WriteFile(filepath.Join(path, "Ignored.log"), []byte("ign"), 0o600))
 	require.NoError(t, os.MkdirAll(filepath.Join(path, "Build"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(path, "Build", "artifact.o"), []byte("obj"), 0o600))
 
