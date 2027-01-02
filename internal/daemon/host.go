@@ -46,7 +46,7 @@ type ServeOptions struct {
 	// dynamically so enabling, disabling, or changing the interval takes effect
 	// without restarting the daemon. While enabled, the daemon stays alive past
 	// IdleTimeout so scheduled sweeps continue running.
-	PeriodicTask         func(context.Context)
+	PeriodicTask         func(context.Context, *slog.Logger)
 	PeriodicInterval     func() (time.Duration, bool)
 	PeriodicPollInterval time.Duration
 }
@@ -361,7 +361,7 @@ func runHost(
 		}
 		go func() {
 			defer close(periodicDone)
-			runPeriodicLoop(periodicCtx, operationContext, gate, opts.Now, pollInterval, opts.PeriodicInterval, opts.PeriodicTask)
+			runPeriodicLoop(periodicCtx, operationContext, gate, logger, opts.Now, pollInterval, opts.PeriodicInterval, opts.PeriodicTask)
 		}()
 	}
 
@@ -467,10 +467,11 @@ func runPeriodicLoop(
 	scheduleCtx context.Context,
 	workCtx context.Context,
 	gate *Gate,
+	logger *slog.Logger,
 	nowFn func() time.Time,
 	pollInterval time.Duration,
 	intervalFn func() (time.Duration, bool),
-	task func(context.Context),
+	task func(context.Context, *slog.Logger),
 ) {
 	lastRun := nowFn()
 	nextWait := func() time.Duration {
@@ -504,7 +505,7 @@ func runPeriodicLoop(
 					// Daemon started draining; stop scheduling.
 					return
 				}
-				task(workCtx)
+				task(workCtx, logger)
 				release()
 				lastRun = nowFn()
 			}

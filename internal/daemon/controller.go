@@ -11,6 +11,7 @@ import (
 	"time"
 
 	kitdaemon "go.kenn.io/kit/daemon"
+	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/pkg/models"
 	"go.kenn.io/kwt/service"
 	"golang.org/x/mod/semver"
@@ -611,14 +612,36 @@ func (c *Controller) buildOrder(observation Observation) BuildOrder {
 	)
 }
 
+// DaemonRegistryDirEnv passes the caller's resolved registry directory into
+// the detached daemon child before KWT_HOME is injected into the child env.
+const DaemonRegistryDirEnv = "KWT_DAEMON_REGISTRY_DIR"
+
 func environmentWithCanonicalHome(environment []string, home string) []string {
-	result := make([]string, 0, len(environment)+2)
+	lookup := func(key string) string {
+		for i := len(environment) - 1; i >= 0; i-- {
+			name, val, ok := strings.Cut(environment[i], "=")
+			if ok && strings.EqualFold(name, key) {
+				return val
+			}
+		}
+		return ""
+	}
+	userHome := lookup("HOME")
+	if userHome == "" {
+		userHome = lookup("USERPROFILE")
+	}
+	if userHome == "" {
+		userHome, _ = os.UserHomeDir()
+	}
+	regDir := registry.DirFor(home, userHome, lookup)
+
+	result := make([]string, 0, len(environment)+3)
 	for _, value := range environment {
 		name, _, ok := strings.Cut(value, "=")
-		if ok && (strings.EqualFold(name, "KWT_HOME") || name == "PWD") {
+		if ok && (strings.EqualFold(name, "KWT_HOME") || strings.EqualFold(name, DaemonRegistryDirEnv) || name == "PWD") {
 			continue
 		}
 		result = append(result, value)
 	}
-	return append(result, "KWT_HOME="+home, "PWD="+home)
+	return append(result, "KWT_HOME="+home, DaemonRegistryDirEnv+"="+regDir, "PWD="+home)
 }

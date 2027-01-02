@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,7 +45,7 @@ func TestHostStaysAlivePastIdleTimeoutWhilePeriodicTaskEnabled(t *testing.T) {
 				}
 				return 150 * time.Millisecond, true
 			},
-			PeriodicTask: func(context.Context) {
+			PeriodicTask: func(context.Context, *slog.Logger) {
 				runs.Add(1)
 				select {
 				case ranCh <- struct{}{}:
@@ -71,5 +74,39 @@ func TestHostStaysAlivePastIdleTimeoutWhilePeriodicTaskEnabled(t *testing.T) {
 		require.NoError(t, err)
 	case <-time.After(5 * time.Second):
 		require.Fail(t, "daemon did not idle-exit after periodic task was disabled")
+	}
+}
+
+func TestEnvironmentWithCanonicalHomePreservesCallerRegistryDir(t *testing.T) {
+	userHome := t.TempDir()
+	defaultHome := filepath.Join(userHome, ".config", "kwt")
+	xdgDir := filepath.Join(userHome, "custom-xdg")
+
+	envVal := func(env []string, key string) string {
+		for _, entry := range env {
+			if k, v, ok := strings.Cut(entry, "="); ok && k == key {
+				return v
+			}
+		}
+		return ""
+	}
+
+	// Explicit KWT_HOME=~/.config/kwt must keep the registry at ~/.config/kwt
+	// even when XDG_CONFIG_HOME or platform defaults point elsewhere.
+	explicitEnv := environmentWithCanonicalHome([]string{
+		"HOME=" + userHome,
+		"XDG_CONFIG_HOME=" + xdgDir,
+		"KWT_HOME=" + defaultHome,
+	}, defaultHome)
+	assert.Equal(t, defaultHome, envVal(explicitEnv, DaemonRegistryDirEnv))
+
+	// Without KWT_HOME, the registry follows the caller's platform/XDG dir.
+	implicitEnv := environmentWithCanonicalHome([]string{
+		"HOME=" + userHome,
+		"XDG_CONFIG_HOME=" + xdgDir,
+	}, defaultHome)
+	assert.NotEmpty(t, envVal(implicitEnv, DaemonRegistryDirEnv))
+	if filepath.Base(filepath.Dir(envVal(implicitEnv, DaemonRegistryDirEnv))) == "custom-xdg" {
+		assert.Equal(t, filepath.Join(xdgDir, "kwt"), envVal(implicitEnv, DaemonRegistryDirEnv))
 	}
 }

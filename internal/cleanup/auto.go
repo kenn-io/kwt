@@ -304,7 +304,6 @@ func discoverAutoBuildOutputCandidates(
 		if seenRepos[repoKey] {
 			continue
 		}
-		seenRepos[repoKey] = true
 
 		repoGit := git.NewForInventory(ctx, mainRoot, protectedNames)
 		wtRepo, err := repoGit.WorktreeRepository(ctx, nil)
@@ -315,12 +314,20 @@ func discoverAutoBuildOutputCandidates(
 		if err != nil {
 			continue
 		}
-		// Require rootPath to be an exact registered worktree root so a stale
+		// Require rootPath to be an exact registered worktree root (or verified
+		// bare primary root) before marking the repository as seen so a stale
 		// former worktree directory inside another repository never authorizes
-		// cleaning that enclosing repository's siblings.
+		// cleaning that enclosing repository or blocks a later valid root.
 		if !shared.HasExactWorktreeRoot(inv.Entries, rootPath) {
-			continue
+			if utils.PathKey(rootPath) != utils.PathKey(mainRoot) {
+				continue
+			}
+			bareOut, bareErr := rootGit.RunWithContext(ctx, "rev-parse", "--is-bare-repository")
+			if bareErr != nil || strings.TrimSpace(bareOut) != "true" {
+				continue
+			}
 		}
+		seenRepos[repoKey] = true
 
 		// Resolve trusted build_outputs strictly per target repository from
 		// the global config plus that repository's own trusted .kwt.toml.

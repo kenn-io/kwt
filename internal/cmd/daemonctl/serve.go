@@ -2,9 +2,10 @@ package daemonctl
 
 import (
 	"context"
-	"fmt"
-	"io"
+	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -18,19 +19,51 @@ import (
 var serveDaemonChild bool
 var serveFlagErr error
 
-func daemonRegistryDir(home string) string {
+func daemonRegistryDir(home string, daemonChild bool) string {
 	userHome, _ := os.UserHomeDir()
-	return registry.DirFor(home, userHome, func(name string) string {
-		if name == "KWT_HOME" {
-			// The daemon always runs with KWT_HOME injected by the launcher,
-			// even when the caller uses XDG_CONFIG_HOME or the platform default.
-			return ""
+	if daemonChild {
+		if explicit := strings.TrimSpace(os.Getenv(kwtdaemon.DaemonRegistryDirEnv)); explicit != "" && filepath.IsAbs(explicit) {
+			return explicit
 		}
-		return os.Getenv(name)
-	})
+		return registry.DirFor(home, userHome, func(name string) string {
+			if name == "KWT_HOME" {
+				// Detached children without KWT_DAEMON_REGISTRY_DIR always have
+				// KWT_HOME injected by the launcher, so fall back to platform dir.
+				return ""
+			}
+			return os.Getenv(name)
+		})
+	}
+	return registry.DirFor(home, userHome, os.Getenv)
 }
 
-func loadServeOptions(stderr io.Writer) (kwtdaemon.ServeOptions, error) {
+func logAutoCleanupReport(logger *slog.Logger, report cleanup.AutoSweepReport, sweepErr error) {
+	if logger == nil {
+		return
+	}
+	if sweepErr != nil {
+		logger.Warn(
+			"automatic cleanup sweep failed",
+			"event", "auto_cleanup_sweep_failed",
+			"error", sweepErr.Error(),
+		)
+	}
+	for _, target := range report.BuildOutputs {
+		if target.Action != "failed" {
+			continue
+		}
+		logger.Warn(
+			"automatic cleanup removal failed",
+			"event", "auto_cleanup_removal_failed",
+			"worktree", target.WorktreePath,
+			"path", target.RelativePath,
+			"reason", target.Reason,
+			"error", target.Error,
+		)
+	}
+}
+
+func loadServeOptions(daemonChild bool) (kwtdaemon.ServeOptions, error) {
 	home, err := config.CanonicalHome()
 	if err != nil {
 		return kwtdaemon.ServeOptions{}, err
@@ -40,7 +73,7 @@ func loadServeOptions(stderr io.Writer) (kwtdaemon.ServeOptions, error) {
 		return kwtdaemon.ServeOptions{}, err
 	}
 	build := cli.CurrentBuildInfo()
-	regDir := daemonRegistryDir(home)
+	regDir := daemonRegistryDir(home, daemonChild)
 	return kwtdaemon.ServeOptions{
 		Home: home,
 		Build: kwtdaemon.Build{
@@ -60,18 +93,27 @@ func loadServeOptions(stderr io.Writer) (kwtdaemon.ServeOptions, error) {
 			}
 			return interval, true
 		},
-		PeriodicTask: func(ctx context.Context) {
+		PeriodicTask: func(ctx context.Context, logger *slog.Logger) {
 			snap, snapErr := config.LoadGlobalSnapshotAt(home)
-			if snapErr != nil || snap == nil || !snap.Config.Cleanup.Auto.Enabled {
+			if snapErr != nil {
+				if logger != nil {
+					logger.Warn(
+						"automatic cleanup config load failed",
+						"event", "auto_cleanup_config_failed",
+						"error", snapErr.Error(),
+					)
+				}
 				return
 			}
-			if _, sweepErr := cleanup.RunAutoSweep(ctx, cleanup.AutoSweepOptions{
+			if snap == nil || !snap.Config.Cleanup.Auto.Enabled {
+				return
+			}
+			report, sweepErr := cleanup.RunAutoSweep(ctx, cleanup.AutoSweepOptions{
 				Home:        home,
 				Config:      snap.Config,
 				RegistryDir: regDir,
-			}); sweepErr != nil && stderr != nil {
-				_, _ = fmt.Fprintf(stderr, "kwt daemon: automatic cleanup sweep failed: %v\n", sweepErr)
-			}
+			})
+			logAutoCleanupReport(logger, report, sweepErr)
 		},
 	}, nil
 }
@@ -94,7 +136,7 @@ func runServe(cmd *cobra.Command, _ []string) (resultErr error) {
 	if serveFlagErr != nil {
 		return serveFlagErr
 	}
-	options, err := loadServeOptions(cmd.ErrOrStderr())
+	options, err := loadServeOptions(serveDaemonChild)
 	if serveDaemonChild {
 		defer func() { kwtdaemon.ReportStartFailure(options.Home, resultErr) }()
 	}
