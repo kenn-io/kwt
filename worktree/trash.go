@@ -24,6 +24,10 @@ type TrashOptions struct {
 	// (and again before a cross-device fallback rename updates CheckoutPath) so
 	// callers can persist the recovery manifest before any destructive move.
 	BeforeMove func(TrashResult) error
+	// AfterMove, when non-nil, is called after BOTH the checkout and its Git
+	// administrative directory have been moved into trash so callers can mark
+	// the manifest finalized and release any in-progress move guard.
+	AfterMove func(TrashResult) error
 	// RollbackMove, when non-nil, is called if the move fails or rolls back
 	// completely before files leave their original path, so callers can remove
 	// an unused manifest.
@@ -130,9 +134,9 @@ func (s *Scope) trashWorktree(
 	// the manifest with the sibling .kwt-trash/<ID>/checkout path before running
 	// the fallback rename on the checkout's own filesystem.
 	commonTrashBase := filepath.Join(commonDir, "kwt-trash")
-	if err := os.MkdirAll(commonTrashBase, 0o700); err != nil {
+	if err := ensureRealTrashRoot(commonTrashBase); err != nil {
 		rollbackPin()
-		return fmt.Errorf("create repository trash directory: %w", err)
+		return fmt.Errorf("prepare repository trash directory: %w", err)
 	}
 	commonTrashEntry := filepath.Join(commonTrashBase, req.Trash.ID)
 	if err := os.Mkdir(commonTrashEntry, 0o700); err != nil {
@@ -160,7 +164,7 @@ func (s *Scope) trashWorktree(
 		branchRemote = readBranchConfig("remote")
 		branchMerge = readBranchConfig("merge")
 		branchPushRemote = readBranchConfig("pushRemote")
-		branchStartCommit = readBranchConfig("kwt-start-commit")
+		branchStartCommit = readBranchConfig("kwtbase")
 	}
 	planned := TrashResult{
 		ID:                req.Trash.ID,
@@ -196,11 +200,11 @@ func (s *Scope) trashWorktree(
 	if renameErr := os.Rename(req.Path, trashCheckout); renameErr != nil {
 		if isCrossDeviceRenameError(renameErr) {
 			altBase := filepath.Join(filepath.Dir(req.Path), ".kwt-trash")
-			if mkErr := os.MkdirAll(altBase, 0o700); mkErr != nil {
+			if mkErr := ensureRealTrashRoot(altBase); mkErr != nil {
 				_ = os.Remove(commonTrashEntry)
 				rollbackManifest()
 				rollbackPin()
-				return fmt.Errorf("create same-filesystem trash directory: %w", mkErr)
+				return fmt.Errorf("prepare same-filesystem trash directory: %w", mkErr)
 			}
 			altTrashEntry = filepath.Join(altBase, req.Trash.ID)
 			if mkErr := os.Mkdir(altTrashEntry, 0o700); mkErr != nil {
@@ -255,6 +259,9 @@ func (s *Scope) trashWorktree(
 	}
 
 	// Registration is now cleanly removed and files are preserved intact in trash.
+	if req.Trash.AfterMove != nil {
+		_ = req.Trash.AfterMove(planned)
+	}
 	result.CheckoutRemoved = true
 	result.RegistrationRemoved = true
 	result.Remaining.Path = ""
@@ -264,6 +271,25 @@ func (s *Scope) trashWorktree(
 	// Step 4: Remove requested branches now that the worktree registration is gone.
 	// Any branch deletion error must NOT discard result.Trash.
 	return s.removeRequestedBranches(ctx, branches, result)
+}
+
+// ensureRealTrashRoot creates dir if absent and refuses symlinked or
+// non-directory trash roots so deletion never refuses to clean them up later.
+func ensureRealTrashRoot(dir string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
+			return mkErr
+		}
+		info, err = os.Lstat(dir)
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("trash root %s is not a real directory", dir)
+	}
+	return nil
 }
 
 // buildTrashPinObject returns a commit OID that keeps both headOID and all

@@ -200,6 +200,12 @@ func (s *removalService) Remove(
 	var capturedProvKey string
 	var capturedProv *pullrequest.Provenance
 	var recordedManifest *recovery.Manifest
+	var releaseTrashMove func()
+	defer func() {
+		if releaseTrashMove != nil {
+			releaseTrashMove()
+		}
+	}()
 	if configSnapshot.Config.Recovery.IsEnabled() {
 		store := recovery.OpenStore(s.home)
 		if err := store.CheckWritable(); err != nil {
@@ -215,22 +221,24 @@ func (s *removalService) Remove(
 		if err != nil {
 			return result, classifyRemovalError(err, result)
 		}
-		provStore := pullrequest.NewFileStore(filepath.Join(s.home, "pull-requests.json"))
-		_ = provStore.View(ctx, func(records map[string]pullrequest.Provenance) error {
-			for k, rec := range records {
-				if (rec.Workspace.Generation != "" && rec.Workspace.Generation == request.ExpectedGeneration) ||
-					(rec.Workspace.Generation == "" && utils.PathKey(rec.Workspace.Path) == utils.PathKey(request.Path)) {
-					cp := rec
-					capturedProvKey = k
-					capturedProv = &cp
-					break
-				}
-			}
-			return nil
-		})
+		capturedProvKey, capturedProv, err = recovery.CaptureProvenance(ctx, s.home, request.Path, request.ExpectedGeneration)
+		if err != nil {
+			return result, service.NewError(
+				service.RemovalFailed,
+				fmt.Sprintf("prepare recovery metadata (worktree kept): %v", err),
+				false,
+				map[string]any{"path": requestSafePath(result.Path)},
+				err,
+			)
+		}
+		releaseTrashMove, err = store.BeginMove(trashOpts.ID)
+		if err != nil {
+			return result, classifyRemovalError(err, result)
+		}
 		retention := recovery.EffectiveRetention(configSnapshot.Config)
-		trashOpts.BeforeMove = func(planned shared.TrashResult) error {
+		buildManifest := func(planned shared.TrashResult, pending bool) recovery.Manifest {
 			manifest := recovery.ManifestFromTrash(time.Now(), retention, root, request.Path, &planned)
+			manifest.Pending = pending
 			if record != nil {
 				manifest.RegistryRepository = record.Repository
 				manifest.UnreviewedRemoteSource = record.UnreviewedRemoteSource
@@ -239,6 +247,10 @@ func (s *removalService) Remove(
 				manifest.ProvenanceKey = capturedProvKey
 				manifest.Provenance = capturedProv
 			}
+			return manifest
+		}
+		trashOpts.BeforeMove = func(planned shared.TrashResult) error {
+			manifest := buildManifest(planned, true)
 			if err := store.Record(manifest); err != nil {
 				return err
 			}
@@ -246,10 +258,25 @@ func (s *removalService) Remove(
 			recordedManifest = &cp
 			return nil
 		}
+		trashOpts.AfterMove = func(planned shared.TrashResult) error {
+			manifest := buildManifest(planned, false)
+			if recordedManifest != nil {
+				manifest.CreatedAt = recordedManifest.CreatedAt
+				manifest.ExpiresAt = recordedManifest.ExpiresAt
+			}
+			recordErr := store.Record(manifest)
+			if recordErr == nil {
+				cp := manifest
+				recordedManifest = &cp
+			}
+			releaseTrashMove()
+			return recordErr
+		}
 		trashID := trashOpts.ID
 		trashOpts.RollbackMove = func() {
 			recordedManifest = nil
 			_ = store.RemoveManifest(trashID)
+			releaseTrashMove()
 		}
 	}
 	var mutationErr error

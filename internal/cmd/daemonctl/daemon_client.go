@@ -43,16 +43,18 @@ func coreWorkspaceConfigured() (bool, error) {
 	return snapshot.Config.Workspace.CoreSocket != "", nil
 }
 
-func recoveryEnabledGlobally() bool {
+// removalCapabilityRequirements reads global configuration once to determine
+// which daemon capabilities are mandatory before worktree removal.
+func removalCapabilityRequirements() (coreConfigured bool, trashRequired bool, err error) {
 	home, err := config.CanonicalHome()
 	if err != nil {
-		return false
+		return false, false, err
 	}
 	snapshot, err := config.LoadGlobalSnapshotAt(home)
 	if err != nil {
-		return false
+		return false, false, err
 	}
-	return snapshot.Config.Recovery.IsEnabled()
+	return snapshot.Config.Workspace.CoreSocket != "", snapshot.Config.Recovery.IsEnabled(), nil
 }
 
 var RemoveWorktree = removeWorktreeThroughDaemon
@@ -313,11 +315,10 @@ func removeWorktreeThroughDaemon(
 	if err != nil {
 		return kwt.RemovalResult{}, err
 	}
-	coreConfigured, err := coreWorkspaceConfigured()
+	coreConfigured, trashRequired, err := removalCapabilityRequirements()
 	if err != nil {
 		return kwt.RemovalResult{}, err
 	}
-	trashRequired := recoveryEnabledGlobally()
 	result, err := backoff.Retry(ctx, func() (kwt.RemovalResult, error) {
 		observation, err := controller.Start(ctx)
 		if err != nil {

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -62,6 +63,9 @@ func (s *Store) Restore(ctx context.Context, id string, opts RestoreOptions) (Re
 }
 
 func (s *Store) restoreInternal(ctx context.Context, id string, opts RestoreOptions) (RestoreResult, error) {
+	if s.isMoveInProgress(id) {
+		return RestoreResult{}, ErrInProgress
+	}
 	m, err := s.Load(id)
 	if err != nil {
 		return RestoreResult{}, err
@@ -97,6 +101,9 @@ func (s *Store) restoreInternal(ctx context.Context, id string, opts RestoreOpti
 		}
 		return RestoreResult{}, fmt.Errorf("inspect destination path %s: %w", destPath, err)
 	}
+	if err := s.rejectUnsafeRestoreDestination(destPath, m.CommonDir); err != nil {
+		return RestoreResult{}, err
+	}
 
 	repoGit := git.NewForInventory(ctx, m.RepositoryRoot, opts.ProtectedNames)
 	actualCommonOut, err := repoGit.RunWithContext(ctx, "rev-parse", "--git-common-dir")
@@ -125,19 +132,15 @@ func (s *Store) restoreInternal(ctx context.Context, id string, opts RestoreOpti
 	}
 
 	if opts.DryRun {
-		if !m.Detached && m.Branch != "" && m.HeadCommit != "" {
-			branchOID, checkedOut, checkErr := inspectBranchForRestore(ctx, repoGit, m.CommonDir, m.Branch)
-			if checkErr == nil {
-				switch {
-				case branchOID == "":
-					res.BranchRecreated = true
-				case branchOID != m.HeadCommit || checkedOut:
-					res.Detached = true
-					res.DetachedOnRestore = true
-					res.Note = fmt.Sprintf("branch %s moved or is checked out elsewhere; would restore detached at %s", m.Branch, shortSHA(m.HeadCommit))
-				}
-			}
+		existingEntries, listErr := wtRepo.List(ctx, shared.IdentityPolicy{})
+		if listErr != nil {
+			return RestoreResult{}, fmt.Errorf("inspect existing worktree registrations: %w", listErr)
 		}
+		plan, planErr := planRestoredBranch(ctx, existingEntries, repoGit, m, destPath)
+		if planErr != nil {
+			return RestoreResult{}, planErr
+		}
+		applyBranchPlanToResult(plan, &res)
 		return res, nil
 	}
 
@@ -206,46 +209,68 @@ func (s *Store) restoreInternal(ctx context.Context, id string, opts RestoreOpti
 			return fmt.Errorf("restore worktree gitdir: %w", err)
 		}
 
-		rollbackMoved := func() {
-			if res.BranchRecreated && res.Branch != "" && !isUnbornOID(m.HeadCommit) {
-				cleanupCtx := context.WithoutCancel(ctx)
-				_, _ = repoGit.RunWithContext(cleanupCtx, "--git-dir="+m.CommonDir, "-c", "core.hooksPath=/dev/null", "update-ref", "-d", "refs/heads/"+res.Branch, m.HeadCommit)
+		var (
+			writtenBranchConfig []branchConfigWrite
+			rollbackSubmodules  func() error
+		)
+		rollbackMoved := func() error {
+			var rollbackErr error
+			cleanupCtx := context.WithoutCancel(ctx)
+			for i := len(writtenBranchConfig) - 1; i >= 0; i-- {
+				w := writtenBranchConfig[i]
+				if cur, err := repoGit.RunWithContext(cleanupCtx, "--git-dir="+m.CommonDir, "config", "--local", "--get", w.key); err == nil && strings.TrimSpace(cur) == w.value {
+					if _, unsetErr := repoGit.RunWithContext(cleanupCtx, "--git-dir="+m.CommonDir, "config", "--local", "--unset", w.key); unsetErr != nil {
+						rollbackErr = errors.Join(rollbackErr, fmt.Errorf("unset restored config %s: %w", w.key, unsetErr))
+					}
+				}
 			}
-			_ = os.Rename(newGitDir, m.TrashGitDirPath)
-			_ = os.Rename(destPath, m.TrashCheckoutPath)
+			if res.BranchRecreated && res.Branch != "" && !isUnbornOID(m.HeadCommit) {
+				if _, delErr := repoGit.RunWithContext(cleanupCtx, "--git-dir="+m.CommonDir, "-c", "core.hooksPath=/dev/null", "update-ref", "-d", "refs/heads/"+res.Branch, m.HeadCommit); delErr != nil {
+					rollbackErr = errors.Join(rollbackErr, fmt.Errorf("delete recreated branch %s: %w", res.Branch, delErr))
+				}
+			}
+			if rollbackSubmodules != nil {
+				rollbackErr = errors.Join(rollbackErr, rollbackSubmodules())
+			}
+			if err := os.Rename(newGitDir, m.TrashGitDirPath); err != nil {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore trashed gitdir on rollback: %w", err))
+			}
+			if err := os.Rename(destPath, m.TrashCheckoutPath); err != nil {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore trashed checkout on rollback: %w", err))
+			}
+			return rollbackErr
 		}
 
 		// Step 4: Rewrite .git and gitdir backlinks cleanly.
 		if err := writeWorktreeBacklinks(destPath, newGitDir); err != nil {
-			rollbackMoved()
-			return err
+			return errors.Join(err, rollbackMoved())
 		}
 
-		// Step 5: Repair submodule links if present.
+		// Step 5: Repair submodule links if present (reversibly, failing closed).
 		if m.HasSubmodules {
-			if err := repairRestoredSubmodules(ctx, repoGit, m, destPath, newGitDir); err != nil {
-				res.Note = appendNote(res.Note, fmt.Sprintf("submodule repair warning: %v", err))
+			undoSub, err := repairRestoredSubmodules(ctx, repoGit, m, destPath, newGitDir)
+			rollbackSubmodules = undoSub
+			if err != nil {
+				return errors.Join(fmt.Errorf("repair restored submodules: %w", err), rollbackMoved())
 			}
 		}
 
 		// Step 6: Reattach or recreate branch safely (hooks disabled), and restore
 		// saved upstream/push configuration when recreating a deleted branch.
-		if err := reconcileRestoredBranch(ctx, existingEntries, repoGit, m, destPath, &res); err != nil {
-			rollbackMoved()
-			return err
+		if err := reconcileRestoredBranch(ctx, existingEntries, repoGit, m, destPath, &res, &writtenBranchConfig); err != nil {
+			return errors.Join(err, rollbackMoved())
 		}
 
 		// Step 7: Ensure a valid durable kwt-generation marker exists.
 		gen, err := ensureGenerationFile(newGitDir)
 		if err != nil {
-			rollbackMoved()
-			return err
+			return errors.Join(err, rollbackMoved())
 		}
 		generation = gen
 
 		// Step 8: Establish pull-request provenance protection BEFORE
 		// completing recovery so an imported PR can never be opened unprotected.
-		var rollbackProvenance func()
+		var rollbackProvenance func() error
 		if m.Provenance != nil && m.ProvenanceKey != "" {
 			provPath := opts.ProvenancePath
 			if provPath == "" {
@@ -253,52 +278,66 @@ func (s *Store) restoreInternal(ctx context.Context, id string, opts RestoreOpti
 			}
 			provStore := pullrequest.NewFileStore(provPath)
 			restoredProv := rebuildRestoredProvenance(*m.Provenance, destPath, generation, res.Branch, res.Detached)
-			var savedBefore map[string]pullrequest.Provenance
-			var writtenKey string
+			var (
+				writtenKey   string
+				hadPrev      bool
+				prevVal      pullrequest.Provenance
+				removedDupes map[string]pullrequest.Provenance
+			)
 			if err := provStore.Update(ctx, func(records map[string]pullrequest.Provenance) error {
-				savedBefore = make(map[string]pullrequest.Provenance, len(records))
-				for k, v := range records {
-					savedBefore[k] = v
-				}
 				key := m.ProvenanceKey
 				if existing, exists := records[key]; exists {
-					if !provenanceMatchesWorkspace(existing, m.Provenance.Workspace.Generation, generation, m.OriginalPath, destPath) {
+					if !provenanceMatchesWorkspace(existing, m.Provenance.Workspace.Repository, m.Provenance.Workspace.Generation, generation, m.OriginalPath, destPath) {
 						// Preserve a genuinely different live import under the original
 						// key while protecting this recovered checkout separately.
 						key = m.ProvenanceKey + ":recovered:" + m.ID
 					}
 				}
 				// Remove any stale duplicate records pointing to this exact workspace
-				// generation or destination path so repeated remove/recover cycles
-				// never create ambiguous provenance entries.
+				// generation (or legacy unversioned path) so repeated remove/recover
+				// cycles never create ambiguous provenance entries.
+				removedDupes = make(map[string]pullrequest.Provenance)
 				for otherKey, other := range records {
 					if otherKey == key {
 						continue
 					}
-					if provenanceMatchesWorkspace(other, m.Provenance.Workspace.Generation, generation, m.OriginalPath, destPath) {
+					if provenanceMatchesWorkspace(other, m.Provenance.Workspace.Repository, m.Provenance.Workspace.Generation, generation, m.OriginalPath, destPath) {
+						removedDupes[otherKey] = other
 						delete(records, otherKey)
 					}
 				}
+				prevVal, hadPrev = records[key]
 				records[key] = restoredProv
 				writtenKey = key
 				res.ProvenanceRestored = true
 				return nil
 			}); err != nil {
-				rollbackMoved()
-				return fmt.Errorf("restore pull-request provenance protection: %w", err)
+				return errors.Join(fmt.Errorf("restore pull-request provenance protection: %w", err), rollbackMoved())
 			}
-			rollbackProvenance = func() {
+			rollbackProvenance = func() error {
 				cleanupCtx := context.WithoutCancel(ctx)
-				_ = provStore.Update(cleanupCtx, func(records map[string]pullrequest.Provenance) error {
+				rollbackErr := provStore.Update(cleanupCtx, func(records map[string]pullrequest.Provenance) error {
 					if writtenKey != "" {
-						delete(records, writtenKey)
+						if cur, ok := records[writtenKey]; ok && reflect.DeepEqual(cur, restoredProv) {
+							if hadPrev {
+								records[writtenKey] = prevVal
+							} else {
+								delete(records, writtenKey)
+							}
+						}
 					}
-					for k, v := range savedBefore {
-						records[k] = v
+					for k, v := range removedDupes {
+						if _, exists := records[k]; !exists {
+							records[k] = v
+						}
 					}
 					return nil
 				})
 				res.ProvenanceRestored = false
+				if rollbackErr != nil {
+					return fmt.Errorf("rollback pull-request provenance: %w", rollbackErr)
+				}
+				return nil
 			}
 		}
 
@@ -320,11 +359,12 @@ func (s *Store) restoreInternal(ctx context.Context, id string, opts RestoreOpti
 			Generation:             generation,
 			UnreviewedRemoteSource: m.UnreviewedRemoteSource,
 		}); err != nil {
+			var rollbackErr error
 			if rollbackProvenance != nil {
-				rollbackProvenance()
+				rollbackErr = errors.Join(rollbackErr, rollbackProvenance())
 			}
-			rollbackMoved()
-			return fmt.Errorf("register restored worktree: %w", err)
+			rollbackErr = errors.Join(rollbackErr, rollbackMoved())
+			return errors.Join(fmt.Errorf("register restored worktree: %w", err), rollbackErr)
 		}
 		return nil
 	}); err != nil {
@@ -427,26 +467,220 @@ func writeAtomicFile(path string, data []byte, perm fs.FileMode) error {
 	return nil
 }
 
-func inspectBranchForRestore(ctx context.Context, repoGit *git.Git, commonDir, branch string) (oid string, checkedOut bool, err error) {
-	out, err := repoGit.RunWithContext(ctx, "--git-dir="+commonDir, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branch)
+func (s *Store) rejectUnsafeRestoreDestination(destPath, commonDir string) error {
+	resolvedDest, err := resolveDestinationForContainment(destPath)
 	if err != nil {
-		return "", false, err
+		return fmt.Errorf("resolve destination ancestors for %s: %w", destPath, err)
 	}
-	oid = strings.TrimSpace(out)
-	if oid == "" {
-		return "", false, nil
+	if isPathWithin(resolvedDest, commonDir) {
+		return fmt.Errorf("refuse to restore inside Git metadata directory %s", commonDir)
 	}
-	wtOut, err := repoGit.RunWithContext(ctx, "--git-dir="+commonDir, "worktree", "list", "--porcelain")
+	if isPathWithin(resolvedDest, s.dir) {
+		return fmt.Errorf("refuse to restore inside trash metadata directory %s", s.dir)
+	}
+	manifests, _, err := s.ListWithErrors()
 	if err != nil {
-		return oid, false, err
+		return fmt.Errorf("inspect existing trash entries: %w", err)
 	}
-	target := "branch refs/heads/" + branch
-	for line := range strings.SplitSeq(wtOut, "\n") {
-		if strings.TrimSpace(line) == target {
-			return oid, true, nil
+	for _, entry := range manifests {
+		for _, protectedRoot := range []string{
+			entry.TrashCheckoutPath,
+			filepath.Dir(entry.TrashCheckoutPath),
+			entry.TrashGitDirPath,
+			filepath.Dir(entry.TrashGitDirPath),
+		} {
+			if protectedRoot != "" && isPathWithin(resolvedDest, protectedRoot) {
+				return fmt.Errorf("refuse to restore inside managed trash directory %s", protectedRoot)
+			}
 		}
 	}
-	return oid, false, nil
+	return nil
+}
+
+// resolveDestinationForContainment resolves symlinks on the nearest existing
+// ancestor of p and re-attaches the non-existent suffix so containment checks
+// see through symlinked parent directories.
+func resolveDestinationForContainment(p string) (string, error) {
+	cur := filepath.Clean(p)
+	var tail []string
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			resolved, evalErr := filepath.EvalSymlinks(cur)
+			if evalErr != nil {
+				return "", evalErr
+			}
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved), nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p), nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func isPathWithin(candidate, container string) bool {
+	if candidate == "" || container == "" {
+		return false
+	}
+	cKey := strings.TrimSuffix(utils.PathKey(candidate), "/")
+	pKey := strings.TrimSuffix(utils.PathKey(container), "/")
+	if cKey == "" || pKey == "" {
+		return false
+	}
+	return cKey == pKey || strings.HasPrefix(cKey, pKey+"/")
+}
+
+type branchConfigWrite struct {
+	key   string
+	value string
+}
+
+type branchPlanAction uint8
+
+const (
+	branchPlanKeepDetached branchPlanAction = iota
+	branchPlanAttachExisting
+	branchPlanRecreate
+	branchPlanDetach
+	branchPlanUnbornAttach
+	branchPlanUnbornAlt
+)
+
+type branchPlan struct {
+	action branchPlanAction
+	branch string
+	note   string
+}
+
+// inspectBranchRefState checks the exact branch reference AND any D/F
+// parent/child collisions (e.g. refs/heads/topic/sub blocking refs/heads/topic,
+// or refs/heads/topic blocking refs/heads/topic/sub).
+func inspectBranchRefState(
+	ctx context.Context,
+	repoGit *git.Git,
+	commonDir, branch string,
+) (exactOID string, nameBlocked bool, err error) {
+	branchRef := "refs/heads/" + branch
+	out, err := repoGit.RunWithContext(ctx, "--git-dir="+commonDir, "for-each-ref", "--format=%(refname)\t%(objectname)", branchRef)
+	if err != nil {
+		return "", false, fmt.Errorf("check branch %s before restore: %w", branch, err)
+	}
+	childPrefix := branchRef + "/"
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		if line == "" {
+			continue
+		}
+		refName, oid, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		if refName == branchRef {
+			exactOID = strings.TrimSpace(oid)
+		} else if strings.HasPrefix(refName, childPrefix) {
+			nameBlocked = true
+		}
+	}
+	if exactOID == "" && !nameBlocked && strings.Contains(branch, "/") {
+		// Check parent prefixes (e.g. refs/heads/a blocks refs/heads/a/b).
+		parts := strings.Split(branch, "/")
+		for i := 1; i < len(parts); i++ {
+			parentRef := "refs/heads/" + strings.Join(parts[:i], "/")
+			pOut, pErr := repoGit.RunWithContext(ctx, "--git-dir="+commonDir, "for-each-ref", "--format=%(refname)", parentRef)
+			if pErr != nil {
+				return "", false, fmt.Errorf("check parent branch ref %s: %w", parentRef, pErr)
+			}
+			for line := range strings.SplitSeq(strings.TrimSpace(pOut), "\n") {
+				if line == parentRef {
+					nameBlocked = true
+					break
+				}
+			}
+			if nameBlocked {
+				break
+			}
+		}
+	}
+	return exactOID, nameBlocked, nil
+}
+
+func planRestoredBranch(
+	ctx context.Context,
+	existingEntries []shared.Entry,
+	repoGit *git.Git,
+	m Manifest,
+	destPath string,
+) (branchPlan, error) {
+	if m.Detached || m.Branch == "" {
+		return branchPlan{action: branchPlanKeepDetached, branch: m.Branch}, nil
+	}
+	exactOID, nameBlocked, err := inspectBranchRefState(ctx, repoGit, m.CommonDir, m.Branch)
+	if err != nil {
+		return branchPlan{}, err
+	}
+	heldElsewhere := branchHeldByOtherWorktree(ctx, repoGit, m.CommonDir, existingEntries, m.Branch, destPath)
+
+	if isUnbornOID(m.HeadCommit) {
+		if exactOID == "" && !nameBlocked && !heldElsewhere {
+			return branchPlan{action: branchPlanUnbornAttach, branch: m.Branch}, nil
+		}
+		altBranch, err := chooseUnusedBranchName(ctx, repoGit, m.CommonDir, existingEntries, m.Branch, m.ID)
+		if err != nil {
+			return branchPlan{}, err
+		}
+		return branchPlan{
+			action: branchPlanUnbornAlt,
+			branch: altBranch,
+			note:   fmt.Sprintf("unborn branch %s is already in use or blocked; restored unborn on %s", m.Branch, altBranch),
+		}, nil
+	}
+
+	if exactOID == "" {
+		if heldElsewhere {
+			return branchPlan{
+				action: branchPlanDetach,
+				branch: m.Branch,
+				note:   fmt.Sprintf("branch %s is held by another worktree; restored detached at %s", m.Branch, shortSHA(m.HeadCommit)),
+			}, nil
+		}
+		if nameBlocked {
+			return branchPlan{
+				action: branchPlanDetach,
+				branch: m.Branch,
+				note:   fmt.Sprintf("branch %s collides with another branch name; restored detached at %s", m.Branch, shortSHA(m.HeadCommit)),
+			}, nil
+		}
+		return branchPlan{action: branchPlanRecreate, branch: m.Branch}, nil
+	}
+
+	if exactOID == m.HeadCommit && !heldElsewhere {
+		return branchPlan{action: branchPlanAttachExisting, branch: m.Branch}, nil
+	}
+	return branchPlan{
+		action: branchPlanDetach,
+		branch: m.Branch,
+		note:   fmt.Sprintf("branch %s already exists elsewhere or moved; restored detached at %s", m.Branch, shortSHA(m.HeadCommit)),
+	}, nil
+}
+
+func applyBranchPlanToResult(plan branchPlan, res *RestoreResult) {
+	switch plan.action {
+	case branchPlanRecreate:
+		res.BranchRecreated = true
+	case branchPlanDetach:
+		res.Detached = true
+		res.DetachedOnRestore = true
+		res.Note = appendNote(res.Note, plan.note)
+	case branchPlanUnbornAlt:
+		res.Branch = plan.branch
+		res.Note = appendNote(res.Note, plan.note)
+	}
 }
 
 func reconcileRestoredBranch(
@@ -456,80 +690,59 @@ func reconcileRestoredBranch(
 	m Manifest,
 	destPath string,
 	res *RestoreResult,
+	writtenConfig *[]branchConfigWrite,
 ) error {
-	if m.Detached || m.Branch == "" {
-		return nil
-	}
-	branchRef := "refs/heads/" + m.Branch
-	out, err := repoGit.RunWithContext(ctx, "--git-dir="+m.CommonDir, "for-each-ref", "--format=%(objectname)", branchRef)
+	plan, err := planRestoredBranch(ctx, existingEntries, repoGit, m, destPath)
 	if err != nil {
-		return fmt.Errorf("check branch %s before restore: %w", m.Branch, err)
+		return err
 	}
-	existingOID := strings.TrimSpace(out)
-	heldElsewhere := branchHeldByOtherWorktree(ctx, repoGit, m.CommonDir, existingEntries, m.Branch, destPath)
-
-	// Handle unborn HEAD explicitly: never pass an empty or all-zero OID to
-	// `update-ref --no-deref HEAD`, and never collide with an existing or held branch.
-	if isUnbornOID(m.HeadCommit) {
-		if existingOID == "" && !heldElsewhere {
-			if _, err := repoGit.RunWithContext(ctx, "-C", destPath, "-c", "core.hooksPath=/dev/null", "symbolic-ref", "HEAD", branchRef); err != nil {
-				return fmt.Errorf("attach unborn HEAD to %s: %w", m.Branch, err)
-			}
-			return nil
-		}
-		altBranch, err := chooseUnusedBranchName(ctx, repoGit, m.CommonDir, existingEntries, m.Branch, m.ID)
-		if err != nil {
-			return err
-		}
-		if _, err := repoGit.RunWithContext(ctx, "-C", destPath, "-c", "core.hooksPath=/dev/null", "symbolic-ref", "HEAD", "refs/heads/"+altBranch); err != nil {
-			return fmt.Errorf("attach unborn HEAD to %s: %w", altBranch, err)
-		}
-		res.Branch = altBranch
-		res.Note = appendNote(res.Note, fmt.Sprintf("unborn branch %s is already in use; restored unborn on %s", m.Branch, altBranch))
+	switch plan.action {
+	case branchPlanKeepDetached:
 		return nil
-	}
-
-	if existingOID == "" {
-		if heldElsewhere {
-			// Another unborn worktree or paused rebase already owns this branch name.
-			if _, err := repoGit.RunWithContext(ctx, "-C", destPath, "-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref", "HEAD", m.HeadCommit); err != nil {
-				return fmt.Errorf("detach restored HEAD at %s: %w", shortSHA(m.HeadCommit), err)
-			}
-			res.Detached = true
-			res.DetachedOnRestore = true
-			res.Note = appendNote(res.Note, fmt.Sprintf("branch %s is held by another worktree; restored detached at %s", m.Branch, shortSHA(m.HeadCommit)))
-			return nil
+	case branchPlanUnbornAttach:
+		if _, err := repoGit.RunWithContext(ctx, "-C", destPath, "-c", "core.hooksPath=/dev/null", "symbolic-ref", "HEAD", "refs/heads/"+plan.branch); err != nil {
+			return fmt.Errorf("attach unborn HEAD to %s: %w", plan.branch, err)
 		}
-		// Branch was deleted; recreate it atomically at the pinned HEAD commit.
+		return nil
+	case branchPlanUnbornAlt:
+		if _, err := repoGit.RunWithContext(ctx, "-C", destPath, "-c", "core.hooksPath=/dev/null", "symbolic-ref", "HEAD", "refs/heads/"+plan.branch); err != nil {
+			return fmt.Errorf("attach unborn HEAD to %s: %w", plan.branch, err)
+		}
+		res.Branch = plan.branch
+		res.Note = appendNote(res.Note, plan.note)
+		return nil
+	case branchPlanRecreate:
+		branchRef := "refs/heads/" + plan.branch
 		zeroOID := strings.Repeat("0", len(m.HeadCommit))
 		if _, err := repoGit.RunWithContext(ctx, "--git-dir="+m.CommonDir, "-c", "core.hooksPath=/dev/null", "update-ref", branchRef, m.HeadCommit, zeroOID); err != nil {
-			return fmt.Errorf("recreate branch %s at %s: %w", m.Branch, shortSHA(m.HeadCommit), err)
+			return fmt.Errorf("recreate branch %s at %s: %w", plan.branch, shortSHA(m.HeadCommit), err)
 		}
-		if _, err := repoGit.RunWithContext(ctx, "-C", destPath, "-c", "core.hooksPath=/dev/null", "symbolic-ref", "HEAD", branchRef); err != nil {
-			return fmt.Errorf("attach restored HEAD to %s: %w", m.Branch, err)
-		}
+		// Record branch ownership immediately after ref creation so any failure
+		// below cleanly rolls back the recreated ref and config.
 		res.BranchRecreated = true
-		restoreRecreatedBranchConfig(ctx, repoGit, m, res)
-		return nil
-	}
-
-	// Branch still exists. Only keep attached if it still points to HeadCommit
-	// AND is not checked out (or mid-rebase) in another worktree.
-	if existingOID == m.HeadCommit && !heldElsewhere {
 		if _, err := repoGit.RunWithContext(ctx, "-C", destPath, "-c", "core.hooksPath=/dev/null", "symbolic-ref", "HEAD", branchRef); err != nil {
-			return fmt.Errorf("attach restored HEAD to %s: %w", m.Branch, err)
+			return fmt.Errorf("attach restored HEAD to %s: %w", plan.branch, err)
+		}
+		if err := restoreRecreatedBranchConfig(ctx, repoGit, m, writtenConfig); err != nil {
+			return err
 		}
 		return nil
+	case branchPlanAttachExisting:
+		if _, err := repoGit.RunWithContext(ctx, "-C", destPath, "-c", "core.hooksPath=/dev/null", "symbolic-ref", "HEAD", "refs/heads/"+plan.branch); err != nil {
+			return fmt.Errorf("attach restored HEAD to %s: %w", plan.branch, err)
+		}
+		return nil
+	case branchPlanDetach:
+		if _, err := repoGit.RunWithContext(ctx, "-C", destPath, "-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref", "HEAD", m.HeadCommit); err != nil {
+			return fmt.Errorf("detach restored HEAD at %s: %w", shortSHA(m.HeadCommit), err)
+		}
+		res.Detached = true
+		res.DetachedOnRestore = true
+		res.Note = appendNote(res.Note, plan.note)
+		return nil
+	default:
+		return nil
 	}
-
-	// Detach HEAD at HeadCommit without altering working tree or index.
-	if _, err := repoGit.RunWithContext(ctx, "-C", destPath, "-c", "core.hooksPath=/dev/null", "update-ref", "--no-deref", "HEAD", m.HeadCommit); err != nil {
-		return fmt.Errorf("detach restored HEAD at %s: %w", shortSHA(m.HeadCommit), err)
-	}
-	res.Detached = true
-	res.DetachedOnRestore = true
-	res.Note = appendNote(res.Note, fmt.Sprintf("branch %s already exists elsewhere or moved; restored detached at %s", m.Branch, shortSHA(m.HeadCommit)))
-	return nil
 }
 
 func isUnbornOID(oid string) bool {
@@ -606,26 +819,35 @@ func chooseUnusedBranchName(
 		if i > 0 {
 			candidate = fmt.Sprintf("%s-recovered-%s-%d", baseBranch, suffix, i)
 		}
-		out, err := repoGit.RunWithContext(ctx, "--git-dir="+commonDir, "for-each-ref", "--format=%(objectname)", "refs/heads/"+candidate)
+		exactOID, nameBlocked, err := inspectBranchRefState(ctx, repoGit, commonDir, candidate)
 		if err != nil {
 			return "", err
 		}
-		if strings.TrimSpace(out) == "" && !branchHeldByOtherWorktree(ctx, repoGit, commonDir, entries, candidate, "") {
+		if exactOID == "" && !nameBlocked && !branchHeldByOtherWorktree(ctx, repoGit, commonDir, entries, candidate, "") {
 			return candidate, nil
 		}
 	}
 	return "", fmt.Errorf("could not allocate unused branch name for unborn recovery of %s", baseBranch)
 }
 
+type repairedSubmodule struct {
+	dotGitPath   string
+	origDotGit   []byte
+	configPath   string
+	origWorktree string
+	hadWorktree  bool
+}
+
 // repairRestoredSubmodules updates submodule `.git` files and module
 // `core.worktree` settings when the restored checkout path or worktree admin
-// directory name changed.
+// directory name changed, returning a rollback closure that reverts every
+// change made if repair or a subsequent step fails.
 func repairRestoredSubmodules(
 	ctx context.Context,
 	repoGit *git.Git,
 	m Manifest,
 	destPath, newGitDir string,
-) error {
+) (func() error, error) {
 	oldGitDirLex := filepath.ToSlash(filepath.Clean(m.OriginalGitDir))
 	oldGitDirKey := utils.PathKey(m.OriginalGitDir)
 	oldModulesLex := strings.TrimSuffix(oldGitDirLex, "/") + "/modules/"
@@ -633,10 +855,33 @@ func repairRestoredSubmodules(
 	commonModulesLex := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(m.CommonDir)), "/") + "/modules/"
 	commonModulesKey := strings.TrimSuffix(utils.PathKey(m.CommonDir), "/") + "/modules/"
 
-	var firstErr error
+	var repaired []repairedSubmodule
+	rollback := func() error {
+		var rollbackErr error
+		cleanupCtx := context.WithoutCancel(ctx)
+		for i := len(repaired) - 1; i >= 0; i-- {
+			item := repaired[i]
+			if item.dotGitPath != "" {
+				if err := writeAtomicFile(item.dotGitPath, item.origDotGit, 0o644); err != nil {
+					rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore submodule .git %s: %w", item.dotGitPath, err))
+				}
+			}
+			if item.configPath != "" {
+				if item.hadWorktree {
+					if _, err := repoGit.RunWithContext(cleanupCtx, "config", "--file", item.configPath, "core.worktree", item.origWorktree); err != nil {
+						rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore submodule core.worktree %s: %w", item.configPath, err))
+					}
+				} else {
+					_, _ = repoGit.RunWithContext(cleanupCtx, "config", "--file", item.configPath, "--unset", "core.worktree")
+				}
+			}
+		}
+		return rollbackErr
+	}
+
 	err := filepath.WalkDir(destPath, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return nil
+			return fmt.Errorf("walk restored checkout %s: %w", p, walkErr)
 		}
 		if p == destPath {
 			return nil
@@ -658,7 +903,7 @@ func repairRestoredSubmodules(
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {
-			return nil
+			return fmt.Errorf("read submodule git pointer %s: %w", p, err)
 		}
 		line := strings.TrimSpace(string(data))
 		targetRaw, ok := strings.CutPrefix(line, "gitdir:")
@@ -672,7 +917,7 @@ func repairRestoredSubmodules(
 		subDir := filepath.Dir(p)
 		relSub, relErr := filepath.Rel(destPath, subDir)
 		if relErr != nil {
-			return nil
+			return relErr
 		}
 		origSubDir := filepath.Join(m.OriginalPath, relSub)
 		resolvedTarget := targetRaw
@@ -698,26 +943,35 @@ func repairRestoredSubmodules(
 			return nil
 		}
 		if _, statErr := os.Stat(newModuleGitDir); statErr != nil {
-			return nil
+			return fmt.Errorf("missing submodule gitdir %s for %s: %w", newModuleGitDir, subDir, statErr)
 		}
-		if err := writeAtomicFile(p, []byte("gitdir: "+filepath.ToSlash(newModuleGitDir)+"\n"), 0o644); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			return nil
-		}
+
 		configPath := filepath.Join(newModuleGitDir, "config")
-		if _, err := repoGit.RunWithContext(ctx, "config", "--file", configPath, "core.worktree", filepath.ToSlash(subDir)); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
+		origWorktree := ""
+		hadWorktree := false
+		if out, cfgErr := repoGit.RunWithContext(ctx, "config", "--file", configPath, "--get", "core.worktree"); cfgErr == nil {
+			origWorktree = strings.TrimSpace(out)
+			hadWorktree = true
 		}
+
+		if err := writeAtomicFile(p, []byte("gitdir: "+filepath.ToSlash(newModuleGitDir)+"\n"), 0o644); err != nil {
+			return fmt.Errorf("update submodule git pointer %s: %w", p, err)
+		}
+		entry := repairedSubmodule{
+			dotGitPath: p,
+			origDotGit: data,
+		}
+		if _, err := repoGit.RunWithContext(ctx, "config", "--file", configPath, "core.worktree", filepath.ToSlash(subDir)); err != nil {
+			repaired = append(repaired, entry)
+			return fmt.Errorf("update submodule core.worktree %s: %w", configPath, err)
+		}
+		entry.configPath = configPath
+		entry.origWorktree = origWorktree
+		entry.hadWorktree = hadWorktree
+		repaired = append(repaired, entry)
 		return nil
 	})
-	if err != nil && firstErr == nil {
-		firstErr = err
-	}
-	return firstErr
+	return rollback, err
 }
 
 func ensureGenerationFile(gitDir string) (string, error) {
@@ -788,13 +1042,17 @@ func rebuildRestoredProvenance(
 
 func provenanceMatchesWorkspace(
 	rec pullrequest.Provenance,
-	origGen, newGen, origPath, destPath string,
+	origRepo, origGen, newGen, origPath, destPath string,
 ) bool {
+	if origRepo != "" && rec.Workspace.Repository != "" && rec.Workspace.Repository != origRepo {
+		return false
+	}
 	if rec.Workspace.Generation != "" {
-		if (origGen != "" && rec.Workspace.Generation == origGen) ||
-			(newGen != "" && rec.Workspace.Generation == newGen) {
-			return true
+		if origGen != "" || newGen != "" {
+			return (origGen != "" && rec.Workspace.Generation == origGen) ||
+				(newGen != "" && rec.Workspace.Generation == newGen)
 		}
+		return false
 	}
 	return (origPath != "" && utils.PathKey(rec.Workspace.Path) == utils.PathKey(origPath)) ||
 		(destPath != "" && utils.PathKey(rec.Workspace.Path) == utils.PathKey(destPath))
@@ -804,26 +1062,28 @@ func restoreRecreatedBranchConfig(
 	ctx context.Context,
 	repoGit *git.Git,
 	m Manifest,
-	res *RestoreResult,
-) {
+	written *[]branchConfigWrite,
+) error {
 	if m.Branch == "" {
-		return
+		return nil
 	}
 	entries := []struct {
 		key   string
 		value string
 	}{
-		{"remote", m.BranchRemote},
-		{"merge", m.BranchMerge},
-		{"pushRemote", m.BranchPushRemote},
-		{"kwt-start-commit", m.BranchStartCommit},
+		{"branch." + m.Branch + ".remote", m.BranchRemote},
+		{"branch." + m.Branch + ".merge", m.BranchMerge},
+		{"branch." + m.Branch + ".pushRemote", m.BranchPushRemote},
+		{git.StartCommitKey(m.Branch), m.BranchStartCommit},
 	}
 	for _, item := range entries {
 		if item.value == "" {
 			continue
 		}
-		if _, err := repoGit.RunWithContext(ctx, "--git-dir="+m.CommonDir, "config", "--local", "branch."+m.Branch+"."+item.key, item.value); err != nil {
-			res.Note = appendNote(res.Note, fmt.Sprintf("restore branch.%s.%s: %v", m.Branch, item.key, err))
+		if _, err := repoGit.RunWithContext(ctx, "--git-dir="+m.CommonDir, "config", "--local", item.key, item.value); err != nil {
+			return fmt.Errorf("restore %s: %w", item.key, err)
 		}
+		*written = append(*written, branchConfigWrite{key: item.key, value: item.value})
 	}
+	return nil
 }

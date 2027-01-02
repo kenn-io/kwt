@@ -269,6 +269,23 @@ func removePruneMergedCandidate(
 					candidate.Policy.Path,
 				)
 			}
+			// Remove matching PR provenance while destination ownership is still
+			// held so a concurrent `kwt recover` to the original path cannot race
+			// and lose its restored provenance record.
+			if result.worktreeRemoved && candidate.Policy.Provenance != nil {
+				provRemoved, cleanupErr := store.RemoveIfMatch(
+					ctx, candidate.ProvenanceKey, *candidate.Policy.Provenance,
+				)
+				if cleanupErr != nil {
+					result.cleanupProblems = append(
+						result.cleanupProblems, "provenance: "+cleanupErr.Error(),
+					)
+				} else if !provRemoved {
+					result.cleanupProblems = append(
+						result.cleanupProblems, "provenance record changed",
+					)
+				}
+			}
 			return err
 		},
 	)
@@ -285,21 +302,6 @@ func removePruneMergedCandidate(
 	if ownershipErr != nil {
 		result.cleanupProblems = append(
 			result.cleanupProblems, ownershipErr.Error(),
-		)
-	}
-	if candidate.Policy.Provenance == nil {
-		return result, nil
-	}
-	removed, cleanupErr := store.RemoveIfMatch(
-		ctx, candidate.ProvenanceKey, *candidate.Policy.Provenance,
-	)
-	if cleanupErr != nil {
-		result.cleanupProblems = append(
-			result.cleanupProblems, "provenance: "+cleanupErr.Error(),
-		)
-	} else if !removed {
-		result.cleanupProblems = append(
-			result.cleanupProblems, "provenance record changed",
 		)
 	}
 	return result, nil
@@ -569,7 +571,8 @@ func defaultRemovePruneMergedWorktree(
 	if err != nil {
 		return false, err
 	}
-	trashOpts, err := pruneTrashOptions(
+	trashOpts, releaseTrashMove, err := pruneTrashOptions(
+		ctx,
 		candidate.RepositoryRoot,
 		candidate.Policy.Path,
 		candidate.RegistryEntry,
@@ -578,6 +581,9 @@ func defaultRemovePruneMergedWorktree(
 	)
 	if err != nil {
 		return false, err
+	}
+	if releaseTrashMove != nil {
+		defer releaseTrashMove()
 	}
 	result, err := repo.Remove(ctx, shared.RemovalRequest{Path: candidate.Policy.Path, Force: force, ProtectHiddenChanges: true, Conditions: &conditions, Trash: trashOpts,
 		Claim: func(_ context.Context, _ func() error, remove func() (shared.RemovalResult, error)) (bool, error) {

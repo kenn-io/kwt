@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	pathpkg "path"
 	"path/filepath"
 	"runtime"
@@ -353,7 +354,7 @@ func removeLocalWorktree(
 				fmt.Printf("    - Would delete branch: %s\n", utils.Printable(wt.Branch))
 			}
 			printScratchPreview(commandContext, wt.Generation)
-			printRemovalTrashPreview(ctx.Config)
+			printRemovalTrashPreview(ctx.Config, wt.Path)
 		}
 		return 0, nil
 	}
@@ -589,7 +590,7 @@ func removeGlobalWorktree(
 				fmt.Printf("    - Would delete branch: %s\n", utils.Printable(entry.Branch))
 			}
 			printScratchPreview(commandContext, entry.Generation)
-			printRemovalTrashPreview(ctx.Config)
+			printRemovalTrashPreview(ctx.Config, entry.Path)
 		}
 		return 0, nil
 	}
@@ -656,14 +657,17 @@ func removeGlobalWorktree(
 	return removed, failures.result()
 }
 
-func printRemovalTrashPreview(cfg *models.Config) {
+func printRemovalTrashPreview(cfg *models.Config, wtPath string) {
 	if cfg == nil || !cfg.Recovery.IsEnabled() {
 		return
 	}
-	retention := strings.TrimSpace(cfg.Recovery.Retention)
-	if retention == "" {
-		retention = recovery.DefaultRetention.String()
+	if wtPath != "" {
+		if _, err := os.Lstat(wtPath); errors.Is(err, os.ErrNotExist) {
+			fmt.Println("    - Checkout directory is missing; would remove Git registration without creating a trash entry")
+			return
+		}
 	}
+	retention := recovery.FormatRetention(recovery.EffectiveRetention(cfg))
 	fmt.Printf("    - Would move to trash (recoverable for %s with `kwt recover`)\n", retention)
 }
 

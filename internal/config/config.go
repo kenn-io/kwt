@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
+	"go.kenn.io/kwt/internal/duration"
 	worktreetemplate "go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
@@ -725,6 +726,9 @@ func Load() (*models.Config, error) {
 	if err := validateSSHConfig(cfg.SSH); err != nil {
 		return nil, err
 	}
+	if err := validateRecoveryConfig(cfg.Recovery); err != nil {
+		return nil, err
+	}
 
 	if err := expandConfigPaths(&cfg); err != nil {
 		return nil, err
@@ -756,6 +760,21 @@ func validateDaemonConfig(cfg models.DaemonConfig) error {
 func validateSSHConfig(cfg models.SSHConfig) error {
 	if cfg.IdleTimeout < 0 {
 		return fmt.Errorf("ssh idle_timeout must not be negative")
+	}
+	return nil
+}
+
+func validateRecoveryConfig(cfg models.RecoveryConfig) error {
+	raw := strings.TrimSpace(cfg.Retention)
+	if raw == "" {
+		return nil
+	}
+	d, err := duration.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid recovery.retention %q: %w", raw, err)
+	}
+	if d <= 0 {
+		return fmt.Errorf("recovery.retention must be positive")
 	}
 	return nil
 }
@@ -827,6 +846,9 @@ func LoadGlobalSnapshotAtWithExpansion(
 		return nil, err
 	}
 	if err := validateSSHConfig(persisted.SSH); err != nil {
+		return nil, err
+	}
+	if err := validateRecoveryConfig(persisted.Recovery); err != nil {
 		return nil, err
 	}
 	effective := persisted

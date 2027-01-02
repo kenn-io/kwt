@@ -53,9 +53,12 @@ var (
 			return false, fmt.Errorf("resolve main repository before removal: %w", err)
 		}
 		meta := pruneTrashMetaFromContext(ctx)
-		trashOpts, err := pruneTrashOptions(repoRoot, path, meta.regEntry, meta.provKey, meta.prov)
+		trashOpts, releaseTrashMove, err := pruneTrashOptions(ctx, repoRoot, path, meta.regEntry, meta.provKey, meta.prov)
 		if err != nil {
 			return false, err
+		}
+		if releaseTrashMove != nil {
+			defer releaseTrashMove()
 		}
 		result, err := repo.Remove(ctx, shared.RemovalRequest{Path: path, Force: force, Conditions: &conditions, Trash: trashOpts,
 			Claim: func(_ context.Context, _ func() error, remove func() (shared.RemovalResult, error)) (bool, error) {
@@ -90,33 +93,56 @@ func pruneTrashMetaFromContext(ctx context.Context) pruneTrashMeta {
 }
 
 func pruneTrashOptions(
+	ctx context.Context,
 	repoRoot, wtPath string,
 	regEntry *registry.WorktreeEntry,
 	provKey string,
 	prov *pullrequest.Provenance,
-) (*shared.TrashOptions, error) {
+) (*shared.TrashOptions, func(), error) {
 	home, err := config.CanonicalHome()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	snap, err := config.LoadGlobalSnapshotAt(home)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !snap.Config.Recovery.IsEnabled() {
-		return nil, nil
+		return nil, nil, nil
 	}
 	store := recovery.OpenStore(home)
 	if err := store.CheckWritable(); err != nil {
-		return nil, fmt.Errorf("prepare recovery trash store (worktree kept): %w", err)
+		return nil, nil, fmt.Errorf("prepare recovery trash store (worktree kept): %w", err)
+	}
+	if prov == nil {
+		gen := ""
+		if regEntry != nil {
+			gen = regEntry.Generation
+		}
+		capturedKey, capturedProv, capErr := recovery.CaptureProvenance(ctx, home, wtPath, gen)
+		if capErr != nil {
+			return nil, nil, fmt.Errorf("prepare recovery metadata (worktree kept): %w", capErr)
+		}
+		provKey = capturedKey
+		prov = capturedProv
 	}
 	opts, err := recovery.NewTrashOptions(time.Now())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	releaseMove, err := store.BeginMove(opts.ID)
+	if err != nil {
+		return nil, nil, err
 	}
 	retention := recovery.EffectiveRetention(snap.Config)
-	opts.BeforeMove = func(planned shared.TrashResult) error {
+	var firstCreatedAt, firstExpiresAt time.Time
+	buildManifest := func(planned shared.TrashResult, pending bool) recovery.Manifest {
 		manifest := recovery.ManifestFromTrash(time.Now(), retention, repoRoot, wtPath, &planned)
+		manifest.Pending = pending
+		if !firstCreatedAt.IsZero() {
+			manifest.CreatedAt = firstCreatedAt
+			manifest.ExpiresAt = firstExpiresAt
+		}
 		if regEntry != nil {
 			manifest.RegistryRepository = regEntry.Repository
 			manifest.UnreviewedRemoteSource = regEntry.UnreviewedRemoteSource
@@ -126,13 +152,27 @@ func pruneTrashOptions(
 			manifest.ProvenanceKey = provKey
 			manifest.Provenance = &cp
 		}
+		return manifest
+	}
+	opts.BeforeMove = func(planned shared.TrashResult) error {
+		manifest := buildManifest(planned, true)
+		if firstCreatedAt.IsZero() {
+			firstCreatedAt = manifest.CreatedAt
+			firstExpiresAt = manifest.ExpiresAt
+		}
 		return store.Record(manifest)
+	}
+	opts.AfterMove = func(planned shared.TrashResult) error {
+		err := store.Record(buildManifest(planned, false))
+		releaseMove()
+		return err
 	}
 	trashID := opts.ID
 	opts.RollbackMove = func() {
 		_ = store.RemoveManifest(trashID)
+		releaseMove()
 	}
-	return opts, nil
+	return opts, releaseMove, nil
 }
 
 func expirePruneTrash(ctx context.Context, cfg *models.Config, trashID string) {

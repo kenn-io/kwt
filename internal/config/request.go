@@ -228,6 +228,9 @@ func configFromViper(
 	if err := validateSSHConfig(config.SSH); err != nil {
 		return nil, err
 	}
+	if err := validateRecoveryConfig(config.Recovery); err != nil {
+		return nil, err
+	}
 	if err := expandConfigPathsWith(&config, expandPath); err != nil {
 		return nil, err
 	}

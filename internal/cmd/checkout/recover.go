@@ -32,9 +32,10 @@ var recoverCmd = &cobra.Command{
 	Short: "Recover recently removed worktrees from trash",
 	Long: `List, restore, or purge worktrees moved to same-filesystem trash on removal.
 
-Without arguments, lists recoverable worktrees. Pass a trash ID to restore that
-worktree intact (including uncommitted edits, ignored files, submodules, and
-imported pull-request metadata).`,
+Without arguments, purges expired entries and lists recoverable worktrees
+(pass --dry-run to inspect without purging expired entries). Pass a trash ID to
+restore that worktree intact (including uncommitted edits, ignored files,
+submodules, and imported pull-request metadata).`,
 	Example: `  # List recoverable worktrees
   kwt recover
   kwt recover list
@@ -58,7 +59,7 @@ imported pull-request metadata).`,
 
 var recoverListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "List recoverable worktrees in trash",
+	Short: "Purge expired entries and list recoverable worktrees in trash",
 	Args:  cobra.NoArgs,
 	RunE:  runRecoverList,
 }
@@ -120,9 +121,14 @@ func runRecover(cmd *cobra.Command, args []string) error {
 	})
 	if err != nil {
 		if errors.Is(err, recovery.ErrNotFound) {
-			return fmt.Errorf("trash entry %q not found; run `kwt recover list` to see available entries", args[0])
+			return fmt.Errorf("trash entry %q not found; run `kwt recover --dry-run` to inspect entries without purging expired ones", args[0])
 		}
 		return err
+	}
+	if !res.DryRun {
+		if cfg, err := hub.LoadConfig(); err == nil {
+			hub.PublishForCommand(cmd, cfg)
+		}
 	}
 	if recoverJSON {
 		enc := json.NewEncoder(cmd.OutOrStdout())
@@ -150,9 +156,6 @@ func runRecover(cmd *cobra.Command, args []string) error {
 	if res.Note != "" {
 		_, _ = fmt.Fprintf(out, "Note: %s\n", res.Note)
 	}
-	if cfg, err := hub.LoadConfig(); err == nil {
-		hub.PublishForCommand(cmd, cfg)
-	}
 	return nil
 }
 
@@ -165,9 +168,12 @@ func runRecoverList(cmd *cobra.Command, _ []string) error {
 	if !recoverDryRun {
 		store.PruneExpiredBestEffort(ctx, protectedNames)
 	}
-	manifests, err := store.List()
+	manifests, loadFailures, err := store.ListWithErrors()
 	if err != nil {
 		return err
+	}
+	for _, lf := range loadFailures {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: unreadable trash entry %s: %v\n", utils.Printable(lf.ID), lf.Err)
 	}
 	if recoverJSON {
 		if manifests == nil {

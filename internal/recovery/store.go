@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -38,12 +39,20 @@ const (
 var (
 	ErrNotFound     = errors.New("trash entry not found")
 	ErrTargetExists = errors.New("target path already exists")
+	ErrInProgress   = errors.New("trash entry move is in progress")
 )
+
+// LoadFailure records a manifest file that could not be loaded during listing.
+type LoadFailure struct {
+	ID  string
+	Err error
+}
 
 // Manifest describes a worktree moved into same-filesystem trash.
 type Manifest struct {
 	Version                int                     `json:"version"`
 	ID                     string                  `json:"id"`
+	Pending                bool                    `json:"pending,omitempty"`
 	CreatedAt              time.Time               `json:"created_at"`
 	ExpiresAt              time.Time               `json:"expires_at"`
 	RepositoryRoot         string                  `json:"repository_root"`
@@ -87,6 +96,52 @@ func EffectiveRetention(cfg *models.Config) time.Duration {
 		return DefaultRetention
 	}
 	return d
+}
+
+// FormatRetention formats a positive retention duration concisely (e.g. "14d").
+func FormatRetention(d time.Duration) string {
+	if d <= 0 {
+		d = DefaultRetention
+	}
+	if d%(24*time.Hour) == 0 {
+		return fmt.Sprintf("%dd", d/(24*time.Hour))
+	}
+	return d.String()
+}
+
+// CaptureProvenance reads pull-requests.json and returns the matching
+// provenance record for the worktree being removed. Missing stores or records
+// return ("", nil, nil); unreadable or corrupt stores return an error so
+// removal does not silently lose PR protections.
+func CaptureProvenance(ctx context.Context, home, wtPath, generation string) (string, *pullrequest.Provenance, error) {
+	provStore := pullrequest.NewFileStore(filepath.Join(home, "pull-requests.json"))
+	var (
+		capturedKey string
+		captured    *pullrequest.Provenance
+	)
+	if err := provStore.View(ctx, func(records map[string]pullrequest.Provenance) error {
+		for k, rec := range records {
+			if generation != "" && rec.Workspace.Generation != "" {
+				if rec.Workspace.Generation != generation {
+					continue
+				}
+				cp := rec
+				capturedKey = k
+				captured = &cp
+				return nil
+			}
+			if rec.Workspace.Generation == "" && utils.PathKey(rec.Workspace.Path) == utils.PathKey(wtPath) {
+				cp := rec
+				capturedKey = k
+				captured = &cp
+				return nil
+			}
+		}
+		return nil
+	}); err != nil {
+		return "", nil, fmt.Errorf("read pull-request provenance before removal: %w", err)
+	}
+	return capturedKey, captured, nil
 }
 
 // NewTrashOptions generates a fresh trash ID and Git pin ref name.
@@ -285,6 +340,65 @@ func (s *Store) Record(manifest Manifest) error {
 	return nil
 }
 
+// BeginMove acquires a non-blocking per-entry lock preventing concurrent
+// Delete, Prune, or Restore from consuming this entry while its checkout and
+// Git administrative directory are mid-move. The returned release function is
+// idempotent and safe to defer.
+func (s *Store) BeginMove(id string) (func(), error) {
+	if err := validateID(id); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create trash manifest directory: %w", err)
+	}
+	info, err := os.Lstat(s.dir)
+	if err != nil {
+		return nil, fmt.Errorf("stat trash manifest directory: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("trash manifest directory %s is not a real directory", s.dir)
+	}
+	lockPath := filepath.Join(s.dir, id+".inprogress")
+	fl := flock.New(lockPath, flock.SetPermissions(0o600))
+	locked, err := fl.TryLock()
+	if err != nil {
+		return nil, fmt.Errorf("acquire trash move guard %s: %w", id, err)
+	}
+	if !locked {
+		return nil, ErrInProgress
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = fl.Unlock()
+			_ = os.Remove(lockPath)
+		})
+	}, nil
+}
+
+// isMoveInProgress reports whether another process currently holds the
+// in-progress move guard for id. It never blocks, preventing lock-order
+// deadlocks with callers holding the repository lock.
+func (s *Store) isMoveInProgress(id string) bool {
+	if validateID(id) != nil {
+		return false
+	}
+	lockPath := filepath.Join(s.dir, id+".inprogress")
+	if _, err := os.Lstat(lockPath); err != nil {
+		return false
+	}
+	fl := flock.New(lockPath, flock.SetPermissions(0o600))
+	locked, err := fl.TryLock()
+	if err != nil {
+		return true
+	}
+	if !locked {
+		return true
+	}
+	_ = fl.Unlock()
+	return false
+}
+
 // RemoveManifest removes only the manifest file for id (used to clean up a
 // pre-written manifest when a trash move is rolled back before moving files).
 func (s *Store) RemoveManifest(id string) error {
@@ -341,14 +455,25 @@ func (s *Store) Load(id string) (Manifest, error) {
 
 // List returns all recorded trash manifests sorted newest first.
 func (s *Store) List() ([]Manifest, error) {
+	manifests, _, err := s.ListWithErrors()
+	return manifests, err
+}
+
+// ListWithErrors returns all valid non-in-progress trash manifests sorted
+// newest first along with any manifest files that failed to load. Concurrent
+// deletions (ErrNotFound) and active in-progress moves are omitted silently.
+func (s *Store) ListWithErrors() ([]Manifest, []LoadFailure, error) {
 	entries, err := os.ReadDir(s.dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var manifests []Manifest
+	var (
+		manifests []Manifest
+		failures  []LoadFailure
+	)
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".json") {
@@ -357,6 +482,13 @@ func (s *Store) List() ([]Manifest, error) {
 		id := strings.TrimSuffix(name, ".json")
 		m, err := s.Load(id)
 		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			failures = append(failures, LoadFailure{ID: id, Err: err})
+			continue
+		}
+		if m.Pending && s.isMoveInProgress(m.ID) {
 			continue
 		}
 		manifests = append(manifests, m)
@@ -367,7 +499,7 @@ func (s *Store) List() ([]Manifest, error) {
 		}
 		return manifests[i].ID > manifests[j].ID
 	})
-	return manifests, nil
+	return manifests, failures, nil
 }
 
 // Delete permanently removes a trash entry's checkout, administrative gitdir,
@@ -380,6 +512,9 @@ func (s *Store) Delete(ctx context.Context, id string, protectedNames []string) 
 }
 
 func (s *Store) deleteLocked(ctx context.Context, id string, protectedNames []string) error {
+	if s.isMoveInProgress(id) {
+		return ErrInProgress
+	}
 	m, err := s.Load(id)
 	if err != nil {
 		return err
@@ -404,6 +539,7 @@ func (s *Store) deleteLocked(ctx context.Context, id string, protectedNames []st
 	if err := os.Remove(filepath.Join(s.dir, id+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove trash manifest %s: %w", id, err)
 	}
+	_ = os.Remove(filepath.Join(s.dir, id+".inprogress"))
 	return nil
 }
 
@@ -430,12 +566,18 @@ func (s *Store) Prune(ctx context.Context, opts PruneOptions) (PruneResult, erro
 	if now.IsZero() {
 		now = time.Now()
 	}
-	manifests, err := s.List()
+	manifests, loadFailures, err := s.ListWithErrors()
 	if err != nil {
 		return PruneResult{}, err
 	}
 	var res PruneResult
 	var firstErr error
+	for _, lf := range loadFailures {
+		res.Failed = append(res.Failed, fmt.Sprintf("%s: %v", lf.ID, lf.Err))
+		if firstErr == nil {
+			firstErr = lf.Err
+		}
+	}
 	for _, m := range manifests {
 		if err := ctx.Err(); err != nil {
 			return res, err
@@ -459,6 +601,10 @@ func (s *Store) Prune(ctx context.Context, opts PruneOptions) (PruneResult, erro
 			continue
 		}
 		if err := s.Delete(ctx, m.ID, opts.ProtectedNames); err != nil {
+			if errors.Is(err, ErrInProgress) {
+				res.Kept++
+				continue
+			}
 			res.Failed = append(res.Failed, fmt.Sprintf("%s: %v", m.ID, err))
 			if firstErr == nil {
 				firstErr = err
