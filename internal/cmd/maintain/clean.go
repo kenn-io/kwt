@@ -33,6 +33,7 @@ var (
 	cleanGoCache          bool
 	cleanKeepWarm         int
 	cleanIsGoBuildRunning func(context.Context) (bool, error)
+	cleanCheckProcesses   func(context.Context, string) error
 )
 
 // SkippedRepository records a repository that kwt clean refused to inspect or
@@ -140,11 +141,12 @@ func runClean(cmd *cobra.Command, _ []string) error {
 	home, _ := config.CanonicalHome()
 	sessionChecker := cleanup.NewSessionChecker(ctx, home, cfg)
 	targets, buildReclaimed, err := cleanup.CleanBuildOutputs(ctx, candidates, cleanup.BuildOutputOptions{
-		IdleThreshold: idleThreshold,
-		KeepWarm:      keepWarm,
-		DryRun:        cleanDryRun,
-		Config:        cfg,
-		CheckSession:  sessionChecker,
+		IdleThreshold:  idleThreshold,
+		KeepWarm:       keepWarm,
+		DryRun:         cleanDryRun,
+		Config:         cfg,
+		CheckProcesses: cleanCheckProcesses,
+		CheckSession:   sessionChecker,
 	})
 	if err != nil {
 		return writeMaintenanceError(cmd, "clean", "clean_failed", err.Error(), 1, cleanJSON)

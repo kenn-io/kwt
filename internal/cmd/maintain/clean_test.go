@@ -115,7 +115,7 @@ func TestDiscoverBuildOutputCandidatesRequiresExactRootAndSupportsBare(t *testin
 	assert.Equal(t, utils.PathKey(bareLinked), utils.PathKey(cands[0].WorktreePath))
 }
 
-func TestCleanSkipsSymlinkConfigAndIdentityMismatchAndPreservesReportOnGoCacheError(t *testing.T) {
+func TestCleanSkipsSymlinkConfigAndIdentityMismatch(t *testing.T) {
 	t.Setenv("KWT_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
@@ -164,15 +164,17 @@ func TestCleanSkipsSymlinkConfigAndIdentityMismatchAndPreservesReportOnGoCacheEr
 		assert.Contains(t, out.String(), "Skipped repository")
 		assert.NotContains(t, out.String(), "Nothing to clean")
 	}
+}
 
-	// 3. Go cache inspection failure after cleaning build outputs preserves the cleaned report.
+func TestCleanPreservesReportOnGoCacheError(t *testing.T) {
 	prevIdle, prevDry, prevJSON, prevGlobal, prevGoCache, prevKeepWarm := cleanIdle, cleanDryRun, cleanJSON, cleanGlobal, cleanGoCache, cleanKeepWarm
-	prevBuildRunning := cleanIsGoBuildRunning
+	prevBuildRunning, prevCheckProcs := cleanIsGoBuildRunning, cleanCheckProcesses
 	t.Cleanup(func() {
 		cleanIdle, cleanDryRun, cleanJSON, cleanGlobal, cleanGoCache, cleanKeepWarm = prevIdle, prevDry, prevJSON, prevGlobal, prevGoCache, prevKeepWarm
-		cleanIsGoBuildRunning = prevBuildRunning
+		cleanIsGoBuildRunning, cleanCheckProcesses = prevBuildRunning, prevCheckProcs
 	})
 	cleanIsGoBuildRunning = func(context.Context) (bool, error) { return false, nil }
+	cleanCheckProcesses = func(context.Context, string) error { return nil }
 
 	baseDir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
@@ -185,9 +187,6 @@ func TestCleanSkipsSymlinkConfigAndIdentityMismatchAndPreservesReportOnGoCacheEr
 	cmdtest.Git(t, cleanRepo, "add", ".gitignore")
 	cmdtest.Git(t, cleanRepo, "commit", "-m", "ignore target")
 
-	// Clean a linked worktree while the test process's CWD stays in cleanRepo,
-	// so CheckWorktreeProcesses does not see the test binary itself inside the
-	// target worktree.
 	cleanWT := filepath.Join(baseDir, "wt-clean")
 	cmdtest.Git(t, cleanRepo, "worktree", "add", "-b", "idle-clean", cleanWT)
 	targetDir := filepath.Join(cleanWT, "target")
@@ -203,16 +202,16 @@ func TestCleanSkipsSymlinkConfigAndIdentityMismatchAndPreservesReportOnGoCacheEr
 	cfgPath := filepath.Join(os.Getenv("KWT_HOME"), "config.toml")
 	existing, err := os.ReadFile(cfgPath)
 	require.NoError(t, err)
-	appendTOML := "\n[[repository_settings]]\nrepository = " + `"` + filepath.ToSlash(cleanRepo) + `"` + "\nbuild_output = [\"target\"]\n"
+	appendTOML := "\n[[projects]]\nname = \"cleanrepo\"\npath = " + `"` + filepath.ToSlash(cleanRepo) + `"` +
+		"\n\n[[repository_settings]]\nrepository = " + `"` + filepath.ToSlash(cleanRepo) + `"` + "\nbuild_output = [\"target\"]\n"
 	require.NoError(t, os.WriteFile(cfgPath, append(existing, []byte(appendTOML)...), 0o600))
 
 	// Point GOCACHE to a regular file so InspectGoEnv fails after target/ is cleaned.
 	badCacheFile := filepath.Join(baseDir, "not-a-dir")
 	require.NoError(t, os.WriteFile(badCacheFile, []byte("x"), 0o644))
 	t.Setenv("GOCACHE", badCacheFile)
-	t.Chdir(cleanRepo)
 
-	cleanIdle, cleanDryRun, cleanJSON, cleanGlobal, cleanGoCache, cleanKeepWarm = "1d", false, true, false, true, 0
+	cleanIdle, cleanDryRun, cleanJSON, cleanGlobal, cleanGoCache, cleanKeepWarm = "1d", false, true, true, true, 0
 	cmd, out, _ := cmdtest.NewCommand()
 	runErr := runClean(cmd, nil)
 	require.Error(t, runErr, "failed Go cache check should still return a non-zero command error")
