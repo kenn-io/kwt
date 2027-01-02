@@ -1894,32 +1894,20 @@ failure and requests fleet/UI refresh without claiming removal or killing tmux.
 
 ## `kwt clean`
 
-Clear configured build output directories from idle worktrees while keeping the
-checkouts intact, and optionally clear the shared Go build cache:
+List the largest Git-ignored folders and their disk sizes in each worktree so
+you can decide what to remove yourself. This command deletes nothing.
 
 ```sh
-kwt clean --idle 3d --dry-run
-kwt clean -g --idle 3d [--json]
-kwt clean --go-cache --dry-run
+kwt clean
+kwt clean -g
+kwt clean --top 0 --json
 ```
 
-Inside a Git repository, `kwt clean` targets that repository unless `-g` is
-passed. Outside a Git repository, it cleans across all registered repositories,
-the same as `-g`.
-
-Each repository declares literal relative folders under
-`repository_settings.build_output` (for example `["node_modules", "target"]`),
-with no `..`, no globs, and no symlinks anywhere in the path. `kwt clean`
-deletes what Git ignores in the folders you name using Git's own
-`git clean -d -X -f` (`-n` for `--dry-run`), so name only folders you can
-rebuild. It refuses locked, active, or non-idle worktrees, symlinks or paths
-resolving outside the worktree, and missing or unreadable Git indexes, and
-reports any non-zero `git clean` exit as a failure along with what remained.
-Limits: files written while `kwt clean` is running, and a bare or broken
-repository inside a configured folder, can still be deleted. With `--go-cache`
-(or when `cleanup.go_cache_max_size` is exceeded), `go clean -cache` wipes the
-entire shared Go build cache (rather than selectively trimming entries), and
-runs only when no Go build process is active.
+Inside a Git repository, `kwt clean` inspects that repository's worktrees unless
+`-g` is passed. Outside a Git repository, it inspects worktrees across
+`worktree.basedir`, the same as `kwt list`. `--top` limits how many ignored
+folders are listed per worktree (default `5`; pass `0` for all). Symlinks are
+not followed and hard-linked files are counted once per folder.
 
 ## `kwt doctor`
 

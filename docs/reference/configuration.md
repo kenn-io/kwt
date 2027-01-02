@@ -458,33 +458,3 @@ through a private TLS endpoint.
 See [Multi-machine sync](../multi-machine-sync.md) for the user-facing workflow
 and [Multi-machine sync architecture](../design/multi-machine-sync.md) for the
 wire protocol and hub behavior.
-
-## Disk cleanup config
-
-`[cleanup]` controls build-output cleanup and shared Go build cache limits. All
-`[cleanup]` settings are global-only; values in repository-local `.kwt.toml`
-files are ignored. Per-repository clearable build output folders are listed
-under `[[repository_settings]]` via `build_output`:
-
-```toml
-[cleanup]
-keep_warm = 2
-go_cache_max_size = "50GB"
-
-[[repository_settings]]
-repository = "~/code/myapp"
-build_output = ["node_modules", "target", ".venv"]
-```
-
-- `build_output` (per-repository under `[[repository_settings]]`): literal
-  relative folder paths (no `..`, no globs, no symlinks). `kwt clean` deletes
-  what Git ignores in the folders you name (via `git clean -d -X -f`) once the
-  worktree is idle and its Git index is readable, so name only folders you can
-  rebuild. Limits: files written while `kwt clean` is running, and a bare or
-  broken repository inside such a folder, can still be deleted.
-- `keep_warm` (default `0`): keep the N most recently active worktrees of each
-  repository warm during `kwt clean`.
-- `go_cache_max_size` (default unset): opt-in maximum Go build cache size; when
-  exceeded and no Go build process is running, `kwt clean` wipes the entire
-  shared Go build cache with `go clean -cache` (rather than selectively
-  trimming entries).

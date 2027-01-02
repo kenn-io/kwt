@@ -27,7 +27,6 @@ const (
 	ProjectPathMoved             FindingCode = "project_path_moved"
 	StaleProjectRegistration     FindingCode = "stale_project_registration"
 	AmbiguousProjectRelocation   FindingCode = "ambiguous_project_relocation"
-	GoTrimpathDisabled           FindingCode = "go_trimpath_disabled"
 )
 
 type ProjectRepairAction string
@@ -86,7 +85,6 @@ type RepositoryReport struct {
 	CreatingWorktree   string         `json:"creating_worktree,omitempty"`
 	Worktrees          []shared.Entry `json:"worktrees,omitempty"`
 	Findings           []Finding      `json:"findings"`
-	Advisories         []Finding      `json:"advisories,omitempty"`
 }
 
 type Summary struct {
@@ -96,7 +94,6 @@ type Summary struct {
 	FixableFindings int  `json:"fixable_findings"`
 	ManualFindings  int  `json:"manual_findings"`
 	FixedFindings   int  `json:"fixed_findings,omitempty"`
-	Advisories      int  `json:"advisories,omitempty"`
 }
 
 type Report struct {

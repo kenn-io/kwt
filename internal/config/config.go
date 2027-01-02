@@ -234,8 +234,6 @@ func mergeLocalConfig(store *TrustStore, prompter TrustPrompter, interactive boo
 			fmt.Fprintf(os.Stderr, "kwt: ignoring %q in %s: daemon settings are global-only\n", key, absPath)
 		case key == "ssh" || strings.HasPrefix(key, "ssh."):
 			fmt.Fprintf(os.Stderr, "kwt: ignoring %q in %s: SSH settings are global-only\n", key, absPath)
-		case key == "cleanup" || strings.HasPrefix(key, "cleanup."):
-			fmt.Fprintf(os.Stderr, "kwt: ignoring %q in %s: cleanup settings are global-only\n", key, absPath)
 		default:
 			viper.Set(key, localSetting(viper.GetViper(), localViper, key))
 		}
@@ -465,7 +463,7 @@ func LoadRepoLayoutDefault(repoRoot string, interactive bool) (string, error) {
 // repository's trust-gated local configuration. It never consults the
 // caller's working directory and does not prompt when interactive is false.
 func LoadForTarget(repoRoot string, interactive bool) (*models.Config, error) {
-	return loadForTarget(viper.AllSettings(), repoRoot, interactive, false)
+	return loadForTarget(viper.AllSettings(), repoRoot, interactive)
 }
 
 // LoadForTargetFrom returns the provided effective configuration merged with
@@ -490,37 +488,13 @@ func LoadForTargetFrom(
 	if err := mapstructure.Decode(base, &settings); err != nil {
 		return nil, fmt.Errorf("encode base config: %w", err)
 	}
-	return loadForTarget(settings, repoRoot, interactive, false)
-}
-
-// LoadForTargetStrictFrom merges trusted repository-local configuration from
-// repoRoot onto base like LoadForTargetFrom, but returns an error instead of
-// warning and falling back to base when .kwt.toml is a symlink/non-regular file
-// or when the trust store cannot be read.
-func LoadForTargetStrictFrom(
-	base *models.Config,
-	repoRoot string,
-) (*models.Config, error) {
-	if base == nil {
-		return nil, fmt.Errorf("base configuration is required")
-	}
-	if raw := base.Worktree.UnsetBaseDir; raw != "" {
-		copied := *base
-		copied.Worktree.BaseDir = raw
-		base = &copied
-	}
-	settings := make(map[string]any)
-	if err := mapstructure.Decode(base, &settings); err != nil {
-		return nil, fmt.Errorf("encode base config: %w", err)
-	}
-	return loadForTarget(settings, repoRoot, false, true)
+	return loadForTarget(settings, repoRoot, interactive)
 }
 
 func loadForTarget(
 	settings map[string]any,
 	repoRoot string,
 	interactive bool,
-	strict bool,
 ) (*models.Config, error) {
 	target := viper.New()
 	if err := loadSettings(target, settings); err != nil {
@@ -537,9 +511,6 @@ func loadForTarget(
 	} else {
 		absPath, normalizeErr := normalizeTargetConfigPath(path)
 		if normalizeErr != nil {
-			if strict {
-				return nil, fmt.Errorf("invalid target config %s: %w", path, normalizeErr)
-			}
 			warnf("skipping target config: %v", normalizeErr)
 		} else {
 			data, readErr := os.ReadFile(absPath)
@@ -548,9 +519,6 @@ func loadForTarget(
 			}
 			store, storeErr := LoadTrustStore(defaultTrustStorePath())
 			if storeErr != nil {
-				if strict {
-					return nil, fmt.Errorf("load trust store for %s: %w", absPath, storeErr)
-				}
 				warnf("failed to load trust store (continuing empty): %v", storeErr)
 				store = &TrustStore{path: defaultTrustStorePath()}
 			}
@@ -588,8 +556,7 @@ func loadForTarget(
 						key == "workspace" || strings.HasPrefix(key, "workspace."),
 						key == "fleet" || strings.HasPrefix(key, "fleet."),
 						key == "daemon" || strings.HasPrefix(key, "daemon."),
-						key == "ssh" || strings.HasPrefix(key, "ssh."),
-						key == "cleanup" || strings.HasPrefix(key, "cleanup."):
+						key == "ssh" || strings.HasPrefix(key, "ssh."):
 						continue
 					default:
 						target.Set(key, localSetting(target, local, key))

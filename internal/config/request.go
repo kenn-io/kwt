@@ -204,8 +204,7 @@ func mergeRequestLocal(target, local *viper.Viper) {
 			key == "workspace" || strings.HasPrefix(key, "workspace."),
 			key == "fleet" || strings.HasPrefix(key, "fleet."),
 			key == "daemon" || strings.HasPrefix(key, "daemon."),
-			key == "ssh" || strings.HasPrefix(key, "ssh."),
-			key == "cleanup" || strings.HasPrefix(key, "cleanup."):
+			key == "ssh" || strings.HasPrefix(key, "ssh."):
 			continue
 		default:
 			target.Set(key, localSetting(target, local, key))
