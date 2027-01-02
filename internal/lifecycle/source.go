@@ -72,7 +72,7 @@ func (s *currentSource) Load(ctx context.Context, request Request) (result Resul
 		return Result{}, err
 	}
 	expansion := request.Expansion
-	snapshot, err := config.LoadGlobalSnapshotAtWithExpansion(s.home, expansion.expandPath)
+	snapshot, err := config.LoadGlobalSnapshotAtWithExpansionContext(ctx, s.home, expansion.expandPath)
 	if err != nil {
 		return Result{}, inventorySourceFailure("load global configuration", err)
 	}
@@ -467,7 +467,7 @@ func (s *currentSource) loadDashboard(
 			}
 			continue
 		}
-		entries = mergeEntries(entries, result.entries)
+		entries = mergeEntries(ctx, entries, result.entries)
 	}
 	var launchEntries []Entry
 	launchDirectory := request.LaunchDirectory
@@ -502,7 +502,7 @@ func (s *currentSource) loadDashboard(
 				}}
 			}
 		}
-		entries = mergeEntries(entries, launchEntries)
+		entries = mergeEntries(ctx, entries, launchEntries)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -514,11 +514,14 @@ func (s *currentSource) loadDashboard(
 // not in another one nested there. A folder that cannot be read counts as part
 // of root.
 func belongsToCheckout(ctx context.Context, directory, root string) bool {
-	if !utils.IsSameOrChildPath(directory, root) {
+	if !utils.IsSameOrChildPathBounded(ctx, directory, root) {
 		return false
 	}
-	rootKey := utils.PathKey(root)
-	for current := utils.CanonicalPath(directory); utils.PathKey(current) != rootKey; current = filepath.Dir(current) {
+	rootKey := utils.PathKeyBounded(ctx, root)
+	for current := utils.CanonicalPathBounded(ctx, directory); utils.PathKeyBounded(ctx, current) != rootKey; current = filepath.Dir(current) {
+		if utils.IsPathStalled(current) {
+			return true
+		}
 		gitDir, err := shared.ReadWorktreeBacklink(ctx, current)
 		if shared.IsBacklinkUnreadable(err) {
 			return true
@@ -547,7 +550,7 @@ func unreadableProjectEntry(
 	if reason == "" {
 		return Entry{}, false
 	}
-	info, _ := internalworktree.RepositoryInfoFromLocalPath(path)
+	var info *repositoryurl.RepositoryInfo
 	for _, project := range projects {
 		if project.Path != path {
 			continue
@@ -556,6 +559,9 @@ func unreadableProjectEntry(
 			info = stored
 		}
 		break
+	}
+	if info == nil {
+		info, _ = internalworktree.RepositoryInfoFromLexicalLocalPath(path)
 	}
 	return modelEntry(models.Worktree{
 		Path: path, IsMain: true, Unreadable: true, UnreadableReason: reason,
@@ -683,35 +689,79 @@ func publishedProjectRegistrations(
 	registrations []config.ProjectRegistration,
 	protectedNames ...string,
 ) ([]InventoryProject, error) {
-	result := make([]InventoryProject, 0, len(registrations))
-	for _, registration := range registrations {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if registration.Persisted.Path == "" || registration.Effective.Path == "" {
-			continue
-		}
-		identity, err := publishedProjectIdentity(ctx, registration, protectedNames...)
-		if err != nil {
-			continue
-		}
-		fingerprint, err := registration.Fingerprint()
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, InventoryProject{
-			Repository:              identity,
-			Name:                    registration.Persisted.Name,
-			Path:                    registration.Persisted.Path,
-			LastTouched:             registration.Persisted.LastTouched,
-			RegistrationFingerprint: fingerprint,
-			PathIssue:               ProjectPathIssue(registration.Effective.Path),
-			ConfigTrust: string(config.TargetConfigTrust(
-				trustStorePath, registration.Effective.Path,
-			)),
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(registrations) == 0 {
+		return []InventoryProject{}, nil
+	}
+	type inspectedProject struct {
+		project InventoryProject
+		ok      bool
+		err     error
+	}
+	inspected := make([]inspectedProject, len(registrations))
+	jobs := make(chan int, len(registrations))
+	for index := range registrations {
+		jobs <- index
+	}
+	close(jobs)
+	var workers sync.WaitGroup
+	for range min(len(registrations), maxDashboardRepositoryScans) {
+		workers.Go(func() {
+			for index := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				registration := registrations[index]
+				if registration.Persisted.Path == "" || registration.Effective.Path == "" {
+					continue
+				}
+				identity, err := publishedProjectIdentity(ctx, registration, protectedNames...)
+				if err != nil {
+					continue
+				}
+				fingerprint, err := registration.Fingerprint()
+				if err != nil {
+					inspected[index].err = err
+					return
+				}
+				pathIssue := ProjectPathIssueContext(ctx, registration.Effective.Path)
+				configTrust := config.ConfigTrustNone
+				if pathIssue == "" {
+					configTrust = config.TargetConfigTrustContext(
+						ctx, trustStorePath, registration.Effective.Path,
+					)
+				}
+				inspected[index] = inspectedProject{
+					project: InventoryProject{
+						Repository:              identity,
+						Name:                    registration.Persisted.Name,
+						Path:                    registration.Persisted.Path,
+						LastTouched:             registration.Persisted.LastTouched,
+						RegistrationFingerprint: fingerprint,
+						PathIssue:               pathIssue,
+						ConfigTrust:             string(configTrust),
+					},
+					ok: true,
+				}
+			}
 		})
 	}
-	return result, ctx.Err()
+	workers.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	result := make([]InventoryProject, 0, len(registrations))
+	for _, item := range inspected {
+		if item.err != nil {
+			return nil, item.err
+		}
+		if item.ok {
+			result = append(result, item.project)
+		}
+	}
+	return result, nil
 }
 
 // withoutLogins copies the configuration that the inventory publishes and saves.
@@ -732,7 +782,13 @@ func withoutLogins(cfg *models.Config) *models.Config {
 // ProjectPathIssue distinguishes an absent checkout from an inaccessible path
 // without discarding the registration or running Git during registry listing.
 func ProjectPathIssue(path string) string {
-	info, err := os.Stat(path)
+	return ProjectPathIssueContext(context.Background(), path)
+}
+
+// ProjectPathIssueContext is ProjectPathIssue with a bounded filesystem probe
+// so a hung network mount reports "unavailable" instead of stalling listing.
+func ProjectPathIssueContext(ctx context.Context, path string) string {
+	info, err := utils.StatBounded(ctx, path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "missing"
 	}
@@ -742,14 +798,14 @@ func ProjectPathIssue(path string) string {
 	return ""
 }
 
-func mergeEntries(existing, incoming []Entry) []Entry {
+func mergeEntries(ctx context.Context, existing, incoming []Entry) []Entry {
 	result := append([]Entry(nil), existing...)
 	seen := make(map[string]struct{}, len(result))
 	for _, entry := range result {
-		seen[utils.PathKey(entry.Path)] = struct{}{}
+		seen[utils.PathKeyBounded(ctx, entry.Path)] = struct{}{}
 	}
 	for _, entry := range incoming {
-		key := utils.PathKey(entry.Path)
+		key := utils.PathKeyBounded(ctx, entry.Path)
 		if _, ok := seen[key]; ok {
 			continue
 		}
@@ -777,7 +833,7 @@ func (s *currentSource) annotateProtectedSockets(
 		return err
 	}
 	for _, entries := range entryGroups {
-		annotateProtectedEntries(records, entries, includeSocketName)
+		annotateProtectedEntries(ctx, records, entries, includeSocketName)
 	}
 	return nil
 }
@@ -790,7 +846,7 @@ func (s *currentSource) protectMovedImports(ctx context.Context, entryGroups ...
 	}
 	for _, entries := range entryGroups {
 		for index := range entries {
-			protectMovedImport(records, &entries[index])
+			protectMovedImport(ctx, records, &entries[index])
 		}
 	}
 	return nil
@@ -816,13 +872,13 @@ func (s *currentSource) importRecords(ctx context.Context) (map[string]pullreque
 // protectMovedImport marks an entry whose generation belongs to an import that
 // is recorded only at another path, because it was moved or copied. A session
 // found by that generation belongs to the recorded checkout.
-func protectMovedImport(records map[string]pullrequest.Provenance, entry *Entry) {
+func protectMovedImport(ctx context.Context, records map[string]pullrequest.Provenance, entry *Entry) {
 	moved := false
 	for _, record := range records {
 		if entry.Generation == "" || record.Workspace.Generation != entry.Generation {
 			continue
 		}
-		if utils.PathKey(record.Workspace.Path) == utils.PathKey(entry.Path) {
+		if utils.PathKeyBounded(ctx, record.Workspace.Path) == utils.PathKeyBounded(ctx, entry.Path) {
 			return
 		}
 		moved = true
@@ -834,6 +890,7 @@ func protectMovedImport(records map[string]pullrequest.Provenance, entry *Entry)
 }
 
 func annotateProtectedEntries(
+	ctx context.Context,
 	records map[string]pullrequest.Provenance,
 	entries []Entry,
 	includeSocketName bool,
@@ -845,7 +902,7 @@ func annotateProtectedEntries(
 			if repository == "" {
 				repository = record.Project.Identity
 			}
-			if utils.PathKey(workspace.Path) != utils.PathKey(entries[index].Path) ||
+			if utils.PathKeyBounded(ctx, workspace.Path) != utils.PathKeyBounded(ctx, entries[index].Path) ||
 				(workspace.Generation == "" && workspace.Branch != entries[index].Branch) ||
 				(!pullrequest.EqualRepositoryIdentity(repository, entries[index].Repository.FullPath) &&
 					(!pullrequest.ProvenanceHasRepositoryIdentity(record, repository) ||
@@ -890,6 +947,6 @@ func annotateProtectedEntries(
 			}
 			break
 		}
-		protectMovedImport(records, &entries[index])
+		protectMovedImport(ctx, records, &entries[index])
 	}
 }

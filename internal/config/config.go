@@ -2,6 +2,7 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-viper/mapstructure/v2"
@@ -803,6 +805,22 @@ func LoadGlobalSnapshotAtWithExpansion(
 	home string,
 	expandPath func(string) (string, error),
 ) (*GlobalSnapshot, error) {
+	return LoadGlobalSnapshotAtWithExpansionContext(context.Background(), home, expandPath)
+}
+
+// LoadGlobalSnapshotAtWithExpansionContext re-reads global configuration while
+// honoring ctx for bounded filesystem path resolution.
+func LoadGlobalSnapshotAtWithExpansionContext(
+	ctx context.Context,
+	home string,
+	expandPath func(string) (string, error),
+) (*GlobalSnapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	configPath := filepath.Join(home, configName+"."+configType)
 	data, err := readGlobalData(configPath)
 	if err != nil {
@@ -828,7 +846,7 @@ func LoadGlobalSnapshotAtWithExpansion(
 	effective.Projects = slices.Clone(persisted.Projects)
 	effective.Workspaces = slices.Clone(persisted.Workspaces)
 	effective.RepositorySettings = slices.Clone(persisted.RepositorySettings)
-	if err := expandConfigPathsWith(&effective, expandPath); err != nil {
+	if err := expandConfigPathsWithContext(ctx, &effective, expandPath); err != nil {
 		return nil, err
 	}
 
@@ -954,6 +972,20 @@ func expandConfigPathsWith(
 	cfg *models.Config,
 	expandPath func(string) (string, error),
 ) error {
+	return expandConfigPathsWithContext(context.Background(), cfg, expandPath)
+}
+
+func expandConfigPathsWithContext(
+	ctx context.Context,
+	cfg *models.Config,
+	expandPath func(string) (string, error),
+) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := validateWorkspaceConfig(cfg.Workspace); err != nil {
 		return err
 	}
@@ -989,83 +1021,113 @@ func expandConfigPathsWith(
 		cfg.Fleet.Hub.StorePath = expandedPath
 	}
 
-	for i := range cfg.RepositorySettings {
-		repo := cfg.RepositorySettings[i].Repository
-		if glob := strings.IndexAny(repo, "*?["); glob >= 0 {
-			// Expand only a leading ~ or variable, up to the last folder before
-			// the pattern. ExpandPath would prepend the CWD to relative globs
-			// like "**/owner/repo", breaking matching.
-			slash := strings.LastIndex(repo[:glob], "/")
-			folder := strings.TrimRight(repo[:max(slash, 0)], "/")
-			if strings.HasPrefix(folder, "~") || strings.HasPrefix(folder, "$") {
-				expandedPath, err = expandPath(folder)
-				if err != nil {
-					return fmt.Errorf("failed to expand repository setting path: %w", err)
-				}
-				// An unset variable would make the pattern select other
-				// repositories, such as the one kwt runs in or "/code/*" for
-				// "$ROOT/code/*". Leave such a pattern to match nothing. "./" keeps
-				// an absolute path below the working directory, so the results are
-				// equal only when the folder is relative.
-				below := func(path string) string {
-					expanded, _ := expandPath("./" + path)
-					return expanded
-				}
-				unset := false
-				os.Expand(folder, func(name string) string {
-					unset = unset || below("${"+name+"}") == below("")
-					return ""
-				})
-				if !unset && expandedPath != below(folder) {
-					expandedPath = strings.TrimSuffix(utils.CanonicalPath(expandedPath), string(filepath.Separator))
-					cfg.RepositorySettings[i].Repository = expandedPath + repo[slash:]
-				}
-			}
-		} else {
-			expandedPath, err = expandPath(repo)
-			if err != nil {
-				return fmt.Errorf("failed to expand repository setting path: %w", err)
-			}
-			// Resolve symlinks for consistent path comparison with git-derived paths
-			if resolved, err := filepath.EvalSymlinks(expandedPath); err == nil {
-				expandedPath = resolved
-			}
-			cfg.RepositorySettings[i].Repository = utils.StoredPath(expandedPath)
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	recordErr := func(err error) {
+		if err == nil {
+			return
 		}
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		errMu.Unlock()
+	}
 
-		// BaseDir stays as written. A relative value starts at the main
-		// checkout, which only the worktree manager knows: Repository may be a
-		// glob that matches many repositories.
+	for i := range cfg.RepositorySettings {
+		idx := i
+		wg.Go(func() {
+			repo := cfg.RepositorySettings[idx].Repository
+			if glob := strings.IndexAny(repo, "*?["); glob >= 0 {
+				// Expand only a leading ~ or variable, up to the last folder before
+				// the pattern. ExpandPath would prepend the CWD to relative globs
+				// like "**/owner/repo", breaking matching.
+				slash := strings.LastIndex(repo[:glob], "/")
+				folder := strings.TrimRight(repo[:max(slash, 0)], "/")
+				if strings.HasPrefix(folder, "~") || strings.HasPrefix(folder, "$") {
+					expanded, expandErr := expandPath(folder)
+					if expandErr != nil {
+						recordErr(fmt.Errorf("failed to expand repository setting path: %w", expandErr))
+						return
+					}
+					// An unset variable would make the pattern select other
+					// repositories, such as the one kwt runs in or "/code/*" for
+					// "$ROOT/code/*". Leave such a pattern to match nothing. "./" keeps
+					// an absolute path below the working directory, so the results are
+					// equal only when the folder is relative.
+					below := func(path string) string {
+						expandedBelow, _ := expandPath("./" + path)
+						return expandedBelow
+					}
+					unset := false
+					os.Expand(folder, func(name string) string {
+						unset = unset || below("${"+name+"}") == below("")
+						return ""
+					})
+					if !unset && expanded != below(folder) {
+						expanded = strings.TrimSuffix(utils.CanonicalPathBounded(ctx, expanded), string(filepath.Separator))
+						cfg.RepositorySettings[idx].Repository = expanded + repo[slash:]
+					}
+				}
+				return
+			}
+			expanded, expandErr := expandPath(repo)
+			if expandErr != nil {
+				recordErr(fmt.Errorf("failed to expand repository setting path: %w", expandErr))
+				return
+			}
+			// Resolve symlinks and platform spelling with a time limit so an
+			// unresponsive mount cannot stall unrelated commands.
+			if resolved, resolveErr := utils.ResolvePathBounded(ctx, expanded); resolveErr == nil && resolved != "" {
+				expanded = resolved
+			}
+			cfg.RepositorySettings[idx].Repository = expanded
+		})
 	}
 	for i := range cfg.Projects {
-		path := cfg.Projects[i].Path
+		idx := i
+		path := cfg.Projects[idx].Path
 		if path == "" {
 			continue
 		}
-		expandedPath, err = utils.ExpandExistingPath(path, expandPath)
-		if err != nil {
-			return fmt.Errorf("failed to expand project path: %w", err)
-		}
-		if resolved, err := filepath.EvalSymlinks(expandedPath); err == nil {
-			expandedPath = resolved
-		}
-		cfg.Projects[i].Path = expandedPath
+		wg.Go(func() {
+			expanded, expandErr := utils.ExpandExistingPathContext(ctx, path, expandPath)
+			if expandErr != nil {
+				recordErr(fmt.Errorf("failed to expand project path: %w", expandErr))
+				return
+			}
+			if resolved, resolveErr := utils.ResolveSymlinksBounded(ctx, expanded); resolveErr == nil && resolved != "" {
+				expanded = resolved
+			}
+			cfg.Projects[idx].Path = expanded
+		})
 	}
 	for i := range cfg.Workspaces {
-		path := cfg.Workspaces[i].Path
+		idx := i
+		path := cfg.Workspaces[idx].Path
 		if path == "" {
 			continue
 		}
-		expandedPath, err = utils.ExpandExistingPath(path, expandPath)
-		if err != nil {
-			return fmt.Errorf("failed to expand workspace path: %w", err)
-		}
-		if resolved, err := filepath.EvalSymlinks(expandedPath); err == nil {
-			expandedPath = resolved
-		}
-		cfg.Workspaces[i].Path = expandedPath
+		wg.Go(func() {
+			expanded, expandErr := utils.ExpandExistingPathContext(ctx, path, expandPath)
+			if expandErr != nil {
+				recordErr(fmt.Errorf("failed to expand workspace path: %w", expandErr))
+				return
+			}
+			if resolved, resolveErr := utils.ResolveSymlinksBounded(ctx, expanded); resolveErr == nil && resolved != "" {
+				expanded = resolved
+			}
+			cfg.Workspaces[idx].Path = expanded
+		})
 	}
-	return nil
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctx.Err()
 }
 
 // RegisterProject records a repository in the global project registry.

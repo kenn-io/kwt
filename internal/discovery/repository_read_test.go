@@ -29,7 +29,7 @@ func TestUnresponsiveRepositoryCostsOneWaitAndKeepsOthers(t *testing.T) {
 		path:   filepath.Join(root, "base", "healthy"),
 		gitDir: filepath.Join(root, "healthy", ".git", "worktrees", "healthy"),
 	}
-	repositories := groupCandidates(append([]worktreeCandidate{healthy}, stalled...))
+	repositories := groupCandidates(t.Context(), append([]worktreeCandidate{healthy}, stalled...))
 	require.Len(t, repositories, 2)
 
 	synctest.Test(t, func(t *testing.T) {

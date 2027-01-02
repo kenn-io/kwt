@@ -1,10 +1,13 @@
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"go.kenn.io/kwt/internal/utils"
 )
 
 // ConfigTrust reports how kwt treats a target directory's .kwt.toml.
@@ -38,6 +41,28 @@ func DefaultTrustStorePath() string { return defaultTrustStorePath() }
 // TargetConfigTrust reports whether kwt would load dir/.kwt.toml when it
 // opens dir as a target. It never prompts or writes.
 func TargetConfigTrust(trustStorePath, dir string) ConfigTrust {
+	return TargetConfigTrustContext(context.Background(), trustStorePath, dir)
+}
+
+// TargetConfigTrustContext is TargetConfigTrust with a bounded filesystem probe
+// so an unresponsive mount returns ConfigTrustNone instead of stalling.
+func TargetConfigTrustContext(ctx context.Context, trustStorePath, dir string) ConfigTrust {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return ConfigTrustNone
+	}
+	trust, err := utils.RunPathProbeBounded(ctx, dir, "config-trust", func() (ConfigTrust, error) {
+		return targetConfigTrustSync(trustStorePath, dir), nil
+	})
+	if err != nil {
+		return ConfigTrustNone
+	}
+	return trust
+}
+
+func targetConfigTrustSync(trustStorePath, dir string) ConfigTrust {
 	path := filepath.Join(dir, localConfigName+"."+configType)
 	if _, err := os.Lstat(path); err != nil {
 		return ConfigTrustNone
