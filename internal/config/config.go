@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
+	"go.kenn.io/kwt/internal/duration"
 	worktreetemplate "go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
@@ -49,6 +50,8 @@ func applyGlobalDefaults(target *viper.Viper) {
 	target.SetDefault("daemon.auto_restart", "newer")
 	target.SetDefault("daemon.replacement_grace", 5*time.Minute)
 	target.SetDefault("ssh.idle_timeout", time.Hour)
+	target.SetDefault("recovery.enabled", false)
+	target.SetDefault("recovery.retention", "14d")
 	target.SetDefault("cd.launch_shell", true)
 	target.SetDefault("worktree.basedir", "~/.kwt/worktrees")
 	target.SetDefault("worktree.auto_mkdir", true)
@@ -234,6 +237,8 @@ func mergeLocalConfig(store *TrustStore, prompter TrustPrompter, interactive boo
 			fmt.Fprintf(os.Stderr, "kwt: ignoring %q in %s: daemon settings are global-only\n", key, absPath)
 		case key == "ssh" || strings.HasPrefix(key, "ssh."):
 			fmt.Fprintf(os.Stderr, "kwt: ignoring %q in %s: SSH settings are global-only\n", key, absPath)
+		case key == "recovery" || strings.HasPrefix(key, "recovery."):
+			fmt.Fprintf(os.Stderr, "kwt: ignoring %q in %s: recovery settings are global-only\n", key, absPath)
 		default:
 			viper.Set(key, localSetting(viper.GetViper(), localViper, key))
 		}
@@ -556,7 +561,8 @@ func loadForTarget(
 						key == "workspace" || strings.HasPrefix(key, "workspace."),
 						key == "fleet" || strings.HasPrefix(key, "fleet."),
 						key == "daemon" || strings.HasPrefix(key, "daemon."),
-						key == "ssh" || strings.HasPrefix(key, "ssh."):
+						key == "ssh" || strings.HasPrefix(key, "ssh."),
+						key == "recovery" || strings.HasPrefix(key, "recovery."):
 						continue
 					default:
 						target.Set(key, localSetting(target, local, key))
@@ -720,6 +726,9 @@ func Load() (*models.Config, error) {
 	if err := validateSSHConfig(cfg.SSH); err != nil {
 		return nil, err
 	}
+	if err := validateRecoveryConfig(cfg.Recovery); err != nil {
+		return nil, err
+	}
 
 	if err := expandConfigPaths(&cfg); err != nil {
 		return nil, err
@@ -751,6 +760,21 @@ func validateDaemonConfig(cfg models.DaemonConfig) error {
 func validateSSHConfig(cfg models.SSHConfig) error {
 	if cfg.IdleTimeout < 0 {
 		return fmt.Errorf("ssh idle_timeout must not be negative")
+	}
+	return nil
+}
+
+func validateRecoveryConfig(cfg models.RecoveryConfig) error {
+	raw := strings.TrimSpace(cfg.Retention)
+	if raw == "" {
+		return nil
+	}
+	d, err := duration.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid recovery.retention %q: %w", raw, err)
+	}
+	if d <= 0 {
+		return fmt.Errorf("recovery.retention must be positive")
 	}
 	return nil
 }
@@ -822,6 +846,9 @@ func LoadGlobalSnapshotAtWithExpansion(
 		return nil, err
 	}
 	if err := validateSSHConfig(persisted.SSH); err != nil {
+		return nil, err
+	}
+	if err := validateRecoveryConfig(persisted.Recovery); err != nil {
 		return nil, err
 	}
 	effective := persisted

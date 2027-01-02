@@ -571,13 +571,22 @@ func removalResultFromError(err error) kwt.RemovalResult {
 	if !errors.As(err, &typed) {
 		return kwt.RemovalResult{}
 	}
-	return kwt.RemovalResult{
+	res := kwt.RemovalResult{
 		Path:                 detailStringValue(typed.Details, "path"),
 		Branch:               detailStringValue(typed.Details, "branch"),
 		WorktreeRemoved:      detailBoolValue(typed.Details, "worktree_removed"),
 		BranchDeleted:        detailBoolValue(typed.Details, "branch_deleted"),
 		RegistryUnregistered: detailBoolValue(typed.Details, "registry_unregistered"),
+		TrashID:              detailStringValue(typed.Details, "trash_id"),
+		DetachedRescued:      detailBoolValue(typed.Details, "detached_rescued"),
+		HeadCommit:           detailStringValue(typed.Details, "head_commit"),
 	}
+	if raw := detailStringValue(typed.Details, "trash_expires_at"); raw != "" {
+		if parsed, parseErr := time.Parse(time.RFC3339, raw); parseErr == nil {
+			res.TrashExpiresAt = &parsed
+		}
+	}
+	return res
 }
 
 func detailStringValue(details map[string]any, key string) string {

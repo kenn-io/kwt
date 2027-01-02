@@ -89,6 +89,17 @@ type SSHConfig struct {
 	IdleTimeout time.Duration `mapstructure:"idle_timeout" toml:"idle_timeout"`
 }
 
+// RecoveryConfig controls trash-based worktree recovery (global-only).
+type RecoveryConfig struct {
+	Enabled   *bool  `mapstructure:"enabled" toml:"enabled,omitempty"`
+	Retention string `mapstructure:"retention" toml:"retention,omitempty"`
+}
+
+// IsEnabled reports whether worktree trash recovery is active (opt-in, default false).
+func (c RecoveryConfig) IsEnabled() bool {
+	return c.Enabled != nil && *c.Enabled
+}
+
 // WorkspaceConfig selects the machine-wide workspace runtime.
 type WorkspaceConfig struct {
 	Backend    string `mapstructure:"backend" toml:"backend"`
@@ -103,6 +114,7 @@ type Config struct {
 	Workspace          WorkspaceConfig     `mapstructure:"workspace" toml:"workspace"`
 	Daemon             DaemonConfig        `mapstructure:"daemon" toml:"daemon"`
 	SSH                SSHConfig           `mapstructure:"ssh" toml:"ssh"`
+	Recovery           RecoveryConfig      `mapstructure:"recovery" toml:"recovery"`
 	Worktree           WorktreeConfig      `mapstructure:"worktree"`                     // Worktree-related configuration
 	Fleet              FleetConfig         `mapstructure:"fleet" toml:"fleet"`           // Multi-machine sync configuration
 	Cd                 CdConfig            `mapstructure:"cd"`                           // Cd command configuration

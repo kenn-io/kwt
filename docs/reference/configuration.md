@@ -179,6 +179,23 @@ when the global config names a preset. Like all repository-local settings,
 `layouts.default` requires a trusted regular `.kwt.toml` file and skips
 symlinks.
 
+## Recovery trash
+
+When enabled, `kwt remove` and `kwt prune` move removed worktrees into a
+same-filesystem trash directory (`<git-common-dir>/kwt-trash/<id>`, or a
+sibling `.kwt-trash/<id>` directory if the checkout is on another filesystem)
+and keep them recoverable via `kwt recover` until `retention` expires.
+
+```toml
+[recovery]
+enabled = true # default: false (opt-in)
+retention = "14d"
+```
+
+`[recovery]` is global-only and disabled by default so removed worktrees free
+disk space immediately; repository-local `.kwt.toml` files cannot enable,
+disable, or alter recovery settings.
+
 ## Pull request merge drivers
 
 PR imports disable configured merge drivers by default. To retain selected

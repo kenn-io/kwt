@@ -27,6 +27,8 @@ const (
 	CapabilitySSHResolve          = "ssh.resolve.v1"
 	// CapabilityProcessCheckLast accepts RemovalRequest.ProcessCheckLast.
 	CapabilityProcessCheckLast = "worktree.removal.v3"
+	// CapabilityTrashRecovery moves removed worktrees to same-filesystem trash when enabled.
+	CapabilityTrashRecovery = "worktree.removal.v4"
 )
 
 type State string

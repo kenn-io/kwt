@@ -204,7 +204,8 @@ func mergeRequestLocal(target, local *viper.Viper) {
 			key == "workspace" || strings.HasPrefix(key, "workspace."),
 			key == "fleet" || strings.HasPrefix(key, "fleet."),
 			key == "daemon" || strings.HasPrefix(key, "daemon."),
-			key == "ssh" || strings.HasPrefix(key, "ssh."):
+			key == "ssh" || strings.HasPrefix(key, "ssh."),
+			key == "recovery" || strings.HasPrefix(key, "recovery."):
 			continue
 		default:
 			target.Set(key, localSetting(target, local, key))
@@ -225,6 +226,9 @@ func configFromViper(
 		return nil, err
 	}
 	if err := validateSSHConfig(config.SSH); err != nil {
+		return nil, err
+	}
+	if err := validateRecoveryConfig(config.Recovery); err != nil {
 		return nil, err
 	}
 	if err := expandConfigPathsWith(&config, expandPath); err != nil {

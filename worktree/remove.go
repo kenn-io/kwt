@@ -61,6 +61,9 @@ type RemovalRequest struct {
 	// Claim wraps repeatable preflight and at-most-once removal. Both closures
 	// expire when Claim returns, even if its outer repository scope remains held.
 	Claim func(context.Context, func() error, func() (RemovalResult, error)) (bool, error)
+	// Trash, when non-nil, moves the checkout and its administrative gitdir
+	// into a same-filesystem trash folder instead of deleting files from disk.
+	Trash *TrashOptions
 	// keepOperation remembers a missing Force when the native preflight is deferred.
 	keepOperation bool
 }
@@ -81,6 +84,7 @@ type RemovalResult struct {
 	Branch      string
 	Claimed     bool
 	Disposition CleanupDisposition
+	Trash       *TrashResult
 }
 
 type RemovalCheck struct {
@@ -567,7 +571,13 @@ func (s *Scope) removeWithProbes(ctx context.Context, req RemovalRequest, probes
 			return errors.New("worktree removal may run only once inside its claim")
 		}
 		invoked = true
-		check, err := s.removalPreflight(ctx, req, probes)
+		finalReq := req
+		if req.Trash != nil {
+			// Native `git worktree remove` will not run when moving to trash,
+			// so enforce dirty/submodule preflight explicitly before moving.
+			finalReq.DeferNativePreflight = false
+		}
+		check, err := s.removalPreflight(ctx, finalReq, probes)
 		if err != nil {
 			result.Remaining.Unverified = true
 			return err
@@ -589,6 +599,13 @@ func (s *Scope) removeWithProbes(ctx context.Context, req RemovalRequest, probes
 		branches := req.Branches
 		if req.DeleteObservedBranch && branch != "" {
 			branches = []managed.BranchRemoval{{Name: branch, ExpectedOID: check.Entry.Head, Force: req.ForceObservedBranch}}
+		}
+		if req.Trash != nil && check.Entry.Exists {
+			if _, statErr := os.Lstat(req.Path); statErr == nil {
+				return s.trashWorktree(ctx, req, check, branch, branches, &result)
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return statErr
+			}
 		}
 		root, err := s.rootOutside(ctx, req.Path)
 		if err != nil {

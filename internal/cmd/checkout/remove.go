@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	pathpkg "path"
 	"path/filepath"
 	"runtime"
@@ -20,6 +21,7 @@ import (
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/finder"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/recovery"
 	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/ui"
 	"go.kenn.io/kwt/internal/utils"
@@ -352,6 +354,7 @@ func removeLocalWorktree(
 				fmt.Printf("    - Would delete branch: %s\n", utils.Printable(wt.Branch))
 			}
 			printScratchPreview(commandContext, wt.Generation)
+			printRemovalTrashPreview(ctx.Config, wt.Path)
 		}
 		return 0, nil
 	}
@@ -391,6 +394,7 @@ func removeLocalWorktree(
 			*sessions = append(*sessions, removedWorktree{path: wt.Path, generation: generation})
 		}
 		if removalErr != nil {
+			printRemovalTrashResult(ctx, result)
 			if conditions.generation.specified {
 				return removed, removalErr
 			}
@@ -401,6 +405,7 @@ func removeLocalWorktree(
 		if result.BranchDeleted {
 			ctx.Printer.PrintSuccess(fmt.Sprintf("Deleted branch: %s", result.Branch))
 		}
+		printRemovalTrashResult(ctx, result)
 	}
 
 	return removed, failures.result()
@@ -585,6 +590,7 @@ func removeGlobalWorktree(
 				fmt.Printf("    - Would delete branch: %s\n", utils.Printable(entry.Branch))
 			}
 			printScratchPreview(commandContext, entry.Generation)
+			printRemovalTrashPreview(ctx.Config, entry.Path)
 		}
 		return 0, nil
 	}
@@ -634,6 +640,7 @@ func removeGlobalWorktree(
 			*sessions = append(*sessions, removedWorktree{path: entry.Path, generation: generation})
 		}
 		if removalErr != nil {
+			printRemovalTrashResult(ctx, result)
 			if conditions.generation.specified {
 				return removed, removalErr
 			}
@@ -644,9 +651,45 @@ func removeGlobalWorktree(
 		if result.BranchDeleted {
 			ctx.Printer.PrintSuccess(fmt.Sprintf("Deleted branch: %s", result.Branch))
 		}
+		printRemovalTrashResult(ctx, result)
 	}
 
 	return removed, failures.result()
+}
+
+func printRemovalTrashPreview(cfg *models.Config, wtPath string) {
+	if cfg == nil || !cfg.Recovery.IsEnabled() {
+		return
+	}
+	if wtPath != "" {
+		if _, err := os.Lstat(wtPath); errors.Is(err, os.ErrNotExist) {
+			fmt.Println("    - Checkout directory is missing; would remove Git registration without creating a trash entry")
+			return
+		}
+	}
+	retention := recovery.FormatRetention(recovery.EffectiveRetention(cfg))
+	fmt.Printf("    - Would move to trash (recoverable for %s with `kwt recover`)\n", retention)
+}
+
+func printRemovalTrashResult(ctx *cli.CommandContext, result kwt.RemovalResult) {
+	if result.TrashID == "" {
+		return
+	}
+	expiry := ""
+	if result.TrashExpiresAt != nil {
+		expiry = ", expires " + result.TrashExpiresAt.Local().Format("2006-01-02")
+	}
+	if result.DetachedRescued {
+		sha := result.HeadCommit
+		if len(sha) > 7 {
+			sha = sha[:7]
+		}
+		if sha != "" {
+			ctx.Printer.PrintInfo(fmt.Sprintf("Moved to trash (%s, detached commit %s rescued%s). Recover with: kwt recover %s", result.TrashID, sha, expiry, result.TrashID))
+			return
+		}
+	}
+	ctx.Printer.PrintInfo(fmt.Sprintf("Moved to trash (%s%s). Recover with: kwt recover %s", result.TrashID, expiry, result.TrashID))
 }
 
 // removalLabel names a worktree in messages. One without a branch goes by its path.

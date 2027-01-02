@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	managed "go.kenn.io/kit/git/managed"
@@ -15,6 +16,8 @@ import (
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/herdrcore"
+	"go.kenn.io/kwt/internal/pullrequest"
+	"go.kenn.io/kwt/internal/recovery"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/scratch"
 	"go.kenn.io/kwt/internal/tmux"
@@ -50,11 +53,15 @@ type RemovalRequest struct {
 }
 
 type RemovalResult struct {
-	Path                 string `json:"path"`
-	Branch               string `json:"branch,omitempty"`
-	WorktreeRemoved      bool   `json:"worktree_removed"`
-	BranchDeleted        bool   `json:"branch_deleted,omitempty"`
-	RegistryUnregistered bool   `json:"registry_unregistered,omitempty"`
+	Path                 string     `json:"path"`
+	Branch               string     `json:"branch,omitempty"`
+	WorktreeRemoved      bool       `json:"worktree_removed"`
+	BranchDeleted        bool       `json:"branch_deleted,omitempty"`
+	RegistryUnregistered bool       `json:"registry_unregistered,omitempty"`
+	TrashID              string     `json:"trash_id,omitempty"`
+	TrashExpiresAt       *time.Time `json:"trash_expires_at,omitempty"`
+	DetachedRescued      bool       `json:"detached_rescued,omitempty"`
+	HeadCommit           string     `json:"head_commit,omitempty"`
 }
 
 type Remover interface {
@@ -189,6 +196,89 @@ func (s *removalService) Remove(
 	}()
 
 	record, registered := reg.Get(request.Path)
+	var trashOpts *shared.TrashOptions
+	var capturedProvKey string
+	var capturedProv *pullrequest.Provenance
+	var recordedManifest *recovery.Manifest
+	var releaseTrashMove func()
+	defer func() {
+		if releaseTrashMove != nil {
+			releaseTrashMove()
+		}
+	}()
+	if configSnapshot.Config.Recovery.IsEnabled() {
+		store := recovery.OpenStore(s.home)
+		if err := store.CheckWritable(); err != nil {
+			return result, service.NewError(
+				service.RemovalFailed,
+				fmt.Sprintf("prepare recovery trash store (worktree kept): %v", err),
+				false,
+				map[string]any{"path": requestSafePath(result.Path)},
+				err,
+			)
+		}
+		trashOpts, err = recovery.NewTrashOptions(time.Now())
+		if err != nil {
+			return result, classifyRemovalError(err, result)
+		}
+		capturedProvKey, capturedProv, err = recovery.CaptureProvenance(ctx, s.home, request.Path, request.ExpectedGeneration)
+		if err != nil {
+			return result, service.NewError(
+				service.RemovalFailed,
+				fmt.Sprintf("prepare recovery metadata (worktree kept): %v", err),
+				false,
+				map[string]any{"path": requestSafePath(result.Path)},
+				err,
+			)
+		}
+		releaseTrashMove, err = store.BeginMove(trashOpts.ID)
+		if err != nil {
+			return result, classifyRemovalError(err, result)
+		}
+		retention := recovery.EffectiveRetention(configSnapshot.Config)
+		buildManifest := func(planned shared.TrashResult, pending bool) recovery.Manifest {
+			manifest := recovery.ManifestFromTrash(time.Now(), retention, root, request.Path, &planned)
+			manifest.Pending = pending
+			if record != nil {
+				manifest.RegistryRepository = record.Repository
+				manifest.UnreviewedRemoteSource = record.UnreviewedRemoteSource
+			}
+			if capturedProv != nil {
+				manifest.ProvenanceKey = capturedProvKey
+				manifest.Provenance = capturedProv
+			}
+			return manifest
+		}
+		trashOpts.BeforeMove = func(planned shared.TrashResult) error {
+			manifest := buildManifest(planned, true)
+			if err := store.Record(manifest); err != nil {
+				return err
+			}
+			cp := manifest
+			recordedManifest = &cp
+			return nil
+		}
+		trashOpts.AfterMove = func(planned shared.TrashResult) error {
+			manifest := buildManifest(planned, false)
+			if recordedManifest != nil {
+				manifest.CreatedAt = recordedManifest.CreatedAt
+				manifest.ExpiresAt = recordedManifest.ExpiresAt
+			}
+			recordErr := store.Record(manifest)
+			if recordErr == nil {
+				cp := manifest
+				recordedManifest = &cp
+			}
+			releaseTrashMove()
+			return recordErr
+		}
+		trashID := trashOpts.ID
+		trashOpts.RollbackMove = func() {
+			recordedManifest = nil
+			_ = store.RemoveManifest(trashID)
+			releaseTrashMove()
+		}
+	}
 	var mutationErr error
 	blockedByProcesses := false
 	repo, err := newRemovalInventoryGit(ctx, root, protectedNames).WorktreeRepository(ctx, nil)
@@ -215,6 +305,7 @@ func (s *removalService) Remove(
 		Conditions:           conditions,
 		DeferNativePreflight: request.Session == nil && !request.ProcessCheckLast,
 		Force:                request.Force || request.DiscardChanges, DeleteObservedBranch: request.DeleteBranch, ForceObservedBranch: forceBranch,
+		Trash: trashOpts,
 		Claim: func(_ context.Context, preflight func() error, remove func() (shared.RemovalResult, error)) (bool, error) {
 			return reg.RemoveIfMatchAfter(request.Path, record, func() error {
 				cleanupCore, err := PrepareCoreWorkspaceRemoval(ctx, configSnapshot.Config, request.Path, request.ExpectedGeneration)
@@ -282,8 +373,22 @@ func (s *removalService) Remove(
 	result.Branch = transaction.Branch
 	result.WorktreeRemoved = transaction.RegistrationRemoved
 	result.BranchDeleted = len(transaction.BranchesRemoved) > 0
+	if transaction.Trash != nil {
+		if recordedManifest != nil {
+			expires := recordedManifest.ExpiresAt
+			result.TrashID = recordedManifest.ID
+			result.TrashExpiresAt = &expires
+			result.DetachedRescued = recordedManifest.Detached
+			result.HeadCommit = recordedManifest.HeadCommit
+		} else {
+			result.TrashID = transaction.Trash.ID
+			result.DetachedRescued = transaction.Trash.Detached
+			result.HeadCommit = transaction.Trash.Head
+		}
+		recovery.OpenStore(s.home).PruneExpiredBestEffort(ctx, protectedNames)
+	}
 	if err != nil {
-		refusal := classifyRemovalError(err, result)
+		refusal := classifyRemovalErrorWithMode(err, result, request.Session == nil && !request.ProcessCheckLast)
 		if details := service.AsError(refusal).Details; request.ProcessCheckLast && blockedByProcesses &&
 			service.IsCode(refusal, service.Conflict) && details != nil {
 			details[onlyProcessesDetail] = true
@@ -372,6 +477,10 @@ func removalInvalid(message string) error {
 }
 
 func classifyRemovalError(err error, result RemovalResult) error {
+	return classifyRemovalErrorWithMode(err, result, false)
+}
+
+func classifyRemovalErrorWithMode(err error, result RemovalResult, directDirtyAsRemovalFailed bool) error {
 	if err == nil {
 		return nil
 	}
@@ -386,9 +495,25 @@ func classifyRemovalError(err error, result RemovalResult) error {
 		"branch_deleted":        result.BranchDeleted,
 		"registry_unregistered": result.RegistryUnregistered,
 	}
+	if result.TrashID != "" {
+		details["trash_id"] = result.TrashID
+	}
+	if result.TrashExpiresAt != nil {
+		details["trash_expires_at"] = result.TrashExpiresAt.UTC().Format(time.RFC3339)
+	}
+	if result.DetachedRescued {
+		details["detached_rescued"] = true
+	}
+	if result.HeadCommit != "" {
+		details["head_commit"] = result.HeadCommit
+	}
 	var condition *shared.ConditionError
 	if errors.As(err, &condition) {
 		details["reason"] = string(condition.Reason)
+		if directDirtyAsRemovalFailed && condition.Reason == shared.ReasonDirty {
+			message := fmt.Sprintf("fatal: '%s' contains modified or untracked files, use --force to delete it. Run \"git status -u\" in the worktree to list them.", condition.Path)
+			return service.NewError(service.RemovalFailed, message, false, details, err)
+		}
 		message := condition.Error()
 		if condition.Reason == shared.ReasonGenerationChanged {
 			message = fmt.Sprintf("worktree generation changed for %s", condition.Path)

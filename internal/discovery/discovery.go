@@ -366,7 +366,7 @@ func scanGlobalTreeBounded(
 		}
 		subdirs := make([]string, 0, len(entries))
 		for _, entry := range entries {
-			if !entry.IsDir() || entry.Name() == ".git" {
+			if !entry.IsDir() || entry.Name() == ".git" || isManagedTrashDir(filepath.Join(dir, entry.Name()), entry.Name()) {
 				continue
 			}
 			subdirs = append(subdirs, filepath.Join(dir, entry.Name()))
@@ -485,8 +485,8 @@ func scanGlobalTreeWithHooks(
 			return nil
 		}
 
-		// Skip .git directories themselves
-		if info.Name() == ".git" {
+		// Skip .git and managed same-filesystem trash directories themselves
+		if info.Name() == ".git" || isManagedTrashDir(path, info.Name()) {
 			return filepath.SkipDir
 		}
 
@@ -1146,4 +1146,44 @@ func UniqueName(entries []*GlobalWorktreeEntry, entry *GlobalWorktreeEntry, type
 		return name
 	}
 	return ""
+}
+
+// isManagedTrashDir reports whether dirPath is a kwt-managed same-filesystem
+// trash root (either <commonDir>/kwt-trash or a sibling .kwt-trash holding
+// trashed checkout entries), avoiding hiding ordinary user directories or
+// repositories that happen to share those names.
+func isManagedTrashDir(dirPath, name string) bool {
+	if name != "kwt-trash" && name != ".kwt-trash" {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(dirPath, ".git")); err == nil {
+		return false
+	}
+	if name == "kwt-trash" {
+		parent := filepath.Dir(dirPath)
+		if _, err := os.Lstat(filepath.Join(parent, "HEAD")); err != nil {
+			return false
+		}
+		if info, err := os.Lstat(filepath.Join(parent, "objects")); err != nil || !info.IsDir() {
+			return false
+		}
+		return true
+	}
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		sub := filepath.Join(dirPath, entry.Name())
+		if info, err := os.Lstat(filepath.Join(sub, "checkout")); err == nil && info.IsDir() {
+			return true
+		}
+		if info, err := os.Lstat(filepath.Join(sub, "gitdir")); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
