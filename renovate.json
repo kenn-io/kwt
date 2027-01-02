@@ -9,6 +9,16 @@
   "constraints": {
     "ghActionsLock": "v0.3.0"
   },
+  "customManagers": [
+    {
+      "description": ["The oldest Go that the install docs name. It moves with the go line in go.mod."],
+      "customType": "regex",
+      "managerFilePatterns": ["/^README\\.md$/", "/^docs/index\\.md$/", "/^docs/get-started/install\\.md$/"],
+      "matchStrings": ["- Go (?<currentValue>\\d+\\.\\d+\\.\\d+) or newer"],
+      "depNameTemplate": "go",
+      "datasourceTemplate": "golang-version"
+    }
+  ],
   "packageRules": [
     {
       "matchManagers": ["gomod"],
