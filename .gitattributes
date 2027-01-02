@@ -1,0 +1,4 @@
+# Lockfiles. GitHub collapses them in pull request diffs.
+*.lock linguist-generated=true
+**/.mise/locks/** linguist-generated=true
+go.sum linguist-generated=true
