@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/process"
@@ -64,6 +65,19 @@ func (s ProcessSnapshot) HasProcessIn(path string) bool {
 // inodes on Unix. Unreadable subtrees return an error rather than partial
 // totals; entries that vanish concurrently during traversal are skipped.
 func MeasureDirSize(ctx context.Context, rootPath string) (sizeBytes int64, newestMod time.Time, err error) {
+	return measureDirSize(ctx, rootPath, false)
+}
+
+// MeasureDirSizeSkippingNestedCheckouts returns the total byte size of regular
+// files under rootPath without following symlinks or double-counting hard
+// links, skipping rootPath itself or any subdirectory that contains a ".git"
+// entry (a nested worktree or repository).
+func MeasureDirSizeSkippingNestedCheckouts(ctx context.Context, rootPath string) (int64, error) {
+	size, _, err := measureDirSize(ctx, rootPath, true)
+	return size, err
+}
+
+func measureDirSize(ctx context.Context, rootPath string, skipNestedGit bool) (sizeBytes int64, newestMod time.Time, err error) {
 	info, err := os.Lstat(rootPath)
 	if err != nil {
 		return 0, time.Time{}, err
@@ -86,7 +100,7 @@ func MeasureDirSize(ctx context.Context, rootPath string) (sizeBytes int64, newe
 	defer func() { _ = root.Close() }()
 
 	seen := newInodeTracker()
-	size, mod, walkErr := measureRoot(ctx, root, seen, false, 0)
+	size, mod, walkErr := measureRoot(ctx, root, seen, false, skipNestedGit, 0)
 	if walkErr != nil {
 		return 0, time.Time{}, walkErr
 	}
@@ -101,6 +115,7 @@ func measureRoot(
 	root *os.Root,
 	seen *inodeTracker,
 	inGitAdmin bool,
+	skipNestedGit bool,
 	depth int,
 ) (sizeBytes int64, newestMod time.Time, err error) {
 	if err := ctx.Err(); err != nil {
@@ -117,6 +132,13 @@ func measureRoot(
 	_ = f.Close()
 	if readErr != nil {
 		return 0, time.Time{}, readErr
+	}
+	if skipNestedGit {
+		for _, entry := range entries {
+			if strings.EqualFold(entry.Name(), ".git") {
+				return 0, time.Time{}, nil
+			}
+		}
 	}
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
@@ -151,7 +173,7 @@ func measureRoot(
 			if openErr != nil {
 				return 0, time.Time{}, openErr
 			}
-			subSize, subMod, subErr := measureRoot(ctx, sub, seen, childGitAdmin, depth+1)
+			subSize, subMod, subErr := measureRoot(ctx, sub, seen, childGitAdmin, skipNestedGit, depth+1)
 			_ = sub.Close()
 			if subErr != nil {
 				return 0, time.Time{}, subErr

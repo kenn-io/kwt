@@ -40,16 +40,10 @@ func writeSizedFile(t *testing.T, path string, size int) {
 func TestListIgnoredDirsSortsTruncatesAndRespectsGitignore(t *testing.T) {
 	repo := initTestRepo(t, "node_modules/\ntarget/\nweb/dist/\nout/*\n!out/valuable\nempty_dir/\nsym_dir\n")
 
-	// Set status.showUntrackedFiles=no to confirm -unormal overrides it.
-	cmd := exec.CommandContext(t.Context(), "git", "config", "status.showUntrackedFiles", "no")
-	cmd.Dir = repo
-	require.NoError(t, cmd.Run())
-
 	writeSizedFile(t, filepath.Join(repo, "node_modules", "pkg", "bundle.js"), 4000)
 	writeSizedFile(t, filepath.Join(repo, "target", "debug", "app"), 2500)
 	writeSizedFile(t, filepath.Join(repo, "web", "dist", "app.js"), 1000)
-	writeSizedFile(t, filepath.Join(repo, "web", "notes.txt"), 9999) // untracked, not ignored
-	writeSizedFile(t, filepath.Join(repo, "out", "valuable"), 500)   // negation keeps out/ non-ignored
+	writeSizedFile(t, filepath.Join(repo, "out", "valuable"), 500) // negation keeps out/ non-ignored
 	writeSizedFile(t, filepath.Join(repo, "out", "sub", "cache.bin"), 1500)
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, "empty_dir"), 0o750))
 
@@ -74,7 +68,7 @@ func TestListIgnoredDirsSortsTruncatesAndRespectsGitignore(t *testing.T) {
 	_, err = os.Stat(filepath.Join(repo, "out", "valuable"))
 	assert.NoError(t, err)
 
-	// Limit 0 returns all non-empty ignored folders in size order.
+	// Limit 0 returns all non-empty ignored folders without double-counting wrapper dirs.
 	allDirs, allTotal, allOmitted, err := ListIgnoredDirs(t.Context(), repo, 0)
 	require.NoError(t, err)
 	assert.Equal(t, total, allTotal)
@@ -87,10 +81,12 @@ func TestListIgnoredDirsSortsTruncatesAndRespectsGitignore(t *testing.T) {
 	}, allDirs)
 }
 
-func TestListIgnoredDirsIgnoresRenameSourceWithBangPrefix(t *testing.T) {
+func TestListIgnoredDirsDoesNotRunConfiguredFilters(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX sh filter command")
+	}
 	repo := initTestRepo(t, "cache/\n")
-	writeSizedFile(t, filepath.Join(repo, "!! fake", "file.txt"), 500)
-	writeSizedFile(t, filepath.Join(repo, "cache", "data.bin"), 800)
+	marker := filepath.Join(t.TempDir(), "filter-ran")
 
 	runGit := func(args ...string) {
 		t.Helper()
@@ -99,13 +95,63 @@ func TestListIgnoredDirsIgnoresRenameSourceWithBangPrefix(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "git %v: %s", args, string(out))
 	}
-	runGit("add", "!! fake/file.txt")
-	runGit("commit", "-q", "-m", "add bang dir")
-	runGit("mv", "!! fake/file.txt", "renamed.txt")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("*.txt filter=trap\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("v1\n"), 0o600))
+	runGit("add", ".gitattributes", "tracked.txt")
+	runGit("commit", "-q", "-m", "add filtered file")
+
+	// Configure a filter after commit, then modify tracked.txt so `git status`
+	// would invoke the clean filter, whereas `git ls-files --others` must not.
+	filterCmd := "sh -c 'touch " + marker + "; cat'"
+	runGit("config", "filter.trap.clean", filterCmd)
+	runGit("config", "filter.trap.smudge", filterCmd)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "tracked.txt"), []byte("v2\n"), 0o600))
+	writeSizedFile(t, filepath.Join(repo, "cache", "item.bin"), 900)
 
 	dirs, total, omitted, err := ListIgnoredDirs(t.Context(), repo, 0)
 	require.NoError(t, err)
 	assert.Zero(t, omitted)
-	assert.Equal(t, int64(800), total)
-	assert.Equal(t, []IgnoredDir{{Path: "cache", SizeBytes: 800}}, dirs)
+	assert.Equal(t, int64(900), total)
+	assert.Equal(t, []IgnoredDir{{Path: "cache", SizeBytes: 900}}, dirs)
+
+	_, statErr := os.Stat(marker)
+	assert.True(t, os.IsNotExist(statErr), "configured Git filter must not run during ListIgnoredDirs")
+}
+
+func TestListIgnoredDirsSkipsNestedCheckout(t *testing.T) {
+	repo := initTestRepo(t, ".claude/\nsubwt/\nnode_modules/\n")
+	writeSizedFile(t, filepath.Join(repo, "tracked.bin"), 2000)
+
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = repo
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, string(out))
+	}
+	runGit("add", "tracked.bin")
+	runGit("commit", "-q", "-m", "add tracked payload")
+
+	// Nested worktree inside ignored .claude/ directory plus directly ignored subwt/.
+	nested := filepath.Join(repo, ".claude", "worktrees", "agent")
+	require.NoError(t, os.MkdirAll(filepath.Dir(nested), 0o750))
+	runGit("worktree", "add", "-q", "-b", "agent", nested)
+	direct := filepath.Join(repo, "subwt")
+	runGit("worktree", "add", "-q", "-b", "direct", direct)
+
+	writeSizedFile(t, filepath.Join(repo, ".claude", "state.bin"), 300)
+	writeSizedFile(t, filepath.Join(nested, "node_modules", "pkg.js"), 5000)
+	writeSizedFile(t, filepath.Join(direct, "node_modules", "other.js"), 4000)
+
+	// Outer worktree counts .claude/state.bin (300 B) only, skipping both nested checkouts.
+	outerDirs, outerTotal, _, err := ListIgnoredDirs(t.Context(), repo, 0)
+	require.NoError(t, err)
+	assert.Equal(t, int64(300), outerTotal)
+	assert.Equal(t, []IgnoredDir{{Path: ".claude", SizeBytes: 300}}, outerDirs)
+
+	// Nested worktree still reports its own ignored cache once under its own entry.
+	nestedDirs, nestedTotal, _, err := ListIgnoredDirs(t.Context(), nested, 0)
+	require.NoError(t, err)
+	assert.Equal(t, int64(5000), nestedTotal)
+	assert.Equal(t, []IgnoredDir{{Path: "node_modules", SizeBytes: 5000}}, nestedDirs)
 }

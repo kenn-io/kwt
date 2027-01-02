@@ -26,40 +26,36 @@ type IgnoredDir struct {
 // ListIgnoredDirs returns the largest non-empty Git-ignored directories inside
 // worktreePath, sorted by SizeBytes descending then Path ascending, along with
 // the total size across all non-empty ignored directories and the count of
-// folders omitted by limit (when limit > 0). It never modifies or deletes files.
+// folders omitted by limit (when limit > 0). Nested checkouts inside ignored
+// folders are skipped because they have their own worktree entry. It never
+// modifies files or runs configured Git filters.
 func ListIgnoredDirs(ctx context.Context, worktreePath string, limit int) (dirs []IgnoredDir, totalBytes int64, omitted int, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, 0, err
 	}
 	var collector ignoredDirCollector
-	g := git.NewWithContext(ctx, worktreePath)
+	g := git.NewForInventory(ctx, worktreePath, nil)
 	err = g.RunToWriterWithEnvironment(
 		&collector,
 		map[string]string{"LC_ALL": "C"},
 		"--no-optional-locks",
 		"-c", "core.fsmonitor=",
 		"-c", "core.hooksPath=",
-		"status",
-		"--porcelain=v1",
-		"--ignored=matching",
-		"-unormal",
-		"--ignore-submodules=all",
+		"ls-files",
+		"--others",
+		"--ignored",
+		"--exclude-standard",
+		"--directory",
 		"-z",
 	)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("list ignored directories: %w", err)
 	}
 
-	seen := make(map[string]struct{}, len(collector.dirs))
-	for _, rel := range collector.dirs {
+	for _, rel := range dropAncestorDirs(collector.dirs) {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, 0, err
 		}
-		if _, dup := seen[rel]; dup {
-			continue
-		}
-		seen[rel] = struct{}{}
-
 		fullPath, ok, checkErr := resolveSafeDir(worktreePath, rel)
 		if checkErr != nil {
 			return nil, 0, 0, checkErr
@@ -68,7 +64,7 @@ func ListIgnoredDirs(ctx context.Context, worktreePath string, limit int) (dirs 
 			continue
 		}
 
-		size, _, sizeErr := lifecycle.MeasureDirSize(ctx, fullPath)
+		size, sizeErr := lifecycle.MeasureDirSizeSkippingNestedCheckouts(ctx, fullPath)
 		if errors.Is(sizeErr, os.ErrNotExist) {
 			continue
 		}
@@ -99,12 +95,40 @@ func ListIgnoredDirs(ctx context.Context, worktreePath string, limit int) (dirs 
 	return dirs, totalBytes, omitted, nil
 }
 
-// ignoredDirCollector parses NUL-delimited `git status --porcelain=v1 -z` output
-// and records ignored directory paths (entries starting with "!! " and ending in "/").
+// dropAncestorDirs deduplicates directory paths and drops any directory that is
+// a strict ancestor of another reported directory. `git ls-files --directory`
+// emits a non-ignored wrapper folder alongside its ignored child (for example
+// both "web/" and "web/dist/") when the wrapper holds nothing else; keeping the
+// child avoids double-counting.
+func dropAncestorDirs(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	sorted := slices.Clone(raw)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+	out := make([]string, 0, len(sorted))
+	for i, d := range sorted {
+		prefix := d + "/"
+		isAncestor := false
+		for j := i + 1; j < len(sorted) && strings.HasPrefix(sorted[j], d); j++ {
+			if strings.HasPrefix(sorted[j], prefix) {
+				isAncestor = true
+				break
+			}
+		}
+		if !isAncestor {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// ignoredDirCollector parses NUL-delimited `git ls-files --directory -z` output
+// and records directory entries (paths ending in "/").
 type ignoredDirCollector struct {
-	buf      []byte
-	skipNext bool
-	dirs     []string
+	buf  []byte
+	dirs []string
 }
 
 func (c *ignoredDirCollector) Write(p []byte) (int, error) {
@@ -117,24 +141,8 @@ func (c *ignoredDirCollector) Write(p []byte) (int, error) {
 		}
 		record := string(c.buf[consumed : consumed+idx])
 		consumed += idx + 1
-		if c.skipNext {
-			c.skipNext = false
-			continue
-		}
-		if len(record) < 4 || record[2] != ' ' {
-			continue
-		}
-		x, y := record[0], record[1]
-		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
-			// Porcelain v1 -z emits a second NUL-terminated token for the source path.
-			c.skipNext = true
-			continue
-		}
-		if x == '!' && y == '!' {
-			path := record[3:]
-			if strings.HasSuffix(path, "/") {
-				c.dirs = append(c.dirs, strings.TrimSuffix(path, "/"))
-			}
+		if strings.HasSuffix(record, "/") {
+			c.dirs = append(c.dirs, strings.TrimSuffix(record, "/"))
 		}
 	}
 	if consumed > 0 {

@@ -2,26 +2,38 @@ package maintain
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/kwt"
+	gitworktree "go.kenn.io/kit/git/worktree"
 	"go.kenn.io/kwt/internal/cmd/cli"
-	"go.kenn.io/kwt/internal/cmd/daemonctl"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
+	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/disk"
+	"go.kenn.io/kwt/internal/git"
+	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
 )
 
+type diskWorktree struct {
+	Path       string
+	Branch     string
+	Repository string
+	Error      string
+}
+
 var (
-	diskJSON           bool
-	diskGlobal         bool
-	diskTop            int
-	queryDiskInventory = daemonctl.QueryInventory
+	diskJSON          bool
+	diskGlobal        bool
+	diskTop           int
+	listDiskWorktrees = discoverDiskWorktreesReadOnly
 )
 
 // WorktreeIgnoredDirs summarizes the largest Git-ignored folders in one worktree.
@@ -89,36 +101,23 @@ func runDisk(cmd *cobra.Command, _ []string) error {
 	}
 
 	ctx := cli.Context(cmd)
-	result, err := queryDiskInventory(
-		ctx,
-		kwt.Request{
-			View:             kwt.ViewRepository,
-			WorkingDirectory: workingDirectory,
-			ForceGlobal:      diskGlobal,
-			RequireCurrent:   true,
-		},
-		config.StdinInteractive(),
-		cmd.ErrOrStderr(),
-	)
+	worktrees, err := listDiskWorktrees(ctx, workingDirectory, diskGlobal)
 	if err != nil {
 		return writeMaintenanceError(cmd, "disk", "inventory_failed", fmt.Sprintf("list worktrees: %v", err), 1, diskJSON)
 	}
 
 	report := DiskReport{
-		Worktrees: make([]WorktreeIgnoredDirs, 0, len(result.Snapshot.Entries)),
+		Worktrees: make([]WorktreeIgnoredDirs, 0, len(worktrees)),
 	}
-	for _, entry := range result.Snapshot.Entries {
+	for _, entry := range worktrees {
 		item := WorktreeIgnoredDirs{
 			WorktreePath: entry.Path,
 			Branch:       entry.Branch,
-			Repository:   entry.Repository.FullPath,
+			Repository:   entry.Repository,
 			IgnoredDirs:  []disk.IgnoredDir{},
 		}
-		if entry.Unreadable {
-			item.Error = entry.UnreadableReason
-			if item.Error == "" {
-				item.Error = "worktree is unreadable"
-			}
+		if entry.Error != "" {
+			item.Error = entry.Error
 			report.Worktrees = append(report.Worktrees, item)
 			continue
 		}
@@ -148,6 +147,106 @@ func runDisk(cmd *cobra.Command, _ []string) error {
 		return enc.Encode(report)
 	}
 	return renderDiskReport(cmd, report)
+}
+
+// discoverDiskWorktreesReadOnly lists worktrees without taking repository locks,
+// writing generation markers, or starting the daemon, so `kwt disk` works in
+// read-only repositories.
+func discoverDiskWorktreesReadOnly(ctx context.Context, workingDirectory string, forceGlobal bool) ([]diskWorktree, error) {
+	snapshot, err := config.LoadGlobalSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	protectedNames := credentials.ProtectedNames(snapshot.Config)
+
+	if !forceGlobal {
+		g := git.NewForInventory(ctx, workingDirectory, protectedNames)
+		out, listErr := g.RunWithContext(
+			ctx,
+			"--no-optional-locks",
+			"-c", "core.fsmonitor=",
+			"-c", "core.hooksPath=",
+			"worktree", "list", "--porcelain",
+		)
+		if listErr == nil {
+			repoSlug := readOnlyRepoSlug(g)
+			records := gitworktree.ParsePorcelain(out)
+			items := make([]diskWorktree, 0, len(records))
+			for _, rec := range records {
+				if rec.Bare {
+					continue
+				}
+				wtPath := filepath.FromSlash(rec.Path)
+				branch := strings.TrimPrefix(rec.Branch, "refs/heads/")
+				if branch == "" && rec.Detached {
+					branch = "HEAD"
+				}
+				item := diskWorktree{
+					Path:       wtPath,
+					Branch:     branch,
+					Repository: repoSlug,
+				}
+				if _, statErr := os.Stat(wtPath); statErr != nil {
+					item.Error = statErr.Error()
+				}
+				items = append(items, item)
+			}
+			return items, nil
+		}
+		if !strings.Contains(strings.ToLower(listErr.Error()), "not a git repository") {
+			return nil, listErr
+		}
+	}
+
+	scan, err := discovery.ScanGlobalWorktreePathsContext(ctx, snapshot.Config.Worktree.BaseDir)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]diskWorktree, 0, len(scan.Paths)+len(scan.Unreadable))
+	for _, p := range scan.Paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		g := git.NewForInventory(ctx, p, protectedNames)
+		items = append(items, diskWorktree{
+			Path:       p,
+			Branch:     readOnlyBranch(ctx, g),
+			Repository: readOnlyRepoSlug(g),
+		})
+	}
+	for _, u := range scan.Unreadable {
+		reason := u.Reason
+		if reason == "" {
+			reason = "worktree is unreadable"
+		}
+		items = append(items, diskWorktree{Path: u.Path, Error: reason})
+	}
+	return items, nil
+}
+
+func readOnlyBranch(ctx context.Context, g *git.Git) string {
+	out, err := g.RunWithContext(ctx, "--no-optional-locks", "-c", "core.fsmonitor=", "-c", "core.hooksPath=", "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err == nil {
+		if b := strings.TrimSpace(out); b != "" {
+			return b
+		}
+	}
+	if _, revErr := g.RunWithContext(ctx, "--no-optional-locks", "-c", "core.fsmonitor=", "-c", "core.hooksPath=", "rev-parse", "--verify", "--quiet", "HEAD"); revErr == nil {
+		return "HEAD"
+	}
+	return ""
+}
+
+func readOnlyRepoSlug(g *git.Git) string {
+	rawURL, err := g.GetRepositoryURL()
+	if err != nil || strings.TrimSpace(rawURL) == "" {
+		return ""
+	}
+	id, ok := repositoryurl.CanonicalRepositoryIdentityFromRemote(rawURL)
+	if !ok {
+		return ""
+	}
+	return id
 }
 
 func renderDiskReport(cmd *cobra.Command, report DiskReport) error {
