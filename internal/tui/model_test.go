@@ -473,15 +473,65 @@ func TestModelShellOnCachedDeletedPathStaysOpen(t *testing.T) {
 	backend := &fakeBackend{rows: []Row{testRow("widget", "topic", "/missing")}}
 	model := NewModel(backend, "/work")
 	model.rows = backend.rows
-	oldValidate := validateShellDirectory
-	validateShellDirectory = func(string) error { return os.ErrNotExist }
-	t.Cleanup(func() { validateShellDirectory = oldValidate })
+	oldValidate := validateShellRow
+	validateShellRow = func(Row) error { return os.ErrNotExist }
+	t.Cleanup(func() { validateShellRow = oldValidate })
 
 	next, cmd := updateModel(t, model, press("c"))
 
 	assert.Nil(t, cmd)
 	assert.Equal(t, HandoffNone, next.Handoff().Kind)
 	assert.Contains(t, next.message, "no longer exists")
+}
+
+func TestModelShellRefusesReplacedOrUnreadableWorktreeAndAllowsValidTargets(t *testing.T) {
+	t.Run("ordinary folder replacing worktree is refused", func(t *testing.T) {
+		replaced := t.TempDir()
+		row := testRow("widget", "topic", replaced)
+		model := currentModelWithRows(t, &fakeBackend{}, row)
+
+		next, cmd := updateModel(t, model, press("c"))
+
+		assert.Nil(t, cmd)
+		assert.Equal(t, HandoffNone, next.Handoff().Kind)
+		assert.Contains(t, next.message, "git worktree repair")
+	})
+
+	t.Run("unreadable worktree is refused", func(t *testing.T) {
+		row := testRow("widget", "topic", t.TempDir())
+		row.Entry.Unreadable = true
+		row.Entry.UnreadableReason = "timed out inspecting checkout"
+		model := currentModelWithRows(t, &fakeBackend{}, row)
+
+		next, cmd := updateModel(t, model, press("c"))
+
+		assert.Nil(t, cmd)
+		assert.Equal(t, HandoffNone, next.Handoff().Kind)
+		assert.Contains(t, next.message, "timed out inspecting checkout")
+	})
+
+	t.Run("valid worktree opens shell", func(t *testing.T) {
+		checkout := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(checkout, ".git"), 0o755))
+		row := testRow("widget", "topic", checkout)
+		model := currentModelWithRows(t, &fakeBackend{}, row)
+
+		next, _ := updateModel(t, model, press("c"))
+
+		assert.Equal(t, HandoffShell, next.Handoff().Kind)
+		assert.Equal(t, checkout, rowPath(next.Handoff().Row))
+	})
+
+	t.Run("directory workspace without .git opens shell", func(t *testing.T) {
+		dir := t.TempDir()
+		row := Row{Workspace: &WorkspaceInfo{Name: "notes", Path: dir}}
+		model := currentModelWithRows(t, &fakeBackend{}, row)
+
+		next, _ := updateModel(t, model, press("c"))
+
+		assert.Equal(t, HandoffShell, next.Handoff().Kind)
+		assert.Equal(t, dir, rowPath(next.Handoff().Row))
+	})
 }
 
 func TestRemovingRowDetailShowsOperationAndPath(t *testing.T) {
@@ -2338,9 +2388,9 @@ func TestKillConfirmationRejectsChangedOrStaleRow(t *testing.T) {
 }
 
 func TestModelShellAndAttachHandoffsQuitFirst(t *testing.T) {
-	oldValidate := validateShellDirectory
-	validateShellDirectory = func(string) error { return nil }
-	t.Cleanup(func() { validateShellDirectory = oldValidate })
+	oldValidate := validateShellRow
+	validateShellRow = func(Row) error { return nil }
+	t.Cleanup(func() { validateShellRow = oldValidate })
 	row := testRow("kwt", "feature", "/w/kwt/feature")
 	model := NewModel(&fakeBackend{layoutNames: []string{"quad", "focus"}}, "/worktrees")
 	model, _ = updateModel(t, model, currentRows(model, InventoryResult{Rows: []Row{row}}))
@@ -2360,9 +2410,9 @@ func TestModelShellAndAttachHandoffsQuitFirst(t *testing.T) {
 }
 
 func TestLeavingDuringADeletionAsksFirst(t *testing.T) {
-	oldValidate := validateShellDirectory
-	validateShellDirectory = func(string) error { return nil }
-	t.Cleanup(func() { validateShellDirectory = oldValidate })
+	oldValidate := validateShellRow
+	validateShellRow = func(Row) error { return nil }
+	t.Cleanup(func() { validateShellRow = oldValidate })
 	first, second := testRow("kwt", "one", "/work/one"), testRow("kwt", "two", "/work/two")
 	model := currentModelWithRows(t, &fakeBackend{}, first, second)
 	model, _ = confirmDeleteRow(t, model, 0)
